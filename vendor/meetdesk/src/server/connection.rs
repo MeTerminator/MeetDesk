@@ -4071,6 +4071,12 @@ impl Connection {
                             self.change_resolution(Some(dr.display as _), &dr.resolution);
                         }
                     }
+                    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+                    Some(misc::Union::ChangeDisplayScale(ds)) => {
+                        if !self.view_camera {
+                            self.change_display_scale(ds.display as _, ds.scale_percent as _);
+                        }
+                    }
                     Some(misc::Union::AutoAdjustFps(fps)) => video_service::VIDEO_QOS
                         .lock()
                         .unwrap()
@@ -4919,6 +4925,25 @@ impl Connection {
                             &name,
                             r.width,
                             r.height,
+                            e
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    fn change_display_scale(&mut self, display_idx: usize, scale_percent: u32) {
+        if self.keyboard && scale_percent >= 100 && scale_percent <= 500 {
+            if let Ok(displays) = display_service::try_get_displays() {
+                if let Some(display) = displays.get(display_idx) {
+                    let name = display.name();
+                    if let Err(e) = crate::platform::change_display_scale(&name, scale_percent) {
+                        log::error!(
+                            "Failed to change display scale '{}' to {}%: {:?}",
+                            &name,
+                            scale_percent,
                             e
                         );
                     }
@@ -6220,7 +6245,8 @@ impl Connection {
             | Some(misc::Union::TogglePrivacyMode(_))
             | Some(misc::Union::ToggleVirtualDisplay(_))
             | Some(misc::Union::ChangeResolution(_))
-            | Some(misc::Union::ChangeDisplayResolution(_)) => true,
+            | Some(misc::Union::ChangeDisplayResolution(_))
+            | Some(misc::Union::ChangeDisplayScale(_)) => true,
             Some(misc::Union::Option(option)) => Self::is_view_camera_scoped_option(option),
             #[cfg(windows)]
             Some(misc::Union::SelectedSid(_)) => true,
@@ -6339,6 +6365,7 @@ impl Connection {
             Some(misc::Union::SelectedSid(_)) => "misc.selected_sid",
             Some(misc::Union::ChangeResolution(_)) => "misc.change_resolution",
             Some(misc::Union::ChangeDisplayResolution(_)) => "misc.change_display_resolution",
+            Some(misc::Union::ChangeDisplayScale(_)) => "misc.change_display_scale",
             Some(misc::Union::MessageQuery(_)) => "misc.message_query",
             Some(misc::Union::FollowCurrentDisplay(_)) => "misc.follow_current_display",
             Some(misc::Union::SwitchSidesRequest(_)) => "misc.switch_sides_request",

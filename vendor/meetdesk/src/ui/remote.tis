@@ -30,7 +30,7 @@ handler.setDisplay = function(x, y, w, h, cursor_embedded, scale) {
     display_cursor_embedded = cursor_embedded;
     display_remote_scale = scale;
     adaptDisplay();
-    if (recording) handler.record_screen(true, 0, w, h);
+    if (header) header.update();
 }
 
 // in case toolbar not shown correctly
@@ -49,9 +49,8 @@ function isRemoteLinux() {
 
 function viewStyle() {
     var selected = handler.get_option("meetdesk-view-style");
-    if (selected == "original" || selected == "shrink" || selected == "fit") return selected;
-    // Older peers all defaulted to "original", so only carry forward an explicit shrink mode.
-    return handler.get_view_style() == "shrink" ? "shrink" : "fit";
+    if (selected == "original" || selected == "fit") return selected;
+    return "fit";
 }
 
 function adaptDisplay() {
@@ -69,29 +68,13 @@ function adaptDisplay() {
     var bh = viewport.box(#height, #border);
     display_scale = 1.;
     cursor_scale = 1.;
-    var (screenX, screenY, sw, sh) = view.screenBox(#workarea, #rectw);
-    var headerHeight = $(header).box(#height, #border);
-    var adjust = $(li#adjust-window);
-    if (adjust) {
-        var fits = sw >= w && sh >= h + headerHeight &&
-            view.windowState != View.WINDOW_FULL_SCREEN;
-        adjust.style.set { display: fits ? "block" : "none" };
-        adjust.onClick = function() {
-            view.windowState = View.WINDOW_SHOWN;
-            var (x, y) = view.box(#position, #border, #screen);
-            var border = is_win ? 4 : 2;
-            view.move(x, y, display_width + border, display_height + headerHeight + border);
-        };
-    }
     if (fitted && bw > 0 && bh > 0) {
         var scale_x = bw.toFloat() / w;
         var scale_y = bh.toFloat() / h;
         var scale = scale_x < scale_y ? scale_x : scale_y;
-        if (style == "fit" || (scale < 1 && style == "shrink")) {
-            display_scale = scale;
-            w = w * scale;
-            h = h * scale;
-        }
+        display_scale = scale;
+        w = w * scale;
+        h = h * scale;
     }
     if (isRemoteLinux()) {
         cursor_scale = display_scale * display_remote_scale;
@@ -573,7 +556,6 @@ function self.closing() {
     var (x, y, w, h) = view.box(#rectw, #border, #screen);
     if (is_file_transfer) save_file_transfer_close_state();
     if (is_file_transfer || is_port_forward || size_adapted) handler.save_size(x, y, w, h);
-    if (recording) handler.record_screen(false, 0, display_width, display_height);
 }
 
 var qualityMonitor;

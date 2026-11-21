@@ -64,7 +64,16 @@ impl SciterHandler {
             display.set_item("y", d.y);
             display.set_item("width", d.width);
             display.set_item("height", d.height);
+            display.set_item("name", d.name.clone());
+            display.set_item("scale", d.scale);
+            display.set_item("dpi_scale", d.dpi_scale);
             display.set_item("cursor_embedded", d.cursor_embedded);
+            if let Some(orig) = d.original_resolution.as_ref() {
+                if orig.width > 0 && orig.height > 0 {
+                    display.set_item("original_width", orig.width);
+                    display.set_item("original_height", orig.height);
+                }
+            }
             displays_value.push(display);
         }
         displays_value
@@ -337,8 +346,10 @@ impl InvokeUiSession for SciterHandler {
         );
     }
 
-    fn set_platform_additions(&self, _data: &str) {
-        // Ignore for sciter version.
+    fn set_platform_additions(&self, data: &str) {
+        if let Some(v) = Self::make_platform_additions(data) {
+            self.call("updatePlatformAdditions", &make_args!(v));
+        }
     }
 
     fn set_current_display(&self, _disp_idx: i32) {
@@ -377,9 +388,7 @@ impl InvokeUiSession for SciterHandler {
         self.call("cancel_msgbox", &make_args!(tag));
     }
 
-    fn new_message(&self, msg: String) {
-        self.call("newMessage", &make_args!(msg));
-    }
+    fn new_message(&self, _msg: String) {}
 
     fn switch_display(&self, display: &SwitchDisplay) {
         self.call(
@@ -584,8 +593,13 @@ impl sciter::EventHandler for SciterSession {
         fn save_view_style(String);
         fn save_image_quality(String);
         fn save_custom_image_quality(i32);
+        fn set_bitrate_mbps(i32, i32, i32);
         fn set_custom_fps(i32);
         fn change_resolution(i32, i32, i32);
+        fn change_display_scale(i32, i32);
+        fn toggle_virtual_display(i32, bool);
+        fn get_audio_volume();
+        fn set_audio_volume(i32);
         fn refresh_video(i32);
         fn record_screen(bool);
         fn is_screenshot_supported();
@@ -646,7 +660,34 @@ impl SciterSession {
             .unwrap()
             .initialize(id, conn_type, None, force_relay, None, None, None, "");
 
+        let saved_volume = session
+            .get_option("meetdesk-audio-volume".to_owned())
+            .parse::<u32>()
+            .unwrap_or(100)
+            .min(100);
+        crate::client::set_audio_volume_percent(saved_volume);
+
         Self(session)
+    }
+
+    fn get_audio_volume(&self) -> i32 {
+        crate::client::get_audio_volume_percent() as i32
+    }
+
+    fn set_audio_volume(&mut self, volume: i32) {
+        let clamped = volume.clamp(0, 100);
+        crate::client::set_audio_volume_percent(clamped as u32);
+        self.set_option("meetdesk-audio-volume".to_owned(), clamped.to_string());
+    }
+
+    fn set_bitrate_mbps(&mut self, mbps: i32, width: i32, height: i32) {
+        let w = if width > 0 { width as u32 } else { 1920 };
+        let h = if height > 0 { height as u32 } else { 1080 };
+        let base_kbps = scrap::codec::base_bitrate(w, h).max(400) as f64;
+        let target_kbps = (mbps.clamp(1, 200) as f64) * 1000.0;
+        let ratio = target_kbps / base_kbps;
+        let pct = ((ratio * 50.0).round() as i32).clamp(10, 2000);
+        self.save_custom_image_quality(pct);
     }
 
     pub fn inner(&self) -> Session<SciterHandler> {

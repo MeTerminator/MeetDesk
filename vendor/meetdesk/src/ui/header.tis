@@ -1,15 +1,55 @@
 var pi = handler.get_default_pi(); // peer information
-var chat_msgs = [];
 
 var svg_display = <svg viewBox="0 0 640 512">
     <path d="M592 0H48A48 48 0 0 0 0 48v320a48 48 0 0 0 48 48h240v32H112a16 16 0 0 0-16 16v32a16 16 0 0 0 16 16h416a16 16 0 0 0 16-16v-32a16 16 0 0 0-16-16H352v-32h240a48 48 0 0 0 48-48V48a48 48 0 0 0-48-48zm-16 352H64V64h512z"/>
 </svg>;
+
 var svg_secure = <svg viewBox="0 0 347.97 347.97">
-<path fill="#3F7D46" d="m317.31 54.367c-59.376 0-104.86-16.964-143.33-54.367-38.461 37.403-83.947 54.367-143.32 54.367 0 97.405-20.155 236.94 143.32 293.6 163.48-56.666 143.33-196.2 143.33-293.6zm-155.2 171.41-47.749-47.756 21.379-21.378 26.37 26.376 50.121-50.122 21.378 21.378-71.499 71.502z"/>
+    <path fill="#2ea043" d="m317.31 54.367c-59.376 0-104.86-16.964-143.33-54.367-38.461 37.403-83.947 54.367-143.32 54.367 0 97.405-20.155 236.94 143.32 293.6 163.48-56.666 143.33-196.2 143.33-293.6zm-155.2 171.41-47.749-47.756 21.379-21.378 26.37 26.376 50.121-50.122 21.378 21.378-71.499 71.502z"/>
 </svg>;
-var svg_insecure = <svg viewBox="0 0 347.97 347.97"><path d="M317.469 61.615c-59.442 0-104.976-16.082-143.489-51.539-38.504 35.457-84.04 51.539-143.479 51.539 0 92.337-20.177 224.612 143.479 278.324 163.661-53.717 143.489-185.992 143.489-278.324z" fill="none" stroke="red" stroke-width="14.827"/><g fill="red"><path d="M238.802 115.023l-111.573 114.68-8.6-8.367L230.2 106.656z"/><path d="M125.559 108.093l114.68 111.572-8.368 8.601-114.68-111.572z"/></g></svg>;
-var svg_insecure_relay = <svg viewBox="0 0 347.97 347.97"><path d="M317.469 61.615c-59.442 0-104.976-16.082-143.489-51.539-38.504 35.457-84.04 51.539-143.479 51.539 0 92.337-20.177 224.612 143.479 278.324 163.661-53.717 143.489-185.992 143.489-278.324z" fill="none" stroke="red" stroke-width="14.827"/><g fill="red"><path d="M231.442 247.498l-7.754-10.205c-17.268 12.441-38.391 17.705-59.478 14.822-21.087-2.883-39.613-13.569-52.166-30.088-25.916-34.101-17.997-82.738 17.65-108.42 32.871-23.685 78.02-19.704 105.172 7.802l-32.052 7.987 3.082 12.369 48.722-12.142-11.712-46.998-12.822 3.196 4.496 18.039c-31.933-24.008-78.103-25.342-112.642-.458-31.361 22.596-44.3 60.436-35.754 94.723 2.77 11.115 7.801 21.862 15.192 31.588 30.19 39.727 88.538 47.705 130.066 17.785z"/></g></svg>;
-var svg_secure_relay = <svg viewBox="0 0 347.97 347.97"><path d="M317.469 61.615c-59.442 0-104.976-16.082-143.489-51.539-38.504 35.457-84.04 51.539-143.479 51.539 0 92.337-20.177 224.612 143.479 278.324 163.661-53.717 143.489-185.992 143.489-278.324z" fill="#3f7d46" stroke="#3f7d46" stroke-width="14.827"/><g fill="red"><path d="M231.442 247.498l-7.754-10.205c-17.268 12.441-38.391 17.705-59.478 14.822-21.087-2.883-39.613-13.569-52.166-30.088-25.916-34.101-17.997-82.738 17.65-108.42 32.871-23.685 78.02-19.704 105.172 7.802l-32.052 7.987 3.082 12.369 48.722-12.142-11.712-46.998-12.822 3.196 4.496 18.039c-31.933-24.008-78.103-25.342-112.642-.458-31.361 22.596-44.3 60.436-35.754 94.723 2.77 11.115 7.801 21.862 15.192 31.588 30.19 39.727 88.538 47.705 130.066 17.785z" fill="#fff"/></g></svg>;
+
+var svg_insecure = <svg viewBox="0 0 347.97 347.97"><path d="M317.469 61.615c-59.442 0-104.976-16.082-143.489-51.539-38.504 35.457-84.04 51.539-143.479 51.539 0 92.337-20.177 224.612 143.479 278.324 163.661-53.717 143.489-185.992 143.489-278.324z" fill="none" stroke="#d93025" stroke-width="14.827"/><g fill="#d93025"><path d="M238.802 115.023l-111.573 114.68-8.6-8.367L230.2 106.656z"/><path d="M125.559 108.093l114.68 111.572-8.368 8.601-114.68-111.572z"/></g></svg>;
+
+var svg_secure_relay = <svg viewBox="0 0 347.97 347.97"><path d="M317.469 61.615c-59.442 0-104.976-16.082-143.489-51.539-38.504 35.457-84.04 51.539-143.479 51.539 0 92.337-20.177 224.612 143.479 278.324 163.661-53.717 143.489-185.992 143.489-278.324z" fill="#2ea043" stroke="#2ea043" stroke-width="14.827"/><g fill="#fff"><path d="M231.442 247.498l-7.754-10.205c-17.268 12.441-38.391 17.705-59.478 14.822-21.087-2.883-39.613-13.569-52.166-30.088-25.916-34.101-17.997-82.738 17.65-108.42 32.871-23.685 78.02-19.704 105.172 7.802l-32.052 7.987 3.082 12.369 48.722-12.142-11.712-46.998-12.822 3.196 4.496 18.039c-31.933-24.008-78.103-25.342-112.642-.458-31.361 22.596-44.3 60.436-35.754 94.723 2.77 11.115 7.801 21.862 15.192 31.588 30.19 39.727 88.538 47.705 130.066 17.785z"/></g></svg>;
+
+var svg_signal = <svg viewBox="0 0 24 24">
+    <rect x="2" y="15" width="3.5" height="6" rx="1" fill="#2ea043" />
+    <rect x="7.5" y="11" width="3.5" height="10" rx="1" fill="#2ea043" />
+    <rect x="13" y="7" width="3.5" height="14" rx="1" fill="#2ea043" />
+    <rect x="18.5" y="3" width="3.5" height="18" rx="1" fill="#2ea043" />
+</svg>;
+
+var svg_control_center = <svg viewBox="0 0 24 24">
+    <path d="M7 5h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 8h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8zm10 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>
+</svg>;
+
+var svg_switch_screen = <svg viewBox="0 0 24 24">
+    <path d="M4 5h11v2H6v8h12v-3h2v5H4V5zm13.5-2.5L22 7l-4.5 4.5-1.4-1.4L18.2 8H11V6h7.2l-2.1-2.1 1.4-1.4z"/>
+</svg>;
+
+var svg_quality = <svg viewBox="0 0 24 24">
+    <path d="M4 4h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zm0 2v12h16V6H4zm3 3h2v6H7V9zm4 0h3.5a2.5 2.5 0 0 1 0 5H13v1h-2V9zm2 2v1h1.5a.5.5 0 0 0 0-1H13z"/>
+</svg>;
+
+var svg_window = <svg viewBox="0 0 24 24">
+    <path d="M3 5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5zm2 2v12h14V7H5zm2 2h4v2H9v2H7V9zm10 8h-4v-2h2v-2h2v4z"/>
+</svg>;
+
+var svg_audio = <svg viewBox="0 0 24 24">
+    <path d="M3 9v6h4l5 5V4L7 9H3zm13.5 3A4.5 4.5 0 0 0 14 7.97v8.05c1.48-.73 2.5-2.25 2.5-4.02zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z"/>
+</svg>;
+
+var svg_tools = <svg viewBox="0 0 24 24">
+    <path d="M12 2L3 7v10l9 5 9-5V7l-9-5zm0 2.3L18.6 8 12 11.7 5.4 8 12 4.3zM5 9.8l6 3.3v6.2l-6-3.3V9.8zm8 9.5v-6.2l6-3.3v6.2l-6 3.3z"/>
+</svg>;
+
+var svg_fullscreen = <svg viewBox="0 0 24 24">
+    <path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/>
+</svg>;
+
+var svg_exit = <svg viewBox="0 0 24 24">
+    <path d="M10 17l5-5-5-5v3H3v4h7v3zm9-14H11a2 2 0 0 0-2 2v3h2V5h8v14h-8v-3H9v3a2 2 0 0 0 2 2h8a2 2 0 0 0 2-2V5a2 2 0 0 0-2-2z"/>
+</svg>;
 
 var cur_window_state = view.windowState;
 function check_state_change() {
@@ -28,28 +68,25 @@ if (is_linux) {
 }
 
 function get_id() {
-    return handler.get_option('alias') || handler.get_id()
+    return handler.get_option('alias') || handler.get_id();
 }
 
 function stateChanged() {
-    stdout.println('state changed from ' + cur_window_state + ' -> ' + view.windowState);
     cur_window_state = view.windowState;
     adjustBorder();
     adaptDisplay();
     if (cur_window_state != View.WINDOW_MINIMIZED) {
-        view.focus = handler; // to make focus away from restore/maximize button, so that enter key work
+        view.focus = handler;
     }
     var fs = view.windowState == View.WINDOW_FULL_SCREEN;
-    var el = $(#fullscreen);
-    if (el) el.text = translate(fs ? "Exit Fullscreen" : "Fullscreen");
+    var el = $(#fullscreen-label);
+    if (el) el.text = fs ? "退出全屏" : "进入全屏";
     el = $(#maximize);
     if (el) {
         el.state.disabled = fs;
     }
     if (fs) {
-        $(header).style.set {
-            display: "none",
-        };
+        $(header).style.set { display: "none" };
     } else {
         $(header).style.set { display: "block", padding: "0" };
     }
@@ -58,42 +95,112 @@ function stateChanged() {
 
 var header;
 var old_window_state = View.WINDOW_SHOWN;
+var session_seconds = 0;
+var session_timer_started = false;
+var audio_volume = handler.get_audio_volume();
+var pending_dpi_scales = {};
 
-var is_edit_os_password;
-class EditOsPassword: Reactor.Component {
-    function render() {
-        return <span style="margin-left: 12px; padding: 0 6px; display: inline-block;" .link>{svg_edit}</span>;
-    }
-
-    function onMouse(evt) {
-        if (evt.type == Event.MOUSE_DOWN) {
-            is_edit_os_password = true;
-            editOSPassword();
-        }
-    }
+function formatDuration(sec) {
+    var h = (sec / 3600).toInteger();
+    var m = ((sec % 3600) / 60).toInteger();
+    var s = (sec % 60).toInteger();
+    return String.printf("%02d:%02d:%02d", h, m, s);
 }
 
-function editOSPassword(login=false) {
-    var p0 = handler.get_option('os-password');
-    msgbox("custom-os-password", 'OS Password', p0, "", function(res=null) {
-        if (!res) return;
-        var a0 = handler.get_option('auto-login') != '';
-        var p = (res.password || '').trim();
-        var a = res.autoLogin || false;
-        if (p == p0 && a == a0) return;
-        if (p != p0) handler.set_option('os-password', p);
-        if (a != a0) handler.set_option('auto-login', a ? 'Y' : '');
-        if (p && login) {
-            handler.input_os_password(p, true);
-        }
-      });
+function startSessionTimer() {
+    if (session_timer_started) return;
+    session_timer_started = true;
+    self.timer(1000ms, function() {
+        session_seconds += 1;
+        var el = $(.session-timer);
+        if (el) el.text = formatDuration(session_seconds);
+        return true;
+    });
 }
 
-var recording = false;
+function formatDisplayTitle(d, index) {
+    var base = "显示屏" + (index + 1);
+    if (!d || !d.name) return base;
+    var name = d.name.toString().trim();
+    if (!name || name.indexOf("\\\\.\\DISPLAY") == 0 || /^DISPLAY\d+$/i.test(name) || /^\d+$/.test(name)) {
+        return base;
+    }
+    return base + " (" + name + ")";
+}
+
+function getCurrentDisplayInfo() {
+    var displays = pi.displays || [];
+    if (displays.length > pi.current_display && pi.current_display >= 0) {
+        return displays[pi.current_display];
+    }
+    return displays.length > 0 ? displays[0] : null;
+}
+
+function getCurrentDpiScale() {
+    var idx = pi.current_display || 0;
+    var d = getCurrentDisplayInfo();
+    if (d && d.dpi_scale && d.dpi_scale > 0) {
+        return d.dpi_scale;
+    }
+    if (pending_dpi_scales[idx]) {
+        return pending_dpi_scales[idx];
+    }
+    return 100;
+}
+
+function getBitratePreset() {
+    var preset = handler.get_option("meetdesk-bitrate-preset");
+    if (preset == "auto" || preset == "30" || preset == "14" || preset == "8" || preset == "custom") {
+        return preset;
+    }
+    return "auto";
+}
+
+function getCustomBitrateMbps() {
+    var v = handler.get_option("meetdesk-bitrate-mbps");
+    var n = v ? v.toInteger() : 20;
+    if (n < 2) n = 2;
+    if (n > 100) n = 100;
+    return n;
+}
+
+function getCurrentFps() {
+    var fps = handler.get_option("custom-fps");
+    if (fps) {
+        var n = fps.toInteger();
+        if (n > 0) return n;
+    }
+    return 60;
+}
+
+function applyBitratePreset(preset, mbps) {
+    handler.set_option("meetdesk-bitrate-preset", preset);
+    if (preset == "auto") {
+        handler.save_image_quality("balanced");
+    } else {
+        handler.set_option("meetdesk-bitrate-mbps", "" + mbps);
+        handler.set_bitrate_mbps(mbps, display_width || 1920, display_height || 1080);
+    }
+    toggleMenuState();
+}
+
+function createVirtualDisplay() {
+    if (pi.platform != "Windows") {
+        msgbox("nocancel", "创建虚拟屏", "当前被控端系统暂不支持虚拟屏（目前仅支持 Windows 10 2004 及以上版本）。", "", function() {});
+        return;
+    }
+    var next_idx = 0;
+    var additions = pi.platform_additions || {};
+    if (additions.idd_impl == "rustdesk_idd") {
+        var existing = additions.rustdesk_virtual_displays || [];
+        while (existing.indexOf(next_idx) >= 0) {
+            next_idx += 1;
+        }
+    }
+    handler.toggle_virtual_display(next_idx, true);
+}
 
 class Header: Reactor.Component {
-    this var conn_note = "";
-    
     function this() {
         header = this;
     }
@@ -103,164 +210,302 @@ class Header: Reactor.Component {
         var title_conn;
         if (this.secure_connection && this.direct_connection) {
             icon_conn = svg_secure;
-            title_conn = translate("Direct and encrypted connection");
+            title_conn = "端到端加密直连";
         } else if (this.secure_connection && !this.direct_connection) {
             icon_conn = svg_secure_relay;
-            title_conn = translate("Relayed and encrypted connection");
-        } else if (!this.secure_connection && this.direct_connection) {
-            icon_conn = svg_insecure;
-            title_conn = translate("Direct and unencrypted connection");
+            title_conn = "端到端加密中转";
         } else {
-            icon_conn = svg_insecure_relay;
-            title_conn = translate("Relayed and unencrypted connection");
-        }
-        var stream_type = this.stream_type;
-        if (stream_type == "Relay") {
-            stream_type = "TCP";
-        }
-        if (stream_type) {
-            title_conn += " (" + stream_type + ")";
+            icon_conn = svg_insecure;
+            title_conn = "未加密连接";
         }
         var title = get_id();
-        if (pi.hostname) title += "(" + pi.username + "@" + pi.hostname + ")";
+        if (pi.hostname) title += " (" + pi.username + "@" + pi.hostname + ")";
         if (is_file_transfer || is_port_forward || (pi.displays || []).length == 0) {
             return <div .ellipsis style="size:*;text-align:center;margin:* 0;">{title}</div>;
         }
+        startSessionTimer();
         updateWindowToolbarPosition();
-        self.timer(1ms, updatePrivacyMode);
         self.timer(1ms, toggleMenuState);
+
+        var tabs = pi.displays.map(function(d, i) {
+            var active = pi.current_display == i;
+            var label = formatDisplayTitle(d, i);
+            return <div class={active ? "display-tab active" : "display-tab"} display-index={i} title={label + " (" + d.width + "×" + d.height + ")"}>
+                {svg_display}
+                <span .display-tab-label>{label}</span>
+            </div>;
+        });
+
         return <div .session-toolbar>
             <div .session-peer title={title}>{pi.hostname || get_id()}</div>
             <span #secure title={title_conn}>{icon_conn}</span>
-            <button #display-picker title={translate("Displays")}>{svg_display} {translate("Display")} {pi.current_display + 1}</button>
+            <div .display-tabs>
+                {tabs}
+            </div>
+            <button #add-virtual-display title="创建虚拟屏">+</button>
+            <div .session-status title={title_conn}>
+                {svg_signal}
+                <span .session-timer>{formatDuration(session_seconds)}</span>
+            </div>
             <div .session-spacer />
-            <button #control-center>{translate("Session controls")}</button>
-            {this.renderDisplayPop()}
+            <button #control-center>{svg_control_center}<span>控制中心</span></button>
+            {this.renderControlCenterMenu()}
         </div>;
     }
 
-    function renderDisplayPop() {
-        var codecs = handler.alternative_codecs();
-        var show_codec = codecs[0] || codecs[1] || codecs[2] || codecs[3];
+    function renderControlCenterMenu() {
+        var cur_disp = getCurrentDisplayInfo();
+        var cur_disp_title = formatDisplayTitle(cur_disp, pi.current_display || 0);
+        var (fx, fy, local_w, local_h) = view.screenBox(#frame, #rectw);
+        var orig_w = (cur_disp && cur_disp.original_width) ? cur_disp.original_width : (display_width || 1920);
+        var orig_h = (cur_disp && cur_disp.original_height) ? cur_disp.original_height : (display_height || 1080);
 
-        var cursor_embedded = false;
-        if ((pi.displays || []).length > 0) {
-            if (pi.displays.length > pi.current_display) {
-                cursor_embedded = pi.displays[pi.current_display].cursor_embedded;
-            }
-        }
-
-        var is_file_copy_paste_supported = false;
-        if (handler.version_cmp(pi.version, '1.2.4') < 0) {
-            is_file_copy_paste_supported = is_win && pi.platform == "Windows";
-        } else {
-            is_file_copy_paste_supported = handler.has_file_clipboard() && pi.platform_additions?.has_file_clipboard;
-        }
-
-        var screens = pi.displays.map(function(d, i) {
-            return <li class={pi.current_display == i ? "select-display selected" : "select-display"} display-index={i}>
-                <span>{svg_checkmark}</span>{translate("Display")} {i + 1} · {d.width} × {d.height}
-            </li>;
-        });
         var resolutions = (pi.resolutions || []).map(function(r) {
             var selected = r.width == display_width && r.height == display_height;
             return <li class={selected ? "remote-resolution selected" : "remote-resolution"} display-width={r.width} display-height={r.height}>
-                <span>{svg_checkmark}</span>{r.width} × {r.height}
+                <span .menu-check>{svg_checkmark}</span>{r.width} × {r.height}
             </li>;
         });
-        var frameRates = [30, 60, 90, 144].map(function(fps) {
-            return <li .frame-rate frame-rate={fps}><span>{svg_checkmark}</span>{fps} FPS</li>;
+
+        var cur_scale = getCurrentDpiScale();
+        var primary_scales = [100, 125, 150, 175, 200].map(function(s) {
+            return <li class={cur_scale == s ? "display-scale selected" : "display-scale"} scale-value={s}>
+                <span .menu-check>{svg_checkmark}</span>缩放 {s}%
+            </li>;
         });
+        var extra_scales = [225, 250, 300, 350].map(function(s) {
+            return <li class={cur_scale == s ? "display-scale selected" : "display-scale"} scale-value={s}>
+                <span .menu-check>{svg_checkmark}</span>缩放 {s}%
+            </li>;
+        });
+
+        var frame_rates = [144, 90, 60, 30].map(function(fps) {
+            return <li .frame-rate frame-rate={fps}>
+                <span .menu-check>{svg_checkmark}</span>{fps} 帧
+            </li>;
+        });
+
+        var custom_mbps = getCustomBitrateMbps();
+        var bitrate_preset = getBitratePreset();
+        var custom_label = bitrate_preset == "custom" ? ("自定义 (" + custom_mbps + "M)") : "自定义";
+
+        var volume_presets = [
+            { label: "静音 (0%)", val: 0 },
+            { label: "25%", val: 25 },
+            { label: "50%", val: 50 },
+            { label: "75%", val: 75 },
+            { label: "100%", val: 100 },
+        ].map(function(item) {
+            return <li class={audio_volume == item.val ? "audio-preset selected" : "audio-preset"} volume-value={item.val}>
+                <span .menu-check>{svg_checkmark}</span>{item.label}
+            </li>;
+        });
+
+        var is_fs = view.windowState == View.WINDOW_FULL_SCREEN;
+        var has_multi_display = (pi.displays || []).length > 1;
+
         return <popup>
-            <menu.context .session-menu #display-options>
-                <li>{translate("Displays")}
-                    <menu.context .session-menu #display-list>
-                        {screens}
-                        {keyboard_enabled && resolutions.length ? <li>{translate("Resolution")}<menu.context .session-menu>{resolutions}</menu></li> : ""}
-                        {pi.displays.length > 1 ? <li #next-display>{translate("Next display")}</li> : ""}
-                    </menu>
-                </li>
-                <li>{translate("Image Quality")}
-                    <menu.context .session-menu>
-                        <li #balanced type="image-quality"><span>{svg_checkmark}</span>{translate("Balanced")}</li>
-                        <li #best type="image-quality"><span>{svg_checkmark}</span>{translate("Good image quality")}</li>
-                        <li #low type="image-quality"><span>{svg_checkmark}</span>{translate("Optimize reaction time")}</li>
-                        <li #custom type="image-quality"><span>{svg_checkmark}</span>{translate("Custom")}</li>
-                        <li>{translate("Frame rate")}<menu.context .session-menu>{frameRates}</menu></li>
-                        {handler.version_cmp(pi.version, '1.2.4') >= 0 ? <li #i444><span>{svg_checkmark}</span>{translate("True color (4:4:4)")}</li> : ""}
-                        {show_codec ? <li>{translate("Codec")}
-                            <menu.context .session-menu>
-                                <li #auto type="codec-preference"><span>{svg_checkmark}</span>Auto</li>
-                                {codecs[0] ? <li #vp8 type="codec-preference"><span>{svg_checkmark}</span>VP8</li> : ""}
-                                <li #vp9 type="codec-preference"><span>{svg_checkmark}</span>VP9</li>
-                                {codecs[1] ? <li #av1 type="codec-preference"><span>{svg_checkmark}</span>AV1</li> : ""}
-                                {codecs[2] ? <li #h264 type="codec-preference"><span>{svg_checkmark}</span>H264</li> : ""}
-                                {codecs[3] ? <li #h265 type="codec-preference"><span>{svg_checkmark}</span>H265</li> : ""}
-                            </menu>
+            <menu.context .uu-menu #display-options>
+                <li>
+                    <span .menu-icon>{svg_display}</span>{cur_disp_title}
+                    <menu.context .uu-menu #current-display-menu>
+                        <li #res-follow-local class={display_width == local_w && display_height == local_h ? "selected" : ""} display-width={local_w} display-height={local_h}>
+                            <span .menu-check>{svg_checkmark}</span>跟随当前显示屏 ({local_w} × {local_h})
+                        </li>
+                        <li #res-follow-remote class={display_width == orig_w && display_height == orig_h ? "selected" : ""} display-width={orig_w} display-height={orig_h}>
+                            <span .menu-check>{svg_checkmark}</span>跟随被控端 ({orig_w} × {orig_h})
+                        </li>
+                        {resolutions.length ? <li>其他分辨率
+                            <menu.context .uu-menu>{resolutions}</menu.context>
                         </li> : ""}
-                    </menu>
+                        <hr />
+                        {primary_scales}
+                        <li>其他缩放
+                            <menu.context .uu-menu>{extra_scales}</menu.context>
+                        </li>
+                        <hr />
+                        <li #menu-create-virtual-display>创建虚拟屏</li>
+                        {pi.platform == "Windows" && has_multi_display ? <li #menu-remove-virtual-displays>移除虚拟屏</li> : ""}
+                    </menu.context>
                 </li>
-                <li>{translate("Window")}
-                    <menu.context .session-menu>
-                        <li #fit type="view-style"><span>{svg_checkmark}</span>{translate("Fit to window")}</li>
-                        <li #original type="view-style"><span>{svg_checkmark}</span>{translate("Actual size (1:1)")}</li>
-                        <li #shrink type="view-style"><span>{svg_checkmark}</span>{translate("Shrink")}</li>
-                        <li #adjust-window style="display:none">{translate("Adjust Window")}</li>
-                    </menu>
-                </li>
-                {audio_enabled ? <li>{translate("Audio")}
-                    <menu.context .session-menu>
-                        <li #disable-audio .toggle-option><span>{svg_checkmark}</span>{translate("Mute")}</li>
-                    </menu>
-                </li> : ""}
-                {keyboard_enabled ? <li>{translate("Security")}
-                    <menu.context .session-menu>
-                        <li #lock-after-session-end .toggle-option><span>{svg_checkmark}</span>{translate("Lock after session end")}</li>
-                        <li #lock-screen>{translate("Insert Lock")}</li>
-                        {(pi.platform == "Windows" || pi.platform == "Mac OS") && (handler.get_toggle_option("privacy-mode") || privacy_mode_enabled) ? <li #privacy-mode><span>{svg_checkmark}</span>{translate("Privacy mode")}</li> : ""}
-                        {pi.platform == "Windows" && pi.sas_enabled ? <li #block-input>{translate(input_blocked ? "Unblock user input" : "Block user input")}</li> : ""}
-                        <li #os-password>{translate("OS Password")}<EditOsPassword /></li>
-                    </menu>
-                </li> : ""}
-                <li>{translate("Input & clipboard")}
-                    <menu.context .session-menu #keyboard-options>
-                        {keyboard_enabled ? <li #legacy type="keyboard"><span>{svg_checkmark}</span>{translate("Legacy mode")}</li> : ""}
-                        {keyboard_enabled && handler.is_keyboard_mode_supported("map") ? <li #map type="keyboard"><span>{svg_checkmark}</span>{translate("Map mode")}</li> : ""}
-                        {keyboard_enabled && handler.is_keyboard_mode_supported("translate") ? <li #translate type="keyboard"><span>{svg_checkmark}</span>{translate("Translate mode")}</li> : ""}
-                        {keyboard_enabled && ((is_osx && pi.platform != "Mac OS") || (!is_osx && pi.platform == "Mac OS")) ? <li #allow_swap_key .toggle-option><span>{svg_checkmark}</span>{translate("Swap control-command key")}</li> : ""}
-                        {!cursor_embedded ? <li #show-remote-cursor .toggle-option><span>{svg_checkmark}</span>{translate("Show remote cursor")}</li> : ""}
-                        <li #follow-remote-cursor .toggle-option><span>{svg_checkmark}</span>{translate("Follow remote cursor")}</li>
-                        <li #follow-remote-window .toggle-option><span>{svg_checkmark}</span>{translate("Follow remote window focus")}</li>
-                        {is_file_copy_paste_supported && file_enabled ? <li #enable-file-copy-paste .toggle-option><span>{svg_checkmark}</span>{translate("Enable file copy and paste")}</li> : ""}
-                        {keyboard_enabled && clipboard_enabled ? <li #disable-clipboard .toggle-option><span>{svg_checkmark}</span>{translate("Disable clipboard")}</li> : ""}
-                    </menu>
-                </li>
-                <li>{translate("Tools")}
-                    <menu.context .session-menu>
-                        {file_enabled ? <li #transfer-file>{translate("Transfer file")}</li> : ""}
-                        <li #tunnel>{translate("TCP tunneling")}</li>
-                        <li #chat>{translate("Chat")}</li>
-                        {handler.get_audit_server("conn") ? <li #note>{translate("Note")}</li> : ""}
-                        {handler.is_screenshot_supported() ? <li #take-screenshot>{translate("Take screenshot")}</li> : ""}
-                        {recording_enabled && show_recording_button ? <li #recording class={recording ? "toggle-option selected" : "toggle-option"}><span>{svg_checkmark}</span>{translate("Record session")}</li> : ""}
-                    </menu>
-                </li>
-                <li>{translate("More")}
-                    <menu.context .session-menu>
-                        <li #show-quality-monitor .toggle-option><span>{svg_checkmark}</span>{translate("Show quality monitor")}</li>
-                        <li #refresh>{translate("Refresh")}</li>
-                        {keyboard_enabled && (pi.platform == "Linux" || pi.sas_enabled) ? <li #ctrl-alt-del>{translate("Insert")} Ctrl + Alt + Del</li> : ""}
-                        {restart_enabled && (pi.platform == "Linux" || pi.platform == "Windows" || pi.platform == "Mac OS") ? <li #restart_remote_device>{translate("Restart remote device")}</li> : ""}
-                    </menu>
+                <li #next-display class={has_multi_display ? "" : "disabled-item"}>
+                    <span .menu-icon>{svg_switch_screen}</span>切换下一个屏幕
                 </li>
                 <hr />
-                <li #fullscreen>{translate(view.windowState == View.WINDOW_FULL_SCREEN ? "Exit Fullscreen" : "Fullscreen")}</li>
-                <li #disconnect-session>{translate("Disconnect")}</li>
+                <li>
+                    <span .menu-icon>{svg_quality}</span>画质
+                    <menu.context .uu-menu>
+                        <li #bitrate-auto .bitrate-preset bitrate-preset="auto"><span .menu-check>{svg_checkmark}</span>自动</li>
+                        <li #bitrate-30 .bitrate-preset bitrate-preset="30" bitrate-mbps="30"><span .menu-check>{svg_checkmark}</span>原画 30M</li>
+                        <li #bitrate-14 .bitrate-preset bitrate-preset="14" bitrate-mbps="14"><span .menu-check>{svg_checkmark}</span>超清 14M</li>
+                        <li #bitrate-8 .bitrate-preset bitrate-preset="8" bitrate-mbps="8"><span .menu-check>{svg_checkmark}</span>高清 8M</li>
+                        <li #bitrate-custom .bitrate-preset bitrate-preset="custom"><span .menu-check>{svg_checkmark}</span>{custom_label}</li>
+                        <hr />
+                        {frame_rates}
+                        <hr />
+                        <li #color-true><span .menu-check>{svg_checkmark}</span>真彩</li>
+                        <li #color-normal><span .menu-check>{svg_checkmark}</span>常规色彩</li>
+                        <hr />
+                        <li #hdr-placeholder .disabled-item>HDR</li>
+                    </menu.context>
+                </li>
+                <li>
+                    <span .menu-icon>{svg_window}</span>窗口
+                    <menu.context .uu-menu>
+                        <li #fit type="view-style"><span .menu-check>{svg_checkmark}</span>自适应</li>
+                        <li #original type="view-style"><span .menu-check>{svg_checkmark}</span>实际大小 1:1</li>
+                    </menu.context>
+                </li>
+                <li>
+                    <span .menu-icon>{svg_audio}</span>声音
+                    <menu.context .uu-menu #audio-menu>
+                        <div .volume-slider-box>
+                            <div .volume-slider-header>
+                                <span>远控音量</span>
+                                <span .vol-val #audio-vol-text>{audio_volume}%</span>
+                            </div>
+                            <input #audio-volume-slider type="hslider" min="0" max="100" value={audio_volume} />
+                        </div>
+                        <hr />
+                        {volume_presets}
+                    </menu.context>
+                </li>
+                <li>
+                    <span .menu-icon>{svg_tools}</span>工具
+                    <menu.context .uu-menu>
+                        <li #transfer-file>文件传输</li>
+                        <li #tunnel>端口映射</li>
+                    </menu.context>
+                </li>
+                <hr />
+                <li #fullscreen><span .menu-icon>{svg_fullscreen}</span><span #fullscreen-label>{is_fs ? "退出全屏" : "进入全屏"}</span></li>
+                <hr />
+                <li #disconnect-session><span .menu-icon>{svg_exit}</span>退出远控</li>
             </menu>
         </popup>;
     }
 
-    event click $(#fullscreen) (_, el) {
+    event click $(.display-tab) (_, me) {
+        var index = me.attributes["display-index"].toInteger();
+        if (pi.current_display != index) {
+            handler.switch_display(index);
+        }
+    }
+
+    event click $(#add-virtual-display) {
+        createVirtualDisplay();
+    }
+
+    event click $(#control-center) (_, me) {
+        toggleMenuState();
+        me.popup($(menu#display-options));
+    }
+
+    event click $(#menu-create-virtual-display) {
+        createVirtualDisplay();
+    }
+
+    event click $(#menu-remove-virtual-displays) {
+        handler.toggle_virtual_display(-1, false);
+    }
+
+    event click $(#next-display) (_, me) {
+        if (me.attributes.hasClass("disabled-item")) return;
+        if ((pi.displays || []).length > 1) {
+            handler.switch_display((pi.current_display + 1) % pi.displays.length);
+        }
+    }
+
+    event click $(#res-follow-local) (_, me) {
+        var width = me.attributes["display-width"].toInteger();
+        var height = me.attributes["display-height"].toInteger();
+        if (width > 0 && height > 0) {
+            handler.change_resolution(pi.current_display, width, height);
+        }
+    }
+
+    event click $(#res-follow-remote) (_, me) {
+        var width = me.attributes["display-width"].toInteger();
+        var height = me.attributes["display-height"].toInteger();
+        if (width > 0 && height > 0) {
+            handler.change_resolution(pi.current_display, width, height);
+        }
+    }
+
+    event click $(li.remote-resolution) (_, me) {
+        if (me.attributes.hasClass("selected")) return;
+        var width = me.attributes["display-width"].toInteger();
+        var height = me.attributes["display-height"].toInteger();
+        handler.change_resolution(pi.current_display, width, height);
+    }
+
+    event click $(li.display-scale) (_, me) {
+        var scale = me.attributes["scale-value"].toInteger();
+        var idx = pi.current_display || 0;
+        pending_dpi_scales[idx] = scale;
+        handler.change_display_scale(idx, scale);
+        header.update();
+    }
+
+    event click $(li.bitrate-preset) (_, me) {
+        var preset = me.attributes["bitrate-preset"];
+        if (preset == "custom") {
+            handleCustomBitrate();
+        } else if (preset == "auto") {
+            applyBitratePreset("auto", 0);
+        } else {
+            var mbps = me.attributes["bitrate-mbps"].toInteger();
+            applyBitratePreset(preset, mbps);
+        }
+    }
+
+    event click $(li.frame-rate) (_, me) {
+        var fps = me.attributes["frame-rate"].toInteger();
+        handler.set_custom_fps(fps);
+        toggleMenuState();
+    }
+
+    event click $(#color-true) {
+        if (!handler.get_toggle_option("i444")) {
+            handler.toggle_option("i444");
+            handler.update_supported_decodings();
+        }
+        toggleMenuState();
+    }
+
+    event click $(#color-normal) {
+        if (handler.get_toggle_option("i444")) {
+            handler.toggle_option("i444");
+            handler.update_supported_decodings();
+        }
+        toggleMenuState();
+    }
+
+    event click $(li[type="view-style"]) (_, me) {
+        handler.set_option("meetdesk-view-style", me.id);
+        adaptDisplay();
+        toggleMenuState();
+    }
+
+    event change $(#audio-volume-slider) (_, slider) {
+        var vol = slider.value.toInteger();
+        setAudioVolume(vol);
+    }
+
+    event click $(li.audio-preset) (_, me) {
+        var vol = me.attributes["volume-value"].toInteger();
+        setAudioVolume(vol);
+    }
+
+    event click $(#transfer-file) {
+        handler.transfer_file();
+    }
+
+    event click $(#tunnel) {
+        handler.tunnel();
+    }
+
+    event click $(#fullscreen) {
         if (view.windowState == View.WINDOW_FULL_SCREEN) {
             if (old_window_state == View.WINDOW_MAXIMIZED) {
                 view.windowState = View.WINDOW_SHOWN;
@@ -272,211 +517,89 @@ class Header: Reactor.Component {
                 view.windowState = View.WINDOW_SHOWN;
             }
             view.windowState = View.WINDOW_FULL_SCREEN;
-            if (is_linux) { self.timer(150ms, function() { view.windowState = View.WINDOW_FULL_SCREEN; }); }
+            if (is_linux) {
+                self.timer(150ms, function() { view.windowState = View.WINDOW_FULL_SCREEN; });
+            }
         }
-    }
-    
-    event click $(#chat) {
-        startChat();
-    }
-    
-    event click $(#control-center) (_, me) {
-        toggleMenuState();
-        me.popup($(menu#display-options));
-    }
-
-    event click $(#display-picker) (_, me) {
-        toggleMenuState();
-        me.popup($(menu#display-list));
-    }
-
-    event click $(li.remote-resolution) (_, me) {
-        if (me.attributes.hasClass("selected")) return;
-        var width = me.attributes["display-width"].toInteger();
-        var height = me.attributes["display-height"].toInteger();
-        handler.change_resolution(pi.current_display, width, height);
-    }
-
-    event click $(li#recording) {
-        handler.record_screen(!recording);
-    }
-
-    event click $(li.select-display) (_, me) {
-        var index = me.attributes["display-index"].toInteger();
-        if (pi.current_display != index) handler.switch_display(index);
-    }
-
-    event click $(#next-display) {
-        handler.switch_display((pi.current_display + 1) % pi.displays.length);
     }
 
     event click $(#disconnect-session) {
         view.close();
     }
-
-    event click $(#transfer-file) {
-        handler.transfer_file();
-    }
-    
-    event click $(#os-password) (evt) {
-        if (is_edit_os_password) {
-            is_edit_os_password = false;
-            return;
-        }
-        var p = handler.get_option('os-password');
-        if (!p) editOSPassword(true);
-        else handler.input_os_password(p, true);
-    }
-
-    event click $(#tunnel) {
-        handler.tunnel();
-    }
-
-    event click $(#note) {
-        var self = this;
-        msgbox("custom", "Note", <div .form>
-         <textarea .outline-focus spellcheck="false" name="text" novalue="input note here" style="overflow: scroll-indicator; width:*; height: 140px; font-size: 1.2em; padding: 0.5em;">{self.conn_note}</textarea>
-          </div>, "", function(res=null) {
-            if (!res) return;
-            if (res.text == null || res.text == undefined) return;
-            self.conn_note = res.text ?? "";
-            handler.send_note(res.text);
-          }, 280);
-    }
-
-    event click $(#ctrl-alt-del) {
-        handler.ctrl_alt_del();
-    }
-
-    event click $(#restart_remote_device) {
-        msgbox(
-            "restart-confirmation",
-            translate("Restart remote device"),
-            translate("Are you sure you want to restart") + " " + pi.username + "@" + pi.hostname + "(" + get_id() + ") ?",
-            "",
-            function(res=null) {
-                if (res != null) handler.restart_remote_device();
-            }
-        );
-    }
-
-    event click $(#lock-screen) {
-        handler.lock_screen();
-    }
-
-    event click $(#take-screenshot) {
-        handler.take_screenshot(pi.current_display, "");
-    }
-    
-    event click $(#refresh) {
-        // 0 is just a dummy value. It will be ignored by the handler.
-        handler.refresh_video(0);
-    }
-
-    event click $(#block-input) {
-        if (!input_blocked) {
-            handler.toggle_option("block-input");
-            input_blocked = true;
-            $(#block-input).text = translate("Unblock user input");
-        } else {
-            handler.toggle_option("unblock-input");
-            input_blocked = false;
-            $(#block-input).text = translate("Block user input");
-        }
-    }
-
-    event click $(menu#display-options li) (_, me) {
-        if (me.id == "custom") {
-            handle_custom_image_quality();
-        } else if (me.id == "privacy-mode") {
-            togglePrivacyMode(me.id);
-        } else if (me.id == "show-quality-monitor") {
-            toggleQualityMonitor(me.id);
-        } else if (me.id == "i444") {
-            toggleI444(me.id);
-        } else if (me.attributes.hasClass("frame-rate")) {
-            handler.set_custom_fps(me.attributes["frame-rate"].toInteger());
-            toggleMenuState();
-        } else if (me.id != "recording" && me.attributes.hasClass("toggle-option")) {
-            handler.toggle_option(me.id);
-            toggleMenuState();
-        } else if (!me.attributes.hasClass("selected")) {
-            var type =  me.attributes["type"];
-            if (type == "image-quality") {
-                handler.save_image_quality(me.id);
-            } else if (type == "view-style") {
-                handler.set_option("meetdesk-view-style", me.id);
-                adaptDisplay();
-            } else if (type == "keyboard") {
-                handler.save_keyboard_mode(me.id);
-            } else if (type == "codec-preference") {
-                handler.set_option("codec-preference", me.id);
-                handler.update_supported_decodings();
-            }
-            toggleMenuState();
-        }
-    }
-
-
 }
 
-function handle_custom_image_quality() {
-    var tmp = handler.get_custom_image_quality();
-    var bitrate = (tmp[0] || 50);
-    var extendedBitrate = bitrate > 100;
-    var maxRate = extendedBitrate ? 2000 : 100;
-    msgbox("custom-image-quality", "Custom Image Quality", "<div .form> \
-          <div><input #bitrate-slider type=\"hslider\" style=\"width: 50%\" name=\"bitrate\" max=\"" + maxRate + "\" min=\"10\" value=\"" + bitrate + "\"/ buddy=\"bitrate-buddy\"><b #bitrate-buddy>x</b>% Bitrate <button|checkbox #extended-slider .custom-event " + (extendedBitrate ? "checked" : "") + ">More</button></div> \
+function setAudioVolume(vol) {
+    if (vol < 0) vol = 0;
+    if (vol > 100) vol = 100;
+    audio_volume = vol;
+    handler.set_audio_volume(vol);
+    var label = $(#audio-vol-text);
+    if (label) label.text = vol + "%";
+    var slider = $(#audio-volume-slider);
+    if (slider && slider.value.toInteger() != vol) slider.value = vol;
+    for (var el in $$(li.audio-preset)) {
+        el.attributes.toggleClass("selected", el.attributes["volume-value"].toInteger() == vol);
+    }
+}
+
+function handleCustomBitrate() {
+    var mbps = getCustomBitrateMbps();
+    msgbox("custom-image-quality", "自定义码率", "<div .form> \
+          <div style=\"margin: 8px 0;\"><input #bitrate-slider type=\"hslider\" style=\"width: 65%\" name=\"bitrate\" max=\"100\" min=\"2\" value=\"" + mbps + "\" buddy=\"bitrate-buddy\" /> <b #bitrate-buddy>" + mbps + "</b> Mbps</div> \
       </div>", "", function(res=null) {
-        if (!res) return;
-        if (res.id === "extended-slider") {
-            var slider = res.parent.$(#bitrate-slider)
-            slider.slider.max = res.checked ? 2000 : 100;
-            if (slider.value > slider.slider.max) {
-                slider.value = slider.slider.max;
-            }
-            var buddy = res.parent.$(#bitrate-buddy);
-            buddy.value = slider.value;
-            return;
-        }
-        if (!res.bitrate) return;
-        handler.save_custom_image_quality(res.bitrate);
-        toggleMenuState();
-      });
+        if (!res || !res.bitrate) return;
+        var val = res.bitrate.toInteger();
+        if (val < 2) val = 2;
+        if (val > 100) val = 100;
+        applyBitratePreset("custom", val);
+        header.update();
+    });
 }
 
 function toggleMenuState() {
-    var values = [];
-    var q = handler.get_image_quality();
-    if (!q) q = "balanced";
-    values.push(q);
-    values.push(viewStyle());
-    var k = handler.get_keyboard_mode();
-    values.push(k);
-    var c = handler.get_option("codec-preference");
-    if (!c) c = "auto";
-    values.push(c);
-    for (var el in $$(menu#display-options li)) {
-        el.attributes.toggleClass("selected", values.indexOf(el.id) >= 0);
+    var preset = getBitratePreset();
+    for (var el in $$(li.bitrate-preset)) {
+        el.attributes.toggleClass("selected", el.attributes["bitrate-preset"] == preset);
     }
-    var fps = handler.get_option("custom-fps");
+
+    var fps = getCurrentFps();
     for (var el in $$(li.frame-rate)) {
-        el.attributes.toggleClass("selected", el.attributes["frame-rate"] == fps);
+        el.attributes.toggleClass("selected", el.attributes["frame-rate"].toInteger() == fps);
     }
+
+    var is_i444 = handler.get_toggle_option("i444");
+    var el_true = $(#color-true);
+    var el_normal = $(#color-normal);
+    if (el_true) el_true.attributes.toggleClass("selected", is_i444);
+    if (el_normal) el_normal.attributes.toggleClass("selected", !is_i444);
+
+    var style = viewStyle();
+    for (var el in $$(li[type="view-style"])) {
+        el.attributes.toggleClass("selected", el.id == style);
+    }
+
     for (var el in $$(li.remote-resolution)) {
         el.attributes.toggleClass("selected", el.attributes["display-width"].toInteger() == display_width &&
             el.attributes["display-height"].toInteger() == display_height);
     }
-    var recording_item = $(li#recording);
-    if (recording_item) recording_item.attributes.toggleClass("selected", recording);
-    var fullscreen_item = $(li#fullscreen);
-    if (fullscreen_item) fullscreen_item.text = translate(view.windowState == View.WINDOW_FULL_SCREEN ? "Exit Fullscreen" : "Fullscreen");
-    for (var id in ["show-remote-cursor", "follow-remote-cursor", "follow-remote-window", "show-quality-monitor", "disable-audio", "enable-file-copy-paste", "disable-clipboard", "lock-after-session-end", "allow_swap_key", "i444"]) {
-        var el = self.select('#' + id);
-        if (el) {
-            var value = handler.get_toggle_option(id);
-            el.attributes.toggleClass("selected", value);
-        }
+
+    var cur_scale = getCurrentDpiScale();
+    for (var el in $$(li.display-scale)) {
+        el.attributes.toggleClass("selected", el.attributes["scale-value"].toInteger() == cur_scale);
+    }
+
+    var slider = $(#audio-volume-slider);
+    if (slider) slider.value = audio_volume;
+    var vol_label = $(#audio-vol-text);
+    if (vol_label) vol_label.text = audio_volume + "%";
+    for (var el in $$(li.audio-preset)) {
+        el.attributes.toggleClass("selected", el.attributes["volume-value"].toInteger() == audio_volume);
+    }
+
+    var fs_label = $(#fullscreen-label);
+    if (fs_label) {
+        var fs = view.windowState == View.WINDOW_FULL_SCREEN;
+        fs_label.text = fs ? "退出全屏" : "进入全屏";
     }
 }
 
@@ -496,23 +619,22 @@ if (is_osx) {
 
 if (!(is_file_transfer || is_port_forward)) {
     $(header).style.set {
-        height: "32px",
+        height: "36px",
     };
     if (!is_osx) {
         $(div.window-icon).style.set {
-            size: "32px",
+            size: "36px",
         };
     }
 }
 
 handler.updatePi = function(v) {
     pi = v;
-    recording = handler.is_recording();
     header.update();
     if (is_port_forward) {
         view.windowState = View.WINDOW_MINIMIZED;
     }
-}
+};
 
 handler.updateDisplays = function(v) {
     pi.displays = v;
@@ -520,10 +642,14 @@ handler.updateDisplays = function(v) {
     if (is_port_forward) {
         view.windowState = View.WINDOW_MINIMIZED;
     }
-}
+};
+
+handler.updatePlatformAdditions = function(v) {
+    pi.platform_additions = v;
+    header.update();
+};
 
 handler.setMultipleWindowsSession = function(sessions) {
-    // It will be covered by other message box if the timer is not used, 
     self.timer(1000ms, function() {
         msgbox("multiple-sessions-nocancel", translate("Multiple Windows sessions found"), <MultipleSessionComponent sessions={sessions} />, "", function(res) {
             if (res && res.sid) {
@@ -531,7 +657,7 @@ handler.setMultipleWindowsSession = function(sessions) {
             }
         }, 230);
     });
-}
+};
 
 handler.setCurrentDisplay = function(v) {
     pi.current_display = v;
@@ -540,162 +666,39 @@ handler.setCurrentDisplay = function(v) {
     if (is_port_forward) {
         view.windowState = View.WINDOW_MINIMIZED;
     }
-}
-
-handler.screenshot = function(msg) {
-    if (msg) {
-        msgbox(
-            "custom-nocancel-nook-hasclose-error",
-            translate("Take screenshot"),
-            msg,
-            "",
-            function() {}
-        );
-    } else {
-        msgbox(
-            "custom-take-screenshot-nocancel-nook",
-            translate("Take screenshot"),
-            translate("screenshot-action-tip"),
-            "",
-            function() {}
-        );
-    }
-}
-
-function updatePrivacyMode() {
-    var el = $(li#privacy-mode);
-    if (el) {
-        var supported = handler.is_privacy_mode_supported();
-        if (!supported) {
-            // el.attributes.toggleClass("line-through", true);
-            el.style["display"]="none";
-        } else {
-            var value = handler.get_toggle_option("privacy-mode");
-            el.attributes.toggleClass("selected", value);
-            var el = $(li#block-input);
-            if (el) {
-                el.state.disabled = value;
-            }
-        }
-    }
-}
-handler.updatePrivacyMode = updatePrivacyMode;
-
-function togglePrivacyMode(privacy_id) {
-    var supported = handler.is_privacy_mode_supported();
-    if (!supported) {
-        msgbox("nocancel", translate("Privacy mode"), translate("Unsupported"), "", function() { });
-    } else {
-        var privacy_mode_impls = pi.platform_additions?.supported_privacy_mode_impl;
-        if (privacy_mode_impls == null || privacy_mode_impls == undefined) {
-            handler.toggle_option(privacy_id);
-            return;
-        }
-        var is_on = handler.get_toggle_option("privacy-mode");
-        handler.toggle_privacy_mode("", !is_on);
-    }
-}
-
-function toggleQualityMonitor(name) {
-    var show = handler.get_toggle_option(name);
-    if (show) {
-        $(#quality-monitor).style.set{ display: "none" };
-    } else {
-        $(#quality-monitor).style.set{ display: "block" };
-    }
-    handler.toggle_option(name);
-    toggleMenuState();
-}
-
-function toggleI444(name) {
-    handler.toggle_option(name);
-    handler.update_supported_decodings();
-    toggleMenuState();
-}
-
-handler.updateBlockInputState = function(input_blocked) {
-    if (!input_blocked) {
-        handler.toggle_option("block-input");
-        input_blocked = true;
-        $(#block-input).text = translate("Unblock user input");
-    } else {
-        handler.toggle_option("unblock-input");
-        input_blocked = false;
-        $(#block-input).text = translate("Block user input");
-    }
-}
+};
 
 handler.switchDisplay = function(i, resolutions) {
     pi.current_display = i;
     pi.resolutions = resolutions;
     header.update();
-}
+};
+
+handler.updatePrivacyMode = function() {};
+handler.updateBlockInputState = function(_) {};
+handler.updateRecordStatus = function(_) {};
+handler.screenshot = function(_) {};
+handler.newMessage = function(_) {};
 
 function updateWindowToolbarPosition() {
     if (is_osx) return;
     self.timer(1ms, function() {
         var el = $(div.window-toolbar);
-        el.style.set { display: "block" };
+        if (el) el.style.set { display: "block" };
     });
 }
 
 view.on("size", function() {
-    // ensure size is done, so add timer
     self.timer(1ms, function() {
         updateWindowToolbarPosition();
         adaptDisplay();
     });
 });
 
-handler.newMessage = function(text) {
-    chat_msgs.push({text: text, name: pi.username || "", time: getNowStr()});
-    startChat();
-}
-
-function sendMsg(text) {
-    chat_msgs.push({text: text, name: "me", time: getNowStr()});
-    handler.send_chat(text);
-    if (chatbox) chatbox.refresh();
-}
-
-var chatbox;
-function startChat() {
-    if (chatbox) {
-        chatbox.windowState = View.WINDOW_SHOWN;
-        chatbox.refresh();
-        return;
-    }
-    var icon = handler.get_icon();
-    var (sx, sy, sw, sh) = view.screenBox(#workarea, #rectw);
-    var w = scaleIt(300);
-    var h = scaleIt(400);
-    var x = (sx + sw - w) / 2;
-    var y = sy + scaleIt(80);
-    var params = {
-        type: View.FRAME_WINDOW,
-        x: x,
-        y: y,
-        width: w,
-        height: h,
-        client: true,
-        parameters: { msgs: chat_msgs, callback: sendMsg, icon: icon },
-        caption: get_id(),
-    };
-    var html = handler.get_chatbox();
-    if (html) params.html = html;
-    else params.url = self.url("chatbox.html");
-    chatbox = view.window(params);
-}
-
 handler.setConnectionType = function(secured, direct, stream_type) {
     header.update({
-       secure_connection: secured,
-       direct_connection: direct, 
-       stream_type: stream_type,
+        secure_connection: secured,
+        direct_connection: direct,
+        stream_type: stream_type,
     });
-}
-
-handler.updateRecordStatus = function(status) {
-    recording = status;
-    header.update();
-}
+};

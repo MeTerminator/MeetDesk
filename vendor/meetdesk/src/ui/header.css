@@ -1,16 +1,25 @@
 header.session-header {
-  background: #14243a;
-  border-bottom: 1px solid #2b425a;
+  background: #e8eaed;
+  border-bottom: 1px solid #d0d4dc;
 }
 
 header .session-toolbar {
   flow: horizontal;
   width: *;
-  height: 32px;
+  height: 36px;
   padding: 0 10px;
-  border-spacing: 8px;
-  color: #edf7fa;
+  border-spacing: 6px;
+  color: #1f2329;
   font: system;
+  font-size: 12px;
+  vertical-align: middle;
+}
+
+@media platform == "OSX" {
+  header .session-toolbar {
+    padding-left: 74px;
+    padding-right: 10px;
+  }
 }
 
 @media platform != "OSX" {
@@ -18,99 +27,293 @@ header .session-toolbar {
     left: 36px;
     right: 125px;
     width: auto;
-    height: 32px;
+    height: 36px;
     bottom: 0;
   }
 
   header.session-header button.window svg {
-    fill: #edf7fa;
+    fill: #3c424d;
   }
 }
 
 header .session-peer {
-  max-width: 160px;
+  max-width: 150px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
   margin: * 0;
   font-weight: 600;
+  color: #2c313a;
 }
 
 header #secure {
-  margin: * 0;
+  margin: * 2px * 0;
   padding: 0;
+  size: 14px;
+}
+
+header #secure svg {
+  size: 14px;
 }
 
 header #secure:hover {
   background: none;
 }
 
+header .display-tabs {
+  flow: horizontal;
+  height: 36px;
+  margin-left: 4px;
+  border-spacing: 3px;
+  vertical-align: bottom;
+}
+
+header .display-tab {
+  flow: horizontal;
+  height: 29px;
+  margin-top: 7px;
+  padding: 0 11px;
+  border-spacing: 6px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 7px 7px 0 0;
+  background: transparent;
+  color: #4e5664;
+  font: system;
+  font-size: 12px;
+  white-space: nowrap;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+header .display-tab:hover {
+  background: #dcdfe5;
+  color: #1f2329;
+}
+
+header .display-tab.active {
+  background: #ffffff;
+  border-color: #cfd4dc;
+  color: #1f2329;
+  font-weight: 500;
+}
+
+header .display-tab svg {
+  size: 13px;
+  fill: #4e5664;
+  margin: * 0;
+}
+
+header .display-tab.active svg {
+  fill: #1f2329;
+}
+
+header .display-tab-label {
+  max-width: 160px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin: * 0;
+}
+
+header button#add-virtual-display {
+  margin: 8px 0 0 2px;
+  size: 24px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #4e5664;
+  font-size: 17px;
+  font-weight: 400;
+  line-height: 22px;
+  text-align: center;
+  cursor: pointer;
+}
+
+header button#add-virtual-display:hover {
+  background: #d5d9e0;
+  color: #1f2329;
+}
+
+header .session-status {
+  flow: horizontal;
+  margin: * 0 * 6px;
+  border-spacing: 5px;
+  vertical-align: middle;
+  color: #5c6472;
+  font-size: 11px;
+}
+
+header .session-status svg {
+  size: 13px;
+  margin: * 0;
+}
+
+header .session-timer {
+  margin: * 0;
+  font-variant-numeric: tabular-nums;
+}
+
 header .session-spacer {
   width: *;
 }
 
-header .session-toolbar button {
+header button#control-center {
+  flow: horizontal;
+  border-spacing: 5px;
   margin: * 0;
   max-width: max-content;
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid #405b72;
-  border-radius: 5px;
-  background: #233a52;
-  color: #edf7fa;
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid #c5cad3;
+  border-radius: 7px;
+  background: #d6dae1;
+  color: #1f2329;
   font: system;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  vertical-align: middle;
+  cursor: pointer;
+}
+
+header button#control-center:hover,
+header button#control-center:owns-popup {
+  border-color: #b4bac5;
+  background: #c8cdd6;
+}
+
+header button#control-center svg {
+  size: 13px;
+  fill: #2c313a;
+  margin: * 0;
+}
+
+/* UU Remote light frosted Control Center popup menu */
+menu.uu-menu {
+  padding: 5px;
+  min-width: 175px;
+  background: #eff1f4;
+  border: 1px solid #c9ced7;
+  border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  color: #1f2329;
+  font: system;
+  font-size: 12.5px;
+}
+
+menu.uu-menu > li {
+  padding: 6px 26px 6px 26px;
+  color: #1f2329;
+  border-radius: 6px;
   white-space: nowrap;
 }
 
-header .session-toolbar button:hover,
-header .session-toolbar button:owns-popup {
-  border-color: #67c8bb;
-  background: #294f5b;
+menu.uu-menu > li:hover,
+menu.uu-menu > li:current {
+  color: #ffffff;
+  background: #007aff;
 }
 
-header .session-toolbar button svg {
+menu.uu-menu > li.disabled-item {
+  color: #9aa1ad;
+  cursor: default;
+}
+
+menu.uu-menu > li.disabled-item:hover,
+menu.uu-menu > li.disabled-item:current {
+  color: #9aa1ad;
+  background: transparent;
+}
+
+menu.uu-menu > li span.menu-check {
+  position: absolute;
+  left: 7px;
+  top: 5px;
+  size: 13px;
+  visibility: hidden;
+}
+
+menu.uu-menu > li.selected span.menu-check {
+  visibility: visible;
+}
+
+menu.uu-menu > li span.menu-check svg {
   size: 12px;
-  fill: #8ee0d1;
+  fill: #1f2329;
 }
 
-menu.session-menu {
-  padding: 5px;
-  min-width: 155px;
-  background: #172b42;
-  border: 1px solid #3d5b70;
-  border-radius: 7px;
+menu.uu-menu > li:hover span.menu-check svg,
+menu.uu-menu > li:current span.menu-check svg {
+  fill: #ffffff;
 }
 
-menu.session-menu > li {
-  padding: 5px 21px;
-  color: #edf7fa;
-  border-radius: 4px;
+menu.uu-menu > li span.menu-icon {
+  position: absolute;
+  left: 7px;
+  top: 6px;
+  size: 14px;
 }
 
-menu.session-menu > li:hover,
-menu.session-menu > li:current {
-  color: #fff;
-  background: #285763;
+menu.uu-menu > li span.menu-icon svg {
+  size: 13px;
+  fill: #3c424d;
 }
 
-menu.session-menu > li.selected span:nth-child(1) {
-  left: 2px;
-  top: 0;
-  padding: 3px;
-  margin: 0;
+menu.uu-menu > li:hover span.menu-icon svg,
+menu.uu-menu > li:current span.menu-icon svg {
+  fill: #ffffff;
 }
 
-menu.session-menu > li.selected span svg {
-  fill: #8ee0d1;
-}
-
-menu.session-menu hr {
-  margin: 4px;
+menu.uu-menu hr {
+  margin: 5px 6px;
   border: 0;
   height: 1px;
-  background: #3d5b70;
+  background: #d6dae2;
 }
 
-menu.session-menu > li#disconnect-session {
-  color: #ffc1c6;
+menu.uu-menu > li#disconnect-session {
+  color: #e03e3e;
+}
+
+menu.uu-menu > li#disconnect-session span.menu-icon svg {
+  fill: #e03e3e;
+}
+
+menu.uu-menu > li#disconnect-session:hover,
+menu.uu-menu > li#disconnect-session:current {
+  color: #ffffff;
+  background: #e03e3e;
+}
+
+menu.uu-menu > li#disconnect-session:hover span.menu-icon svg,
+menu.uu-menu > li#disconnect-session:current span.menu-icon svg {
+  fill: #ffffff;
+}
+
+menu.uu-menu div.volume-slider-box {
+  flow: vertical;
+  padding: 6px 12px 4px 12px;
+  min-width: 170px;
+  color: #1f2329;
+}
+
+menu.uu-menu div.volume-slider-header {
+  flow: horizontal;
+  width: *;
+  margin-bottom: 4px;
+  font-size: 12px;
+  color: #4e5664;
+}
+
+menu.uu-menu div.volume-slider-header span.vol-val {
+  margin-left: *;
+  font-weight: 600;
+  color: #1f2329;
+}
+
+menu.uu-menu input#audio-volume-slider {
+  width: *;
+  margin: 2px 0;
 }

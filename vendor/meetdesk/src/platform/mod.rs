@@ -109,6 +109,32 @@ pub fn change_resolution(name: &str, width: usize, height: usize) -> ResultType<
     change_resolution_directly(name, width, height)
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn get_display_dpi_scale(name: &str) -> Option<i32> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::get_display_dpi_scale(name)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = name;
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn change_display_scale(name: &str, scale_percent: u32) -> ResultType<()> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::change_display_scale(name, scale_percent)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (name, scale_percent);
+        Ok(())
+    }
+}
+
 // Android
 #[cfg(target_os = "android")]
 pub fn get_active_username() -> String {

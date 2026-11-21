@@ -118,6 +118,9 @@ replace(
                 matches!(msg.union.as_ref(), Some(message::Union::Misc(misc)) if matches!(misc.union.as_ref(), Some(misc::Union::SwitchSidesRequest(_)))) {
                 return false;
             }
+            if matches!(msg.union.as_ref(), Some(message::Union::Misc(misc)) if matches!(misc.union.as_ref(), Some(misc::Union::ChatMessage(_)))) {
+                return true;
+            }
             if !self.authorized && !Self::is_connection_housekeeping_message(&msg) {
                 return false;
             }
@@ -180,6 +183,15 @@ replace(
                     self.send_permission(Permission::Keyboard, false).await;
                     self.send_permission(Permission::Clipboard, false).await;
                     self.send_permission(Permission::File, false).await;
+                } else {
+                    self.keyboard = true;
+                    self.clipboard = true;
+                    self.audio = true;
+                    self.file = true;
+                    self.restart = true;
+                    self.recording = true;
+                    self.block_input = true;
+                    self.privacy_mode = true;
                 }
                 log::info!("MeetDesk authorized a same-account native session");
                 self.meetdesk_grant = Some(grant);

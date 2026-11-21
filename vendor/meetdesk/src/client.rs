@@ -2187,6 +2187,17 @@ fn create_audio_resampler(
     )?))
 }
 
+static AUDIO_VOLUME_PERCENT: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(100);
+
+pub fn set_audio_volume_percent(percent: u32) {
+    AUDIO_VOLUME_PERCENT.store(percent.min(100), std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn get_audio_volume_percent() -> u32 {
+    AUDIO_VOLUME_PERCENT.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(not(target_os = "linux"))]
 fn prepare_decoded_audio(
     input: &[f32],
@@ -2528,6 +2539,17 @@ impl AudioHandler {
             };
             let channels = self.channels;
             let n = decoded_frames * channels as usize;
+            let vol = get_audio_volume_percent();
+            if vol == 0 {
+                for sample in &mut buffer[0..n] {
+                    *sample = 0.0;
+                }
+            } else if vol < 100 {
+                let gain = (vol as f32) / 100.0;
+                for sample in &mut buffer[0..n] {
+                    *sample *= gain;
+                }
+            }
             #[cfg(not(target_os = "linux"))]
             {
                 let config = DecodedAudioConfig {

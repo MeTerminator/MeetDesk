@@ -191,12 +191,28 @@ pub fn run() -> ResultType<()> {
                 &std::env::var("MEETDESK_CM_ID").context("missing connection manager profile")?,
                 false,
             )?;
-            load_sciter()?;
-            crate::ui::start(&mut ["--cm".into()]);
+            let cm = crate::ui_cm_interface::ConnectionManager {
+                ui_handler: HeadlessCmHandler,
+            };
+            crate::ui_cm_interface::start_ipc(cm);
             Ok(())
         }
         _ => bail!("MeetDesk native engine requires a host or viewer role"),
     }
+}
+
+#[derive(Clone, Default)]
+struct HeadlessCmHandler;
+
+impl crate::ui_cm_interface::InvokeUiCM for HeadlessCmHandler {
+    fn add_connection(&self, _client: &crate::ui_cm_interface::Client) {}
+    fn remove_connection(&self, _id: i32, _close: bool) {}
+    fn new_message(&self, _id: i32, _text: String) {}
+    fn change_theme(&self, _dark: String) {}
+    fn change_language(&self) {}
+    fn show_elevation(&self, _show: bool) {}
+    fn update_voice_call_state(&self, _client: &crate::ui_cm_interface::Client) {}
+    fn file_transfer_log(&self, _action: &str, _log: &str) {}
 }
 
 fn exit_with_parent() {

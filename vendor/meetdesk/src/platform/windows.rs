@@ -3202,6 +3202,234 @@ pub(super) fn change_resolution_directly(
     }
 }
 
+const DPI_SCALE_STEPS: &[u32] = &[
+    100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500,
+];
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WinLuid {
+    low_part: u32,
+    high_part: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DisplayConfigDeviceInfoHeader {
+    info_type: i32,
+    size: u32,
+    adapter_id: WinLuid,
+    id: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DisplayConfigSourceDeviceName {
+    header: DisplayConfigDeviceInfoHeader,
+    view_gdi_device_name: [u16; 32],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DisplayConfigGetDpiScale {
+    header: DisplayConfigDeviceInfoHeader,
+    min_scale_rel: i32,
+    cur_scale_rel: i32,
+    max_scale_rel: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DisplayConfigSetDpiScale {
+    header: DisplayConfigDeviceInfoHeader,
+    scale_rel: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DisplayConfigPathSourceInfo {
+    adapter_id: WinLuid,
+    id: u32,
+    mode_info_idx: u32,
+    status_flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DisplayConfigRational {
+    numerator: u32,
+    denominator: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DisplayConfigPathTargetInfo {
+    adapter_id: WinLuid,
+    id: u32,
+    mode_info_idx: u32,
+    output_technology: u32,
+    rotation: u32,
+    scaling: u32,
+    refresh_rate: DisplayConfigRational,
+    scan_line_ordering: u32,
+    target_available: i32,
+    status_flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DisplayConfigPathInfo {
+    source_info: DisplayConfigPathSourceInfo,
+    target_info: DisplayConfigPathTargetInfo,
+    flags: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct DisplayConfigModeInfo {
+    info_type: u32,
+    id: u32,
+    adapter_id: WinLuid,
+    raw: [u8; 48],
+}
+
+extern "system" {
+    fn GetDisplayConfigBufferSizes(
+        flags: u32,
+        num_path_array_elements: *mut u32,
+        num_mode_info_array_elements: *mut u32,
+    ) -> i32;
+    fn QueryDisplayConfig(
+        flags: u32,
+        num_path_array_elements: *mut u32,
+        path_array: *mut DisplayConfigPathInfo,
+        num_mode_info_array_elements: *mut u32,
+        mode_info_array: *mut DisplayConfigModeInfo,
+        current_topology_id: *mut u32,
+    ) -> i32;
+    fn DisplayConfigGetDeviceInfo(request_packet: *mut DisplayConfigDeviceInfoHeader) -> i32;
+    fn DisplayConfigSetDeviceInfo(set_packet: *mut DisplayConfigDeviceInfoHeader) -> i32;
+}
+
+fn find_display_source(name: &str) -> Option<(WinLuid, u32)> {
+    const QDC_ONLY_ACTIVE_PATHS: u32 = 0x00000002;
+    const DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME: i32 = 1;
+
+    unsafe {
+        let mut path_count = 0u32;
+        let mut mode_count = 0u32;
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count) != 0
+            || path_count == 0
+        {
+            return None;
+        }
+        let mut paths: Vec<DisplayConfigPathInfo> = vec![std::mem::zeroed(); path_count as usize];
+        let mut modes: Vec<DisplayConfigModeInfo> =
+            vec![std::mem::zeroed(); mode_count.max(1) as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            std::ptr::null_mut(),
+        ) != 0
+        {
+            return None;
+        }
+        for path in paths.iter().take(path_count as usize) {
+            let mut src_name: DisplayConfigSourceDeviceName = std::mem::zeroed();
+            src_name.header = DisplayConfigDeviceInfoHeader {
+                info_type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: std::mem::size_of::<DisplayConfigSourceDeviceName>() as u32,
+                adapter_id: path.source_info.adapter_id,
+                id: path.source_info.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut src_name.header) == 0 {
+                let len = src_name
+                    .view_gdi_device_name
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(src_name.view_gdi_device_name.len());
+                let gdi_name = String::from_utf16_lossy(&src_name.view_gdi_device_name[..len]);
+                if gdi_name.eq_ignore_ascii_case(name) {
+                    return Some((path.source_info.adapter_id, path.source_info.id));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(super) fn get_display_dpi_scale(name: &str) -> Option<i32> {
+    const DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE: i32 = -3;
+    let (adapter_id, source_id) = find_display_source(name)?;
+    unsafe {
+        let mut info = DisplayConfigGetDpiScale {
+            header: DisplayConfigDeviceInfoHeader {
+                info_type: DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE,
+                size: std::mem::size_of::<DisplayConfigGetDpiScale>() as u32,
+                adapter_id,
+                id: source_id,
+            },
+            min_scale_rel: 0,
+            cur_scale_rel: 0,
+            max_scale_rel: 0,
+        };
+        if DisplayConfigGetDeviceInfo(&mut info.header) != 0 {
+            return None;
+        }
+        let rec_idx = (-info.min_scale_rel).max(0) as usize;
+        let cur_idx = (rec_idx as i32 + info.cur_scale_rel).max(0) as usize;
+        DPI_SCALE_STEPS.get(cur_idx).copied().map(|v| v as i32)
+    }
+}
+
+pub(super) fn change_display_scale(name: &str, scale_percent: u32) -> ResultType<()> {
+    const DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE: i32 = -3;
+    const DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE: i32 = -4;
+    let (adapter_id, source_id) =
+        find_display_source(name).ok_or_else(|| anyhow!("Display source not found: {}", name))?;
+    let target_idx = DPI_SCALE_STEPS
+        .iter()
+        .position(|&s| s == scale_percent)
+        .ok_or_else(|| anyhow!("Unsupported DPI scale: {}%", scale_percent))?;
+    unsafe {
+        let mut get_info = DisplayConfigGetDpiScale {
+            header: DisplayConfigDeviceInfoHeader {
+                info_type: DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE,
+                size: std::mem::size_of::<DisplayConfigGetDpiScale>() as u32,
+                adapter_id,
+                id: source_id,
+            },
+            min_scale_rel: 0,
+            cur_scale_rel: 0,
+            max_scale_rel: 0,
+        };
+        let get_res = DisplayConfigGetDeviceInfo(&mut get_info.header);
+        if get_res != 0 {
+            bail!("DisplayConfigGetDeviceInfo(GET_DPI_SCALE) failed: {}", get_res);
+        }
+        let rec_idx = (-get_info.min_scale_rel).max(0) as i32;
+        let rel = (target_idx as i32 - rec_idx)
+            .clamp(get_info.min_scale_rel, get_info.max_scale_rel);
+        let mut set_info = DisplayConfigSetDpiScale {
+            header: DisplayConfigDeviceInfoHeader {
+                info_type: DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE,
+                size: std::mem::size_of::<DisplayConfigSetDpiScale>() as u32,
+                adapter_id,
+                id: source_id,
+            },
+            scale_rel: rel,
+        };
+        let set_res = DisplayConfigSetDeviceInfo(&mut set_info.header);
+        if set_res != 0 {
+            bail!("DisplayConfigSetDeviceInfo(SET_DPI_SCALE) failed: {}", set_res);
+        }
+    }
+    Ok(())
+}
+
 pub fn user_accessible_folder() -> ResultType<PathBuf> {
     let disk = std::env::var("SystemDrive").unwrap_or("C:".to_string());
     let dir1 = PathBuf::from(format!("{}\\ProgramData", disk));

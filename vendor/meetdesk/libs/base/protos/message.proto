@@ -45,6 +45,7 @@ message DisplayInfo {
   bool cursor_embedded = 7;
   Resolution original_resolution = 8;
   double scale = 9;
+  int32 dpi_scale = 10;
 }
 
 message PortForward {
@@ -600,6 +601,11 @@ message DisplayResolution {
   Resolution resolution = 2;
 }
 
+message DisplayScale {
+  int32 display = 1;
+  int32 scale_percent = 2;
+}
+
 message SupportedResolutions { repeated Resolution resolutions = 1; }
 
 message SwitchDisplay {
@@ -872,6 +878,7 @@ message Misc {
     // is rebuilt, and held again, the next time it is shown, before any connection names it
     // by id again, so the shape just selected is always there to give.
     uint64 request_cursor_data = 39;
+    DisplayScale change_display_scale = 40;
   }
 }
 
