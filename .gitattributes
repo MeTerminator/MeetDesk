@@ -1,0 +1,3 @@
+# Keep shell entry points usable after checkout on every build platform.
+*.sh text eol=lf
+*.command text eol=lf

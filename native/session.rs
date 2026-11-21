@@ -1,0 +1,308 @@
+use std::{
+    io::{self, BufRead, Write},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{OnceLock, RwLock},
+    time::{Duration, Instant},
+};
+
+use hbb_common::{
+    anyhow::{anyhow, bail, Context},
+    config::{self, Config, LocalConfig},
+    tokio, ResultType,
+};
+use serde::de::DeserializeOwned;
+
+use crate::meetdesk_protocol::{
+    Grant, Mode, NativeHost, NativeProfile, NativeViewer, Presence, Pulse,
+};
+
+static ROLE: OnceLock<()> = OnceLock::new();
+static GRANTS: RwLock<Option<(Instant, Vec<Grant>)>> = RwLock::new(None);
+static VIEWER: OnceLock<NativeViewer> = OnceLock::new();
+const PRESENCE_TTL: Duration = Duration::from_secs(4);
+
+pub(crate) fn active() -> bool {
+    ROLE.get().is_some()
+}
+
+pub(crate) fn grant_live(id: &str) -> bool {
+    find_grant(|grant| grant.id == id).is_some()
+}
+
+pub(crate) fn authorize(
+    controller: &str,
+    mode: Mode,
+    password_matches: impl Fn(&str) -> bool,
+) -> Option<Grant> {
+    find_grant(|grant| {
+        let scope_matches = mode == grant.mode
+            || (grant.mode == Mode::Control && matches!(mode, Mode::Files | Mode::Tunnel))
+            || (grant.mode == Mode::View && mode == Mode::Control);
+        scope_matches && controller == grant.controller && password_matches(&grant.secret)
+    })
+}
+
+fn find_grant(predicate: impl Fn(&Grant) -> bool) -> Option<Grant> {
+    let state = GRANTS.read().ok()?;
+    let (updated, grants) = state.as_ref()?;
+    if updated.elapsed() >= PRESENCE_TTL {
+        return None;
+    }
+    grants.iter().find(|grant| predicate(grant)).cloned()
+}
+
+fn read_settings<T: DeserializeOwned>() -> ResultType<T> {
+    let mut line = String::new();
+    io::stdin().lock().read_line(&mut line)?;
+    Ok(serde_json::from_str(&line)?)
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 24 && id.starts_with('m') && id.bytes().all(|b| b.is_ascii_alphanumeric())
+}
+
+fn set_identity(id: &str, viewer: bool) -> ResultType<()> {
+    if !valid_id(id) {
+        bail!("invalid MeetDesk peer id");
+    }
+    ROLE.set(())
+        .map_err(|_| anyhow!("MeetDesk profile already set"))?;
+    let suffix = if viewer { "-Viewer" } else { "" };
+    *config::APP_NAME
+        .write()
+        .map_err(|_| anyhow!("profile lock poisoned"))? = format!("MeetDeskTransport-{id}{suffix}");
+    if !crate::common::global_init() {
+        bail!("RustDesk initialization failed");
+    }
+    Ok(())
+}
+
+fn configure(profile: &NativeProfile, viewer: bool) -> ResultType<()> {
+    let network = &profile.network;
+    let signaling = if network.websocket && !viewer {
+        &network.registration
+    } else {
+        &network.rendezvous
+    };
+    if signaling.is_empty()
+        || network.relay.is_empty()
+        || crate::is_public(signaling)
+        || crate::is_public(&network.relay)
+        || crate::get_rs_pk(&network.key).is_none()
+    {
+        bail!("invalid self-hosted RustDesk configuration");
+    }
+    if let Some(ca) = &profile.ca {
+        std::env::set_var("SSL_CERT_FILE", ca);
+    }
+    set_identity(&profile.id, viewer)?;
+    hbb_common::webrtc::WebRTCStream::use_configured_ice_only();
+    *config::EXE_RENDEZVOUS_SERVER
+        .write()
+        .map_err(|_| anyhow!("signaling configuration lock poisoned"))? = signaling.clone();
+    Config::set_id(&profile.id);
+    if !viewer {
+        Config::set_key_confirmed(false);
+    }
+    Config::set_option("custom-rendezvous-server".into(), signaling.clone());
+    Config::set_option("relay-server".into(), network.relay.clone());
+    Config::set_option("stop-service".into(), String::new());
+    Config::set_option("key".into(), network.key.clone());
+    LocalConfig::set_option("enable-port-forward-mux".into(), "Y".into());
+    Config::set_option(
+        config::keys::OPTION_ALLOW_WEBSOCKET.into(),
+        flag(network.websocket && viewer),
+    );
+    Config::set_option(
+        config::keys::OPTION_ICE_SERVERS.into(),
+        network.ice_servers.clone(),
+    );
+    for (key, enabled) in [
+        ("enable-tcp-punch", network.enable_tcp.unwrap_or(true)),
+        ("enable-udp-punch", network.enable_udp),
+        ("enable-ipv6-punch", network.enable_ipv6),
+        ("enable-webrtc", network.enable_webrtc),
+    ] {
+        LocalConfig::set_option(key.into(), flag(enabled));
+    }
+    Ok(())
+}
+
+fn flag(enabled: bool) -> String {
+    if enabled { "Y" } else { "N" }.to_owned()
+}
+
+pub fn run() -> ResultType<()> {
+    let _ = hbb_common::env_logger::Builder::from_env(
+        hbb_common::env_logger::Env::default().default_filter_or("warn"),
+    )
+    .try_init();
+    match std::env::args().nth(1).as_deref() {
+        Some("host") => {
+            let settings: NativeHost = read_settings()?;
+            configure(&settings.profile, false)?;
+            std::env::set_var("MEETDESK_CM_ID", &settings.profile.id);
+            // Retain RustDesk's local connection manager and file-system IPC.
+            std::thread::spawn(|| crate::ipc::start(""));
+            exit_with_parent();
+            let result = tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()?
+                .block_on(async {
+                    tokio::select! {
+                        result = presence(settings) => result,
+                        _ = crate::RendezvousMediator::start_all() => bail!("rendezvous stopped"),
+                    }
+                });
+            stop_helpers();
+            result
+        }
+        Some("viewer") => {
+            let settings: NativeViewer = read_settings()?;
+            if !valid_id(&settings.grant.target) || settings.grant.controller != settings.profile.id
+            {
+                bail!("invalid MeetDesk viewer grant");
+            }
+            configure(&settings.profile, true)?;
+            load_sciter()?;
+            let option = match settings.tool {
+                Mode::Files => "--file-transfer",
+                Mode::Tunnel => "--port-forward",
+                Mode::Control | Mode::View => "--connect",
+            };
+            let mut arguments = vec![
+                option.to_owned(),
+                settings.grant.target.clone(),
+                settings.grant.secret.clone(),
+            ];
+            if settings.profile.network.force_relay {
+                arguments.push("--relay".into());
+            }
+            VIEWER
+                .set(settings)
+                .map_err(|_| anyhow!("duplicate viewer"))?;
+            exit_with_parent();
+            crate::ui::start(&mut arguments);
+            Ok(())
+        }
+        Some("--cm") => {
+            set_identity(
+                &std::env::var("MEETDESK_CM_ID").context("missing connection manager profile")?,
+                false,
+            )?;
+            load_sciter()?;
+            crate::ui::start(&mut ["--cm".into()]);
+            Ok(())
+        }
+        _ => bail!("MeetDesk native engine requires a host or viewer role"),
+    }
+}
+
+fn exit_with_parent() {
+    std::thread::spawn(|| {
+        let mut unused = String::new();
+        let _ = io::stdin().lock().read_line(&mut unused);
+        stop_helpers();
+        std::process::exit(0);
+    });
+}
+
+fn stop_helpers() {
+    if let Ok(mut children) = crate::CHILD_PROCESS.lock() {
+        for mut child in children.drain(..) {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+pub(crate) fn quiet_sciter_debug_output() {
+    // The pinned Sciter binding treats the console callback's sized UTF-16 buffer
+    // as NUL-terminated. The GUI event handlers and their logging are independent.
+    extern "system" fn ignore<P, S, L, T, N>(_: P, _: S, _: L, _: T, _: N) {}
+    (sciter::SciterAPI().SciterSetupDebugOutput)(0 as _, 0 as _, ignore);
+}
+
+fn load_sciter() -> ResultType<()> {
+    let filename = if cfg!(windows) {
+        "sciter.dll"
+    } else if cfg!(target_os = "macos") {
+        "libsciter.dylib"
+    } else {
+        "libsciter-gtk.so"
+    };
+    let executable = std::env::current_exe()?;
+    let path = std::env::var_os("MEETDESK_SCITER")
+        .map(PathBuf::from)
+        .or_else(|| executable.parent().map(|p| p.join(filename)))
+        .context("missing Sciter runtime path")?;
+    let name = path.to_str().context("invalid Sciter runtime path")?;
+    sciter::set_library(name).map_err(|err| anyhow!("Sciter runtime {name}: {err:?}"))?;
+    Ok(())
+}
+
+pub(crate) fn spawn_viewer_tool(tool: Mode) -> ResultType<bool> {
+    let Some(viewer) = VIEWER.get() else {
+        return Ok(false);
+    };
+    if viewer.grant.mode != Mode::Control {
+        return Ok(true);
+    }
+    let mut child_settings = serde_json::to_value(viewer)?;
+    child_settings["tool"] = serde_json::to_value(tool)?;
+    let mut child = Command::new(std::env::current_exe()?)
+        .arg("viewer")
+        .stdin(Stdio::piped())
+        .spawn()?;
+    let mut input = child.stdin.take().context("missing native viewer pipe")?;
+    serde_json::to_writer(&mut input, &child_settings)?;
+    input.write_all(b"\n")?;
+    std::thread::spawn(move || {
+        let _keep_parent_pipe = input;
+        let _ = child.wait();
+    });
+    Ok(true)
+}
+
+async fn presence(settings: NativeHost) -> ResultType<()> {
+    let mut builder = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .redirect(reqwest::redirect::Policy::none());
+    if let Some(ca) = &settings.profile.ca {
+        for cert in reqwest::Certificate::from_pem_bundle(&std::fs::read(ca)?)? {
+            builder = builder.add_root_certificate(cert);
+        }
+    }
+    let client = builder.build()?;
+    let mut timer = tokio::time::interval(Duration::from_secs(1));
+    loop {
+        timer.tick().await;
+        let result = client
+            .post(format!("{}/v1/pulse", settings.server))
+            .bearer_auth(&settings.token)
+            .json(&Pulse {
+                signaling_online: Config::get_id() == settings.profile.id
+                    && Config::get_key_confirmed()
+                    && config::get_online_state() > 0,
+            })
+            .send()
+            .await;
+        let available = match result {
+            Ok(response) if response.status() == reqwest::StatusCode::UNAUTHORIZED => return Ok(()),
+            Ok(response) if response.status().is_success() => {
+                response.json::<Presence>().await.ok()
+            }
+            _ => None,
+        };
+        if let Ok(mut state) = GRANTS.write() {
+            *state = available.filter(|p| p.sharing).map(|mut presence| {
+                presence
+                    .grants
+                    .retain(|grant| grant.target == settings.profile.id);
+                (Instant::now(), presence.grants)
+            });
+        }
+    }
+}

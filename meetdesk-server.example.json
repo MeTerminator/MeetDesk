@@ -1,0 +1,22 @@
+{
+  "listen": ":8443",
+  "tlsCert": "/path/to/fullchain.pem",
+  "tlsKey": "/path/to/privkey.pem",
+  "devicesFile": "devices.json",
+  "accounts": {
+    "owner": "replace-with-a-long-unique-password"
+  },
+  "transport": {
+    "rendezvous": "desk.example.com:21116",
+    "relay": "desk.example.com:21117",
+    "key": "replace-with-id_ed25519.pub",
+    "websocket": false,
+    "registration": "",
+    "forceRelay": false,
+    "enableTcp": true,
+    "enableUdp": false,
+    "enableIPv6": false,
+    "enableWebrtc": false,
+    "iceServers": ""
+  }
+}

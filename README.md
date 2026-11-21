@@ -1,0 +1,41 @@
+# MeetDesk
+
+自托管的个人远程桌面。客户端登录你管理的服务器后自动登记设备。控制台提供全部设备、状态、详情、改名、安全设置及会话入口，参考网易 UU 远程的设备操作流程。远控会话使用固定版本 RustDesk 的原生行为及 Sciter 远控窗口。
+
+- 账号、设备注册、被控权限和会话授权由 MeetDesk 的 Rust 服务管理。
+- 进入桌面和观看模式使用 RustDesk 原生会话。观看模式在被控端限制输入。
+- 文件传输与加密的多路端口映射使用同版本 RustDesk 的 Sciter 工具。
+- 设备控制台由 Rust 渲染 HTML，在本机浏览器中打开。会话窗口基于 RustDesk Sciter，提供分组会话控制、等比自适应缩放及双栏文件传输。
+- 参考版本中仅 Flutter 界面提供的入口和工具，例如终端，超出此次 Sciter 构建的覆盖范围。
+
+## 构建
+
+需要 Rust、Python 3、Git 和目标平台的 RustDesk 原生构建依赖。使用 [随项目管理的 vcpkg 清单](vendor/meetdesk/vcpkg.json) 准备依赖，指定 `VCPKG_ROOT`。原版 RustDesk 编解码器在同一构建中链接。macOS 27 的 SDK 与较旧 Rust 工具链组合遇到 `mis-aligned LINKEDIT string pool` 时，可指定 `CARGO_PROFILE_DEV_STRIP=none`。
+
+```sh
+cargo build --locked
+tools/build-meetdesk.sh server build
+tools/build-meetdesk.sh client build
+```
+
+`cargo build` 产生 `target/debug/meetdesk` 与 `target/debug/meetdesk-server`。RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在 [vendor](vendor/README.md)。构建从这些源码生成 `.build/meetdesk/` 下的暂存目录，并应用 MeetDesk 适配。发布源码时把 `vendor/` 一并打包，原来的 `reference/` 可删除。可运行 `tools/build-meetdesk.sh client prepare` 和 `tools/build-meetdesk.sh server prepare` 查到具体路径。其 `target/debug/` 中分别有 `meetdesk-native` 和 `hbbs`／`hbbr`。设置了 `CARGO_TARGET_DIR` 时使用指定输出目录。
+
+部署时将 `meetdesk`、`meetdesk-native` 和对应平台的原版 Sciter 运行库放在一起。运行库文件在 macOS 上是 `libsciter.dylib`，Windows 上是 `sciter.dll`，Linux 上是 `libsciter-gtk.so`。平台对应下载地址见 [随附的 RustDesk README](vendor/meetdesk/docs/README-ZH.md)。Cargo 按锁文件解析外部依赖，Sciter 运行库按部署平台单独准备。也可用 `--engine PATH` 或 `MEETDESK_SCITER` 指定本机安装路径。
+
+## 服务端
+
+1. 在同一个持久目录运行 `hbbs -k _ -r desk.example.com:21117` 与 `hbbr -k _`。将域名替换为客户端可访问的自托管地址。
+2. 复制 [配置模板](meetdesk-server.example.json) 得到 `meetdesk-server.json`。填写账号密码、TLS 证书及私钥，填写信令与中继地址，把 `hbbs` 生成的 `id_ed25519.pub` 内容填到 `transport.key`。配置含明文密码，限制配置和私钥文件的读取权限。
+3. 运行 `./bin/meetdesk-server meetdesk-server.json`。默认示例账号服务端口为 `8443/TCP`，信令为 `21115/TCP` 和 `21116/TCP+UDP`，中继为 `21117/TCP`。
+4. 如使用 WSS，把反向代理的 TLS 地址填到 `transport.rendezvous` 与 `transport.relay`，分别转发到 OSS 的 `21118` 和 `21119`。开启 `transport.websocket`，并在 `transport.registration` 填写原生注册地址。可选 `forceRelay`、`enableTcp`、`enableUdp`、`enableIpv6` 和 `enableWebrtc` 对应原版连接入口。需要跨 NAT 的 ICE 服务器时建议填写自托管 `iceServers`。
+
+账号服务保留设备登记。重启账号服务后需重新登录。使用此前版本的设备文件和原安装密钥可继续使用原有设备记录。
+
+## 客户端
+
+1. 运行 `./bin/meetdesk`，在打开的本机控制台输入自托管 HTTPS 地址和账号。使用私有 CA 时运行 `./bin/meetdesk --ca /path/to/ca.pem`。
+2. 在被控电脑上进入「设置 → 安全」，开启同账号设备访问，并保持会话桌面和客户端运行。macOS 的画面采集和键鼠输入分别需要给运行原生引擎的应用授予屏幕录制和辅助功能权限。
+3. 在控制端选择设备，使用「进入桌面」「观看模式」「文件传输」或「端口映射」。账号服务持续核验会话。关闭访问或移除设备会撤销授权。
+4. 关闭本机浏览器标签页后，客户端进程继续运行。退出登录或结束 MeetDesk 进程可停止设备在线。
+
+完整链路见 [技术报告](docs/technical-report.md)。

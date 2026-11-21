@@ -1,0 +1,160 @@
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use meetdesk::{broker::Broker, protocol::*};
+use reqwest::{Client, StatusCode};
+use serde_json::json;
+
+#[tokio::test]
+async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let network = Network {
+        rendezvous: "127.0.0.1:21116".into(),
+        relay: "127.0.0.1:21117".into(),
+        key: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into(),
+        registration: String::new(),
+        websocket: false,
+        force_relay: false,
+        enable_tcp: None,
+        enable_udp: false,
+        enable_ipv6: false,
+        enable_webrtc: false,
+        ice_servers: String::new(),
+    };
+    let users = HashMap::from([
+        ("me".into(), "owner-password".into()),
+        ("other".into(), "other-password".into()),
+    ]);
+    let db = dir.path().join("devices.json");
+    let router = Arc::new(Broker::new(users.clone(), network.clone(), db.clone())?).routes();
+    let listen = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}/v1", listen.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listen, router).await });
+    let client = Client::new();
+    let register = |user: &'static str, install: u8| {
+        let request = client.post(format!("{base}/login")).json(&Login {
+            username: user.into(),
+            password: format!("{}-password", if user == "me" { "owner" } else { user }),
+            install_key: format!("{install:064x}"),
+            name: format!("{user}-{install}"),
+            platform: "macos".into(),
+            arch: "aarch64".into(),
+        });
+        async move {
+            request
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Welcome>()
+                .await
+        }
+    };
+    let a = register("me", 1).await?;
+    let b = register("me", 2).await?;
+    let foreign = register("other", 2).await?;
+    assert_ne!(b.device_id, foreign.device_id);
+    for device in [&a, &b, &foreign] {
+        client
+            .post(format!("{base}/pulse"))
+            .json(&Pulse {
+                signaling_online: true,
+            })
+            .bearer_auth(&device.token)
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    client
+        .put(format!("{base}/sharing"))
+        .bearer_auth(&b.token)
+        .json(&json!({"enabled":true}))
+        .send()
+        .await?
+        .error_for_status()?;
+
+    let list: Vec<Device> = client
+        .get(format!("{base}/devices"))
+        .bearer_auth(&a.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(list.len(), 2);
+    assert!(list.iter().all(|device| device.id != foreign.device_id));
+    let start = Start {
+        target: b.device_id.clone(),
+        mode: Mode::View,
+    };
+    let bad = client
+        .post(format!("{base}/sessions"))
+        .bearer_auth(&foreign.token)
+        .json(&start)
+        .send()
+        .await?;
+    assert_eq!(bad.status(), StatusCode::NOT_FOUND);
+    let grant: Grant = client
+        .post(format!("{base}/sessions"))
+        .bearer_auth(&a.token)
+        .json(&start)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let get_grants = |token: &str| {
+        let request = client
+            .post(format!("{base}/pulse"))
+            .json(&Pulse {
+                signaling_online: true,
+            })
+            .bearer_auth(token);
+        async move {
+            request
+                .send()
+                .await?
+                .error_for_status()?
+                .json::<Presence>()
+                .await
+        }
+    };
+    assert!(get_grants(&foreign.token).await?.grants.is_empty());
+    assert!(get_grants(&a.token).await?.grants.is_empty());
+    let for_target = get_grants(&b.token).await?;
+    assert_eq!(for_target.grants[0].secret, grant.secret);
+    assert!(for_target.grants[0].mode == Mode::View);
+    assert_eq!(for_target.grants[0].controller, peer_id(&a.device_id));
+
+    client
+        .put(format!("{base}/sharing"))
+        .bearer_auth(&b.token)
+        .json(&json!({"enabled":false}))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert!(get_grants(&b.token).await?.grants.is_empty());
+    let renewal = client
+        .get(format!("{base}/sessions/{}", grant.id))
+        .bearer_auth(&a.token)
+        .send()
+        .await?;
+    assert_eq!(renewal.status(), StatusCode::NOT_FOUND);
+    client
+        .delete(format!("{base}/devices/{}", b.device_id))
+        .bearer_auth(&a.token)
+        .send()
+        .await?
+        .error_for_status()?;
+    let revoked = client
+        .post(format!("{base}/pulse"))
+        .json(&Pulse {
+            signaling_online: true,
+        })
+        .bearer_auth(&b.token)
+        .send()
+        .await?;
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    Broker::new(users, network, db)?;
+    server.abort();
+    Ok(())
+}
