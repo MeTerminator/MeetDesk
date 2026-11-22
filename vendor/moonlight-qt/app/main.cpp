@@ -438,18 +438,17 @@ int main(int argc, char *argv[])
     }
     QCoreApplication::setApplicationName("Moonlight");
 
-    if (QFile(QDir::currentPath() + "/portable.dat").exists()) {
+    QString portableData = qEnvironmentVariable("MEETDESK_MOONLIGHT_DATA");
+    if (portableData.isEmpty() && QFile(QDir::currentPath() + "/portable.dat").exists()) {
+        portableData = QDir::currentPath();
+    }
+    if (!portableData.isEmpty()) {
+        QDir().mkpath(portableData);
         QSettings::setDefaultFormat(QSettings::IniFormat);
-        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QDir::currentPath());
-        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, QDir::currentPath());
-
-        // Initialize paths for portable mode
-        Path::initialize(true);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, portableData);
+        QSettings::setPath(QSettings::IniFormat, QSettings::SystemScope, portableData);
     }
-    else {
-        // Initialize paths for standard installation
-        Path::initialize(false);
-    }
+    Path::initialize(portableData);
 
     // Override the default QML cache directory with the one we chose
     if (qEnvironmentVariableIsEmpty("QML_DISK_CACHE_PATH")) {

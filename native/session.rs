@@ -72,6 +72,19 @@ fn set_identity(id: &str, viewer: bool) -> ResultType<()> {
     *config::APP_NAME
         .write()
         .map_err(|_| anyhow!("profile lock poisoned"))? = format!("MeetDeskTransport-{id}{suffix}");
+    #[cfg(windows)]
+    if let Some(data) = std::env::var_os("MEETDESK_PORTABLE_DATA") {
+        let path = PathBuf::from(data).join("RustDesk");
+        if !path.is_absolute() {
+            bail!("invalid MeetDesk portable path");
+        }
+        *config::APP_DIR
+            .write()
+            .map_err(|_| anyhow!("portable path lock poisoned"))? = path
+            .to_str()
+            .context("invalid MeetDesk portable path")?
+            .to_owned();
+    }
     if !crate::common::global_init() {
         bail!("RustDesk initialization failed");
     }

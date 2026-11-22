@@ -24,6 +24,7 @@ static STATE: Mutex<State> = Mutex::new(State {
     offer: None,
     stream: None,
     failed: false,
+    unavailable: "",
     prefer_rustdesk: false,
     stopped: false,
 });
@@ -38,6 +39,7 @@ struct State {
     offer: Option<Offer>,
     stream: Option<Stream>,
     failed: bool,
+    unavailable: &'static str,
     prefer_rustdesk: bool,
     stopped: bool,
 }
@@ -144,12 +146,25 @@ fn parse_address(value: &str) -> Option<SocketAddr> {
         .then(|| SocketAddr::new(ip, address.port()))
 }
 
-pub(crate) fn host_address(mode: Mode) -> Option<String> {
+pub(crate) async fn host_address(mode: Mode, local: SocketAddr) -> Option<String> {
     if mode != Mode::Control {
         return None;
     }
-    let address = std::env::var("MEETDESK_SUNSHINE_ADDRESS").ok()?;
-    parse_address(address.trim()).map(|address| address.to_string())
+    if let Ok(address) = std::env::var("MEETDESK_SUNSHINE_ADDRESS") {
+        return parse_address(address.trim()).map(|address| address.to_string());
+    }
+    crate::meetdesk_streaming_paths::sunshine()?;
+    let mut address = local;
+    address.set_port(GAMESTREAM_PORT);
+    let address = parse_address(&address.to_string())?;
+    hbb_common::tokio::time::timeout(
+        Duration::from_millis(250),
+        hbb_common::tokio::net::TcpStream::connect(address),
+    )
+    .await
+    .ok()?
+    .ok()?;
+    Some(address.to_string())
 }
 
 pub(crate) struct Round(u32);
@@ -169,21 +184,25 @@ impl Round {
     }
 
     pub(crate) fn negotiate(&self, address: &str) {
-        let Some(address) = parse_address(address) else {
-            return;
-        };
-        let Some(executable) = crate::meetdesk_streaming_paths::moonlight() else {
-            return;
-        };
         if let Ok(mut state) = STATE.lock() {
-            if state.round == Some(self.0) && state.offer.is_none() {
-                state.offer = Some(Offer {
-                    executable,
-                    address,
-                });
-                if !state.prefer_rustdesk {
-                    state.select(true);
-                }
+            if state.round != Some(self.0) || state.offer.is_some() {
+                return;
+            }
+            let Some(executable) = crate::meetdesk_streaming_paths::moonlight() else {
+                state.unavailable = "client-missing";
+                return;
+            };
+            let Some(address) = parse_address(address) else {
+                state.unavailable = "host-unavailable";
+                return;
+            };
+            state.unavailable = "";
+            state.offer = Some(Offer {
+                executable,
+                address,
+            });
+            if !state.prefer_rustdesk {
+                state.select(true);
             }
         }
     }
@@ -219,6 +238,7 @@ impl State {
         self.round = None;
         self.offer = None;
         self.failed = false;
+        self.unavailable = "";
     }
 
     fn stop_stream(&mut self) {
@@ -281,7 +301,7 @@ pub(crate) fn status() -> &'static str {
         Some(_) => "starting",
         None if state.failed => "failed",
         None if state.offer.is_some() => "available",
-        None => "",
+        None => state.unavailable,
     }
 }
 
@@ -340,6 +360,7 @@ mod tests {
                 event: event.clone(),
             }),
             failed: false,
+            unavailable: "",
             prefer_rustdesk: false,
             stopped: false,
         };

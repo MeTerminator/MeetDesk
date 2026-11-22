@@ -50,12 +50,20 @@ bash tools/build-streaming.sh all
 
 macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。使用安装包时，下列命令里的 `./bin/meetdesk` 对应 `MeetDesk.app/Contents/MacOS/meetdesk`。使用散装客户端时，把 `streaming/` 放在 `meetdesk` 和 `meetdesk-native` 同级。
 
-1. 在被控端执行 `./bin/meetdesk --sunshine` 启动内置主机，打开 [本机 Sunshine 管理页](https://localhost:47990) 并保留 `Desktop` 应用。macOS 需要为内置 Sunshine 授予系统录屏和辅助功能权限。
+1. 在被控端启动内置主机。Windows 可在 MeetDesk「设置」点击「启动 Sunshine 局域网串流」，也可执行 `./bin/meetdesk --sunshine`。打开本机管理页并保留 `Desktop` 应用。macOS 需要为内置 Sunshine 授予系统录屏和辅助功能权限。[本机 Sunshine 管理页](https://localhost:47990)
 2. 在控制端执行 `./bin/meetdesk --moonlight` 打开内置客户端，通过可直达的 Sunshine 地址添加并配对被控端。两套组件均使用 MeetDesk 专用的配对配置。
-3. 在被控端启动 MeetDesk 时设置 `MEETDESK_SUNSHINE_ADDRESS`，例如 `192.168.1.20`、`192.168.1.20:47989` 或 `[fd00::20]:47989`。跨网 P2P 仍需要控制端直达 Sunshine 的 TCP 和 UDP 串流端口。
+3. 局域网内，MeetDesk 会尝试用当前连接的被控端地址探测内置 Sunshine 的默认串流端口。自定义端口或跨网 P2P 时，在被控端设置 `MEETDESK_SUNSHINE_ADDRESS`，例如 `192.168.1.20:47989` 或 `[fd00::20]:47989`。控制端需要能直达 Sunshine 的 TCP 和 UDP 串流端口。
 4. 选择「进入桌面」。可在 MeetDesk 会话窗口的「控制中心 → 画质 → 远控内核」手动切换。Moonlight 使用独立串流窗口，切回 MeetDesk 窗口即可操作画质菜单。
 
 Sunshine 由被控端单独启动，Sunshine 的配对允许已配对客户端直接访问该主机。MeetDesk 的授权撤销会关闭由该 MeetDesk 会话启动的 Moonlight 进程。需要撤销 Sunshine 的长期配对时，在本机管理界面解除配对。
+
+Windows 上，从设置页或通过 `meetdesk.exe --sunshine` 启动内置 Sunshine 时，MeetDesk 会检查局域网防火墙规则。缺少规则时会请求 UAC 确认，仅允许私有网络的本地子网访问 Sunshine 的串流端口。取消 UAC 后 Sunshine 仍会启动，失败详情保存在 Sunshine 配置目录的 `meetdesk-firewall.log`。使用自定义配置文件启动时，由该配置的维护方管理防火墙规则。由设置页启动的 Sunshine 随 MeetDesk 退出或注销。
+
+### Windows 便携版
+
+将同一架构的 `meetdesk.exe`、`meetdesk-native.exe`、`sciter.dll` 和编译好的 Windows `streaming/` 放入 `bin/`，执行 `python tools/package-windows.py` 生成便携 ZIP。将完整目录解压到普通用户可写的位置，双击 `meetdesk.exe`。便携包通过同级的 `portable.dat` 启用便携模式，将设备身份、RustDesk 配置和两套串流组件的数据保存在同级 `data/` 目录。也可用 `--portable` 启用该模式。
+
+Windows 默认用普通权限启动。登录页和设备主界面的「以管理员身份重启」会发起系统 UAC 确认。确认后旧实例结束会话，新实例接着启动，需要重新登录。取消 UAC 会回到原窗口。防火墙放行与驱动安装属于 Windows 系统配置。
 
 ### Windows 虚拟屏
 

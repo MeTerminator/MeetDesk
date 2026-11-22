@@ -102,16 +102,16 @@ QString Path::getDataFilePath(QString fileName)
     return QString(candidatePath);
 }
 
-void Path::initialize(bool portable)
+void Path::initialize(const QString& portableData)
 {
-    if (portable) {
-        s_LogDir = QDir::currentPath();
-        s_BoxArtCacheDir = QDir::currentPath() + "/boxart";
-        s_QmlCacheDir = QDir::currentPath() + "/qmlcache";
+    if (!portableData.isEmpty()) {
+        s_LogDir = portableData;
+        s_BoxArtCacheDir = portableData + "/boxart";
+        s_QmlCacheDir = portableData + "/qmlcache";
 
         // In order for the If-Modified-Since logic to work in MappingFetcher,
         // the cache directory must be different than the current directory.
-        s_CacheDir = QDir::currentPath() + "/cache";
+        s_CacheDir = portableData + "/cache";
     }
     else {
 #ifdef Q_OS_DARWIN

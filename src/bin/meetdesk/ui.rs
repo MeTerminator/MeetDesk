@@ -75,6 +75,12 @@ struct Desktop {
     account: Option<SignedIn>,
     devices: Vec<Device>,
     pending: bool,
+    #[cfg(windows)]
+    sunshine_running: bool,
+    #[cfg(windows)]
+    elevated: bool,
+    #[cfg(windows)]
+    elevating: Option<mpsc::Receiver<std::io::Result<bool>>>,
     last_refresh: Instant,
     notice: Option<String>,
     selected: Option<String>,
@@ -123,6 +129,12 @@ impl Desktop {
             account: None,
             devices: Vec::new(),
             pending: false,
+            #[cfg(windows)]
+            sunshine_running: false,
+            #[cfg(windows)]
+            elevated: super::elevation::is_elevated(),
+            #[cfg(windows)]
+            elevating: None,
             last_refresh: Instant::now(),
             notice: None,
             selected: None,
@@ -164,7 +176,45 @@ impl Desktop {
         });
     }
 
+    #[cfg(windows)]
+    fn elevation_button(&mut self, ui: &mut egui::Ui) {
+        if self.elevated {
+            return;
+        }
+        let button = egui::Button::new("以管理员身份重启");
+        if ui
+            .add_enabled(!self.pending && self.elevating.is_none(), button)
+            .on_hover_text("将结束当前会话，重启后需重新登录")
+            .clicked()
+        {
+            let (send, receive) = mpsc::channel();
+            let ctx = ui.ctx().clone();
+            self.elevating = Some(receive);
+            self.runtime.spawn_blocking(move || {
+                let _ = send.send(super::elevation::relaunch());
+                ctx.request_repaint();
+            });
+        }
+    }
+
     fn tick(&mut self, ctx: &egui::Context) {
+        #[cfg(windows)]
+        if let Some(result) = self
+            .elevating
+            .as_ref()
+            .and_then(|receive| receive.try_recv().ok())
+        {
+            self.elevating = None;
+            match result {
+                Ok(true) => {
+                    self.pending = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    return;
+                }
+                Ok(false) => {}
+                Err(error) => self.notice = Some(format!("无法以管理员身份重启：{error}")),
+            }
+        }
         while let Ok(result) = self.receive.try_recv() {
             self.pending = false;
             self.last_refresh = Instant::now();
@@ -175,7 +225,13 @@ impl Desktop {
                 account,
                 devices,
                 expired,
+                #[cfg(windows)]
+                sunshine_running,
             } = result.snapshot;
+            #[cfg(windows)]
+            {
+                self.sunshine_running = sunshine_running;
+            }
             if expired {
                 self.notice = Some("会话已过期，请重新登录。".into());
             }
@@ -279,6 +335,8 @@ impl Desktop {
                             };
                             self.dispatch(ui.ctx(), action);
                         }
+                        #[cfg(windows)]
+                        self.elevation_button(ui);
                         self.show_notice(ui);
                     });
                 });
@@ -344,6 +402,8 @@ impl Desktop {
                         if ui.button("设置").clicked() {
                             self.dialog = Some(Dialog::Settings);
                         }
+                        #[cfg(windows)]
+                        self.elevation_button(ui);
                         let refresh = ui.add_enabled(!self.pending, egui::Button::new("刷新"));
                         if refresh.clicked() {
                             self.dispatch(ctx, Action::Refresh);
@@ -689,6 +749,27 @@ impl Desktop {
             .changed()
         {
             self.dispatch(ui.ctx(), Action::SetSharing(enabled));
+        }
+        #[cfg(windows)]
+        {
+            ui.add_space(8.0);
+            let installed = meetdesk::streaming_paths::sunshine().is_some();
+            let label = if self.sunshine_running {
+                "停止 Sunshine"
+            } else {
+                "启动 Sunshine 局域网串流"
+            };
+            if ui
+                .add_enabled(!self.pending && installed, egui::Button::new(label))
+                .clicked()
+            {
+                self.dispatch(ui.ctx(), Action::SetSunshine(!self.sunshine_running));
+            }
+            if !installed {
+                ui.label("本机缺少内置 Sunshine 组件");
+            } else if self.sunshine_running {
+                ui.hyperlink_to("打开本机 Sunshine 管理页", "https://localhost:47990");
+            }
         }
         ui.add_space(10.0);
         if ui

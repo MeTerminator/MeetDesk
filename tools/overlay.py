@@ -33,6 +33,20 @@ write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protoc
 write("src/bin/meetdesk-native.rs", "fn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
 replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_moonlight;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
 replace(
+    "libs/hbb_common/src/config.rs",
+    "    pub fn path<P: AsRef<Path>>(p: P) -> PathBuf {",
+    """    pub fn path<P: AsRef<Path>>(p: P) -> PathBuf {
+        #[cfg(windows)]
+        if let Ok(root) = APP_DIR.read() {
+            if !root.is_empty() {
+                return PathBuf::from(root.as_str())
+                    .join(APP_NAME.read().unwrap().as_str())
+                    .join("config")
+                    .join(p);
+            }
+        }""",
+)
+replace(
     "src/server.rs",
     '    #[cfg(target_os = "macos")]\n    {\n        use std::process::Command;',
     '    if crate::meetdesk_session::active() && !stream.is_secured() {\n'
@@ -266,21 +280,24 @@ replace(
 replace(
     connection,
     "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,",
-    "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,\n    meetdesk_moonlight_active: bool,",
+    "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,\n    meetdesk_moonlight_active: bool,\n    meetdesk_moonlight_offered: bool,",
 )
 replace(
     connection,
     "            meetdesk_grant: None,",
-    "            meetdesk_grant: None,\n            meetdesk_moonlight_active: false,",
+    "            meetdesk_grant: None,\n            meetdesk_moonlight_active: false,\n            meetdesk_moonlight_offered: false,",
 )
 replace(
     connection,
     '        #[cfg(not(target_os = "android"))]\n        {\n            pi.hostname',
     '''        if self.is_remote() {
-            if let Some(address) = self.meetdesk_grant.as_ref()
-                .and_then(|grant| crate::meetdesk_moonlight::host_address(grant.mode))
-            {
-                pi.meetdesk_moonlight_address = address;
+            if let Some(grant) = self.meetdesk_grant.as_ref() {
+                if let Some(address) =
+                    crate::meetdesk_moonlight::host_address(grant.mode, self.stream.local_addr()).await
+                {
+                    pi.meetdesk_moonlight_address = address;
+                    self.meetdesk_moonlight_offered = true;
+                }
             }
         }
 
@@ -316,9 +333,7 @@ replace(
     "        // After handling CloseReason messages, proceed to process other message types",
     '''        if let Some(message::Union::Misc(misc)) = msg.union.as_ref() {
             if let Some(misc::Union::MeetdeskMoonlightActive(active)) = misc.union.as_ref() {
-                if self.authorized && self.is_remote() && self.meetdesk_grant.as_ref()
-                    .is_some_and(|grant| crate::meetdesk_moonlight::host_address(grant.mode).is_some())
-                {
+                if self.authorized && self.meetdesk_moonlight_offered {
                     let resumed = self.meetdesk_moonlight_active && !*active;
                     self.meetdesk_moonlight_active = *active;
                     if resumed {
@@ -451,6 +466,12 @@ replace(
     '''        kernel_status = handler.meetdesk_kernel_status();
         var using_moonlight = kernel_status == "moonlight";
         var starting_moonlight = kernel_status == "starting";
+        var can_start_moonlight = kernel_status == "available" || kernel_status == "failed";
+        var moonlight_reason = kernel_status == "client-missing" ? "本机缺少内置 Moonlight 组件"
+            : kernel_status == "host-unavailable" ? "被控端未提供 Sunshine 地址，请检查内置 Sunshine 是否在运行"
+            : kernel_status == "failed" ? "Moonlight 连接失败，已回退至 RustDesk。请检查配对和被控端防火墙"
+            : !kernel_status && header && header.stream_type && !header.direct_connection ? "当前使用中继，仅支持 RustDesk"
+            : "";
         var custom_mbps = getCustomBitrateMbps();''',
 )
 replace(
@@ -461,10 +482,10 @@ replace(
                             <span .menu-check>{svg_checkmark}</span>RustDesk
                         </button>
                         <button #kernel-moonlight class={using_moonlight ? "selected" : ""}
-                            disabled={!kernel_status || starting_moonlight || using_moonlight}>
+                            disabled={!can_start_moonlight}>
                             <span .menu-check>{svg_checkmark}</span>{starting_moonlight ? "Moonlight 连接中…" : "Moonlight"}
                         </button>
-                        {kernel_status == "failed" ? <div .control-heading>Moonlight 连接失败，已回退至 RustDesk</div> : ""}
+                        {moonlight_reason ? <div .control-heading>{moonlight_reason}</div> : ""}
                         {using_moonlight ? <div .control-heading>已在 Moonlight 窗口显示桌面</div> : ""}
                         <div .control-heading>RustDesk 码率</div>''',
 )

@@ -9,6 +9,14 @@ use std::{
     time::Duration,
 };
 
+#[cfg(any(windows, test))]
+#[path = "meetdesk/elevation.rs"]
+mod elevation;
+
+#[cfg(any(windows, test))]
+#[path = "meetdesk/firewall.rs"]
+mod firewall;
+
 use anyhow::{anyhow, bail, Context, Result};
 use meetdesk::{protocol::*, random_key};
 use reqwest::{Client, Method, Url};
@@ -37,14 +45,55 @@ struct Panel {
     engine: PathBuf,
     ca: Option<String>,
     host: Mutex<Option<Host>>,
+    #[cfg(windows)]
+    sunshine: Mutex<Option<Child>>,
+    #[cfg(windows)]
+    portable_data: Option<PathBuf>,
 }
 
+#[cfg(windows)]
+fn main() -> std::process::ExitCode {
+    match run() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            elevation::show_startup_error(&error);
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+#[cfg(not(windows))]
 fn main() -> Result<()> {
+    run()
+}
+
+fn run() -> Result<()> {
     let mut flags = std::env::args_os().skip(1).peekable();
+    #[cfg(windows)]
+    let mut portable = std::env::current_exe()?
+        .with_file_name("portable.dat")
+        .is_file();
+    #[cfg(windows)]
+    let mut previous_process = None;
+    #[cfg(windows)]
+    if flags.peek().is_some_and(|flag| flag == "--portable") {
+        flags.next();
+        portable = true;
+    }
     match flags.peek().and_then(|flag| flag.to_str()) {
         Some("--moonlight") | Some("--sunshine") => {
             let sunshine = flags.next().is_some_and(|flag| flag == "--sunshine");
-            return run_streaming_component(sunshine, flags);
+            let data = default_data_dir(
+                #[cfg(windows)]
+                portable,
+            )?;
+            return run_streaming_component(
+                sunshine,
+                flags,
+                &data,
+                #[cfg(windows)]
+                portable,
+            );
         }
         _ => {}
     }
@@ -60,15 +109,32 @@ fn main() -> Result<()> {
             }
             Some("--ca") => ca = Some(PathBuf::from(flags.next().context("缺少 CA 文件")?)),
             Some("--no-browser") => {}
+            #[cfg(windows)]
+            Some("--portable") => portable = true,
+            #[cfg(windows)]
+            Some("--wait-for-process") => {
+                previous_process = Some(
+                    flags
+                        .next()
+                        .context("缺少旧进程 ID")?
+                        .to_str()
+                        .context("无效的旧进程 ID")?
+                        .parse()?,
+                );
+            }
             _ => bail!("用法：meetdesk [--data-dir DIR] [--engine PATH] [--ca PEM]"),
         }
     }
+    #[cfg(windows)]
+    if let Some(pid) = previous_process {
+        elevation::wait_for_previous(pid)?;
+    }
     let data = match data {
-        Some(path) => path,
-        None => directories_next::BaseDirs::new()
-            .context("找不到本机配置目录")?
-            .config_dir()
-            .join("MeetDesk"),
+        Some(path) => std::path::absolute(path)?,
+        None => default_data_dir(
+            #[cfg(windows)]
+            portable,
+        )?,
     };
     let mut client = Client::builder()
         .no_proxy()
@@ -98,6 +164,10 @@ fn main() -> Result<()> {
         engine,
         ca,
         host: Mutex::new(None),
+        #[cfg(windows)]
+        sunshine: Mutex::new(None),
+        #[cfg(windows)]
+        portable_data: portable.then(|| data.clone()),
     });
     let runtime = tokio::runtime::Runtime::new()?;
     let result = ui::run(panel.clone(), runtime.handle().clone(), data);
@@ -105,9 +175,22 @@ fn main() -> Result<()> {
     result
 }
 
+fn default_data_dir(#[cfg(windows)] portable: bool) -> Result<PathBuf> {
+    #[cfg(windows)]
+    if portable {
+        return Ok(std::env::current_exe()?.with_file_name("data"));
+    }
+    Ok(directories_next::BaseDirs::new()
+        .context("找不到本机配置目录")?
+        .config_dir()
+        .join("MeetDesk"))
+}
+
 fn run_streaming_component(
     sunshine: bool,
     arguments: impl IntoIterator<Item = std::ffi::OsString>,
+    data: &Path,
+    #[cfg(windows)] portable: bool,
 ) -> Result<()> {
     use meetdesk::streaming_paths;
     let path = if sunshine {
@@ -116,29 +199,68 @@ fn run_streaming_component(
         streaming_paths::moonlight()
     }
     .context("找不到内置串流组件，请先运行 tools/build-streaming.sh")?;
-    let mut command = Command::new(&path);
-    if let Some(directory) = path.parent() {
-        command.current_dir(directory);
-    }
-    if sunshine {
-        let config = directories_next::BaseDirs::new()
-            .context("找不到本机配置目录")?
-            .config_dir()
-            .join("MeetDesk")
-            .join("Sunshine");
-        command.env("MEETDESK_SUNSHINE_DATA", config);
-        command.args([
-            "lan_encryption_mode=2",
-            "wan_encryption_mode=2",
-            "origin_web_ui_allowed=pc",
-            "upnp=disabled",
-        ]);
+    let arguments: Vec<_> = arguments.into_iter().collect();
+    let (mut command, warning) = if sunshine {
+        sunshine_command(&path, &arguments, data)?
     } else {
+        let mut command = Command::new(&path);
+        if let Some(directory) = path.parent() {
+            command.current_dir(directory);
+        }
         command.env("MEETDESK_BUNDLED_STREAMING", "1");
+        #[cfg(windows)]
+        if portable {
+            command.env("MEETDESK_MOONLIGHT_DATA", data.join("Moonlight"));
+        }
+        (command, None)
+    };
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
     }
     let status = command.args(arguments).status()?;
     anyhow::ensure!(status.success(), "串流组件退出，状态 {status}");
     Ok(())
+}
+
+fn sunshine_command(
+    path: &Path,
+    arguments: &[std::ffi::OsString],
+    data: &Path,
+) -> Result<(Command, Option<String>)> {
+    let config = data.join("Sunshine");
+    #[cfg(windows)]
+    let warning = match firewall::allow_lan(path, &config, arguments) {
+        Ok(true) => {
+            let _ = fs::remove_file(config.join("meetdesk-firewall.log"));
+            None
+        }
+        Ok(false) => None,
+        Err(error) => {
+            let message = format!("无法设置 Sunshine 局域网防火墙规则：{error}");
+            if fs::create_dir_all(&config).is_ok() {
+                let _ = fs::write(config.join("meetdesk-firewall.log"), &message);
+            }
+            Some(message)
+        }
+    };
+    #[cfg(not(windows))]
+    let warning = {
+        let _ = arguments;
+        None
+    };
+
+    let mut command = Command::new(path);
+    if let Some(directory) = path.parent() {
+        command.current_dir(directory);
+    }
+    command.env("MEETDESK_SUNSHINE_DATA", config);
+    command.args([
+        "lan_encryption_mode=2",
+        "wan_encryption_mode=2",
+        "origin_web_ui_allowed=pc",
+        "upnp=disabled",
+    ]);
+    Ok((command, warning))
 }
 
 fn install_key(dir: &Path) -> Result<String> {
@@ -279,7 +401,16 @@ impl Panel {
         value: &impl serde::Serialize,
     ) -> Result<(Child, ChildStdin)> {
         use tokio::io::AsyncWriteExt;
-        let mut child = tokio::process::Command::new(&self.engine)
+        let mut command = tokio::process::Command::new(&self.engine);
+        #[cfg(windows)]
+        {
+            if let Some(data) = &self.portable_data {
+                command
+                    .env("MEETDESK_PORTABLE_DATA", data)
+                    .env("MEETDESK_MOONLIGHT_DATA", data.join("Moonlight"));
+            }
+        }
+        let mut child = command
             .arg(role)
             .stdin(Stdio::piped())
             // Viewers close their Moonlight child when this process drops the pipe.
@@ -298,7 +429,58 @@ impl Panel {
             .bearer_auth(&user.welcome.token)
     }
 
+    #[cfg(windows)]
+    async fn sunshine_running(&self) -> bool {
+        let mut sunshine = self.sunshine.lock().await;
+        if sunshine
+            .as_mut()
+            .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
+        {
+            *sunshine = None;
+        }
+        sunshine.is_some()
+    }
+
+    #[cfg(windows)]
+    async fn stop_sunshine(&self) {
+        if let Some(mut child) = self.sunshine.lock().await.take() {
+            let _ = child.kill().await;
+        }
+    }
+
+    #[cfg(windows)]
+    async fn start_sunshine(&self) -> Result<()> {
+        if self.sunshine_running().await {
+            return Ok(());
+        }
+        let path = meetdesk::streaming_paths::sunshine().context("被控端缺少内置 Sunshine 组件")?;
+        let data = match &self.portable_data {
+            Some(data) => data.clone(),
+            None => default_data_dir(false)?,
+        };
+        let (command, warning) =
+            tokio::task::spawn_blocking(move || sunshine_command(&path, &[], &data)).await??;
+        if self.account().await.is_none() {
+            bail!("请先登录");
+        }
+        let mut sunshine = self.sunshine.lock().await;
+        if sunshine.is_none() {
+            *sunshine = Some(
+                tokio::process::Command::from(command)
+                    .kill_on_drop(true)
+                    .spawn()
+                    .context("无法启动内置 Sunshine")?,
+            );
+        }
+        if let Some(warning) = warning {
+            bail!("已启动 Sunshine。{warning}");
+        }
+        Ok(())
+    }
+
     async fn logout(&self) {
+        #[cfg(windows)]
+        self.stop_sunshine().await;
         if let Some(mut host) = self.host.lock().await.take() {
             let _ = self.api(&host.account, Method::POST, "logout").send().await;
             drop(host._input);
@@ -380,6 +562,8 @@ struct Snapshot {
     account: Option<SignedIn>,
     devices: Result<Vec<Device>>,
     expired: bool,
+    #[cfg(windows)]
+    sunshine_running: bool,
 }
 
 enum Action {
@@ -391,6 +575,8 @@ enum Action {
     Logout,
     Refresh,
     SetSharing(bool),
+    #[cfg(windows)]
+    SetSunshine(bool),
     Rename {
         device: String,
         name: String,
@@ -409,6 +595,8 @@ impl Panel {
                 account: None,
                 devices: Ok(Vec::new()),
                 expired: false,
+                #[cfg(windows)]
+                sunshine_running: false,
             };
         };
         let result = self.api(&account, Method::GET, "devices").send().await;
@@ -421,6 +609,8 @@ impl Panel {
                 account: None,
                 devices: Ok(Vec::new()),
                 expired: true,
+                #[cfg(windows)]
+                sunshine_running: false,
             };
         }
         let devices = async {
@@ -435,6 +625,8 @@ impl Panel {
             account: Some(account),
             devices,
             expired: false,
+            #[cfg(windows)]
+            sunshine_running: self.sunshine_running().await,
         }
     }
 
@@ -454,6 +646,13 @@ impl Panel {
         };
         let account = self.account().await.context("请先登录")?;
         let request = match action {
+            #[cfg(windows)]
+            Action::SetSunshine(true) => return self.start_sunshine().await,
+            #[cfg(windows)]
+            Action::SetSunshine(false) => {
+                self.stop_sunshine().await;
+                return Ok(());
+            }
             Action::SetSharing(enabled) => self
                 .api(&account, Method::PUT, "sharing")
                 .json(&serde_json::json!({ "enabled": enabled })),
