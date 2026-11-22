@@ -63,7 +63,10 @@ impl AppHandler for Rc<Host> {
 }
 
 // https://github.com/xi-editor/druid/blob/master/druid-shell/src/platform/mac/application.rs
-unsafe fn set_delegate(handler: Option<Box<dyn AppHandler>>) {
+unsafe fn set_delegate(
+    handler: Option<Box<dyn AppHandler>>,
+    terminate_on_last_window: bool,
+) {
     let Some(mut decl) = ClassDecl::new("AppDelegate", class!(NSObject)) else {
         log::error!("Failed to new AppDelegate");
         return;
@@ -99,6 +102,13 @@ unsafe fn set_delegate(handler: Option<Box<dyn AppHandler>>) {
         sel!(applicationWillTerminate:),
         application_will_terminate as extern "C" fn(&mut Object, Sel, id) -> BOOL,
     );
+
+    if terminate_on_last_window {
+        decl.add_method(
+            sel!(applicationShouldTerminateAfterLastWindowClosed:),
+            application_should_terminate_after_last_window as extern "C" fn(&Object, Sel, id) -> BOOL,
+        );
+    }
 
     decl.add_method(
         sel!(handleMenuItem:),
@@ -170,6 +180,14 @@ extern "C" fn application_will_terminate(_this: &mut Object, _: Sel, _sender: id
     YES
 }
 
+extern "C" fn application_should_terminate_after_last_window(
+    _this: &Object,
+    _: Sel,
+    _sender: id,
+) -> BOOL {
+    YES
+}
+
 /// This handles menu items in the case that all windows are closed.
 extern "C" fn handle_menu_item(this: &mut Object, _: Sel, item: id) {
     unsafe {
@@ -226,10 +244,10 @@ unsafe fn make_menu_item(title: &str, key: &str, tag: u32) -> *mut Object {
     object
 }
 
-pub fn make_menubar(host: Rc<Host>, is_index: bool) {
+pub fn make_menubar(host: Rc<Host>, is_index: bool, terminate_on_last_window: bool) {
     unsafe {
         let _pool = NSAutoreleasePool::new(nil);
-        set_delegate(Some(Box::new(host)));
+        set_delegate(Some(Box::new(host)), terminate_on_last_window);
         let menubar = NSMenu::new(nil).autorelease();
         let app_menu_item = NSMenuItem::new(nil).autorelease();
         menubar.addItem_(app_menu_item);

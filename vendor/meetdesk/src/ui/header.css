@@ -3,7 +3,7 @@ header.session-header {
   border-bottom: 1px solid #d9e2ef;
 }
 
-header .session-toolbar {
+.session-toolbar {
   flow: horizontal;
   width: *;
   height: 36px;
@@ -15,10 +15,22 @@ header .session-toolbar {
   content-vertical-align: middle;
 }
 
+#session-toolbar-host {
+  display: none;
+}
+
 @media platform == "OSX" {
-  header .session-toolbar {
-    padding-left: 74px;
-    padding-right: 10px;
+  .mac-session-caption {
+    size: *;
+    margin: * 0;
+    text-align: center;
+    color: #2c313a;
+  }
+
+  #session-toolbar-host.mounted {
+    display: block;
+    background: #f0f3f9;
+    border-bottom: 1px solid #d9e2ef;
   }
 }
 
@@ -36,7 +48,7 @@ header .session-toolbar {
   }
 }
 
-header .session-peer {
+.session-toolbar .session-peer {
   max-width: 150px;
   white-space: nowrap;
   overflow: hidden;
@@ -46,21 +58,21 @@ header .session-peer {
   color: #2c313a;
 }
 
-header #secure {
+.session-toolbar #secure {
   margin: * 2px * 0;
   padding: 0;
   size: 14px;
 }
 
-header #secure svg {
+.session-toolbar #secure svg {
   size: 14px;
 }
 
-header #secure:hover {
+.session-toolbar #secure:hover {
   background: none;
 }
 
-header .display-tabs {
+.session-toolbar .display-tabs {
   flow: horizontal;
   height: 36px;
   margin-left: 4px;
@@ -70,7 +82,7 @@ header .display-tabs {
   overflow-y: hidden;
 }
 
-header button.display-tab {
+.session-toolbar button.display-tab {
   appearance: none;
   margin: * 0;
   height: 24px;
@@ -87,29 +99,29 @@ header button.display-tab {
   cursor: pointer;
 }
 
-header button.display-tab:hover {
+.session-toolbar button.display-tab:hover {
   background: #dcdfe5;
   color: #1f2329;
 }
 
-header button.display-tab.active {
+.session-toolbar button.display-tab.active {
   background: #dce8fc;
   border-color: #c8d9f6;
   color: #153d78;
   font-weight: 500;
 }
 
-header button.display-tab svg {
+.session-toolbar button.display-tab svg {
   size: 13px;
   fill: #4e5664;
   margin: * 0;
 }
 
-header button.display-tab.active svg {
+.session-toolbar button.display-tab.active svg {
   fill: #245ca8;
 }
 
-header .toolbar-button-content {
+.session-toolbar .toolbar-button-content {
   flow: horizontal;
   height: 20px;
   border-spacing: 5px;
@@ -117,7 +129,7 @@ header .toolbar-button-content {
   pointer-events: none;
 }
 
-header .toolbar-button-content .toolbar-label {
+.session-toolbar .toolbar-button-content .toolbar-label {
   display: block;
   width: max-content;
   height: 20px;
@@ -131,7 +143,7 @@ header .toolbar-button-content .toolbar-label {
   text-overflow: ellipsis;
 }
 
-header button#add-virtual-display {
+.session-toolbar button#add-virtual-display {
   appearance: none;
   margin: * 0 * 2px;
   size: 24px;
@@ -147,12 +159,12 @@ header button#add-virtual-display {
   cursor: pointer;
 }
 
-header button#add-virtual-display:hover {
+.session-toolbar button#add-virtual-display:hover {
   background: #d5d9e0;
   color: #1f2329;
 }
 
-header .session-status {
+.session-toolbar .session-status {
   flow: horizontal;
   margin: * 0 * 6px;
   border-spacing: 4px;
@@ -161,27 +173,26 @@ header .session-status {
   font-size: 11px;
 }
 
-header .session-status svg {
+.session-toolbar .session-status svg {
   size: 13px;
   margin: * 0;
 }
 
-header .session-status span.session-timer {
+.session-toolbar .session-status span.session-timer {
   padding: 0;
   margin: * 0;
   color: #5c6472;
   font-variant-numeric: tabular-nums;
 }
 
-header .session-spacer {
+.session-toolbar .session-spacer {
   width: *;
   height: *;
 }
 
-header button#control-center {
+.session-toolbar button#control-center {
   appearance: none;
   margin: * 0;
-  popup-position: top-right bottom-right;
   height: 26px;
   padding: 0 11px;
   border: 1px solid #c5cad3;
@@ -195,183 +206,181 @@ header button#control-center {
   cursor: pointer;
 }
 
-header button#control-center:hover,
-header button#control-center:owns-popup {
+.session-toolbar button#control-center:hover,
+.session-toolbar button#control-center.active {
   border-color: #b4bac5;
   background: #c8cdd6;
 }
 
-header button#control-center svg {
+.session-toolbar button#control-center svg {
   size: 13px;
   fill: #2c313a;
   margin: * 0;
 }
 
 @media (width < 900px) {
-  header .session-peer {
+  .session-toolbar .session-peer {
     display: none;
   }
 }
 
 @media (width < 660px) {
-  header .session-status {
+  .session-toolbar .session-status {
     display: none;
   }
 }
 
-menu.uu-menu {
-  padding: 5px;
-  min-width: 185px;
+#control-center-overlay {
+  display: none;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 5;
+}
+
+@media platform == "OSX" {
+  #control-center-overlay {
+    top: 37px;
+  }
+}
+
+#control-center-overlay.open {
+  display: block;
+}
+
+.control-center-content, #control-center-backdrop {
+  size: *;
+}
+
+#control-center-panel {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+  width: 402px;
+  max-width: calc(100% - 20px);
+  height: 370px;
+  max-height: calc(100% - 20px);
+  flow: horizontal;
   background: #f7f9fd;
   border: 1px solid #c9ced7;
   border-radius: 10px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
-  color: #1f2329;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
   font: system;
-  font-size: 12.5px;
-}
-
-menu.uu-menu > li {
-  padding: 6px 26px 6px 28px;
+  font-size: 13px;
   color: #1f2329;
-  border-radius: 6px;
-  white-space: nowrap;
+  overflow: hidden;
+}
+
+.control-center-nav {
+  width: 115px;
+  height: *;
+  padding: 7px;
+  background: #e9eef7;
+  overflow-y: auto;
+}
+
+.control-center-settings {
+  size: *;
+  padding: 7px;
+  overflow: hidden;
+}
+
+.control-page {
+  display: none;
+  size: *;
+  overflow-y: auto;
+}
+
+.control-page.active {
+  display: block;
+}
+
+.control-heading {
+  margin: 5px 8px;
+  color: #505b70;
+  font-weight: 600;
+}
+
+#control-center-panel button {
+  display: block;
+  appearance: none;
   position: relative;
+  box-sizing: border-box;
+  width: *;
+  min-height: 29px;
+  padding: 3px 7px 3px 26px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: #1f2329;
+  text-align: left;
+  cursor: pointer;
 }
 
-menu.uu-menu > li:hover,
-menu.uu-menu > li:current {
-  color: #ffffff;
-  background: #285ba6;
+#control-center-panel button.selected {
+  background: #dce8fc;
+  color: #153d78;
 }
 
-menu.uu-menu > li.disabled-item {
-  color: #9aa1ad;
+#control-center-panel button:hover,
+#control-center-panel button:focus {
+  background: #e0e7f3;
+}
+
+#control-center-panel button:disabled {
+  color: #777e89;
+  background: transparent;
   cursor: default;
 }
 
-menu.uu-menu > li.disabled-item:hover,
-menu.uu-menu > li.disabled-item:current {
-  color: #9aa1ad;
-  background: transparent;
-}
-
-/* Override common.css `menu li span { display: none; }` explicitly */
-menu.uu-menu > li span.menu-check {
-  display: none;
-  padding: 0;
-  margin: 0;
+#control-center-panel .menu-icon, #control-center-panel .menu-check {
   position: absolute;
-  left: 8px;
-  top: 6px;
-  size: 12px;
+  top: 8px;
+  left: 7px;
+  size: 13px;
+  pointer-events: none;
 }
 
-menu.uu-menu > li.selected span.menu-check {
-  display: inline-block;
-  left: 8px;
-  top: 6px;
+#control-center-panel .menu-check {
+  visibility: hidden;
 }
 
-menu.uu-menu > li span.menu-check svg {
-  size: 12px;
-  fill: #1f2329;
+#control-center-panel button.selected .menu-check {
+  visibility: visible;
 }
 
-menu.uu-menu > li:hover span.menu-check svg,
-menu.uu-menu > li:current span.menu-check svg {
-  fill: #ffffff;
-}
-
-menu.uu-menu > li span.menu-icon {
-  display: inline-block;
-  padding: 0;
-  margin: 0;
-  position: absolute;
-  left: 8px;
-  top: 6px;
-  size: 14px;
-}
-
-menu.uu-menu > li span.menu-icon svg {
+#control-center-panel svg {
   size: 13px;
   fill: #3c424d;
 }
 
-menu.uu-menu > li:hover span.menu-icon svg,
-menu.uu-menu > li:current span.menu-icon svg {
-  fill: #ffffff;
+#control-center-panel #disconnect-session {
+  color: #ad323b;
 }
 
-menu.uu-menu > li span.menu-text {
-  display: inline;
-  padding: 0;
-  margin: 0;
-  color: inherit;
-}
-
-menu.uu-menu hr {
-  margin: 5px 6px;
-  border: 0;
+.control-center-nav hr {
+  margin: 6px 2px;
+  border: none;
   height: 1px;
-  background: #d6dae2;
+  background: #c9ced7;
 }
 
-menu.uu-menu > li#disconnect-session {
-  color: #e03e3e;
+.volume-slider-box {
+  padding: 7px 8px;
 }
 
-menu.uu-menu > li#disconnect-session span.menu-icon svg {
-  fill: #e03e3e;
-}
-
-menu.uu-menu > li#disconnect-session:hover,
-menu.uu-menu > li#disconnect-session:current {
-  color: #ffffff;
-  background: #e03e3e;
-}
-
-menu.uu-menu > li#disconnect-session:hover span.menu-icon svg,
-menu.uu-menu > li#disconnect-session:current span.menu-icon svg {
-  fill: #ffffff;
-}
-
-menu.uu-menu > li.volume-slider-box {
-  flow: vertical;
-  padding: 6px 12px 4px 12px;
-  min-width: 175px;
-  color: #1f2329;
-  background: transparent;
-}
-
-menu.uu-menu > li.volume-slider-box:hover,
-menu.uu-menu > li.volume-slider-box:current {
-  color: #1f2329;
-  background: transparent;
-}
-
-menu.uu-menu div.volume-slider-header {
+.volume-slider-header {
   flow: horizontal;
-  width: *;
-  margin-bottom: 4px;
-  font-size: 12px;
-  color: #4e5664;
+  margin-bottom: 6px;
 }
 
-menu.uu-menu div.volume-slider-header span {
-  display: inline-block;
-  padding: 0;
-  margin: 0;
-  color: #4e5664;
-}
-
-menu.uu-menu div.volume-slider-header span.vol-val {
+.volume-slider-header .vol-val {
   margin-left: *;
   font-weight: 600;
-  color: #1f2329;
 }
 
-menu.uu-menu input#audio-volume-slider {
+#control-center-panel input#audio-volume-slider {
   width: *;
-  margin: 2px 0;
 }

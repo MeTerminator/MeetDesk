@@ -1,6 +1,7 @@
 <html window-resizable window-frame="extended">
 
 <head>
+    <meta charset="utf-8">
     <style>
         @import url(common.css);
         @import url(remote.css);
@@ -28,6 +29,7 @@
 </header>
 
 <body>
+    <div #session-toolbar-host />
     <div #video-wrapper>
         <video #handler>
             <div #quality-monitor style="position: absolute; display: none" />
@@ -38,6 +40,7 @@
     </div>
     <div #file-transfer-wrapper>
     </div>
+    <div #control-center-overlay />
     <div #msgbox />
 </body>
 

@@ -5,33 +5,38 @@ import re
 
 def strip(s): return re.sub(r'\s+\n', '\n', re.sub(r'\n\s+', '\n', s))
 
-common_css = open('src/ui/common.css').read()
-common_tis = open('src/ui/common.tis', encoding='UTF8').read()
+def read_ui(name):
+    with open(f"src/ui/{name}", encoding="utf-8") as source:
+        return source.read()
 
-index = open('src/ui/index.html').read() \
-    .replace('@import url(index.css);', open('src/ui/index.css').read()) \
-    .replace('include "index.tis";', open('src/ui/index.tis').read()) \
-    .replace('include "msgbox.tis";', open('src/ui/msgbox.tis').read()) \
-    .replace('include "ab.tis";', open('src/ui/ab.tis').read())
 
-remote = open('src/ui/remote.html').read() \
-    .replace('@import url(remote.css);', open('src/ui/remote.css').read()) \
-    .replace('@import url(header.css);', open('src/ui/header.css').read()) \
-    .replace('@import url(file_transfer.css);', open('src/ui/file_transfer.css').read()) \
-    .replace('include "remote.tis";', open('src/ui/remote.tis').read()) \
-    .replace('include "msgbox.tis";', open('src/ui/msgbox.tis').read()) \
-    .replace('include "grid.tis";', open('src/ui/grid.tis').read()) \
-    .replace('include "header.tis";', open('src/ui/header.tis').read()) \
-    .replace('include "file_transfer.tis";', open('src/ui/file_transfer.tis').read()) \
-    .replace('include "port_forward.tis";', open('src/ui/port_forward.tis').read()) \
-    .replace('include "printer.tis";', open('src/ui/printer.tis').read())
+common_css = read_ui('common.css')
+common_tis = read_ui('common.tis')
 
-chatbox = open('src/ui/chatbox.html').read()
-install = open('src/ui/install.html').read().replace('include "install.tis";', open('src/ui/install.tis').read())
+index = read_ui('index.html') \
+    .replace('@import url(index.css);', read_ui('index.css')) \
+    .replace('include "index.tis";', read_ui('index.tis')) \
+    .replace('include "msgbox.tis";', read_ui('msgbox.tis')) \
+    .replace('include "ab.tis";', read_ui('ab.tis'))
 
-cm = open('src/ui/cm.html').read() \
-    .replace('@import url(cm.css);', open('src/ui/cm.css').read()) \
-    .replace('include "cm.tis";', open('src/ui/cm.tis').read())
+remote = read_ui('remote.html') \
+    .replace('@import url(remote.css);', read_ui('remote.css')) \
+    .replace('@import url(header.css);', read_ui('header.css')) \
+    .replace('@import url(file_transfer.css);', read_ui('file_transfer.css')) \
+    .replace('include "remote.tis";', read_ui('remote.tis')) \
+    .replace('include "msgbox.tis";', read_ui('msgbox.tis')) \
+    .replace('include "grid.tis";', read_ui('grid.tis')) \
+    .replace('include "header.tis";', read_ui('header.tis')) \
+    .replace('include "file_transfer.tis";', read_ui('file_transfer.tis')) \
+    .replace('include "port_forward.tis";', read_ui('port_forward.tis')) \
+    .replace('include "printer.tis";', read_ui('printer.tis'))
+
+chatbox = read_ui('chatbox.html')
+install = read_ui('install.html').replace('include "install.tis";', read_ui('install.tis'))
+
+cm = read_ui('cm.html') \
+    .replace('@import url(cm.css);', read_ui('cm.css')) \
+    .replace('include "cm.tis";', read_ui('cm.tis'))
 
 
 def compress(s):
@@ -41,11 +46,12 @@ def compress(s):
                                                                                   r'\"') + '"'
 
 
-with open('src/ui/inline.rs', 'wt') as fh:
+with open('src/ui/inline.rs', 'wt', encoding='utf-8') as fh:
     fh.write('const _COMMON_CSS: ' + compress(strip(common_css)) + ';\n')
     fh.write('const _COMMON_TIS: ' + compress(strip(common_tis)) + ';\n')
     fh.write('const _INDEX: ' + compress(strip(index)) + ';\n')
-    fh.write('const _REMOTE: ' + compress(strip(remote)) + ';\n')
+    # Sciter receives this page as a byte buffer without a transport charset.
+    fh.write('const _REMOTE: ' + compress("\ufeff" + strip(remote)) + ';\n')
     fh.write('const _CHATBOX: ' + compress(strip(chatbox)) + ';\n')
     fh.write('const _INSTALL: ' + compress(strip(install)) + ';\n')
     fh.write('const _CONNECTION_MANAGER: ' + compress(strip(cm)) + ';\n')

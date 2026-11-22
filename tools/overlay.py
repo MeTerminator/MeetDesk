@@ -7,12 +7,12 @@ root = Path(sys.argv[2])
 
 def write(path, contents):
     target = source / path
-    if not target.exists() or target.read_text() != contents:
-        target.write_text(contents)
+    if not target.exists() or target.read_text(encoding="utf-8") != contents:
+        target.write_text(contents, encoding="utf-8")
 
 
 def replace(path, old, new):
-    contents = (source / path).read_text()
+    contents = (source / path).read_text(encoding="utf-8")
     if new in contents:
         return
     if contents.count(old) != 1:
@@ -25,8 +25,8 @@ if sys.argv[3] == "server":
     sys.exit()
 
 replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-type = ["rlib"]')
-write("src/meetdesk_session.rs", (root / "native/session.rs").read_text())
-write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text())
+write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
+write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text(encoding="utf-8"))
 (source / "src/bin").mkdir(exist_ok=True)
 write("src/bin/meetdesk-native.rs", "fn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
 replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
@@ -211,6 +211,15 @@ replace(
             }
 
             if (password::approve_mode() == ApproveMode::Click''',
+)
+replace(
+    "src/ui.rs",
+    "    crate::platform::delegate::make_menubar(frame.get_host(), args.is_empty(), false);",
+    """    crate::platform::delegate::make_menubar(
+        frame.get_host(),
+        args.is_empty(),
+        crate::meetdesk_session::active(),
+    );""",
 )
 replace(
     "src/ui.rs",

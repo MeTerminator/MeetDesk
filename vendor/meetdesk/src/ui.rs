@@ -86,7 +86,7 @@ pub fn start(args: &mut [String]) {
     allow_err!(sciter::set_options(sciter::RuntimeOptions::UxTheming(true)));
     frame.set_title(&crate::get_app_name());
     #[cfg(target_os = "macos")]
-    crate::platform::delegate::make_menubar(frame.get_host(), args.is_empty());
+    crate::platform::delegate::make_menubar(frame.get_host(), args.is_empty(), false);
     #[cfg(windows)]
     crate::platform::try_set_window_foreground(frame.get_hwnd() as _);
     let page;
