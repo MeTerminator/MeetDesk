@@ -109,6 +109,13 @@ impl SciterHandler {
                     serde_json::Value::Bool(b) => {
                         value.set_item(k, b);
                     }
+                    serde_json::Value::Array(arr) if k == "rustdesk_virtual_displays" => {
+                        let mut displays = Value::array(0);
+                        for index in arr.iter().filter_map(|value| value.as_i64()) {
+                            displays.push(index as i32);
+                        }
+                        value.set_item(k, displays);
+                    }
                     serde_json::Value::Array(arr) if k == "supported_privacy_mode_impl" => {
                         let mut impls = Value::array(0);
                         for item in arr {
@@ -379,6 +386,10 @@ impl InvokeUiSession for SciterHandler {
     }
 
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool) {
+        if msgtype == "meetdesk-virtual-display-error" {
+            self.call2("virtualDisplayError", &make_args!(text));
+            return;
+        }
         self.call2(
             "msgbox_retry",
             &make_args!(msgtype, title, text, link, retry),
@@ -559,7 +570,6 @@ impl sciter::EventHandler for SciterSession {
         fn tunnel();
         fn lock_screen();
         fn reconnect(bool);
-        fn get_chatbox();
         fn get_icon();
         fn get_home_dir();
         fn get_next_job_id();
@@ -569,7 +579,6 @@ impl sciter::EventHandler for SciterSession {
         fn create_dir(i32, String, bool);
         fn remove_file(i32, String, i32, bool);
         fn read_remote_dir(String, bool);
-        fn send_chat(String);
         fn switch_display(i32);
         fn remove_dir_all(i32, String, bool, bool);
         fn confirm_delete_files(i32, i32);

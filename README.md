@@ -5,7 +5,7 @@
 - 账号、设备注册、被控权限和会话授权由 MeetDesk 的 Rust 服务管理。
 - 进入桌面和观看模式使用 RustDesk 原生会话。观看模式在被控端限制输入。
 - 文件传输与加密的多路端口映射使用同版本 RustDesk 的 Sciter 工具。
-- 设备控制台由 Rust 渲染 HTML，在本机浏览器中打开。会话窗口基于 RustDesk Sciter，提供分组会话控制、等比自适应缩放及双栏文件传输。
+- 设备控制台在本机桌面窗口中显示设备分组、详情、工具和快速启动。会话窗口基于 RustDesk Sciter，提供等比自适应缩放及双栏文件传输。
 - 参考版本中仅 Flutter 界面提供的入口和工具，例如终端，超出此次 Sciter 构建的覆盖范围。
 
 ## 构建
@@ -33,9 +33,13 @@ tools/build-meetdesk.sh client build
 
 ## 客户端
 
-1. 运行 `./bin/meetdesk`，在打开的本机控制台输入自托管 HTTPS 地址和账号。使用私有 CA 时运行 `./bin/meetdesk --ca /path/to/ca.pem`。
-2. 在被控电脑上进入「设置 → 安全」，开启同账号设备访问，并保持会话桌面和客户端运行。macOS 的画面采集和键鼠输入分别需要给运行原生引擎的应用授予屏幕录制和辅助功能权限。
+1. 运行 `./bin/meetdesk`，在 MeetDesk 桌面窗口输入自托管 HTTPS 地址和账号。使用私有 CA 时运行 `./bin/meetdesk --ca /path/to/ca.pem`。
+2. 在被控电脑上打开「设置」，开启同账号设备访问，并保持会话桌面和客户端运行。macOS 的画面采集和键鼠输入分别需要给运行原生引擎的应用授予屏幕录制和辅助功能权限。
 3. 在控制端选择设备，使用「进入桌面」「观看模式」「文件传输」或「端口映射」。账号服务持续核验会话。关闭访问或移除设备会撤销授权。
-4. 关闭本机浏览器标签页后，客户端进程继续运行。退出登录或结束 MeetDesk 进程可停止设备在线。
+4. 退出登录或关闭 MeetDesk 窗口会结束本机登录和远程访问。
+
+### Windows 虚拟屏
+
+被控端需要 Windows 10 2004 或更新版本。首次使用时，从 [Amyuni 下载虚拟显示驱动](https://www.amyuni.com/downloads/usbmmidd_v2.zip)，将完整的 `usbmmidd_v2` 文件夹放在被控端的 `meetdesk-native.exe` 同级目录。用管理员权限启动被控端 MeetDesk，再从远控窗口点击顶部 `+`，让引擎安装驱动并创建显示屏。驱动安装成功后可用普通权限启动 MeetDesk，再用 `+` 添加显示屏。
 
 完整链路见 [技术报告](docs/technical-report.md)。

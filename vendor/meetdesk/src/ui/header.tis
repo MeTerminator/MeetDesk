@@ -85,11 +85,6 @@ function stateChanged() {
     if (el) {
         el.state.disabled = fs;
     }
-    if (fs) {
-        $(header).style.set { display: "none" };
-    } else {
-        $(header).style.set { display: "block", padding: "0" };
-    }
     self.timer(1ms, adaptDisplay);
 }
 
@@ -103,7 +98,7 @@ try {
 } catch(_) {
     audio_volume = 100;
 }
-var pending_dpi_scales = {};
+var creating_virtual_display = false;
 
 function pad2(n) {
     return n < 10 ? ("0" + n) : ("" + n);
@@ -152,15 +147,8 @@ function getCurrentDisplayInfo() {
 }
 
 function getCurrentDpiScale() {
-    var idx = pi.current_display || 0;
     var d = getCurrentDisplayInfo();
-    if (d && d.dpi_scale && d.dpi_scale > 0) {
-        return d.dpi_scale;
-    }
-    if (pending_dpi_scales[idx]) {
-        return pending_dpi_scales[idx];
-    }
-    return 100;
+    return d && d.dpi_scale > 0 ? d.dpi_scale : 0;
 }
 
 function getBitratePreset() {
@@ -185,7 +173,7 @@ function getCurrentFps() {
         var n = fps.toInteger();
         if (n > 0) return n;
     }
-    return 60;
+    return 30;
 }
 
 function applyBitratePreset(preset, mbps) {
@@ -193,28 +181,55 @@ function applyBitratePreset(preset, mbps) {
     if (preset == "auto") {
         handler.save_image_quality("balanced");
     } else {
-        handler.set_option("meetdesk-bitrate-mbps", "" + mbps);
+        if (preset == "custom") handler.set_option("meetdesk-bitrate-mbps", "" + mbps);
         handler.set_bitrate_mbps(mbps, display_width || 1920, display_height || 1080);
     }
     toggleMenuState();
 }
 
+function refreshBitrateForDisplay() {
+    var preset = getBitratePreset();
+    if (preset == "auto") return;
+    var mbps = preset == "custom" ? getCustomBitrateMbps() : preset.toInteger();
+    handler.set_bitrate_mbps(mbps, display_width, display_height);
+}
+
 function createVirtualDisplay() {
-    var platform = (pi.platform || "").toString().toLowerCase();
-    if (platform != "windows") {
-        msgbox("nocancel", "创建虚拟屏", "当前被控端系统暂不支持虚拟屏（目前仅支持 Windows 10 2004 及以上版本）。", "", function() {});
+    if (creating_virtual_display) return;
+    var additions = pi.platform_additions || {};
+    if (additions.meetdesk_virtual_display == false ||
+        (pi.platform || "").toString().toLowerCase() != "windows") {
+        msgbox("nocancel", "创建虚拟屏", "虚拟屏需要 Windows 10 2004 或更新版本的被控端。", "", function() {});
         return;
     }
     var next_idx = 0;
-    var additions = pi.platform_additions || {};
     if (additions.idd_impl == "rustdesk_idd") {
+        next_idx = 1;
         var existing = additions.rustdesk_virtual_displays || [];
         while (existing.indexOf(next_idx) >= 0) {
             next_idx += 1;
         }
     }
+    creating_virtual_display = true;
+    header.update();
     handler.toggle_virtual_display(next_idx, true);
+    self.timer(30000ms, virtualDisplayTimeout);
 }
+
+function virtualDisplayTimeout() {
+    finishVirtualDisplay("等待虚拟屏超时，请检查被控端的虚拟显示驱动。");
+}
+
+function finishVirtualDisplay(error = null) {
+    self.timer(0ms, virtualDisplayTimeout);
+    creating_virtual_display = false;
+    header.update();
+    if (error) {
+        msgbox("nocancel", "虚拟屏", <div>{error}</div>, "", function() {});
+    }
+}
+
+handler.virtualDisplayError = finishVirtualDisplay;
 
 class Header: Reactor.Component {
     function this() {
@@ -247,7 +262,7 @@ class Header: Reactor.Component {
             var active = pi.current_display == i;
             var label = formatDisplayTitle(d, i);
             return <button class={active ? "display-tab active" : "display-tab"} display-index={i} title={label + " (" + d.width + "×" + d.height + ")"}>
-                {svg_display} {label}
+                <div .toolbar-button-content>{svg_display}<span .toolbar-label>{label}</span></div>
             </button>;
         });
 
@@ -257,13 +272,13 @@ class Header: Reactor.Component {
             <div .display-tabs>
                 {tabs}
             </div>
-            <button #add-virtual-display title="创建虚拟屏">+</button>
+            <button #add-virtual-display title={creating_virtual_display ? "正在创建虚拟屏" : "创建虚拟屏"} disabled={creating_virtual_display}>{creating_virtual_display ? "…" : "+"}</button>
             <div .session-status role="window-caption" title={title_conn}>
                 {svg_signal}
                 <span .session-timer>{formatDuration(session_seconds)}</span>
             </div>
             <div .session-spacer role="window-caption" />
-            <button #control-center>{svg_control_center} 控制中心</button>
+            <button #control-center><div .toolbar-button-content>{svg_control_center}<span .toolbar-label>控制中心</span></div></button>
             {this.renderControlCenterMenu()}
         </div>;
     }
@@ -272,11 +287,13 @@ class Header: Reactor.Component {
         var cur_disp = getCurrentDisplayInfo();
         var cur_disp_title = formatDisplayTitle(cur_disp, pi.current_display || 0);
         var (fx, fy, local_w, local_h) = view.screenBox(#frame, #rectw);
-        var orig_w = (cur_disp && cur_disp.original_width) ? cur_disp.original_width : (display_width || 1920);
-        var orig_h = (cur_disp && cur_disp.original_height) ? cur_disp.original_height : (display_height || 1080);
+        var current_w = cur_disp ? cur_disp.width : display_width;
+        var current_h = cur_disp ? cur_disp.height : display_height;
+        var orig_w = (cur_disp && cur_disp.original_width) ? cur_disp.original_width : current_w;
+        var orig_h = (cur_disp && cur_disp.original_height) ? cur_disp.original_height : current_h;
 
         var resolutions = (pi.resolutions || []).map(function(r) {
-            var selected = r.width == display_width && r.height == display_height;
+            var selected = r.width == current_w && r.height == current_h;
             return <li class={selected ? "remote-resolution selected" : "remote-resolution"} display-width={r.width} display-height={r.height}>
                 <span .menu-check>{svg_checkmark}</span>{r.width} × {r.height}
             </li>;
@@ -288,7 +305,7 @@ class Header: Reactor.Component {
                 <span .menu-check>{svg_checkmark}</span>缩放 {s}%
             </li>;
         });
-        var extra_scales = [225, 250, 300, 350].map(function(s) {
+        var extra_scales = [225, 250, 300, 350, 400, 450, 500].map(function(s) {
             return <li class={cur_scale == s ? "display-scale selected" : "display-scale"} scale-value={s}>
                 <span .menu-check>{svg_checkmark}</span>缩放 {s}%
             </li>;
@@ -319,29 +336,31 @@ class Header: Reactor.Component {
         var is_fs = view.windowState == View.WINDOW_FULL_SCREEN;
         var has_multi_display = (pi.displays || []).length > 1;
         var is_win_remote = (pi.platform || "").toString().toLowerCase() == "windows";
+        var additions = pi.platform_additions || {};
+        var has_virtual = additions.amyuni_virtual_displays > 0 ||
+            (additions.rustdesk_virtual_displays || []).length > 0;
 
         return <popup>
             <menu.context .uu-menu #display-options>
                 <li>
                     <span .menu-icon>{svg_display}</span>{cur_disp_title}
                     <menu.context .uu-menu #current-display-menu>
-                        <li #res-follow-local class={display_width == local_w && display_height == local_h ? "selected" : ""} display-width={local_w} display-height={local_h}>
-                            <span .menu-check>{svg_checkmark}</span>跟随当前显示屏 ({local_w} × {local_h})
+                        <li #res-follow-local class={current_w == local_w && current_h == local_h ? "selected" : ""} display-width={local_w} display-height={local_h}>
+                            <span .menu-check>{svg_checkmark}</span>设为本机分辨率 ({local_w} × {local_h})
                         </li>
-                        <li #res-follow-remote class={display_width == orig_w && display_height == orig_h ? "selected" : ""} display-width={orig_w} display-height={orig_h}>
-                            <span .menu-check>{svg_checkmark}</span>跟随被控端 ({orig_w} × {orig_h})
+                        <li #res-follow-remote class={current_w == orig_w && current_h == orig_h ? "selected" : ""} display-width={orig_w} display-height={orig_h}>
+                            <span .menu-check>{svg_checkmark}</span>恢复被控端分辨率 ({orig_w} × {orig_h})
                         </li>
                         {resolutions.length ? <li>其他分辨率
                             <menu.context .uu-menu>{resolutions}</menu>
                         </li> : ""}
-                        <hr />
-                        {primary_scales}
-                        <li>其他缩放
+                        {is_win_remote ? <hr /> : ""}
+                        {is_win_remote ? primary_scales : ""}
+                        {is_win_remote ? <li>其他缩放
                             <menu.context .uu-menu>{extra_scales}</menu>
-                        </li>
-                        <hr />
-                        <li #menu-create-virtual-display>创建虚拟屏</li>
-                        {is_win_remote && has_multi_display ? <li #menu-remove-virtual-displays>移除虚拟屏</li> : ""}
+                        </li> : ""}
+                        {has_virtual ? <hr /> : ""}
+                        {has_virtual ? <li #menu-remove-virtual-displays>移除虚拟屏</li> : ""}
                     </menu>
                 </li>
                 <li #next-display class={has_multi_display ? "" : "disabled-item"}>
@@ -420,10 +439,6 @@ class Header: Reactor.Component {
         }
     }
 
-    event click $(#menu-create-virtual-display) {
-        createVirtualDisplay();
-    }
-
     event click $(#menu-remove-virtual-displays) {
         handler.toggle_virtual_display(-1, false);
     }
@@ -461,9 +476,7 @@ class Header: Reactor.Component {
     event click $(li.display-scale) (_, me) {
         var scale = me.attributes["scale-value"].toInteger();
         var idx = pi.current_display || 0;
-        pending_dpi_scales[idx] = scale;
         handler.change_display_scale(idx, scale);
-        header.update();
     }
 
     event click $(li.bitrate-preset) (_, me) {
@@ -598,11 +611,6 @@ function toggleMenuState() {
             el.attributes.toggleClass("selected", el.id == style);
         }
 
-        for (var el in $$(li.remote-resolution)) {
-            el.attributes.toggleClass("selected", el.attributes["display-width"].toInteger() == display_width &&
-                el.attributes["display-height"].toInteger() == display_height);
-        }
-
         var cur_scale = getCurrentDpiScale();
         for (var el in $$(li.display-scale)) {
             el.attributes.toggleClass("selected", el.attributes["scale-value"].toInteger() == cur_scale);
@@ -659,7 +667,21 @@ handler.updatePi = function(v) {
 };
 
 handler.updateDisplays = function(v) {
+    var previous = pi.displays || [];
     pi.displays = v;
+    if (v.length && pi.current_display >= v.length) {
+        handler.switch_display(0);
+    }
+    if (creating_virtual_display && v.length > previous.length) {
+        finishVirtualDisplay();
+        for (var i = 0; i < v.length; ++i) {
+            var name = v[i].name;
+            if (!previous.filter(function(d) { return d.name == name; }).length) {
+                handler.switch_display(i);
+                break;
+            }
+        }
+    }
     header.update();
     if (is_port_forward) {
         view.windowState = View.WINDOW_MINIMIZED;

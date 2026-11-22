@@ -1,6 +1,6 @@
 header.session-header {
-  background: #e8eaed;
-  border-bottom: 1px solid #d0d4dc;
+  background: #f0f3f9;
+  border-bottom: 1px solid #d9e2ef;
 }
 
 header .session-toolbar {
@@ -12,7 +12,7 @@ header .session-toolbar {
   color: #1f2329;
   font: system;
   font-size: 12px;
-  vertical-align: middle;
+  content-vertical-align: middle;
 }
 
 @media platform == "OSX" {
@@ -65,17 +65,18 @@ header .display-tabs {
   height: 36px;
   margin-left: 4px;
   border-spacing: 3px;
-  vertical-align: bottom;
+  max-width: 53%;
+  overflow-x: scroll-indicator;
+  overflow-y: hidden;
 }
 
 header button.display-tab {
-  margin: 7px 0 0 0;
-  height: 29px;
-  max-width: 200px;
-  padding: 0 11px;
+  appearance: none;
+  margin: * 0;
+  height: 24px;
+  padding: 0 8px;
   border: 1px solid transparent;
-  border-bottom: none;
-  border-radius: 7px 7px 0 0;
+  border-radius: 6px;
   background: transparent;
   color: #4e5664;
   font: system;
@@ -92,25 +93,47 @@ header button.display-tab:hover {
 }
 
 header button.display-tab.active {
-  background: #ffffff;
-  border-color: #cfd4dc;
-  color: #1f2329;
+  background: #dce8fc;
+  border-color: #c8d9f6;
+  color: #153d78;
   font-weight: 500;
 }
 
 header button.display-tab svg {
   size: 13px;
   fill: #4e5664;
-  vertical-align: middle;
-  margin-right: 5px;
+  margin: * 0;
 }
 
 header button.display-tab.active svg {
-  fill: #1f2329;
+  fill: #245ca8;
+}
+
+header .toolbar-button-content {
+  flow: horizontal;
+  height: 20px;
+  border-spacing: 5px;
+  margin: * 0;
+  pointer-events: none;
+}
+
+header .toolbar-button-content .toolbar-label {
+  display: block;
+  width: max-content;
+  height: 20px;
+  line-height: 20px;
+  margin: 0;
+  padding: 0;
+  color: inherit;
+  max-width: 160px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 
 header button#add-virtual-display {
-  margin: 8px 0 0 2px;
+  appearance: none;
+  margin: * 0 * 2px;
   size: 24px;
   padding: 0;
   border: none;
@@ -156,13 +179,14 @@ header .session-spacer {
 }
 
 header button#control-center {
+  appearance: none;
   margin: * 0;
-  max-width: max-content;
+  popup-position: top-right bottom-right;
   height: 26px;
   padding: 0 11px;
   border: 1px solid #c5cad3;
   border-radius: 7px;
-  background: #d6dae1;
+  background: #ffffff;
   color: #1f2329;
   font: system;
   font-size: 12px;
@@ -180,15 +204,25 @@ header button#control-center:owns-popup {
 header button#control-center svg {
   size: 13px;
   fill: #2c313a;
-  vertical-align: middle;
-  margin-right: 5px;
+  margin: * 0;
 }
 
-/* UU Remote light frosted Control Center popup menu */
+@media (width < 900px) {
+  header .session-peer {
+    display: none;
+  }
+}
+
+@media (width < 660px) {
+  header .session-status {
+    display: none;
+  }
+}
+
 menu.uu-menu {
   padding: 5px;
   min-width: 185px;
-  background: #eff1f4;
+  background: #f7f9fd;
   border: 1px solid #c9ced7;
   border-radius: 10px;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
@@ -208,7 +242,7 @@ menu.uu-menu > li {
 menu.uu-menu > li:hover,
 menu.uu-menu > li:current {
   color: #ffffff;
-  background: #007aff;
+  background: #285ba6;
 }
 
 menu.uu-menu > li.disabled-item {

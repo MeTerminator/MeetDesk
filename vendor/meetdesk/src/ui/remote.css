@@ -9,6 +9,7 @@ div#video-wrapper {
     min-width: 0;
     min-height: 0;
     background: #101b29;
+    overflow: auto;
 }
 
 div#video-wrapper.fitted {

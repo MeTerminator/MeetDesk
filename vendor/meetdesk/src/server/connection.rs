@@ -2019,7 +2019,9 @@ impl Connection {
                 "is_installed".into(),
                 json!(crate::platform::is_installed()),
             );
-            if crate::platform::is_installed() {
+            if crate::meetdesk_session::active() {
+                platform_additions.extend(virtual_display_manager::meetdesk_platform_additions());
+            } else if crate::platform::is_installed() {
                 platform_additions.extend(virtual_display_manager::get_platform_additions());
             }
             platform_additions.insert(
@@ -4831,6 +4833,31 @@ impl Connection {
 
     #[cfg(windows)]
     async fn toggle_virtual_display(&mut self, t: ToggleVirtualDisplay) {
+        if crate::meetdesk_session::active() {
+            let result = tokio::task::spawn_blocking(move || {
+                if t.on {
+                    virtual_display_manager::plug_in_meetdesk_monitor(t.display)
+                } else {
+                    virtual_display_manager::plug_out_monitor(t.display, false, true)
+                }
+            })
+            .await
+            .map_err(hbb_common::anyhow::Error::from)
+            .and_then(|result| result);
+            if let Err(error) = result {
+                log::warn!("MeetDesk virtual display request failed: {error}");
+                let mut msg = Message::new();
+                msg.set_message_box(MessageBox {
+                    msgtype: "meetdesk-virtual-display-error".to_owned(),
+                    title: "虚拟屏".to_owned(),
+                    text: error.to_string(),
+                    ..Default::default()
+                });
+                self.send(msg).await;
+            }
+            return;
+        }
+
         let make_msg = |text: String| {
             let mut msg_out = Message::new();
             let res = MessageBox {

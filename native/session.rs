@@ -104,6 +104,21 @@ fn configure(profile: &NativeProfile, viewer: bool) -> ResultType<()> {
     Config::set_id(&profile.id);
     if !viewer {
         Config::set_key_confirmed(false);
+        // The engine announces these capabilities before validating the MeetDesk grant.
+        use base::config::keys::*;
+        for key in [
+            OPTION_ENABLE_KEYBOARD,
+            OPTION_ENABLE_CLIPBOARD,
+            OPTION_ENABLE_AUDIO,
+            OPTION_ENABLE_FILE_TRANSFER,
+            OPTION_ENABLE_TUNNEL,
+            OPTION_ENABLE_REMOTE_RESTART,
+            OPTION_ENABLE_RECORD_SESSION,
+            OPTION_ENABLE_BLOCK_INPUT,
+            OPTION_ENABLE_PRIVACY_MODE,
+        ] {
+            Config::set_option(key.into(), "Y".into());
+        }
     }
     Config::set_option("custom-rendezvous-server".into(), signaling.clone());
     Config::set_option("relay-server".into(), network.relay.clone());

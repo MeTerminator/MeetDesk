@@ -1,321 +1,985 @@
-use std::fmt::Write;
+use std::{
+    collections::BTreeMap,
+    fs,
+    path::{Path, PathBuf},
+    sync::{mpsc, Arc},
+    time::{Duration, Instant},
+};
 
-use meetdesk::protocol::Device;
+use anyhow::{anyhow, Result};
+use eframe::egui::{self, Color32, Id, RichText, Stroke, Vec2};
+use meetdesk::protocol::{Device, Mode};
+use tokio::runtime::Handle;
 
-use super::{Page, SignedIn};
+use super::{Action, Panel, SignedIn, Snapshot};
 
-pub(super) fn render(
-    path: &str,
-    user: Option<&SignedIn>,
-    mut devices: Vec<Device>,
-    page: Page,
-    note: &str,
-) -> String {
-    let mut html = String::from(
-        r#"<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MeetDesk</title><link rel="stylesheet" href="/panel.css">"#,
-    );
-    if user.is_some() && page.tab.as_deref() != Some("detail") {
-        html.push_str(r#"<meta http-equiv="refresh" content="8">"#);
-    }
-    html.push_str("</head><body>");
-    let notice = if note.is_empty() {
-        String::new()
-    } else {
-        format!(r#"<p class="notice" role="status">{}</p>"#, escape(note))
+const INK: Color32 = Color32::from_rgb(22, 37, 49);
+const MUTED: Color32 = Color32::from_rgb(83, 104, 120);
+const PAPER: Color32 = Color32::from_rgb(252, 253, 254);
+const RAIL: Color32 = Color32::from_rgb(235, 242, 246);
+const LINE: Color32 = Color32::from_rgb(215, 226, 232);
+const TINT: Color32 = Color32::from_rgb(225, 241, 243);
+const ACCENT: Color32 = Color32::from_rgb(16, 96, 112);
+const ONLINE: Color32 = Color32::from_rgb(9, 133, 94);
+const DANGER: Color32 = Color32::from_rgb(160, 42, 56);
+const REFRESH: Duration = Duration::from_secs(8);
+
+const TOOLS: [(Mode, &str); 4] = [
+    (Mode::Control, "进入桌面"),
+    (Mode::Files, "文件传输"),
+    (Mode::View, "观看模式"),
+    (Mode::Tunnel, "端口映射"),
+];
+
+pub(super) fn run(panel: Arc<Panel>, runtime: Handle, data: PathBuf) -> Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: egui::ViewportBuilder::default()
+            .with_app_id("com.meetdesk.client")
+            .with_inner_size([1030.0, 710.0])
+            .with_min_inner_size([720.0, 520.0]),
+        ..Default::default()
     };
-    let Some(user) = user else {
-        let _ = write!(
-            html,
-            r#"<main class="login-screen"><div class="login-visual">{}<div class="orbit" aria-hidden="true"></div><div class="orb-copy"><h2>自己的设备，随时可达。</h2><p>在你管理的服务器上连接、查看和控制自己的电脑。</p></div></div><div class="login-panel"><section class="login-card"><h1>连接 MeetDesk</h1><p>输入自托管服务器地址和账号。</p>{notice}<form method="post" action="{path}"><input type="hidden" name="action" value="login"><label>服务器地址<input name="server" required placeholder="desk.example.com:8443" autocomplete="url"></label><label>账号<input name="username" required autocomplete="username"></label><label>密码<input name="password" type="password" required autocomplete="current-password"></label><button class="button primary">登录</button></form></section></div></main></body></html>"#,
-            brand()
-        );
-        return html;
-    };
-    let local = user.welcome.device_id.as_str();
-    devices.sort_by_key(|d| (d.id != local, d.name.to_lowercase()));
-    let selected = page
-        .device
-        .as_ref()
-        .and_then(|value| devices.iter().find(|d| &d.id == value));
-    let tabs = ["general", "security", "keyboard", "network"];
-    let tab = page.tab.as_deref().filter(|key| tabs.contains(key));
-    let detail = page.tab.as_deref() == Some("detail");
-    let current = if tab.is_some() {
-        "设置"
-    } else if let Some(d) = selected {
-        &d.name
-    } else {
-        "全部设备"
-    };
-    let _ = write!(
-        html,
-        r#"<div class="shell"><aside class="sidebar">{}<nav class="nav" aria-label="设备导航"><p class="nav-label">我的设备</p><div class="sidebar-devices">"#,
-        brand()
-    );
-    for d in devices.iter().filter(|d| d.id != local) {
-        let name = escape(&d.name);
-        let active = selected.is_some_and(|chosen| d.id == chosen.id) && tab.is_none();
-        let _ = write!(
-            html,
-            r#"<a class="nav-item"{} href="{path}?device={}"><span class="device-icon">▤</span><span>{name}</span>{}</a>"#,
-            aria_current(active),
-            d.id,
-            dot(d.online)
-        );
-    }
-    let _ = write!(
-        html,
-        r#"</div><a class="nav-item"{} href="{path}"><span class="device-icon">⊞</span><span>全部设备</span></a></nav><div class="sidebar-foot"><a class="nav-item"{} href="{path}?tab=general">⚙　设置</a></div></aside><main class="workspace"><header class="topbar"><strong>{}</strong><div class="top-actions"><span class="identity">{}</span><a class="button" href="{path}">刷新</a><a class="button icon" aria-label="设置" href="{path}?tab=general">⚙</a></div></header><div class="content">{notice}"#,
-        aria_current(selected.is_none() && tab.is_none()),
-        aria_current(tab.is_some()),
-        escape(current),
-        escape(&user.username)
-    );
-
-    if let Some(tab) = tab {
-        settings(
-            &mut html,
-            path,
-            tab,
-            user,
-            devices.iter().find(|device| device.id == local),
-        );
-    } else if let Some(device) = selected.filter(|d| !detail && d.id != local) {
-        let enabled = device.online && device.sharing;
-        let description = if enabled {
-            "连接设备后，在 RustDesk 会话窗口操作。"
-        } else if device.online {
-            "请在该设备上开启同账号访问。"
-        } else {
-            "设备上线后可连接。"
-        };
-        let _ = write!(
-            html,
-            r#"<div class="device-heading"><div><h1>{}</h1>{}</div><a class="button" href="{path}?tab=detail&amp;device={}">设备详情</a></div><section class="hero"><div class="orbit" aria-hidden="true"></div><div><h2>远程桌面</h2><p>{description}</p></div>{}</section><div class="hero-tools">{}{}{}</div>"#,
-            escape(&device.name),
-            status(device),
-            device.id,
-            form(
-                path,
-                "control",
-                Some(&device.id),
-                "进入桌面　→",
-                "primary",
-                !enabled
-            ),
-            form(path, "view", Some(&device.id), "观看模式", "", !enabled),
-            form(path, "files", Some(&device.id), "文件传输", "", !enabled),
-            form(path, "tunnel", Some(&device.id), "端口映射", "", !enabled)
-        );
-    } else {
-        let _ = write!(
-            html,
-            r#"<div class="page-heading"><h1>全部设备</h1><p>在其他电脑上登录同一服务器和账号，即可自动登记到设备列表。</p></div><div class="group-title"><h2>电脑</h2><span>{} 台</span></div><div class="device-list">"#,
-            devices.len()
-        );
-        for d in &devices {
-            let name = escape(&d.name);
-            let system = platform(&d.platform);
-            let body = format!(
-                r#"<span class="tile">{}</span><span><strong>{name}</strong><small>{system}</small></span>"#,
-                if d.platform == "windows" {
-                    "⊞"
-                } else {
-                    "▤"
-                }
-            );
-            let device_link = if d.id == local {
-                format!(r#"<div class="row-name">{body}</div><span class="tag">本机</span>"#)
-            } else {
-                format!(
-                    r#"<a class="row-name" href="{path}?device={}">{body}</a>"#,
-                    d.id
-                )
-            };
-            let _ = write!(
-                html,
-                r#"<article class="device-row">{device_link}{}<a class="button icon" aria-label="设备详情" href="{path}?tab=detail&amp;device={}">ⓘ</a></article>"#,
-                status(d),
-                d.id
-            );
-        }
-        let _ = write!(
-            html,
-            r#"</div><section class="local-card"><div><h2>本机远程访问</h2><p>在安全设置中管理同账号设备访问。</p></div><a class="button" href="{path}?tab=security">安全设置</a></section>"#
-        );
-    }
-    html.push_str("</div></main></div>");
-    if detail {
-        if let Some(device) = selected {
-            device_details(
-                &mut html,
-                path,
-                device,
-                local,
-                page.message.as_deref() == Some("确认移除"),
-            );
-        }
-    }
-    html.push_str("</body></html>");
-    html
+    eframe::run_native(
+        "MeetDesk",
+        options,
+        Box::new(move |context| Ok(Box::new(Desktop::new(context, panel, runtime, data)))),
+    )
+    .map_err(|error| anyhow!("无法打开 MeetDesk 窗口：{error}"))
 }
 
-fn settings(html: &mut String, path: &str, tab: &str, account: &SignedIn, local: Option<&Device>) {
-    html.push_str(r#"<div class="page-heading"><h1>设置</h1></div><nav class="settings-nav" aria-label="设置分类">"#);
-    for (id, name) in [
-        ("general", "常规"),
-        ("security", "安全"),
-        ("keyboard", "键盘"),
-        ("network", "网络"),
-    ] {
-        let _ = write!(
-            html,
-            r#"<a class="button"{} href="{path}?tab={id}">{name}</a>"#,
-            aria_current(tab == id)
-        );
-    }
-    html.push_str(r#"</nav><section class="settings-card">"#);
-    match tab {
-        "security" => {
-            let sharing = local.is_some_and(|d| d.sharing);
-            let _ = write!(
-                html,
-                r#"<div class="setting-row"><div><strong>允许同账号设备访问本机</strong><p>{}</p></div>{}</div>"#,
-                if sharing {
-                    "已开启。关闭后，当前进入本机的会话将结束。"
-                } else {
-                    "已关闭。开启后，同账号设备可远程访问本机。"
-                },
-                form(
-                    path,
-                    if sharing { "disable" } else { "enable" },
-                    None,
-                    if sharing { "关闭" } else { "开启" },
-                    if sharing { "" } else { "primary" },
-                    !sharing && !local.is_some_and(|d| d.online)
+enum Dialog {
+    Settings,
+    Details {
+        device: String,
+        name: String,
+        confirm: bool,
+    },
+    Tools(String),
+    Shortcuts {
+        device: String,
+        modes: Vec<Mode>,
+    },
+}
+
+struct Completed {
+    action_error: Option<String>,
+    snapshot: Snapshot,
+    refreshing: bool,
+}
+
+struct Desktop {
+    panel: Arc<Panel>,
+    runtime: Handle,
+    receive: mpsc::Receiver<Completed>,
+    send: mpsc::Sender<Completed>,
+    account: Option<SignedIn>,
+    devices: Vec<Device>,
+    pending: bool,
+    last_refresh: Instant,
+    notice: Option<String>,
+    selected: Option<String>,
+    dialog: Option<Dialog>,
+    server: String,
+    username: String,
+    password: String,
+    cover: Option<egui::TextureHandle>,
+    shortcut_file: PathBuf,
+    shortcuts: BTreeMap<String, Vec<Mode>>,
+}
+
+impl Desktop {
+    fn new(
+        context: &eframe::CreationContext<'_>,
+        panel: Arc<Panel>,
+        runtime: Handle,
+        data: PathBuf,
+    ) -> Self {
+        let ctx = &context.egui_ctx;
+        setup_style(ctx);
+        let cover = image::load_from_memory(include_bytes!("../../../assets/desktop-cover.jpg"))
+            .ok()
+            .map(|image| {
+                let pixels = image.into_rgba8();
+                ctx.load_texture(
+                    "MeetDesk desktop cover",
+                    egui::ColorImage::from_rgba_unmultiplied(
+                        [pixels.width() as usize, pixels.height() as usize],
+                        pixels.as_raw(),
+                    ),
+                    egui::TextureOptions::LINEAR,
                 )
+            });
+        let (send, receive) = mpsc::channel();
+        let shortcut_file = data.join("desktop-shortcuts.json");
+        let shortcuts = fs::read(&shortcut_file)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            panel,
+            runtime,
+            send,
+            receive,
+            account: None,
+            devices: Vec::new(),
+            pending: false,
+            last_refresh: Instant::now(),
+            notice: None,
+            selected: None,
+            dialog: None,
+            server: String::new(),
+            username: String::new(),
+            password: String::new(),
+            cover,
+            shortcut_file,
+            shortcuts,
+        }
+    }
+
+    fn dispatch(&mut self, ctx: &egui::Context, action: Action) {
+        if self.pending {
+            return;
+        }
+        self.pending = true;
+        let refreshing = matches!(action, Action::Refresh);
+        if !refreshing {
+            self.notice = None;
+        }
+        let panel = self.panel.clone();
+        let send = self.send.clone();
+        let ctx = ctx.clone();
+        self.runtime.spawn(async move {
+            let action_error = panel
+                .perform(action)
+                .await
+                .err()
+                .map(|error| error.to_string());
+            let snapshot = panel.snapshot().await;
+            let _ = send.send(Completed {
+                action_error,
+                snapshot,
+                refreshing,
+            });
+            ctx.request_repaint();
+        });
+    }
+
+    fn tick(&mut self, ctx: &egui::Context) {
+        while let Ok(result) = self.receive.try_recv() {
+            self.pending = false;
+            self.last_refresh = Instant::now();
+            if !result.refreshing || result.action_error.is_some() {
+                self.notice = result.action_error;
+            }
+            let Snapshot {
+                account,
+                devices,
+                expired,
+            } = result.snapshot;
+            if expired {
+                self.notice = Some("会话已过期，请重新登录。".into());
+            }
+            if account.is_none() {
+                self.selected = None;
+                self.dialog = None;
+            }
+            match devices {
+                Ok(devices) => {
+                    if self
+                        .selected
+                        .as_ref()
+                        .is_some_and(|id| !devices.iter().any(|d| &d.id == id))
+                    {
+                        self.selected = None;
+                    }
+                    self.devices = devices;
+                }
+                Err(error) => {
+                    let same_account = self
+                        .account
+                        .as_ref()
+                        .zip(account.as_ref())
+                        .is_some_and(|(old, new)| old.welcome.device_id == new.welcome.device_id);
+                    if !same_account {
+                        self.devices.clear();
+                    }
+                    self.notice
+                        .get_or_insert_with(|| format!("无法刷新设备列表：{error}"));
+                }
+            }
+            self.account = account;
+        }
+        if self.account.is_some() && !self.pending {
+            if self.last_refresh.elapsed() >= REFRESH {
+                self.dispatch(ctx, Action::Refresh);
+            } else {
+                ctx.request_repaint_after(REFRESH.saturating_sub(self.last_refresh.elapsed()));
+            }
+        }
+    }
+
+    fn login(&mut self, ui: &mut egui::Ui) {
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() * 0.13).clamp(24.0, 100.0));
+            ui.label(RichText::new("MeetDesk").size(35.0).strong());
+            ui.label(RichText::new("登录你的自托管账号").size(15.0).color(MUTED));
+            ui.add_space(24.0);
+            egui::Frame::new()
+                .fill(Color32::WHITE)
+                .corner_radius(16)
+                .stroke(Stroke::new(1.0, LINE))
+                .inner_margin(24)
+                .show(ui, |ui| {
+                    ui.set_width(330.0);
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.label("服务器地址");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.server)
+                                .id_salt("server")
+                                .desired_width(f32::INFINITY)
+                                .hint_text("desk.example.com:8443"),
+                        );
+                        ui.add_space(8.0);
+                        ui.label("账号");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.username)
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(8.0);
+                        ui.label("密码");
+                        let password = ui.add(
+                            egui::TextEdit::singleline(&mut self.password)
+                                .password(true)
+                                .desired_width(f32::INFINITY),
+                        );
+                        ui.add_space(12.0);
+                        let valid = !self.pending
+                            && !self.server.trim().is_empty()
+                            && !self.username.trim().is_empty()
+                            && !self.password.is_empty();
+                        let enter = password.lost_focus()
+                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                        if ui
+                            .add_enabled(
+                                valid,
+                                primary(if self.pending {
+                                    "正在登录…"
+                                } else {
+                                    "登录"
+                                })
+                                .min_size(egui::vec2(ui.available_width(), 35.0)),
+                            )
+                            .clicked()
+                            || valid && enter
+                        {
+                            let action = Action::Login {
+                                server: self.server.clone(),
+                                username: self.username.trim().to_owned(),
+                                password: std::mem::take(&mut self.password),
+                            };
+                            self.dispatch(ui.ctx(), action);
+                        }
+                        self.show_notice(ui);
+                    });
+                });
+        });
+    }
+
+    fn workspace(&mut self, ctx: &egui::Context) {
+        let local = self
+            .account
+            .as_ref()
+            .map(|account| account.welcome.device_id.clone())
+            .unwrap_or_default();
+        egui::SidePanel::left("device-navigation")
+            .exact_width(210.0)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(RAIL)
+                    .inner_margin(15)
+                    .stroke(Stroke::new(1.0, LINE)),
+            )
+            .show(ctx, |ui| {
+                ui.label(RichText::new("MeetDesk").size(24.0).strong().color(ACCENT));
+                ui.add_space(23.0);
+                if navigation(ui, "全部设备", self.selected.is_none()) {
+                    self.selected = None;
+                }
+                ui.add_space(17.0);
+                ui.label(RichText::new("我的设备").color(MUTED).size(12.0).strong());
+                ui.add_space(6.0);
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for device in self.devices.iter().filter(|d| d.id != local) {
+                        ui.horizontal(|ui| {
+                            status_dot(ui, device.online);
+                            if navigation(
+                                ui,
+                                &device.name,
+                                self.selected.as_deref() == Some(&device.id),
+                            ) {
+                                self.selected = Some(device.id.clone());
+                            }
+                        });
+                    }
+                });
+            });
+        let selected = self
+            .selected
+            .as_ref()
+            .and_then(|id| self.devices.iter().find(|device| &device.id == id))
+            .cloned();
+        egui::TopBottomPanel::top("workspace-header")
+            .show_separator_line(false)
+            .frame(
+                egui::Frame::new()
+                    .fill(Color32::WHITE)
+                    .inner_margin(egui::Margin::symmetric(25, 14))
+                    .stroke(Stroke::new(1.0, LINE)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("设置").clicked() {
+                            self.dialog = Some(Dialog::Settings);
+                        }
+                        let refresh = ui.add_enabled(!self.pending, egui::Button::new("刷新"));
+                        if refresh.clicked() {
+                            self.dispatch(ctx, Action::Refresh);
+                        }
+                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            let title =
+                                selected.as_ref().map_or("全部设备", |d| d.name.as_str());
+                            ui.add(
+                                egui::Label::new(RichText::new(title).size(19.0).strong())
+                                    .truncate(),
+                            );
+                            if let Some(device) = &selected {
+                                if ui.small_button("详情").clicked() {
+                                    self.dialog = Some(details(device));
+                                }
+                            }
+                        });
+                    });
+                });
+            });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(PAPER)
+                    .inner_margin(egui::Margin::symmetric(27, 23)),
+            )
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    self.show_notice(ui);
+                    if let Some(device) = &selected {
+                        self.device(ui, device);
+                    } else {
+                        self.device_list(ui, &local);
+                    }
+                });
+            });
+    }
+
+    fn show_notice(&mut self, ui: &mut egui::Ui) {
+        if let Some(notice) = &self.notice {
+            ui.label(RichText::new(notice).color(DANGER));
+            ui.add_space(8.0);
+        }
+    }
+
+    fn device_list(&mut self, ui: &mut egui::Ui, local: &str) {
+        if self.devices.is_empty() {
+            ui.label("在另一台设备登录同一账号后，设备会显示在这里。");
+        }
+        for (group, title) in [(0, "电脑"), (1, "手机和平板"), (2, "电视"), (3, "其他设备")]
+        {
+            let devices: Vec<_> = self
+                .devices
+                .iter()
+                .filter(|d| platform_group(&d.platform) == group)
+                .collect();
+            if devices.is_empty() {
+                continue;
+            }
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(16.0).strong());
+                ui.label(RichText::new(devices.len().to_string()).color(MUTED));
+            });
+            ui.add_space(6.0);
+            for device in devices {
+                card().show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        platform_tile(ui, device);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("详情").clicked() {
+                                self.dialog = Some(details(device));
+                            }
+                            if device.id != local && ui.button("打开").clicked() {
+                                self.selected = Some(device.id.clone());
+                            }
+                            status(ui, device.online);
+                            if device.id == local {
+                                ui.label(RichText::new("本机").color(ACCENT));
+                            }
+                            ui.with_layout(
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    let name =
+                                        egui::Label::new(RichText::new(&device.name).strong())
+                                            .truncate();
+                                    let name = if device.id == local {
+                                        name
+                                    } else {
+                                        name.sense(egui::Sense::click())
+                                    };
+                                    if ui.add(name).clicked() && device.id != local {
+                                        self.selected = Some(device.id.clone());
+                                    }
+                                },
+                            );
+                        });
+                    });
+                });
+                ui.add_space(7.0);
+            }
+            ui.add_space(15.0);
+        }
+    }
+
+    fn device(&mut self, ui: &mut egui::Ui, device: &Device) {
+        let ready = can_connect(device);
+        let width = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(
+            egui::vec2(width, (width * 0.36).clamp(175.0, 265.0)),
+            egui::Sense::hover(),
+        );
+        ui.painter()
+            .rect_filled(rect, 14, Color32::from_rgb(15, 42, 62));
+        if let Some(cover) = &self.cover {
+            let image_aspect = cover.aspect_ratio();
+            let ratio = (rect.aspect_ratio() / image_aspect).min(1.0);
+            let uv = egui::Rect::from_min_max(
+                egui::pos2((1.0 - ratio) / 2.0, 0.0),
+                egui::pos2((1.0 + ratio) / 2.0, 1.0),
             );
+            egui::Image::new(cover)
+                .uv(uv)
+                .corner_radius(14)
+                .paint_at(ui, rect);
         }
-        "network" => {
-            let network = &account.welcome.transport;
-            let _ = write!(
-                html,
-                r#"<div class="setting-row"><strong>账号服务器</strong><span class="value">{}</span></div><div class="setting-row"><strong>信令</strong><span class="value">{}</span></div><div class="setting-row"><strong>中继</strong><span class="value">{}</span></div>"#,
-                escape(&account.server),
-                escape(&network.rendezvous),
-                escape(&network.relay)
+        let controls = egui::Rect::from_min_max(
+            egui::pos2(rect.left() + 23.0, rect.top() + 21.0),
+            egui::pos2(rect.right() - 23.0, rect.bottom() - 20.0),
+        );
+        ui.scope_builder(egui::UiBuilder::new().max_rect(controls), |ui| {
+            status(ui, device.online);
+            ui.add_space(5.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new("远程桌面")
+                        .size(26.0)
+                        .strong()
+                        .color(Color32::WHITE),
+                )
+                .truncate(),
             );
-        }
-        "keyboard" => {
-            html.push_str(r#"<div class="setting-row"><div><strong>远控键盘</strong><p>键盘映射、输入模式和会话快捷键可在 RustDesk 远控窗口中设置。</p></div></div>"#);
-        }
-        _ => {
-            if let Some(device) = local {
-                let _ = write!(
-                    html,
-                    r#"<div class="setting-row"><div><strong>本机</strong><p>{}</p></div><a class="button" href="{path}?tab=detail&amp;device={}">设备详情</a></div>"#,
-                    escape(&device.name),
-                    device.id
+            if !ready {
+                ui.label(
+                    RichText::new(if device.online {
+                        "该设备尚未开启同账号访问"
+                    } else {
+                        "设备离线"
+                    })
+                    .color(Color32::WHITE),
                 );
             }
-            let _ = write!(
-                html,
-                r#"<div class="setting-row"><div><strong>当前账号</strong><p>{}</p></div>{}</div>"#,
-                escape(&account.username),
-                form(path, "logout", None, "退出登录", "danger", false)
+            ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+                if ui
+                    .add_enabled(
+                        ready && !self.pending,
+                        primary("进入桌面  →").min_size(egui::vec2(120.0, 37.0)),
+                    )
+                    .clicked()
+                {
+                    self.launch(ui.ctx(), device, Mode::Control);
+                }
+            });
+        });
+        ui.add_space(9.0);
+        card().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                for (mode, label) in TOOLS.into_iter().skip(1) {
+                    if ui
+                        .add_enabled(
+                            ready && !self.pending,
+                            egui::Button::new(label).min_size(egui::vec2(100.0, 33.0)),
+                        )
+                        .clicked()
+                    {
+                        self.launch(ui.ctx(), device, mode);
+                    }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("更多工具").clicked() {
+                        self.dialog = Some(Dialog::Tools(device.id.clone()));
+                    }
+                });
+            });
+        });
+
+        ui.add_space(22.0);
+        ui.label(RichText::new("快速启动").size(17.0).strong());
+        ui.add_space(7.0);
+        let pinned = self.shortcuts.get(&device.id).cloned().unwrap_or_default();
+        card().show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if pinned.is_empty() {
+                let button = egui::Button::new(RichText::new("+  添加快捷入口").color(ACCENT))
+                    .frame(false)
+                    .min_size(egui::vec2(ui.available_width(), 80.0));
+                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                    if ui.add(button).clicked() {
+                        self.dialog = Some(Dialog::Shortcuts {
+                            device: device.id.clone(),
+                            modes: pinned,
+                        });
+                    }
+                });
+                return;
+            }
+            ui.horizontal_wrapped(|ui| {
+                for (mode, label) in TOOLS.into_iter().filter(|(mode, _)| pinned.contains(mode)) {
+                    if ui
+                        .add_enabled(
+                            ready && !self.pending,
+                            egui::Button::new(label).min_size(egui::vec2(108.0, 36.0)),
+                        )
+                        .clicked()
+                    {
+                        self.launch(ui.ctx(), device, mode);
+                    }
+                }
+                if ui.button("编辑快捷入口").clicked() {
+                    self.dialog = Some(Dialog::Shortcuts {
+                        device: device.id.clone(),
+                        modes: pinned,
+                    });
+                }
+            });
+        });
+    }
+
+    fn launch(&mut self, ctx: &egui::Context, device: &Device, mode: Mode) {
+        if can_connect(device) {
+            self.dispatch(
+                ctx,
+                Action::Launch {
+                    device: device.id.clone(),
+                    mode,
+                },
             );
         }
     }
-    html.push_str("</section>");
+
+    fn show_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut dialog) = self.dialog.take() else {
+            return;
+        };
+        let mut close = false;
+        let response = egui::Modal::new(Id::new("meetdesk-dialog"))
+            .frame(card().corner_radius(16).inner_margin(20))
+            .backdrop_color(Color32::from_black_alpha(102))
+            .show(ctx, |ui| {
+                ui.set_width(410.0);
+                match &mut dialog {
+                    Dialog::Settings => close = self.settings(ui),
+                    Dialog::Details {
+                        device,
+                        name,
+                        confirm,
+                    } => {
+                        let current = self.devices.iter().find(|d| &d.id == device).cloned();
+                        close = current
+                            .is_none_or(|device| self.edit_device(ui, &device, name, confirm));
+                    }
+                    Dialog::Tools(id) => {
+                        let device = self.devices.iter().find(|d| &d.id == id).cloned();
+                        if let Some(device) = device {
+                            ui.heading("更多工具");
+                            ui.add_space(10.0);
+                            for (mode, label) in TOOLS.into_iter().skip(1) {
+                                let button = egui::Button::new(label)
+                                    .min_size(egui::vec2(ui.available_width(), 46.0));
+                                if ui
+                                    .add_enabled(can_connect(&device) && !self.pending, button)
+                                    .clicked()
+                                {
+                                    self.launch(ctx, &device, mode);
+                                    close = true;
+                                }
+                            }
+                        } else {
+                            close = true;
+                        }
+                    }
+                    Dialog::Shortcuts { device, modes } => {
+                        ui.heading("编辑快捷入口");
+                        ui.add_space(10.0);
+                        for (mode, label) in TOOLS {
+                            let mut selected = modes.contains(&mode);
+                            if ui.checkbox(&mut selected, label).changed() {
+                                if selected {
+                                    modes.push(mode);
+                                } else {
+                                    modes.retain(|value| value != &mode);
+                                }
+                            }
+                        }
+                        ui.add_space(8.0);
+                        if ui.button("保存").clicked() {
+                            let mut shortcuts = self.shortcuts.clone();
+                            shortcuts.insert(device.clone(), modes.clone());
+                            match save_shortcuts(&self.shortcut_file, &shortcuts) {
+                                Ok(()) => {
+                                    self.shortcuts = shortcuts;
+                                    close = true;
+                                }
+                                Err(error) => {
+                                    self.notice = Some(format!("无法保存快捷入口：{error}"))
+                                }
+                            }
+                        }
+                    }
+                }
+                ui.add_space(8.0);
+                self.show_notice(ui);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    close |= ui.button("关闭").clicked();
+                });
+            });
+        if !close && !response.should_close() {
+            self.dialog = Some(dialog);
+        }
+    }
+
+    fn settings(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.heading("设置");
+        let Some(account) = &self.account else {
+            return true;
+        };
+        ui.add_space(10.0);
+        ui.label(RichText::new(&account.username).strong());
+        ui.label(format!("账号服务器  {}", account.server));
+        ui.label(format!("信令  {}", account.welcome.transport.rendezvous));
+        ui.label(format!("中继  {}", account.welcome.transport.relay));
+        ui.separator();
+        let local = self
+            .devices
+            .iter()
+            .find(|device| device.id == account.welcome.device_id);
+        let mut enabled = local.is_some_and(|device| device.sharing);
+        if ui
+            .add_enabled(
+                !self.pending && (enabled || local.is_some_and(|device| device.online)),
+                egui::Checkbox::new(&mut enabled, "允许同账号设备访问本机"),
+            )
+            .changed()
+        {
+            self.dispatch(ui.ctx(), Action::SetSharing(enabled));
+        }
+        ui.add_space(10.0);
+        if ui
+            .add_enabled(
+                !self.pending,
+                egui::Button::new(RichText::new("退出登录").color(DANGER)),
+            )
+            .clicked()
+        {
+            self.dispatch(ui.ctx(), Action::Logout);
+            return true;
+        }
+        false
+    }
+
+    fn edit_device(
+        &mut self,
+        ui: &mut egui::Ui,
+        device: &Device,
+        name: &mut String,
+        confirm: &mut bool,
+    ) -> bool {
+        ui.heading("设备详情");
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            platform_tile(ui, device);
+            ui.label(format!(
+                "{}  {}",
+                platform_name(&device.platform),
+                device.arch
+            ));
+            status(ui, device.online);
+        });
+        ui.add_space(10.0);
+        ui.label("设备名称");
+        ui.add(
+            egui::TextEdit::singleline(name)
+                .char_limit(64)
+                .desired_width(f32::INFINITY),
+        );
+        if ui
+            .add_enabled(
+                !self.pending && !name.trim().is_empty() && name.trim() != device.name,
+                egui::Button::new("保存名称"),
+            )
+            .clicked()
+        {
+            self.dispatch(
+                ui.ctx(),
+                Action::Rename {
+                    device: device.id.clone(),
+                    name: name.trim().to_owned(),
+                },
+            );
+        }
+        if self
+            .account
+            .as_ref()
+            .is_some_and(|account| account.welcome.device_id != device.id)
+        {
+            ui.separator();
+            if *confirm {
+                ui.label("移除后，该设备的登录和远控会话将失效。");
+                if ui
+                    .add_enabled(
+                        !self.pending,
+                        egui::Button::new(RichText::new("确认移除").color(DANGER)),
+                    )
+                    .clicked()
+                {
+                    self.dispatch(ui.ctx(), Action::Remove(device.id.clone()));
+                    *confirm = false;
+                }
+                if ui.button("取消移除").clicked() {
+                    *confirm = false;
+                }
+            } else if ui
+                .add_enabled(
+                    !self.pending,
+                    egui::Button::new(RichText::new("移除设备").color(DANGER)),
+                )
+                .clicked()
+            {
+                *confirm = true;
+            }
+        }
+        false
+    }
 }
 
-fn device_details(html: &mut String, path: &str, device: &Device, local: &str, confirmation: bool) {
-    let name = escape(&device.name);
-    let system = platform(&device.platform);
-    let arch = escape(&device.arch);
-    let id = &device.id;
-    let _ = write!(
-        html,
-        r#"<div class="sheet-backdrop"><section class="sheet" role="dialog" aria-labelledby="device-title"><header><h2 id="device-title">设备详情</h2><a class="button" href="{path}">关闭</a></header><dl><div><dt>系统</dt><dd>{system}</dd></div><div><dt>架构</dt><dd>{arch}</dd></div><div><dt>状态</dt><dd>{}</dd></div></dl><form method="post" action="{path}"><input type="hidden" name="action" value="rename"><input type="hidden" name="device" value="{id}"><label>设备名称<input name="name" value="{name}" required maxlength="64"></label><button class="button primary">保存名称</button></form>"#,
-        status(device)
-    );
-    if device.id != local {
-        if confirmation {
-            let _ = write!(
-                html,
-                r#"<p>移除后，该设备的登录和远控会话将失效。</p>{}"#,
-                form(path, "remove", Some(id), "确认移除", "danger", false)
-            );
+impl eframe::App for Desktop {
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.runtime.block_on(self.panel.logout());
+    }
+
+    fn update(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+        self.tick(ctx);
+        if self.account.is_some() {
+            self.workspace(ctx);
+            self.show_dialog(ctx);
         } else {
-            let _ = write!(
-                html,
-                r#"<a class="button danger" href="{path}?tab=detail&amp;device={id}&amp;message=%E7%A1%AE%E8%AE%A4%E7%A7%BB%E9%99%A4">移除设备</a>"#
-            );
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(RAIL))
+                .show(ctx, |ui| self.login(ui));
         }
     }
-    html.push_str("</section></div>");
 }
 
-fn brand() -> &'static str {
-    r#"<div class="brand"><span class="brand-mark" aria-hidden="true">▣</span>MeetDesk</div>"#
-}
-
-fn aria_current(selected: bool) -> &'static str {
-    if selected {
-        r#" aria-current="page""#
-    } else {
-        ""
+fn details(device: &Device) -> Dialog {
+    Dialog::Details {
+        device: device.id.clone(),
+        name: device.name.clone(),
+        confirm: false,
     }
 }
 
-fn platform(value: &str) -> String {
-    match value {
-        "windows" => "Windows".into(),
-        "darwin" | "macos" => "macOS".into(),
-        "linux" => "Linux".into(),
-        _ => escape(value),
-    }
+fn can_connect(device: &Device) -> bool {
+    device.online && device.sharing
 }
 
-fn dot(online: bool) -> &'static str {
-    if online {
-        r#"<span class="dot on"></span>"#
-    } else {
-        r#"<span class="dot"></span>"#
-    }
+fn card() -> egui::Frame {
+    egui::Frame::new()
+        .fill(Color32::WHITE)
+        .corner_radius(10)
+        .stroke(Stroke::new(1.0, LINE))
+        .inner_margin(egui::Margin::symmetric(12, 9))
 }
 
-fn status(device: &Device) -> String {
-    format!(
-        r#"<span class="status{}">{}{}</span>"#,
-        if device.online { " on" } else { "" },
-        dot(device.online),
-        if device.online { "在线" } else { "离线" }
+fn primary(label: &str) -> egui::Button<'_> {
+    egui::Button::new(RichText::new(label).strong().color(Color32::WHITE)).fill(ACCENT)
+}
+
+fn navigation(ui: &mut egui::Ui, label: &str, selected: bool) -> bool {
+    ui.add(
+        egui::Button::new(label)
+            .min_size(egui::vec2(ui.available_width(), 35.0))
+            .truncate()
+            .corner_radius(8)
+            .frame_when_inactive(selected)
+            .fill(if selected { TINT } else { RAIL })
+            .stroke(Stroke::NONE),
     )
+    .on_hover_text(label)
+    .clicked()
 }
 
-fn form(
-    path: &str,
-    action: &str,
-    device: Option<&str>,
-    label: &str,
-    style: &str,
-    disabled: bool,
-) -> String {
-    let input = device
-        .map(|d| format!(r#"<input type="hidden" name="device" value="{d}">"#))
-        .unwrap_or_default();
-    format!(
-        r#"<form method="post" action="{path}" class="op"><input type="hidden" name="action" value="{action}">{input}<button class="button {style}"{}>{label}</button></form>"#,
-        if disabled { " disabled" } else { "" }
-    )
+fn status_dot(ui: &mut egui::Ui, online: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(8.0), egui::Sense::hover());
+    ui.painter()
+        .circle_filled(rect.center(), 3.5, if online { ONLINE } else { MUTED });
 }
 
-fn escape(value: &str) -> String {
-    value
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&#39;")
+fn status(ui: &mut egui::Ui, online: bool) {
+    let (color, background) = if online {
+        (ONLINE, Color32::from_rgb(226, 247, 236))
+    } else {
+        (MUTED, RAIL)
+    };
+    egui::Frame::new()
+        .fill(background)
+        .corner_radius(9)
+        .inner_margin(egui::Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(if online { "在线" } else { "离线" })
+                    .size(12.0)
+                    .strong()
+                    .color(color),
+            )
+        });
+}
+
+fn platform_tile(ui: &mut egui::Ui, device: &Device) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(34.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 9, TINT);
+    ui.painter().text(
+        rect.center(),
+        egui::Align2::CENTER_CENTER,
+        platform_mark(&device.platform),
+        egui::FontId::proportional(16.0),
+        ACCENT,
+    );
+}
+
+fn platform_group(platform: &str) -> u8 {
+    match platform {
+        "windows" | "macos" | "darwin" | "linux" => 0,
+        "ios" | "ipados" | "android" => 1,
+        "tvos" | "androidtv" | "tv" => 2,
+        _ => 3,
+    }
+}
+
+fn platform_name(platform: &str) -> &str {
+    match platform {
+        "windows" => "Windows",
+        "macos" | "darwin" => "macOS",
+        "linux" => "Linux",
+        "ios" => "iOS",
+        "ipados" => "iPadOS",
+        "android" => "Android",
+        "tvos" => "tvOS",
+        _ => platform,
+    }
+}
+
+fn platform_mark(platform: &str) -> &str {
+    match platform {
+        "windows" => "W",
+        "macos" | "darwin" => "M",
+        "linux" => "L",
+        _ => "◻",
+    }
+}
+
+fn save_shortcuts(path: &Path, shortcuts: &BTreeMap<String, Vec<Mode>>) -> Result<()> {
+    let mut file =
+        tempfile::NamedTempFile::new_in(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    serde_json::to_writer(file.as_file_mut(), shortcuts)?;
+    file.persist(path)?;
+    Ok(())
+}
+
+fn setup_style(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    if let Some(font) = chinese_font() {
+        fonts.font_data.insert(
+            "system-cjk".into(),
+            Arc::new(egui::FontData::from_owned(font)),
+        );
+        for fallbacks in fonts.families.values_mut() {
+            fallbacks.push("system-cjk".into());
+        }
+        ctx.set_fonts(fonts);
+    }
+
+    let mut style = egui::Style {
+        visuals: egui::Visuals::light(),
+        ..Default::default()
+    };
+    style.spacing.item_spacing = egui::vec2(8.0, 7.0);
+    style.spacing.interact_size.y = 28.0;
+    style.spacing.button_padding = egui::vec2(9.0, 5.0);
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(14.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(14.0));
+    style.visuals.override_text_color = Some(INK);
+    style.visuals.window_fill = PAPER;
+    style.visuals.text_edit_bg_color = Some(PAPER);
+    style.visuals.selection.bg_fill = TINT;
+    style.visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    style.visuals.widgets.inactive.weak_bg_fill = RAIL;
+    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, LINE);
+    style.visuals.widgets.hovered.weak_bg_fill = TINT;
+    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, ACCENT);
+    style.visuals.widgets.active.weak_bg_fill = TINT;
+    ctx.set_theme(egui::ThemePreference::Light);
+    ctx.set_style_of(egui::Theme::Light, style);
+}
+
+fn chinese_font() -> Option<Vec<u8>> {
+    #[cfg(target_os = "macos")]
+    let paths = [
+        PathBuf::from("/System/Library/Fonts/PingFang.ttc"),
+        PathBuf::from("/System/Library/Fonts/STHeiti Light.ttc"),
+    ];
+    #[cfg(target_os = "windows")]
+    let paths = {
+        let fonts =
+            PathBuf::from(std::env::var_os("WINDIR").unwrap_or_else(|| "C:\\Windows".into()))
+                .join("Fonts");
+        [fonts.join("msyh.ttc"), fonts.join("simsun.ttc")]
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let paths = [
+        PathBuf::from("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
+        PathBuf::from("/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
+    ];
+    let font = paths.into_iter().find_map(|path| fs::read(path).ok());
+    #[cfg(target_os = "linux")]
+    return font.or_else(|| {
+        let output = std::process::Command::new("fc-match")
+            .args(["-f", "%{file}", "sans-serif:lang=zh-cn"])
+            .output()
+            .ok()?;
+        let path = std::str::from_utf8(&output.stdout).ok()?;
+        fs::read(path).ok()
+    });
+    #[cfg(not(target_os = "linux"))]
+    font
 }

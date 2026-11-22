@@ -639,7 +639,10 @@ fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
     pi.displays = displays.clone();
 
     #[cfg(windows)]
-    if crate::platform::is_installed() {
+    if crate::meetdesk_session::active() {
+        let additions = crate::virtual_display_manager::meetdesk_platform_additions();
+        pi.platform_additions = serde_json::to_string(&additions).unwrap_or_default();
+    } else if crate::platform::is_installed() {
         let m = crate::virtual_display_manager::get_platform_additions();
         pi.platform_additions = serde_json::to_string(&m).unwrap_or_default();
     }

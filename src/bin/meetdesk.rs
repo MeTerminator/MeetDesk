@@ -1,3 +1,5 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+
 use std::{
     fs,
     io::Write,
@@ -8,18 +10,9 @@ use std::{
 };
 
 use anyhow::{anyhow, bail, Context, Result};
-use axum::{
-    extract::{DefaultBodyLimit, Form, Path as Route, Query, State},
-    http::{header, HeaderMap, StatusCode},
-    response::{Html, IntoResponse, Redirect, Response},
-    routing::get,
-    Router,
-};
 use meetdesk::{protocol::*, random_key};
 use reqwest::{Client, Method, Url};
-use serde::Deserialize;
 use tokio::{
-    net::TcpListener,
     process::{Child, ChildStdin},
     sync::Mutex,
 };
@@ -38,8 +31,6 @@ struct Host {
 }
 
 struct Panel {
-    origin: String,
-    key: String,
     install: String,
     hostname: String,
     client: Client,
@@ -48,30 +39,12 @@ struct Panel {
     host: Mutex<Option<Host>>,
 }
 
-#[derive(Default, Deserialize)]
-struct Page {
-    tab: Option<String>,
-    device: Option<String>,
-    message: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Action {
-    action: String,
-    server: Option<String>,
-    username: Option<String>,
-    password: Option<String>,
-    device: Option<String>,
-    name: Option<String>,
-}
-
-#[tokio::main]
-async fn main() -> Result<()> {
+fn main() -> Result<()> {
     let mut flags = std::env::args_os().skip(1);
     let mut data = None;
     let mut engine = None;
     let mut ca = None;
-    let mut browser = true;
+
     while let Some(flag) = flags.next() {
         match flag.to_str() {
             Some("--data-dir") => data = Some(PathBuf::from(flags.next().context("缺少数据目录")?)),
@@ -79,8 +52,8 @@ async fn main() -> Result<()> {
                 engine = Some(PathBuf::from(flags.next().context("缺少原生引擎路径")?))
             }
             Some("--ca") => ca = Some(PathBuf::from(flags.next().context("缺少 CA 文件")?)),
-            Some("--no-browser") => browser = false,
-            _ => bail!("用法：meetdesk [--data-dir DIR] [--engine PATH] [--ca PEM] [--no-browser]"),
+            Some("--no-browser") => {}
+            _ => bail!("用法：meetdesk [--data-dir DIR] [--engine PATH] [--ca PEM]"),
         }
     }
     let data = match data {
@@ -111,11 +84,7 @@ async fn main() -> Result<()> {
             "meetdesk-native"
         })
     });
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let origin = format!("http://{}", listener.local_addr()?);
-    let state = Arc::new(Panel {
-        origin: origin.clone(),
-        key: random_key()?,
+    let panel = Arc::new(Panel {
         install: install_key(&data)?,
         hostname: hostname(),
         client: client.build()?,
@@ -123,46 +92,10 @@ async fn main() -> Result<()> {
         ca,
         host: Mutex::new(None),
     });
-    let start = format!("{origin}/{}", state.key);
-    println!("MeetDesk · {start}");
-    if browser {
-        let result = if cfg!(windows) {
-            Command::new("rundll32.exe")
-                .args(["url.dll,FileProtocolHandler", &start])
-                .spawn()
-        } else {
-            Command::new(if cfg!(target_os = "macos") {
-                "open"
-            } else {
-                "xdg-open"
-            })
-            .arg(&start)
-            .spawn()
-        };
-        if let Err(error) = result {
-            eprintln!("MeetDesk browser: {error}");
-        }
-    }
-    let app = Router::new()
-        .route("/{key}", get(view).post(action))
-        .route(
-            "/panel.css",
-            get(|| async {
-                (
-                    [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
-                    include_str!("../../assets/panel.css"),
-                )
-            }),
-        )
-        .layer(DefaultBodyLimit::max(16 * 1024))
-        .with_state(state.clone());
-    axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await?;
-    state.logout().await;
-    Ok(())
+    let runtime = tokio::runtime::Runtime::new()?;
+    let result = ui::run(panel.clone(), runtime.handle().clone(), data);
+    runtime.block_on(panel.logout());
+    result
 }
 
 fn install_key(dir: &Path) -> Result<String> {
@@ -226,17 +159,6 @@ fn url(input: &str) -> Result<String> {
 }
 
 impl Panel {
-    fn path(&self) -> String {
-        format!("/{}", self.key)
-    }
-
-    fn secure(&self, key: &str, headers: &HeaderMap) -> bool {
-        use subtle::ConstantTimeEq;
-        let origin = self.origin.strip_prefix("http://").unwrap_or_default();
-        bool::from(self.key.as_bytes().ct_eq(key.as_bytes()))
-            && headers.get(header::HOST).and_then(|v| v.to_str().ok()) == Some(origin)
-    }
-
     async fn account(&self) -> Option<SignedIn> {
         let mut active = self.host.lock().await;
         if active
@@ -256,10 +178,8 @@ impl Panel {
         }
     }
 
-    async fn login(&self, form: Action) -> Result<()> {
-        let server = url(&form.server.unwrap_or_default())?;
-        let username = form.username.unwrap_or_default().trim().to_owned();
-        let password = form.password.unwrap_or_default();
+    async fn login(&self, server: &str, username: String, password: String) -> Result<()> {
+        let server = url(server)?;
         let mut active = self.host.lock().await;
         if active.is_some() {
             bail!("设备已登录");
@@ -409,150 +329,100 @@ async fn checked(response: reqwest::Response) -> Result<reqwest::Response> {
     Err(anyhow!(detail))
 }
 
-fn guarded(response: impl IntoResponse) -> Response {
-    let mut response = response.into_response();
-    let headers = response.headers_mut();
-    headers.insert(header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'".parse().expect("static CSP"));
-    headers.insert(
-        header::CACHE_CONTROL,
-        "no-store".parse().expect("static cache policy"),
-    );
-    headers.insert(
-        header::REFERRER_POLICY,
-        "same-origin".parse().expect("static referrer policy"),
-    );
-    response
+struct Snapshot {
+    account: Option<SignedIn>,
+    devices: Result<Vec<Device>>,
+    expired: bool,
 }
 
-async fn view(
-    State(panel): State<Arc<Panel>>,
-    Route(key): Route<String>,
-    headers: HeaderMap,
-    Query(page): Query<Page>,
-) -> Response {
-    if !panel.secure(&key, &headers) {
-        return StatusCode::NOT_FOUND.into_response();
-    }
-    let mut devices = Vec::new();
-    let mut note = page.message.clone().unwrap_or_default();
-    let mut signed_in = panel.account().await;
-    if let Some(user) = &signed_in {
-        match panel.api(user, Method::GET, "devices").send().await {
-            Ok(response) if response.status().is_success() => {
-                devices = response.json::<Vec<Device>>().await.unwrap_or_default()
-            }
-            Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
-                panel.logout().await;
-                signed_in = None;
-                note = "会话已过期，请重新登录。".into();
-            }
-            _ => note = "无法读取设备列表，请检查账号服务器。".into(),
-        }
-    }
-    devices.retain(|d| d.id.len() == 64 && d.id.bytes().all(|b| b.is_ascii_hexdigit()));
-    guarded(Html(render(
-        &panel.path(),
-        signed_in.as_ref(),
-        devices,
-        page,
-        &note,
-    )))
+enum Action {
+    Login {
+        server: String,
+        username: String,
+        password: String,
+    },
+    Logout,
+    Refresh,
+    SetSharing(bool),
+    Rename {
+        device: String,
+        name: String,
+    },
+    Remove(String),
+    Launch {
+        device: String,
+        mode: Mode,
+    },
 }
 
-async fn action(
-    State(panel): State<Arc<Panel>>,
-    Route(key): Route<String>,
-    headers: HeaderMap,
-    Form(form): Form<Action>,
-) -> Response {
-    if !panel.secure(&key, &headers)
-        || headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(panel.origin.as_str())
-    {
-        return StatusCode::FORBIDDEN.into_response();
-    }
-    let tab = match form.action.as_str() {
-        "enable" | "disable" => Some("security"),
-        _ => None,
-    };
-    let target = form
-        .device
-        .clone()
-        .filter(|id| id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()));
-    let result = perform(&panel, form).await;
-    let notice = match result {
-        Ok(Some(msg)) => msg.to_owned(),
-        Ok(None) => String::new(),
-        Err(error) => error.to_string(),
-    };
-    let mut query = Url::parse("http://localhost/").expect("static URL");
-    if !notice.is_empty() {
-        query.query_pairs_mut().append_pair("message", &notice);
-    }
-    if let Some(tab) = tab {
-        query.query_pairs_mut().append_pair("tab", tab);
-    } else if let Some(device) = target {
-        query.query_pairs_mut().append_pair("device", &device);
-    }
-    let suffix = query
-        .query()
-        .filter(|q| !q.is_empty())
-        .map(|q| format!("?{q}"))
-        .unwrap_or_default();
-    guarded(Redirect::to(&format!("{}{suffix}", panel.path())))
-}
-
-async fn perform(panel: &Arc<Panel>, form: Action) -> Result<Option<&'static str>> {
-    if form.action == "login" {
-        panel.login(form).await?;
-        return Ok(None);
-    }
-    if form.action == "logout" {
-        panel.logout().await;
-        return Ok(None);
-    }
-    let user = panel.account().await.context("请先登录")?;
-    if matches!(form.action.as_str(), "enable" | "disable") {
-        checked(
-            panel
-                .api(&user, Method::PUT, "sharing")
-                .json(&serde_json::json!({"enabled": form.action == "enable"}))
-                .send()
-                .await?,
-        )
-        .await?;
-        return Ok(None);
-    }
-    let target = form
-        .device
-        .filter(|s| s.len() == 64 && s.bytes().all(|ch| ch.is_ascii_hexdigit()))
-        .context("设备无效")?;
-    match form.action.as_str() {
-        "rename" | "remove" => {
-            let path = format!("devices/{target}");
-            let request = if form.action == "rename" {
-                panel
-                    .api(&user, Method::PUT, &path)
-                    .json(&serde_json::json!({"name": form.name.unwrap_or_default()}))
-            } else {
-                panel.api(&user, Method::DELETE, &path)
+impl Panel {
+    async fn snapshot(&self) -> Snapshot {
+        let Some(account) = self.account().await else {
+            return Snapshot {
+                account: None,
+                devices: Ok(Vec::new()),
+                expired: false,
             };
-            checked(request.send().await?).await?;
-            Ok(Some("设备已更新"))
-        }
-        name => {
-            let mode = match name {
-                "control" => Mode::Control,
-                "view" => Mode::View,
-                "files" => Mode::Files,
-                "tunnel" => Mode::Tunnel,
-                _ => bail!("操作未知"),
+        };
+        let result = self.api(&account, Method::GET, "devices").send().await;
+        if result
+            .as_ref()
+            .is_ok_and(|response| response.status() == reqwest::StatusCode::UNAUTHORIZED)
+        {
+            self.logout().await;
+            return Snapshot {
+                account: None,
+                devices: Ok(Vec::new()),
+                expired: true,
             };
-            panel.launch(user, target, mode).await?;
-            Ok(Some("已请求打开 RustDesk 远控窗口"))
         }
+        let devices = async {
+            let mut devices = checked(result?).await?.json::<Vec<Device>>().await?;
+            devices.retain(|d| d.id.len() == 64 && d.id.bytes().all(|b| b.is_ascii_hexdigit()));
+            devices
+                .sort_by_cached_key(|d| (d.id != account.welcome.device_id, d.name.to_lowercase()));
+            Ok(devices)
+        }
+        .await;
+        Snapshot {
+            account: Some(account),
+            devices,
+            expired: false,
+        }
+    }
+
+    async fn perform(self: &Arc<Self>, action: Action) -> Result<()> {
+        let action = match action {
+            Action::Refresh => return Ok(()),
+            Action::Login {
+                server,
+                username,
+                password,
+            } => return self.login(&server, username, password).await,
+            Action::Logout => {
+                self.logout().await;
+                return Ok(());
+            }
+            action => action,
+        };
+        let account = self.account().await.context("请先登录")?;
+        let request = match action {
+            Action::SetSharing(enabled) => self
+                .api(&account, Method::PUT, "sharing")
+                .json(&serde_json::json!({ "enabled": enabled })),
+            Action::Rename { device, name } => self
+                .api(&account, Method::PUT, &format!("devices/{device}"))
+                .json(&serde_json::json!({ "name": name })),
+            Action::Remove(device) => {
+                self.api(&account, Method::DELETE, &format!("devices/{device}"))
+            }
+            Action::Launch { device, mode } => return self.launch(account, device, mode).await,
+            _ => unreachable!("account actions are handled before fetching the account"),
+        };
+        checked(request.send().await?).await?;
+        Ok(())
     }
 }
 
 #[path = "meetdesk/ui.rs"]
 mod ui;
-use ui::render;

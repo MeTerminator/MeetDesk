@@ -42,11 +42,26 @@ pub fn plug_in_headless() -> ResultType<()> {
     }
 }
 
+pub fn meetdesk_platform_additions() -> serde_json::Map<String, serde_json::Value> {
+    let mut map = serde_json::Map::new();
+    let supported = is_virtual_display_supported();
+    map.insert("meetdesk_virtual_display".into(), serde_json::json!(supported));
+    if supported {
+        add_idd_info(&mut map);
+    }
+    map
+}
+
 pub fn get_platform_additions() -> serde_json::Map<String, serde_json::Value> {
     let mut map = serde_json::Map::new();
     if !crate::platform::windows::is_self_service_running() {
         return map;
     }
+    add_idd_info(&mut map);
+    map
+}
+
+fn add_idd_info(map: &mut serde_json::Map<String, serde_json::Value>) {
     map.insert("idd_impl".into(), serde_json::json!(IDD_IMPL));
     match IDD_IMPL {
         IDD_IMPL_RUSTDESK => {
@@ -66,7 +81,17 @@ pub fn get_platform_additions() -> serde_json::Map<String, serde_json::Value> {
         }
         _ => {}
     }
-    map
+}
+
+pub fn plug_in_meetdesk_monitor(index: i32) -> ResultType<()> {
+    if !is_virtual_display_supported() {
+        bail!("虚拟屏需要 Windows 10 2004 或更新版本。");
+    }
+    match IDD_IMPL {
+        IDD_IMPL_AMYUNI => amyuni_idd::plug_in_meetdesk_monitor(),
+        _ if index > 0 => plug_in_monitor(index as u32, Vec::new()),
+        _ => bail!("无效的虚拟屏编号。"),
+    }
 }
 
 #[inline]
@@ -419,6 +444,7 @@ pub mod amyuni_idd {
 
     lazy_static::lazy_static! {
         static ref LOCK: Arc<Mutex<()>> = Default::default();
+        static ref MEETDESK_PLUG_LOCK: Mutex<()> = Default::default();
         static ref LAST_PLUG_IN_HEADLESS_TIME: Arc<Mutex<Option<Instant>>> = Arc::new(Mutex::new(None));
     }
     const VIRTUAL_DISPLAY_MAX_COUNT: usize = 4;
@@ -508,7 +534,28 @@ pub mod amyuni_idd {
             return Ok(false);
         }
 
-        if let Ok(Some(work_dir)) = get_deviceinstaller64_work_dir() {
+        if crate::meetdesk_session::active() && crate::platform::windows::is_x64() {
+            use std::os::windows::process::CommandExt;
+            use winapi::um::winbase::CREATE_NO_WINDOW;
+
+            let inf = std::env::current_exe()?.with_file_name(INF_PATH);
+            let dir = inf.parent().ok_or_else(|| {
+                hbb_common::anyhow::anyhow!("Cannot locate virtual display driver directory")
+            })?;
+            let installer = dir.join(INSTALLER_EXE_FILE);
+            if installer.is_file() && inf.is_file() {
+                let status = std::process::Command::new(installer)
+                    .args(["install", "usbmmIdd.inf", HARDWARE_ID])
+                    .current_dir(dir)
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .status()?;
+                if !status.success() {
+                    bail!("deviceinstaller64.exe returned {status}");
+                }
+                *is_async = true;
+                return Ok(true);
+            }
+        } else if let Ok(Some(work_dir)) = get_deviceinstaller64_work_dir() {
             if crate::platform::windows::is_x64() {
                 log::info!("Installing driver by deviceinstaller64.exe");
                 install_if_x86_on_x64(&work_dir, "install usbmmidd.inf usbmmidd")?;
@@ -586,7 +633,10 @@ pub mod amyuni_idd {
     ) -> ResultType<()> {
         let timeout = Duration::from_secs(3);
         let now = Instant::now();
-        let reg_connectivity_old = reg_display_settings::read_reg_connectivity();
+        // MeetDesk uses the driver's default mode and preserves other monitors' resolutions.
+        let reg_connectivity_old = (!crate::meetdesk_session::active())
+            .then(reg_display_settings::read_reg_connectivity)
+            .and_then(Result::ok);
         loop {
             match plug_monitor_(add, wait_timeout) {
                 Ok(_) => {
@@ -608,7 +658,7 @@ pub mod amyuni_idd {
             }
         }
         // Workaround for the issue that we can't set the default the resolution.
-        if let Ok(old_connectivity_old) = reg_connectivity_old {
+        if let Some(old_connectivity_old) = reg_connectivity_old {
             std::thread::spawn(move || {
                 try_reset_resolution_on_first_plug_in(old_connectivity_old.len(), 1920, 1080);
             });
@@ -671,6 +721,24 @@ pub mod amyuni_idd {
         }
 
         plug_in_monitor_(true, is_async, None)
+    }
+
+    pub(super) fn plug_in_meetdesk_monitor() -> ResultType<()> {
+        let _plug = MEETDESK_PLUG_LOCK.lock().unwrap();
+        let before = get_monitor_count();
+        if before >= VIRTUAL_DISPLAY_MAX_COUNT {
+            bail!("被控端已达到 {VIRTUAL_DISPLAY_MAX_COUNT} 个虚拟屏的上限。");
+        }
+        let mut installer_async = false;
+        let installed = check_install_driver(&mut installer_async).map_err(|err| {
+            hbb_common::anyhow::anyhow!("请在 Windows 被控端将 Amyuni 的 usbmmidd_v2 文件夹放到 meetdesk-native.exe 同级目录，再用管理员权限启动 MeetDesk 安装驱动。安装错误：{err}")
+        })?;
+        plug_in_monitor_(true, installed || installer_async, Some(Duration::from_secs(6)))
+            .map_err(|err| hbb_common::anyhow::anyhow!("Windows 虚拟显示驱动无法启用屏幕：{err}"))?;
+        if get_monitor_count() <= before {
+            bail!("Windows 尚未识别新建的虚拟屏，请检查被控端显示设置和虚拟显示驱动。");
+        }
+        Ok(())
     }
 
     fn privacy_initialization_capturer(reason: &str) -> ResultType<scrap::Capturer> {

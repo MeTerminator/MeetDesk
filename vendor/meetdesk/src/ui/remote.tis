@@ -19,10 +19,10 @@ var restart_enabled = true; // server side
 var recording_enabled = true; // server side
 var show_recording_button = handler.get_local_option("hide-recording-button") != "Y";
 var privacy_mode_enabled = true; // server side
-var scroll_body = $(body);
 var peer_platform = "";
 
 handler.setDisplay = function(x, y, w, h, cursor_embedded, scale) {
+    var dimensions_changed = w != display_width || h != display_height;
     display_width = w;
     display_height = h;
     display_origin_x = x;
@@ -30,7 +30,10 @@ handler.setDisplay = function(x, y, w, h, cursor_embedded, scale) {
     display_cursor_embedded = cursor_embedded;
     display_remote_scale = scale;
     adaptDisplay();
-    if (header) header.update();
+    if (header) {
+        if (dimensions_changed) refreshBitrateForDisplay();
+        header.update();
+    }
 }
 
 // in case toolbar not shown correctly
@@ -103,7 +106,6 @@ if (!is_file_transfer && !is_port_forward) {
     }
 }
 
-var wait_window_toolbar = false;
 var last_mouse_mask;
 var is_left_down = false;
 var acc_wheel_delta_x = 0;
@@ -115,7 +117,6 @@ var acc_wheel_delta_x0 = 0;
 var acc_wheel_delta_y0 = 0;
 var total_wheel_time = 0;
 var wheeling = false;
-var dragging = false;
 var is_mouse_event_triggered = false;
 
 // https://stackoverflow.com/questions/5833399/calculating-scroll-inertia-momentum
@@ -168,38 +169,6 @@ function handler.onMouse(evt)
 {
     is_mouse_event_triggered = true;
     if (is_file_transfer || is_port_forward) return false;
-    if (view.windowState == View.WINDOW_FULL_SCREEN && !dragging) {
-        var dy = evt.y - scroll_body.scroll(#top);
-        if (dy <= 1) {
-            if (!wait_window_toolbar) {
-                wait_window_toolbar = true;
-                self.timer(300ms, function() {
-                    if (!wait_window_toolbar) return;
-                    var extra = 0;
-                    // workaround for stupid Sciter, without this, click
-                    // event not triggered on top part of buttons on toolbar
-                    if (is_osx) extra = 10; 
-                    if (view.windowState == View.WINDOW_FULL_SCREEN) {
-                        $(header).style.set {
-                          display: "block",
-                          padding: (2 * workarea_offset + extra) + "px 0 0 0",
-                        };
-                        self.timer(1ms, adaptDisplay);
-                    }
-                    wait_window_toolbar = false;
-                });
-            }
-        } else {
-            wait_window_toolbar = false;
-            var h = $(header).style;
-            if (dy > 20 && h#display != "none") {
-              h.set {
-                  display: "none",
-              };
-              self.timer(1ms, adaptDisplay);
-            }
-        } 
-    }
     if (!got_mouse_control) {
         if (Math.abs(evt.x - cur_local_x) > 12 || Math.abs(evt.y - cur_local_y) > 12) {
             got_mouse_control = true;
@@ -213,11 +182,9 @@ function handler.onMouse(evt)
     switch(evt.type) {
       case Event.MOUSE_DOWN:
         mask = 1;
-        dragging = true;
         break; 
       case Event.MOUSE_UP:
         mask = 2;
-        dragging = false;
         break;
       case Event.MOUSE_MOVE:
         if (display_cursor_embedded) {
@@ -520,14 +487,12 @@ function self.ready() {
     if (is_port_forward) initializePortForward();
 }
 
-var workarea_offset = 0;
 var size_adapted;
 handler.adaptSize = function() {
     if (size_adapted) return;
     size_adapted = true;
     var (sx, sy, sw, sh) = view.screenBox(#workarea, #rectw);
     var (fx, fy, fw, fh) = view.screenBox(#frame, #rectw);
-    if (is_osx) workarea_offset = sy;
     var r = handler.get_size();
     if (isReasonableSize(r) && r[2] > 0) {
         if (r[2] >= fw && r[3] >= fh && !is_linux) {
