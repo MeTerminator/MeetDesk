@@ -1,6 +1,6 @@
 use std::{
     io::{BufRead, BufReader, Read},
-    net::{IpAddr, SocketAddr},
+    net::{Ipv4Addr, SocketAddr},
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
@@ -10,10 +10,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use crate::meetdesk_protocol::Mode;
-use base::message_proto::{key_event, message, Message};
+use base::message_proto::{MeetdeskStreamOffer, MeetdeskStreamRequest, Message, Misc};
 
-const GAMESTREAM_PORT: u16 = 47989;
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const WAITING: u8 = 0;
 const STREAMING: u8 = 1;
@@ -32,7 +30,9 @@ static STATE: Mutex<State> = Mutex::new(State {
 struct Offer {
     executable: PathBuf,
     address: SocketAddr,
-    relayed: bool,
+    certificate: String,
+    token: String,
+    size: (u32, u32),
 }
 
 struct State {
@@ -58,26 +58,14 @@ impl Stream {
         if let Some(directory) = offer.executable.parent() {
             command.current_dir(directory);
         }
-        if offer.relayed {
-            command.env("MEETDESK_MOONLIGHT_RELAY", offer.address.to_string());
-        }
         let mut child = command
-            .args([
-                "stream",
-                "--display-mode",
-                "windowed",
-                "--capture-system-keys",
-                "never",
-                "--absolute-mouse",
-                "--no-background-gamepad",
-                "--no-game-optimization",
-                "--mute-on-focus-loss",
-                "--no-quit-after",
-                &offer.address.to_string(),
-                "Desktop",
-            ])
+            .arg("--meetdesk-embedded")
+            .arg(offer.size.0.to_string())
+            .arg(offer.size.1.to_string())
             .stdin(Stdio::null())
-            .env("MEETDESK_MOONLIGHT_PIPE", "1")
+            .env("MEETDESK_MOONLIGHT_RELAY", offer.address.to_string())
+            .env("MEETDESK_MOONLIGHT_CERT", &offer.certificate)
+            .env("MEETDESK_MOONLIGHT_SESSION", &offer.token)
             .env("MEETDESK_BUNDLED_STREAMING", "1")
             .stdout(Stdio::piped())
             .spawn()?;
@@ -118,11 +106,45 @@ impl Drop for Stream {
 }
 
 fn monitor_output(stdout: impl Read, event: Arc<AtomicU8>, stats: Arc<Mutex<String>>) {
-    for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-        if record_event(&line, &event) {
+    read_output(stdout, &event, &stats, present_frame);
+    event.store(ENDED, Ordering::Release);
+}
+
+fn read_output(
+    stdout: impl Read,
+    event: &AtomicU8,
+    stats: &Mutex<String>,
+    mut present: impl FnMut(u32, u32, &[u8]) -> bool,
+) {
+    let mut input = BufReader::new(stdout);
+    let mut header = String::new();
+    let mut pixels = Vec::new();
+    while event.load(Ordering::Acquire) != ENDED {
+        header.clear();
+        if (&mut input)
+            .take(128)
+            .read_line(&mut header)
+            .ok()
+            .unwrap_or(0)
+            == 0
+            || !header.ends_with('\n')
+        {
             return;
         }
-        if let Some(sample) = line.strip_prefix("MEETDESK_MOONLIGHT_STATS ") {
+        let header = header.trim_end();
+        if let Some(size) = header.strip_prefix("MEETDESK_FRAME ") {
+            let Some((width, height, len)) = frame_size(size) else {
+                return;
+            };
+            pixels.resize(len, 0);
+            if input.read_exact(&mut pixels).is_err() {
+                return;
+            }
+            if event.load(Ordering::Acquire) != ENDED && present(width, height, &pixels) {
+                let _ =
+                    event.compare_exchange(WAITING, STREAMING, Ordering::AcqRel, Ordering::Acquire);
+            }
+        } else if let Some(sample) = header.strip_prefix("MEETDESK_MOONLIGHT_STATS ") {
             let fields: Vec<_> = sample.split_ascii_whitespace().collect();
             if fields.len() == 5
                 && fields
@@ -133,68 +155,66 @@ fn monitor_output(stdout: impl Read, event: Arc<AtomicU8>, stats: Arc<Mutex<Stri
                     *stats = sample.to_owned();
                 }
             }
+        } else {
+            return;
         }
     }
-    event.store(ENDED, Ordering::Release);
 }
 
-fn record_event(line: &str, event: &AtomicU8) -> bool {
-    match line {
-        "MEETDESK_MOONLIGHT_ENDED" => {
-            event.store(ENDED, Ordering::Release);
-            true
-        }
-        "MEETDESK_MOONLIGHT_READY" => {
-            let _ = event.compare_exchange(WAITING, STREAMING, Ordering::AcqRel, Ordering::Acquire);
-            false
-        }
-        _ => false,
-    }
-}
-
-fn parse_address(value: &str) -> Option<SocketAddr> {
-    let address = value
-        .parse::<SocketAddr>()
-        .or_else(|_| {
-            value
-                .parse::<IpAddr>()
-                .map(|ip| SocketAddr::new(ip, GAMESTREAM_PORT))
-        })
-        .ok()?;
-    let ip = address.ip().to_canonical();
-    (address.port() != 0 && !ip.is_unspecified() && !ip.is_multicast())
-        .then(|| SocketAddr::new(ip, address.port()))
-}
-
-pub(crate) async fn host_address(mode: Mode, local: SocketAddr) -> Option<SocketAddr> {
-    if mode != Mode::Control {
+fn frame_size(size: &str) -> Option<(u32, u32, usize)> {
+    let (width, height) = size.split_once(' ')?;
+    let width: u32 = width.parse().ok()?;
+    let height: u32 = height.parse().ok()?;
+    if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) || width * height > 3840 * 2160
+    {
         return None;
     }
-    if let Ok(address) = std::env::var("MEETDESK_SUNSHINE_ADDRESS") {
-        return parse_address(address.trim());
+    Some((width, height, (width * height * 4) as usize))
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios", feature = "flutter")))]
+fn present_frame(width: u32, height: u32, pixels: &[u8]) -> bool {
+    crate::ui::remote::render_meetdesk_video(width as i32, height as i32, pixels)
+}
+
+#[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
+fn present_frame(_: u32, _: u32, _: &[u8]) -> bool {
+    false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Display {
+    index: i32,
+    width: i32,
+    height: i32,
+}
+
+impl Display {
+    fn stream_size(self) -> (u32, u32) {
+        // Preserve the monitor's aspect ratio and bound the cost of transferring BGRA frames.
+        let scale = 1.0_f64
+            .min(1920.0 / self.width.max(self.height) as f64)
+            .min(1080.0 / self.width.min(self.height) as f64);
+        let even = |dimension: i32| ((dimension as f64 * scale) as u32 & !1).max(2);
+        (even(self.width), even(self.height))
     }
-    crate::meetdesk_streaming_paths::sunshine()?;
-    let mut address = local;
-    address.set_port(GAMESTREAM_PORT);
-    let address = parse_address(&address.to_string())?;
-    hbb_common::tokio::time::timeout(
-        Duration::from_millis(250),
-        hbb_common::tokio::net::TcpStream::connect(address),
-    )
-    .await
-    .ok()?
-    .ok()?;
-    Some(address)
+}
+
+fn valid_token(token: &str) -> bool {
+    token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 pub(crate) struct Round {
     id: u32,
-    relayed: bool,
     relay: Option<crate::meetdesk_moonlight_relay::Relay>,
+    display: Option<Display>,
+    request_id: u32,
+    awaiting_offer: bool,
+    supported: bool,
 }
 
 impl Round {
-    pub(crate) fn begin(round: u32, relayed: bool) -> Option<Self> {
+    pub(crate) fn begin(round: u32) -> Option<Self> {
         if !crate::meetdesk_session::can_use_moonlight() {
             return None;
         }
@@ -206,62 +226,136 @@ impl Round {
         state.round = Some(round);
         Some(Self {
             id: round,
-            relayed,
             relay: None,
+            display: None,
+            request_id: 0,
+            awaiting_offer: false,
+            supported: false,
         })
+    }
+
+    pub(crate) fn request(
+        &mut self,
+        supported: bool,
+        index: i32,
+        width: i32,
+        height: i32,
+    ) -> Option<Message> {
+        self.supported = supported;
+        self.switch_display(index, width, height)
+    }
+
+    pub(crate) fn switch_display(
+        &mut self,
+        index: i32,
+        width: i32,
+        height: i32,
+    ) -> Option<Message> {
+        let mut state = STATE.lock().ok()?;
+        if state.round != Some(self.id) || index < 0 || width <= 0 || height <= 0 {
+            return None;
+        }
+        let display = Display {
+            index,
+            width,
+            height,
+        };
+        if self.display == Some(display) {
+            return None;
+        }
+        self.display = Some(display);
+        if crate::meetdesk_streaming_paths::moonlight().is_none() {
+            state.unavailable = "client-missing";
+            return None;
+        }
+        if !self.supported {
+            state.unavailable = "host-unavailable";
+            return None;
+        }
+        state.stop_stream();
+        state.offer = None;
+        state.failed = false;
+        state.unavailable = if state.prefer_rustdesk {
+            ""
+        } else {
+            "starting"
+        };
+        self.relay.take();
+        self.request_id = self.request_id.checked_add(1)?;
+        self.awaiting_offer = true;
+        let mut misc = Misc::new();
+        misc.set_meetdesk_embedded_request(MeetdeskStreamRequest {
+            id: self.request_id,
+            display: index as u32,
+            ..Default::default()
+        });
+        let mut message = Message::new();
+        message.set_misc(misc);
+        Some(message)
     }
 
     pub(crate) async fn negotiate(
         &mut self,
-        address: &str,
-        relay_supported: bool,
+        offer: MeetdeskStreamOffer,
         relay_output: crate::meetdesk_moonlight_relay::Sender,
     ) {
-        let executable = crate::meetdesk_streaming_paths::moonlight();
-        let mut address = parse_address(address);
-        let mut unavailable = "";
-        if self.relayed && executable.is_some() {
-            if !relay_supported {
-                unavailable = "relay-unavailable";
-            } else if let Some(host) = address {
-                match crate::meetdesk_moonlight_relay::Relay::viewer(host.port(), relay_output)
-                    .await
-                {
-                    Ok(relay) => {
-                        self.relay = Some(relay);
-                        address = Some(SocketAddr::from(([127, 0, 0, 1], host.port())));
-                    }
-                    Err(error) => {
-                        hbb_common::log::warn!("Could not bind Moonlight relay ports: {error}");
-                        unavailable = "relay-ports-busy";
-                    }
-                }
-            }
+        if offer.id != self.request_id || !std::mem::take(&mut self.awaiting_offer) {
+            return;
         }
+        let Some(display) = self.display else { return };
+        let executable = crate::meetdesk_streaming_paths::moonlight();
+        let valid_port = u16::try_from(offer.port)
+            .ok()
+            .filter(|port| (35000..55000).contains(port));
+        let Some(port) = valid_port.filter(|_| {
+            valid_token(&offer.token)
+                && !offer.certificate.is_empty()
+                && offer.certificate.len() <= 4096
+        }) else {
+            self.unavailable("host-unavailable");
+            return;
+        };
+        let Some(executable) = executable else {
+            self.unavailable("client-missing");
+            return;
+        };
+        let relay = match crate::meetdesk_moonlight_relay::Relay::viewer(
+            port,
+            self.request_id,
+            relay_output,
+        )
+        .await
+        {
+            Ok(relay) => relay,
+            Err(error) => {
+                hbb_common::log::warn!("Could not bind Moonlight tunnel ports: {error}");
+                self.unavailable("relay-ports-busy");
+                return;
+            }
+        };
         if let Ok(mut state) = STATE.lock() {
             if state.round != Some(self.id) || state.offer.is_some() {
                 return;
             }
-            let Some(executable) = executable else {
-                state.unavailable = "client-missing";
-                return;
-            };
-            if !unavailable.is_empty() {
-                state.unavailable = unavailable;
-                return;
-            }
-            let Some(address) = address else {
-                state.unavailable = "host-unavailable";
-                return;
-            };
+            self.relay = Some(relay);
             state.unavailable = "";
             state.offer = Some(Offer {
                 executable,
-                address,
-                relayed: self.relayed,
+                address: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+                certificate: offer.certificate,
+                token: offer.token,
+                size: display.stream_size(),
             });
             if !state.prefer_rustdesk {
                 state.select(true);
+            }
+        }
+    }
+
+    fn unavailable(&self, reason: &'static str) {
+        if let Ok(mut state) = STATE.lock() {
+            if state.round == Some(self.id) {
+                state.unavailable = reason;
             }
         }
     }
@@ -272,18 +366,22 @@ impl Round {
         }
     }
 
-    pub(crate) fn poll(&self) -> bool {
+    pub(crate) fn poll(&self) -> u32 {
         let Ok(mut state) = STATE.lock() else {
-            return false;
+            return 0;
         };
         if state.round != Some(self.id) {
-            return false;
+            return 0;
         }
         if state.stream.as_mut().is_some_and(Stream::ended) {
             state.failed = !state.stream.as_ref().is_some_and(Stream::ready);
             state.stop_stream();
         }
-        state.stream.as_ref().is_some_and(Stream::ready)
+        if state.stream.as_ref().is_some_and(Stream::ready) {
+            self.request_id
+        } else {
+            0
+        }
     }
 }
 
@@ -341,22 +439,11 @@ pub(crate) fn select(moonlight: bool) {
     }
 }
 
-pub(crate) fn suppress_rustdesk_input(msg: &Message) -> bool {
-    use crate::common::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_UP};
-    // Keep forwarding releases for keys and buttons held during the switch.
-    match msg.union.as_ref() {
-        Some(message::Union::KeyEvent(event)) => {
-            event.down
-                || event.press
-                || matches!(
-                    event.union.as_ref(),
-                    Some(key_event::Union::Seq(_) | key_event::Union::Unicode(_))
-                )
-        }
-        Some(message::Union::MouseEvent(event)) => event.mask & MOUSE_TYPE_MASK != MOUSE_TYPE_UP,
-        Some(message::Union::PointerDeviceEvent(_)) => true,
-        _ => false,
-    }
+pub(crate) fn presenting_video() -> bool {
+    STATE
+        .lock()
+        .ok()
+        .is_some_and(|state| state.stream.as_ref().is_some_and(Stream::ready))
 }
 
 pub(crate) fn status() -> &'static str {
@@ -398,32 +485,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn gamestream_address_supports_default_port_and_ipv6() {
-        assert_eq!(
-            parse_address("192.168.1.10"),
-            "192.168.1.10:47989".parse().ok()
-        );
-        assert_eq!(
-            parse_address("[fd00::18]:48000"),
-            "[fd00::18]:48000".parse().ok()
-        );
-        for invalid in ["-help", "0.0.0.0", "224.0.0.1", "192.168.1.10:0"] {
-            assert!(parse_address(invalid).is_none());
-        }
+    fn accepts_only_fixed_length_session_tokens() {
+        assert!(valid_token(&"a0".repeat(32)));
+        assert!(!valid_token(&"a0".repeat(31)));
+        assert!(!valid_token(&"z0".repeat(32)));
     }
 
     #[test]
-    fn moonlight_waits_for_render_and_detects_termination() {
+    fn moonlight_activates_only_after_the_shared_view_presents_a_complete_frame() {
         let event = AtomicU8::new(WAITING);
-        assert!(!record_event(
-            "00:00:01 - SDL Info (0): Video stream is 1920x1080x60",
-            &event
-        ));
+        let stats = Mutex::new(String::new());
+        let header = b"MEETDESK_FRAME 1 1\n";
+        let incomplete = [header.as_slice(), &[1, 2]].concat();
+        read_output(incomplete.as_slice(), &event, &stats, |_, _, _| {
+            panic!("truncated frame")
+        });
         assert_eq!(event.load(Ordering::Acquire), WAITING);
-        assert!(!record_event("MEETDESK_MOONLIGHT_READY", &event));
+        let complete = [header.as_slice(), &[1, 2, 3, 255]].concat();
+        read_output(complete.as_slice(), &event, &stats, |_, _, _| false);
+        assert_eq!(event.load(Ordering::Acquire), WAITING);
+        read_output(
+            complete.as_slice(),
+            &event,
+            &stats,
+            |width, height, pixels| {
+                assert_eq!((width, height, pixels), (1, 1, &[1, 2, 3, 255][..]));
+                true
+            },
+        );
         assert_eq!(event.load(Ordering::Acquire), STREAMING);
-        assert!(record_event("MEETDESK_MOONLIGHT_ENDED", &event));
-        assert_eq!(event.load(Ordering::Acquire), ENDED);
+    }
+
+    #[test]
+    fn embedded_frames_preserve_landscape_and_portrait_aspect_ratios() {
+        let display = Display {
+            index: 1,
+            width: 3840,
+            height: 2160,
+        };
+        assert_eq!(display.stream_size(), (1920, 1080));
+        assert_eq!(
+            Display {
+                width: display.height,
+                height: display.width,
+                ..display
+            }
+            .stream_size(),
+            (1080, 1920)
+        );
     }
 
     #[cfg(unix)]

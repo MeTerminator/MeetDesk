@@ -109,6 +109,8 @@ pub struct NativeViewer {
     pub profile: NativeProfile,
     pub grant: Grant,
     pub tool: Mode,
+    #[serde(default)]
+    pub target_name: String,
 }
 
 pub fn peer_id(device: &str) -> String {

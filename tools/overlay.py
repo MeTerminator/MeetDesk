@@ -26,13 +26,16 @@ if sys.argv[3] == "server":
 
 replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-type = ["rlib"]')
 write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
+replace("Cargo.toml", '[dependencies]\n', '[dependencies]\ntempfile = "=3.10.1"\n')
+replace("Cargo.lock", ' "termios 0.3.3",\n "tiny-skia",', ' "tempfile",\n "termios 0.3.3",\n "tiny-skia",')
+write("src/meetdesk_sunshine.rs", (root / "native/sunshine.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight.rs", (root / "native/moonlight.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight_relay.rs", (root / "native/moonlight_relay.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_streaming_paths.rs", '#![allow(dead_code)]\n' + (root / "src/streaming_paths.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text(encoding="utf-8"))
 (source / "src/bin").mkdir(exist_ok=True)
 write("src/bin/meetdesk-native.rs", "fn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
-replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
+replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
 replace(
     "libs/hbb_common/src/config.rs",
     "    pub fn path<P: AsRef<Path>>(p: P) -> PathBuf {",
@@ -271,37 +274,50 @@ message_proto = "libs/base/protos/message.proto"
 replace(
     message_proto,
     "  WindowsSessions windows_sessions = 13;",
-    "  WindowsSessions windows_sessions = 13;\n  string meetdesk_moonlight_address = 50001;\n  bool meetdesk_moonlight_relay = 50002;",
+    "  WindowsSessions windows_sessions = 13;\n  reserved 50001, 50002, 50003;\n  bool meetdesk_embedded_stream = 50004;",
+)
+replace(
+    message_proto,
+    "message Misc {",
+    """message MeetdeskStreamOffer {
+  uint32 port = 1;
+  string certificate = 2;
+  string token = 3;
+  uint32 id = 4;
+}
+
+message MeetdeskStreamRequest {
+  uint32 id = 1;
+  uint32 display = 2;
+}
+
+message Misc {""",
 )
 replace(
     message_proto,
     "    DisplayScale change_display_scale = 40;",
-    "    DisplayScale change_display_scale = 40;\n    bool meetdesk_moonlight_active = 50001;\n    bytes meetdesk_moonlight_relay = 50002;",
+    "    DisplayScale change_display_scale = 40;\n    uint32 meetdesk_embedded_active = 50007;\n    bytes meetdesk_moonlight_relay = 50002;\n    MeetdeskStreamRequest meetdesk_embedded_request = 50005;\n    MeetdeskStreamOffer meetdesk_stream_offer = 50006;",
 )
 replace(
     connection,
     "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,",
-    "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,\n    meetdesk_moonlight_active: bool,\n    meetdesk_moonlight_address: Option<std::net::SocketAddr>,",
+    "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,\n    meetdesk_moonlight_active: bool,\n    meetdesk_stream_supported: bool,",
 )
 replace(
     connection,
     "            meetdesk_grant: None,",
-    "            meetdesk_grant: None,\n            meetdesk_moonlight_active: false,\n            meetdesk_moonlight_address: None,",
+    "            meetdesk_grant: None,\n            meetdesk_moonlight_active: false,\n            meetdesk_stream_supported: false,",
 )
 replace(
     connection,
     '        #[cfg(not(target_os = "android"))]\n        {\n            pi.hostname',
-    '''        if self.is_remote() && self.stream.is_secured() {
-            if let Some(grant) = self.meetdesk_grant.as_ref() {
-                if let Some(address) =
-                    crate::meetdesk_moonlight::host_address(grant.mode, self.stream.local_addr()).await
-                {
-                    pi.meetdesk_moonlight_address = address.to_string();
-                    pi.meetdesk_moonlight_relay = true;
-                    self.meetdesk_moonlight_address = Some(address);
-                }
-            }
-        }
+    '''        self.meetdesk_stream_supported = self.is_remote() && self.stream.is_secured()
+            && self.meetdesk_grant.as_ref().is_some_and(|grant| {
+                grant.mode == crate::meetdesk_protocol::Mode::Control
+                    && crate::meetdesk_session::grant_live(&grant.id)
+            })
+            && crate::meetdesk_streaming_paths::sunshine().is_some();
+        pi.meetdesk_embedded_stream = self.meetdesk_stream_supported;
 
         #[cfg(not(target_os = "android"))]
         {
@@ -322,70 +338,108 @@ replace(
 )
 replace(
     connection,
-    "                    if latency > 1000 {",
-    '''                    if conn.meetdesk_moonlight_active
-                        && matches!(&msg.union, Some(message::Union::AudioFrame(_)))
-                    {
-                        continue;
-                    }
-                    if latency > 1000 {''',
-)
-replace(
-    connection,
-    "        // After handling CloseReason messages, proceed to process other message types",
-    '''        if let Some(message::Union::Misc(misc)) = msg.union.as_ref() {
-            if let Some(misc::Union::MeetdeskMoonlightActive(active)) = misc.union.as_ref() {
-                if self.authorized && self.meetdesk_moonlight_address.is_some() {
-                    let resumed = self.meetdesk_moonlight_active && !*active;
-                    self.meetdesk_moonlight_active = *active;
-                    if resumed {
-                        self.refresh_video_display(None);
-                    }
-                }
-                return true;
-            }
-        }
-        // After handling CloseReason messages, proceed to process other message types''',
-)
-replace(
-    connection,
     "        let (tx_input, _rx_input) = std_mpsc::channel();",
-    '''        let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<Message>(128);
-        let mut moonlight_relay: Option<crate::meetdesk_moonlight_relay::Relay> = None;
-        let (tx_input, _rx_input) = std_mpsc::channel();''',
+    """        let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<Message>(128);
+        let mut stream_start = hbb_common::tokio::task::JoinSet::new();
+        let mut stream_host: Option<crate::meetdesk_sunshine::Host> = None;
+        let mut stream_request_id = 0;
+        let (tx_input, _rx_input) = std_mpsc::channel();""",
 )
 replace(
     connection,
     "                                    if !conn.on_message(msg_in).await {",
-    '''                                    if let Some(payload) = crate::meetdesk_moonlight_relay::payload(&msg_in) {
-                                        if conn.authorized && conn.meetdesk_grant.as_ref()
-                                            .is_some_and(|grant| crate::meetdesk_session::grant_live(&grant.id))
-                                        {
-                                            if let Some(address) = conn.meetdesk_moonlight_address {
-                                                if moonlight_relay.is_none() {
-                                                    moonlight_relay = crate::meetdesk_moonlight_relay::Relay::host(
-                                                        address, moonlight_tx.clone(),
-                                                    ).await.ok();
+    """                                    if let Some(message::Union::Misc(misc)) = msg_in.union.as_ref() {
+                                        let stream_authorized = || conn.authorized
+                                            && conn.meetdesk_stream_supported
+                                            && conn.meetdesk_grant.as_ref().is_some_and(|grant| {
+                                                crate::meetdesk_session::grant_live(&grant.id)
+                                            });
+                                        match misc.union.as_ref() {
+                                            Some(misc::Union::MeetdeskEmbeddedRequest(request)) => {
+                                                if request.id > stream_request_id && stream_authorized() {
+                                                    stream_request_id = request.id;
+                                                    stream_start.abort_all();
+                                                    stream_host.take();
+                                                    if conn.meetdesk_moonlight_active {
+                                                        conn.meetdesk_moonlight_active = false;
+                                                        conn.refresh_video_display(None);
+                                                    }
+                                                    let output = moonlight_tx.clone();
+                                                    let display = super::display_service::get_display_info(conn.display_idx)
+                                                        .filter(|display| !display.name.is_empty() && request.display as usize == conn.display_idx)
+                                                        .map(|display| display.name);
+                                                    let id = request.id;
+                                                    stream_start.spawn(async move {
+                                                        let result = match display {
+                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, output).await,
+                                                            None => Err(std::io::Error::other("selected display is unavailable")),
+                                                        };
+                                                        (id, result)
+                                                    });
                                                 }
-                                                if let Some(relay) = &moonlight_relay {
-                                                    relay.receive(payload);
-                                                }
+                                                continue;
                                             }
+                                            Some(misc::Union::MeetdeskMoonlightRelay(payload)) => {
+                                                if let Some(host) = stream_host.as_ref().filter(|_| stream_authorized()) {
+                                                    host.receive(payload.as_ref());
+                                                }
+                                                continue;
+                                            }
+                                            Some(misc::Union::MeetdeskEmbeddedActive(active)) => {
+                                                if (*active == 0 || *active == stream_request_id)
+                                                    && stream_host.is_some() && stream_authorized()
+                                                {
+                                                    let resumed = conn.meetdesk_moonlight_active && *active == 0;
+                                                    conn.meetdesk_moonlight_active = *active != 0;
+                                                    if resumed {
+                                                        conn.refresh_video_display(None);
+                                                    }
+                                                }
+                                                continue;
+                                            }
+                                            _ => {}
                                         }
-                                        continue;
                                     }
-                                    if !conn.on_message(msg_in).await {''',
+                                    if !conn.on_message(msg_in).await {""",
 )
 replace(
     connection,
     "                Some((instant, value)) = rx_video.recv() => {",
-    '''                Some(msg) = moonlight_rx.recv(), if moonlight_relay.is_some() => {
+    """                Some(started) = stream_start.join_next(), if !stream_start.is_empty() => {
+                    if !conn.meetdesk_grant.as_ref().is_some_and(|grant| crate::meetdesk_session::grant_live(&grant.id)) {
+                        break;
+                    }
+                    let Ok((id, started)) = started else { continue };
+                    if id != stream_request_id {
+                        continue;
+                    }
+                    match started {
+                        Ok(host) => stream_host = Some(host),
+                        Err(error) => log::warn!("Could not start managed Sunshine: {error}"),
+                    }
+                    let mut misc = Misc::new();
+                    let offer = stream_host.as_ref().map(|host| host.offer()).unwrap_or_else(|| MeetdeskStreamOffer {
+                        id,
+                        ..Default::default()
+                    });
+                    misc.set_meetdesk_stream_offer(offer);
+                    let mut msg = Message::new();
+                    msg.set_misc(misc);
                     if let Err(err) = conn.stream.send(&msg).await {
                         conn.on_close(&err.to_string(), false).await;
                         break;
                     }
                 },
-                Some((instant, value)) = rx_video.recv() => {''',
+                Some(msg) = moonlight_rx.recv(), if stream_host.is_some() => {
+                    if !conn.meetdesk_grant.as_ref().is_some_and(|grant| crate::meetdesk_session::grant_live(&grant.id)) {
+                        break;
+                    }
+                    if let Err(err) = conn.stream.send(&msg).await {
+                        conn.on_close(&err.to_string(), false).await;
+                        break;
+                    }
+                },
+                Some((instant, value)) = rx_video.recv() => {""",
 )
 
 io_loop = "src/client/io_loop.rs"
@@ -419,14 +473,12 @@ replace(
     "                let mut peer_gone = false;",
     '''                let mut peer_gone = false;
                 let mut kernel_round = if self.handler.is_default() && is_secured {
-                    let relayed = !direct || (stream_type.starts_with("WebRTC")
-                        && peer.webrtc_relayed().await != Some(false));
-                    crate::meetdesk_moonlight::Round::begin(round, relayed)
+                    crate::meetdesk_moonlight::Round::begin(round)
                 } else {
                     None
                 };
                 let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<Message>(128);
-                let mut moonlight_active = false;
+                let mut moonlight_active = 0;
                 let mut kernel_timer = time::interval(Duration::from_millis(200));
                 kernel_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);''',
 )
@@ -437,28 +489,18 @@ replace(
 )
 replace(
     io_loop,
-    "                                if !self.handle_msg_from_ui(d, &mut peer).await {",
-    '''                                if moonlight_active && matches!(
-                                    &d, Data::Message(msg) if crate::meetdesk_moonlight::suppress_rustdesk_input(msg)
-                                ) {
-                                    continue;
-                                }
-                                if !self.handle_msg_from_ui(d, &mut peer).await {''',
-)
-replace(
-    io_loop,
     "                        _ = status_timer.tick() => {",
     '''                        Some(msg) = moonlight_rx.recv(), if kernel_round.is_some() => {
                             if peer.send(&msg).await.is_err() {
                                 break;
                             }
                         }
-                        _ = kernel_timer.tick(), if kernel_round.is_some() || moonlight_active => {
-                            let active = kernel_round.as_ref().is_some_and(|round| round.poll());
+                        _ = kernel_timer.tick(), if kernel_round.is_some() => {
+                            let active = kernel_round.as_ref().map(|round| round.poll()).unwrap_or(0);
                             if active != moonlight_active {
                                 moonlight_active = active;
                                 let mut misc = Misc::new();
-                                misc.set_meetdesk_moonlight_active(active);
+                                misc.set_meetdesk_embedded_active(active);
                                 let mut message = Message::new();
                                 message.set_misc(misc);
                                 if peer.send(&message).await.is_err() {
@@ -495,34 +537,130 @@ replace(
                 }
                 return true;
             }
+            if let Some(message::Union::Misc(misc)) = msg_in.union.as_ref() {
+                if let Some(misc::Union::MeetdeskStreamOffer(offer)) = misc.union.as_ref() {
+                    if let Some(round) = kernel_round.as_mut() {
+                        round.negotiate(offer.clone(), moonlight_tx.clone()).await;
+                    }
+                    return true;
+                }
+            }
             match msg_in.union {''',
 )
 replace(
     io_loop,
     "                        self.handler.handle_peer_info(pi);",
-    '''                        if !self.is_connected {
-                            if let Some(round) = kernel_round.as_mut() {
-                                round.negotiate(
-                                    &pi.meetdesk_moonlight_address,
-                                    pi.meetdesk_moonlight_relay,
-                                    moonlight_tx.clone(),
-                                ).await;
+    """                        if let Some(round) = kernel_round.as_mut() {
+                            if let Some(display) = pi.displays.get(pi.current_display as usize) {
+                                if let Some(request) = round.request(
+                                    pi.meetdesk_embedded_stream, pi.current_display, display.width, display.height,
+                                ) {
+                                    if peer.send(&request).await.is_err() {
+                                        return false;
+                                    }
+                                }
                             }
                         }
-                        self.handler.handle_peer_info(pi);''',
+                        self.handler.handle_peer_info(pi);""",
+)
+replace(
+    io_loop,
+    "                        self.handler.handle_peer_switch_display(&s);",
+    """                        let request = kernel_round.as_mut().and_then(|round| {
+                            round.switch_display(s.display, s.width, s.height)
+                        });
+                        self.handler.handle_peer_switch_display(&s);
+                        if let Some(request) = request {
+                            if peer.send(&request).await.is_err() {
+                                return false;
+                            }
+                        }""",
 )
 
 remote_ui = "src/ui/remote.rs"
 replace(
     remote_ui,
+    "    static ref VIDEO: Arc<Mutex<Option<Video>>> = Default::default();",
+    """    static ref VIDEO: Arc<Mutex<Option<(Video, Option<(i32, i32)>)>>> = Default::default();
+}
+
+static ACTIVE_DISPLAY: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+pub(crate) fn render_meetdesk_video(w: i32, h: i32, pixels: &[u8]) -> bool {
+    let Ok(mut state) = VIDEO.lock() else { return false };
+    let Some((video, size)) = state.as_mut() else { return false };
+    if *size != Some((w, h)) {
+        video.stop_streaming().ok();
+        if video.start_streaming((w, h), COLOR_SPACE::Rgb32, None).is_err() {
+            *size = None;
+            return false;
+        }
+        *size = Some((w, h));
+    }
+    video.render_frame(pixels).is_ok()""",
+)
+replace(
+    remote_ui,
+    """        VIDEO.lock().unwrap().as_mut().map(|v| {
+            v.stop_streaming().ok();
+            let ok = v.start_streaming((w, h), COLOR_SPACE::Rgb32, None);
+            log::info!("[video] reinitialized: {:?}", ok);
+        });""",
+    """        if let Some((video, size)) = VIDEO.lock().unwrap().as_mut() {
+            video.stop_streaming().ok();
+            *size = None;
+        }""",
+)
+replace(
+    remote_ui,
+    """    fn on_rgba(&self, _display: usize, rgba: &mut scrap::ImageRgb) {
+        VIDEO
+            .lock()
+            .unwrap()
+            .as_mut()
+            .map(|v| v.render_frame(&rgba.raw).ok());
+    }""",
+    """    fn on_rgba(&self, display: usize, rgba: &mut scrap::ImageRgb) {
+        let selected = ACTIVE_DISPLAY.load(std::sync::atomic::Ordering::Acquire);
+        if (selected == usize::MAX || selected == display)
+            && !crate::meetdesk_moonlight::presenting_video()
+        {
+            render_meetdesk_video(rgba.w as i32, rgba.h as i32, &rgba.raw);
+        }
+    }""",
+)
+replace(
+    remote_ui,
+    "                    *VIDEO.lock().unwrap() = Some(site);",
+    "                    *VIDEO.lock().unwrap() = Some((site, None));",
+)
+replace(
+    remote_ui,
+    "    fn set_peer_info(&self, pi: &PeerInfo) {",
+    """    fn set_peer_info(&self, pi: &PeerInfo) {
+        ACTIVE_DISPLAY.store(pi.current_display as usize, std::sync::atomic::Ordering::Release);""",
+)
+replace(
+    remote_ui,
+    "    fn switch_display(&self, display: &SwitchDisplay) {",
+    """    fn switch_display(&self, display: &SwitchDisplay) {
+        ACTIVE_DISPLAY.store(display.display as usize, std::sync::atomic::Ordering::Release);""",
+)
+
+replace(
+    remote_ui,
     "        fn get_image_quality();",
-    "        fn get_image_quality();\n        fn meetdesk_kernel_status();\n        fn meetdesk_moonlight_stats();\n        fn meetdesk_select_moonlight(bool);",
+    "        fn get_image_quality();\n        fn meetdesk_kernel_status();\n        fn meetdesk_device_name();\n        fn meetdesk_moonlight_stats();\n        fn meetdesk_select_moonlight(bool);",
 )
 replace(
     remote_ui,
     "    fn get_audio_volume(&self) -> i32 {",
     '''    fn meetdesk_kernel_status(&self) -> String {
         crate::meetdesk_moonlight::status().into()
+    }
+
+    fn meetdesk_device_name(&self) -> String {
+        crate::meetdesk_session::viewer_target_name().into()
     }
 
     fn meetdesk_moonlight_stats(&self) -> String {
@@ -559,9 +697,8 @@ replace(
         var starting_moonlight = kernel_status == "starting";
         var can_start_moonlight = kernel_status == "available" || kernel_status == "failed";
         var moonlight_reason = kernel_status == "client-missing" ? "本机缺少内置 Moonlight 组件"
-            : kernel_status == "host-unavailable" ? "被控端未提供 Sunshine 地址，请检查内置 Sunshine 是否在运行"
-            : kernel_status == "failed" ? "Moonlight 连接失败，已回退至 RustDesk。请检查配对和被控端防火墙"
-            : kernel_status == "relay-unavailable" ? "被控端暂不支持 Moonlight 中继"
+            : kernel_status == "host-unavailable" ? "被控端无法启动 MeetDesk 内置串流，当前使用 RustDesk"
+            : kernel_status == "failed" ? "Moonlight 连接失败，已回退至 RustDesk"
             : kernel_status == "relay-ports-busy" ? "本机串流端口不可用，已保留 RustDesk"
             : "";
         var custom_mbps = getCustomBitrateMbps();''',
@@ -578,7 +715,7 @@ replace(
                             <span .menu-check>{svg_checkmark}</span>{starting_moonlight ? "Moonlight 连接中…" : "Moonlight"}
                         </button>
                         {moonlight_reason ? <div .control-heading>{moonlight_reason}</div> : ""}
-                        {using_moonlight ? <div .control-heading>已在 Moonlight 窗口显示桌面</div> : ""}
+                        {using_moonlight ? <div .control-heading>正在使用 Moonlight 串流</div> : ""}
                         <div .control-heading>RustDesk 码率</div>''',
 )
 replace(

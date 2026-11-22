@@ -832,7 +832,11 @@ namespace display_device {
       return settings_iface.getDisplayName(output_name);
     })};
 
-#ifdef __APPLE__
+#ifdef _WIN32
+    if (mapped_name.empty() && output_name.starts_with("\\\\.\\DISPLAY")) {
+      return output_name;
+    }
+#elif defined(__APPLE__)
     if (mapped_name.empty() && is_unsigned_integer(output_name)) {
       return output_name;
     }

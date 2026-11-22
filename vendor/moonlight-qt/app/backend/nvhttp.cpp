@@ -152,7 +152,7 @@ NvHTTP::getServerInfo(NvLogLevel logLevel, bool fastFail)
         }
         catch (const GfeHttpResponseException& e)
         {
-            if (e.getStatusCode() == 401)
+            if (e.getStatusCode() == 401 && qEnvironmentVariableIsEmpty("MEETDESK_MOONLIGHT_SESSION"))
             {
                 // Certificate validation error, fallback to HTTP
                 serverInfo = openConnectionToString(m_BaseUrlHttp,
@@ -492,15 +492,30 @@ NvHTTP::openConnection(QUrl baseUrl,
     QUrl url(baseUrl);
     url.setPath("/" + command);
 
-    // Use a placeholder UID for GFE allow them to quit games for each other.
-    url.setQuery("uniqueid=" + (m_UseTrueUid ? IdentityManager::get()->getUniqueId() : "0123456789ABCDEF") +
+    const auto meetdeskToken = qgetenv("MEETDESK_MOONLIGHT_SESSION");
+    const bool managed = !meetdeskToken.isEmpty();
+    if (managed && (url.scheme() != "https" || url.host() != "127.0.0.1" || m_ServerCert.isNull())) {
+        throw GfeHttpResponseException(401, "Invalid MeetDesk stream endpoint");
+    }
+
+    // A managed stream has its own HTTPS identity and needs no saved client identity.
+    url.setQuery("uniqueid=" + (!managed && m_UseTrueUid ? IdentityManager::get()->getUniqueId() : "0123456789ABCDEF") +
                  "&uuid=" + QUuid::createUuid().toRfc4122().toHex() +
                  ((arguments != nullptr) ? ("&" + arguments) : ""));
 
     QNetworkRequest request(url);
 
-    // Add our client certificate
-    request.setSslConfiguration(IdentityManager::get()->getSslConfig());
+    if (managed) {
+        QSslConfiguration ssl = QSslConfiguration::defaultConfiguration();
+        ssl.setCaCertificates({m_ServerCert});
+        ssl.setPeerVerifyMode(QSslSocket::VerifyPeer);
+        request.setSslConfiguration(ssl);
+        request.setRawHeader("X-MeetDesk-Session", meetdeskToken);
+        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+    } else {
+        // Add our client certificate for standalone GameStream requests.
+        request.setSslConfiguration(IdentityManager::get()->getSslConfig());
+    }
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     // Disable HTTP/2 (GFE 3.22 doesn't like it) and Qt 6 enables it by default
@@ -516,6 +531,13 @@ NvHTTP::openConnection(QUrl baseUrl,
 
     auto sslErrorsConnection = connect(m_Nam, &QNetworkAccessManager::sslErrors, this, &NvHTTP::handleSslErrors);
     QNetworkReply* reply = m_Nam->get(request);
+    if (managed) {
+        connect(reply, &QNetworkReply::encrypted, reply, [reply, expected = m_ServerCert]() {
+            if (reply->sslConfiguration().peerCertificate() != expected) {
+                reply->abort();
+            }
+        });
+    }
 
     // Run the request with a timeout if requested
     QEventLoop loop;
@@ -525,7 +547,7 @@ NvHTTP::openConnection(QUrl baseUrl,
         QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
     }
     if (logLevel >= NvLogLevel::NVLL_VERBOSE) {
-        qInfo() << "Executing request:" << url.toString();
+        qInfo() << "Executing request:" << url.toString(QUrl::RemoveQuery);
     }
     loop.exec(QEventLoop::ExcludeUserInputEvents);
 
@@ -533,7 +555,7 @@ NvHTTP::openConnection(QUrl baseUrl,
     if (!reply->isFinished())
     {
         if (logLevel >= NvLogLevel::NVLL_ERROR) {
-            qWarning() << "Aborting timed out request for" << url.toString();
+            qWarning() << "Aborting timed out request for" << url.toString(QUrl::RemoveQuery);
         }
         reply->abort();
     }

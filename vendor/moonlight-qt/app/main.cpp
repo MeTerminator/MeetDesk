@@ -1,3 +1,4 @@
+#include "streaming/meetdesk_stream.h"
 #include <QGuiApplication>
 #include <QStyleHints>
 #include <QQmlApplicationEngine>
@@ -420,6 +421,17 @@ void configureSignalHandlers()
 
 int main(int argc, char *argv[])
 {
+    if (argc > 1 && QByteArray(argv[1]) == "--meetdesk-embedded") {
+        return runMeetDeskStream(argc, argv);
+    }
+    if (qEnvironmentVariableIsEmpty("MEETDESK_MOONLIGHT_SESSION") ||
+        argc < 2 || QByteArray(argv[1]) != "--meetdesk-stream") {
+        fprintf(stderr, "Launch the stream from MeetDesk.\n");
+        return 1;
+    }
+
+    char streamCommand[] = "stream";
+    argv[1] = streamCommand;
     SDL_SetMainReady();
 
     // Set the app version for the QCommandLineParser's showVersion() command
@@ -965,9 +977,6 @@ int main(int argc, char *argv[])
                                                        return StreamingPreferences::get(qmlEngine);
                                                    });
 
-    // Create the identity manager on the main thread
-    IdentityManager::get();
-
     // We require the Material theme
     QQuickStyle::setStyle("Material");
 
@@ -1002,6 +1011,7 @@ int main(int argc, char *argv[])
             StreamingPreferences* preferences = StreamingPreferences::get();
             StreamCommandLineParser streamParser;
             streamParser.parse(app.arguments(), preferences);
+            preferences->richPresence = false;
             QString host    = streamParser.getHost();
             QString appName = streamParser.getAppName();
             auto launcher   = new CliStartStream::Launcher(host, appName, preferences, &app);

@@ -3,9 +3,11 @@
  * @brief Definitions for the main entry point for Sunshine.
  */
 // standard includes
+#include <algorithm>
 #include <cerrno>
 #include <codecvt>
 #include <csignal>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -182,6 +184,15 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
  * @return Process or platform callback exit code.
  */
 int main(int argc, char *argv[]) {
+  const auto *session_token = std::getenv("MEETDESK_SUNSHINE_SESSION");
+  const std::string token = session_token ? session_token : "";
+  if (argc != 3 || !std::string_view(argv[1]).starts_with("port=") || argv[2] != "--meetdesk-display-stream"sv || token.size() != 64 || !std::ranges::all_of(token, [](char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+      })) {
+    std::cerr << "Launch the stream from MeetDesk.\n";
+    return 1;
+  }
+
 #ifdef __linux__
   const bool privileged_execution = getauxval(AT_SECURE) != 0 || platf::has_elevated_privileges(true);
   if (privileged_execution && !platf::sanitize_process_environment()) {
@@ -250,9 +261,19 @@ int main(int argc, char *argv[]) {
   mail::man = std::make_shared<safe::mail_raw_t>();
 
   // parse config file
-  if (config::parse(argc, argv)) {
+  if (config::parse(argc - 1, argv)) {
     return 0;
   }
+
+  config::sunshine.bind_address = "127.0.0.1";
+  if (const char *display = std::getenv("MEETDESK_SUNSHINE_DISPLAY"); display && *display) {
+    config::video.output_name = display;
+    // MeetDesk's shared remote window draws the cursor from the control session.
+    display_cursor = false;
+  }
+  config::sunshine.system_tray = false;
+  config::stream.lan_encryption_mode = config::ENCRYPTION_MODE_MANDATORY;
+  config::stream.wan_encryption_mode = config::ENCRYPTION_MODE_MANDATORY;
 
   auto log_deinit_guard = logging::init(config::sunshine.min_log_level, config::sunshine.log_file);
   if (!log_deinit_guard) {
@@ -473,23 +494,17 @@ int main(int argc, char *argv[]) {
     return -1;
   }
 
-  std::unique_ptr<platf::deinit_t> mDNS;
-  auto sync_mDNS = std::async(std::launch::async, [&mDNS]() {
-    mDNS = platf::publish::start();
-  });
-
-  std::unique_ptr<platf::deinit_t> upnp_unmap;
-  auto sync_upnp = std::async(std::launch::async, [&upnp_unmap]() {
-    upnp_unmap = upnp::start();
-  });
-
-  // FIXME: Temporary workaround: Simple-Web_server needs to be updated or replaced
   if (shutdown_event->peek()) {
     return lifetime::desired_exit_code;
   }
 
-  std::jthread httpThread {nvhttp::start};
-  std::jthread configThread {confighttp::start};
+  // The native host keeps stdin open for the lifetime of the authorized connection.
+  std::thread {[shutdown_event]() {
+    std::cin.get();
+    shutdown_event->raise(true);
+  }}.detach();
+
+  std::jthread httpThread {nvhttp::start, token};
   std::jthread rtspThread {rtsp_stream::start};
 
 #ifdef _WIN32
@@ -519,7 +534,6 @@ int main(int argc, char *argv[]) {
   mainThreadLoop(shutdown_event);
 
   httpThread.join();
-  configThread.join();
   rtspThread.join();
 
   task_pool.stop();

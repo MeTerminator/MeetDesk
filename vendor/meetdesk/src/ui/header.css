@@ -58,20 +58,6 @@ header.session-header {
   color: #2c313a;
 }
 
-.session-toolbar #secure {
-  margin: * 2px * 0;
-  padding: 0;
-  size: 14px;
-}
-
-.session-toolbar #secure svg {
-  size: 14px;
-}
-
-.session-toolbar #secure:hover {
-  background: none;
-}
-
 .session-toolbar .display-tabs {
   flow: horizontal;
   height: 36px;
@@ -220,13 +206,38 @@ header.session-header {
 
 @media (width < 900px) {
   .session-toolbar .session-peer {
-    display: none;
+    max-width: 110px;
+  }
+
+  .session-toolbar .display-tabs {
+    max-width: 42%;
   }
 }
 
 @media (width < 660px) {
+  .session-toolbar {
+    padding: 0 4px;
+    border-spacing: 4px;
+  }
+
+  .session-toolbar .session-peer {
+    max-width: 64px;
+  }
+
+  .session-toolbar .display-tabs {
+    max-width: 26%;
+  }
+
+  .session-toolbar .display-tab .toolbar-label {
+    max-width: 64px;
+  }
+
   .session-toolbar .session-status {
-    display: none;
+    margin-left: 2px;
+  }
+
+  .session-toolbar button#control-center {
+    padding: 0 5px;
   }
 }
 

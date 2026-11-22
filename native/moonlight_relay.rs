@@ -17,8 +17,8 @@ use hbb_common::tokio::{
     time::timeout,
 };
 
-const TCP: [i16; 3] = [-5, 0, 21];
-const UDP: [i16; 3] = [9, 10, 11];
+pub(super) const TCP: [i16; 2] = [-5, 21];
+pub(super) const UDP: [i16; 3] = [9, 10, 11];
 const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const MAX_PACKET: usize = 16 * 1024;
 const MAX_CONNECTIONS: usize = 16;
@@ -60,8 +60,9 @@ impl<'a> Frame<'a> {
     }
 }
 
-fn packet(kind: u8, id: u32, offset: i16, body: &[u8]) -> Message {
-    let mut bytes = Vec::with_capacity(7 + body.len());
+fn packet(stream_id: u32, kind: u8, id: u32, offset: i16, body: &[u8]) -> Message {
+    let mut bytes = Vec::with_capacity(11 + body.len());
+    bytes.extend(stream_id.to_be_bytes());
     bytes.push(kind);
     bytes.extend(id.to_be_bytes());
     bytes.extend(offset.to_be_bytes());
@@ -82,6 +83,27 @@ pub(super) fn payload(msg: &Message) -> Option<&[u8]> {
     None
 }
 
+#[derive(Clone)]
+struct Output {
+    id: u32,
+    sender: Sender,
+}
+
+impl Output {
+    fn try_send(&self, kind: u8, id: u32, offset: i16, body: &[u8]) {
+        let _ = self
+            .sender
+            .try_send(packet(self.id, kind, id, offset, body));
+    }
+
+    async fn send(&self, kind: u8, id: u32, offset: i16, body: &[u8]) -> io::Result<()> {
+        self.sender
+            .send(packet(self.id, kind, id, offset, body))
+            .await
+            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+    }
+}
+
 struct Channel {
     input: mpsc::Sender<Option<Vec<u8>>>,
     task: JoinHandle<()>,
@@ -99,20 +121,25 @@ pub(super) struct Relay {
     channels: Channels,
     sockets: Vec<JoinHandle<()>>,
     datagrams: HashMap<i16, mpsc::Sender<Vec<u8>>>,
-    output: Sender,
+    output: Output,
     host: Option<SocketAddr>,
 }
 
 impl Relay {
-    pub(super) async fn viewer(port: u16, output: Sender) -> io::Result<Self> {
-        Self::open(SocketAddr::new(LOOPBACK, port), false, output).await
+    pub(super) async fn viewer(port: u16, id: u32, sender: Sender) -> io::Result<Self> {
+        Self::open(
+            SocketAddr::new(LOOPBACK, port),
+            false,
+            Output { id, sender },
+        )
+        .await
     }
 
-    pub(super) async fn host(address: SocketAddr, output: Sender) -> io::Result<Self> {
-        Self::open(address, true, output).await
+    pub(super) async fn host(address: SocketAddr, id: u32, sender: Sender) -> io::Result<Self> {
+        Self::open(address, true, Output { id, sender }).await
     }
 
-    async fn open(address: SocketAddr, host: bool, output: Sender) -> io::Result<Self> {
+    async fn open(address: SocketAddr, host: bool, output: Output) -> io::Result<Self> {
         let port = address.port();
         if port <= 5 || port > u16::MAX - 21 {
             return Err(io::Error::new(
@@ -146,14 +173,7 @@ impl Relay {
         }
         for offset in UDP {
             let socket = if host {
-                let bind_ip = if address.is_ipv4() {
-                    IpAddr::V4(Ipv4Addr::UNSPECIFIED)
-                } else {
-                    IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED)
-                };
-                let socket = UdpSocket::bind((bind_ip, 0)).await?;
-                socket.connect(endpoint(address, offset)).await?;
-                socket
+                UdpSocket::bind((address.ip(), 0)).await?
             } else {
                 UdpSocket::bind(endpoint(address, offset)).await?
             };
@@ -161,7 +181,7 @@ impl Relay {
             relay.datagrams.insert(offset, send);
             relay.sockets.push(tokio::spawn(forward_udp(
                 socket,
-                host,
+                host.then(|| endpoint(address, offset)),
                 offset,
                 receive,
                 relay.output.clone(),
@@ -171,7 +191,10 @@ impl Relay {
     }
 
     pub(super) fn receive(&self, bytes: &[u8]) {
-        let Some(frame) = Frame::decode(bytes) else {
+        let Some(frame) = bytes
+            .strip_prefix(&self.output.id.to_be_bytes())
+            .and_then(Frame::decode)
+        else {
             return;
         };
         if frame.kind == DATAGRAM {
@@ -190,7 +213,7 @@ impl Relay {
                     None,
                     TcpStream::connect(target),
                 ) {
-                    let _ = self.output.try_send(packet(RESET, frame.id, 0, &[]));
+                    self.output.try_send(RESET, frame.id, 0, &[]);
                 }
             }
             return;
@@ -207,7 +230,7 @@ impl Relay {
             let input = (frame.kind == DATA).then(|| frame.body.to_vec());
             if channel.input.try_send(input).is_err() {
                 channels.remove(&frame.id);
-                let _ = self.output.try_send(packet(RESET, frame.id, 0, &[]));
+                self.output.try_send(RESET, frame.id, 0, &[]);
             }
         }
     }
@@ -224,7 +247,7 @@ impl Drop for Relay {
     }
 }
 
-fn endpoint(address: SocketAddr, offset: i16) -> SocketAddr {
+pub(super) fn endpoint(address: SocketAddr, offset: i16) -> SocketAddr {
     SocketAddr::new(
         address.ip(),
         (i32::from(address.port()) + i32::from(offset)) as u16,
@@ -234,7 +257,7 @@ fn endpoint(address: SocketAddr, offset: i16) -> SocketAddr {
 fn register(
     channels: &Channels,
     id: u32,
-    output: Sender,
+    output: Output,
     open: Option<i16>,
     connect: impl Future<Output = io::Result<TcpStream>> + Send + 'static,
 ) -> bool {
@@ -254,7 +277,7 @@ fn register(
             .await
             .is_err()
         {
-            let _ = output.send(packet(RESET, id, 0, &[])).await;
+            let _ = output.send(RESET, id, 0, &[]).await;
         }
     });
     channels.insert(id, Channel { input, task });
@@ -263,7 +286,7 @@ fn register(
 
 async fn forward_tcp(
     id: u32,
-    output: &Sender,
+    output: &Output,
     open: Option<i16>,
     connect: impl Future<Output = io::Result<TcpStream>>,
     mut input: mpsc::Receiver<Option<Vec<u8>>>,
@@ -273,15 +296,15 @@ async fn forward_tcp(
     let (mut reader, mut writer) = socket.into_split();
     let to_peer = async {
         if let Some(offset) = open {
-            send(output, packet(OPEN, id, offset, &[])).await?;
+            output.send(OPEN, id, offset, &[]).await?;
         }
         let mut buffer = vec![0; MAX_PACKET];
         loop {
             let len = reader.read(&mut buffer).await?;
             if len == 0 {
-                return send(output, packet(FIN, id, 0, &[])).await;
+                return output.send(FIN, id, 0, &[]).await;
             }
-            send(output, packet(DATA, id, 0, &buffer[..len])).await?;
+            output.send(DATA, id, 0, &buffer[..len]).await?;
         }
     };
     let from_peer = async {
@@ -294,41 +317,36 @@ async fn forward_tcp(
     Ok(())
 }
 
-async fn send(output: &Sender, msg: Message) -> io::Result<()> {
-    output
-        .send(msg)
-        .await
-        .map_err(|_| io::ErrorKind::BrokenPipe.into())
-}
-
 async fn forward_udp(
     socket: UdpSocket,
-    host: bool,
+    host_target: Option<SocketAddr>,
     offset: i16,
     mut input: mpsc::Receiver<Vec<u8>>,
-    output: Sender,
+    output: Output,
 ) {
     let mut buffer = vec![0; MAX_PACKET + 1];
     let mut local_client = None;
     loop {
         tokio::select! {
-            received = async {
-                if host {
-                    socket.recv(&mut buffer).await.map(|len| (len, None))
-                } else {
-                    socket.recv_from(&mut buffer).await.map(|(len, from)| (len, Some(from)))
+            received = socket.recv_from(&mut buffer) => {
+                let (len, from) = match received {
+                    Ok(packet) => packet,
+                    // Audio pings can precede Sunshine binding its media sockets.
+                    Err(error) if matches!(error.kind(),
+                        io::ErrorKind::ConnectionRefused | io::ErrorKind::ConnectionReset) => continue,
+                    Err(_) => break,
+                };
+                if len > MAX_PACKET || host_target.is_some_and(|target| target != from) {
+                    continue;
                 }
-            } => {
-                let Ok((len, from)) = received else { break };
-                if len > MAX_PACKET { continue; }
-                if from.is_some() { local_client = from; }
-                let _ = output.try_send(packet(DATAGRAM, 0, offset, &buffer[..len]));
+                if host_target.is_none() {
+                    local_client = Some(from);
+                }
+                output.try_send(DATAGRAM, 0, offset, &buffer[..len]);
             }
             received = input.recv() => {
                 let Some(data) = received else { break };
-                if host {
-                    let _ = socket.send(&data).await;
-                } else if let Some(address) = local_client {
+                if let Some(address) = host_target.or(local_client) {
                     let _ = socket.send_to(&data, address).await;
                 }
             }
@@ -342,17 +360,21 @@ mod tests {
 
     #[test]
     fn relay_frames_only_open_gamestream_ports_and_bound_packets() {
-        let open = packet(OPEN, 1, 21, &[]);
-        assert!(Frame::decode(payload(&open).unwrap()).is_some());
-        let admin_port = packet(OPEN, 1, 1, &[]);
-        assert!(Frame::decode(payload(&admin_port).unwrap()).is_none());
-        let datagram = packet(DATAGRAM, 0, 9, b"media");
+        let open = packet(1, OPEN, 1, 21, &[]);
+        assert!(Frame::decode(payload(&open).unwrap().get(4..).unwrap()).is_some());
+        let admin_port = packet(1, OPEN, 1, 1, &[]);
+        assert!(Frame::decode(payload(&admin_port).unwrap().get(4..).unwrap()).is_none());
+        let pairing_port = packet(1, OPEN, 1, 0, &[]);
+        assert!(Frame::decode(payload(&pairing_port).unwrap().get(4..).unwrap()).is_none());
+        let datagram = packet(1, DATAGRAM, 0, 9, b"media");
         assert_eq!(
-            Frame::decode(payload(&datagram).unwrap()).unwrap().body,
+            Frame::decode(&payload(&datagram).unwrap()[4..])
+                .unwrap()
+                .body,
             b"media"
         );
-        let too_large = packet(DATAGRAM, 0, 9, &vec![0; MAX_PACKET + 1]);
-        assert!(Frame::decode(payload(&too_large).unwrap()).is_none());
+        let too_large = packet(1, DATAGRAM, 0, 9, &vec![0; MAX_PACKET + 1]);
+        assert!(Frame::decode(payload(&too_large).unwrap().get(4..).unwrap()).is_none());
     }
 
     #[tokio::test]
@@ -361,12 +383,14 @@ mod tests {
             let tcp = TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, 0))
                 .await
                 .unwrap();
-            let target = tcp.local_addr().unwrap();
-            let udp = UdpSocket::bind(endpoint(target, UDP[0])).await.unwrap();
+            let bound = tcp.local_addr().unwrap();
+            let target = SocketAddr::new(bound.ip(), bound.port() + 5);
             let (viewer_tx, mut from_viewer) = mpsc::channel(128);
             let (host_tx, mut from_host) = mpsc::channel(128);
-            let viewer = Relay::viewer(target.port(), viewer_tx).await.unwrap();
-            let host = Relay::host(target, host_tx).await.unwrap();
+            let viewer = Relay::viewer(target.port(), 1, viewer_tx.clone())
+                .await
+                .unwrap();
+            let host = Relay::host(target, 1, host_tx).await.unwrap();
             let pump = tokio::spawn(async move {
                 loop {
                     tokio::select! {
@@ -381,13 +405,10 @@ mod tests {
                 stream.read_to_end(&mut request).await.unwrap();
                 stream.write_all(&request).await.unwrap();
                 stream.shutdown().await.unwrap();
-                let mut buf = [0; 32];
-                let (size, sender) = udp.recv_from(&mut buf).await.unwrap();
-                udp.send_to(&buf[..size], sender).await.unwrap();
             });
 
             let local = SocketAddr::new(LOOPBACK, target.port());
-            let mut stream = TcpStream::connect(local).await.unwrap();
+            let mut stream = TcpStream::connect(endpoint(local, TCP[0])).await.unwrap();
             stream.write_all(b"GameStream").await.unwrap();
             stream.shutdown().await.unwrap();
             let mut result = Vec::new();
@@ -395,10 +416,22 @@ mod tests {
             assert_eq!(result, b"GameStream");
             let socket = UdpSocket::bind((LOOPBACK, 0)).await.unwrap();
             socket
+                .send_to(b"early", endpoint(local, UDP[0]))
+                .await
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+
+            let udp = UdpSocket::bind(endpoint(target, UDP[0])).await.unwrap();
+            let stale = packet(2, DATAGRAM, 0, UDP[0], b"previous display");
+            viewer_tx.send(stale).await.unwrap();
+            socket
                 .send_to(b"video", endpoint(local, UDP[0]))
                 .await
                 .unwrap();
             let mut buf = [0; 32];
+            let (size, sender) = udp.recv_from(&mut buf).await.unwrap();
+            assert_eq!(&buf[..size], b"video");
+            udp.send_to(&buf[..size], sender).await.unwrap();
             let (size, from) = socket.recv_from(&mut buf).await.unwrap();
             assert_eq!(from, endpoint(local, UDP[0]));
             assert_eq!(&buf[..size], b"video");

@@ -170,6 +170,7 @@ SOURCES += \
     backend/nvapp.cpp \
     cli/pair.cpp \
     main.cpp \
+    streaming/meetdesk_stream.cpp \
     backend/computerseeker.cpp \
     backend/identitymanager.cpp \
     backend/nvcomputer.cpp \

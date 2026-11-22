@@ -13,10 +13,6 @@ use std::{
 #[path = "meetdesk/elevation.rs"]
 mod elevation;
 
-#[cfg(any(windows, test))]
-#[path = "meetdesk/firewall.rs"]
-mod firewall;
-
 use anyhow::{anyhow, bail, Context, Result};
 use meetdesk::{protocol::*, random_key};
 use reqwest::{Client, Method, Url};
@@ -45,8 +41,6 @@ struct Panel {
     engine: PathBuf,
     ca: Option<String>,
     host: Mutex<Option<Host>>,
-    #[cfg(windows)]
-    sunshine: Mutex<Option<Child>>,
     #[cfg(windows)]
     portable_data: Option<PathBuf>,
 }
@@ -80,23 +74,6 @@ fn run() -> Result<()> {
         flags.next();
         portable = true;
     }
-    match flags.peek().and_then(|flag| flag.to_str()) {
-        Some("--moonlight") | Some("--sunshine") => {
-            let sunshine = flags.next().is_some_and(|flag| flag == "--sunshine");
-            let data = default_data_dir(
-                #[cfg(windows)]
-                portable,
-            )?;
-            return run_streaming_component(
-                sunshine,
-                flags,
-                &data,
-                #[cfg(windows)]
-                portable,
-            );
-        }
-        _ => {}
-    }
     let mut data = None;
     let mut engine = None;
     let mut ca = None;
@@ -109,6 +86,7 @@ fn run() -> Result<()> {
             }
             Some("--ca") => ca = Some(PathBuf::from(flags.next().context("缺少 CA 文件")?)),
             Some("--no-browser") => {}
+            Some("--moonlight" | "--sunshine") => bail!("请从 MeetDesk 的设备列表发起远程连接"),
             #[cfg(windows)]
             Some("--portable") => portable = true,
             #[cfg(windows)]
@@ -165,8 +143,6 @@ fn run() -> Result<()> {
         ca,
         host: Mutex::new(None),
         #[cfg(windows)]
-        sunshine: Mutex::new(None),
-        #[cfg(windows)]
         portable_data: portable.then(|| data.clone()),
     });
     let runtime = tokio::runtime::Runtime::new()?;
@@ -184,83 +160,6 @@ fn default_data_dir(#[cfg(windows)] portable: bool) -> Result<PathBuf> {
         .context("找不到本机配置目录")?
         .config_dir()
         .join("MeetDesk"))
-}
-
-fn run_streaming_component(
-    sunshine: bool,
-    arguments: impl IntoIterator<Item = std::ffi::OsString>,
-    data: &Path,
-    #[cfg(windows)] portable: bool,
-) -> Result<()> {
-    use meetdesk::streaming_paths;
-    let path = if sunshine {
-        streaming_paths::sunshine()
-    } else {
-        streaming_paths::moonlight()
-    }
-    .context("找不到内置串流组件，请先运行 tools/build-streaming.sh")?;
-    let arguments: Vec<_> = arguments.into_iter().collect();
-    let (mut command, warning) = if sunshine {
-        sunshine_command(&path, &arguments, data)?
-    } else {
-        let mut command = Command::new(&path);
-        if let Some(directory) = path.parent() {
-            command.current_dir(directory);
-        }
-        command.env("MEETDESK_BUNDLED_STREAMING", "1");
-        #[cfg(windows)]
-        if portable {
-            command.env("MEETDESK_MOONLIGHT_DATA", data.join("Moonlight"));
-        }
-        (command, None)
-    };
-    if let Some(warning) = warning {
-        eprintln!("{warning}");
-    }
-    let status = command.args(arguments).status()?;
-    anyhow::ensure!(status.success(), "串流组件退出，状态 {status}");
-    Ok(())
-}
-
-fn sunshine_command(
-    path: &Path,
-    arguments: &[std::ffi::OsString],
-    data: &Path,
-) -> Result<(Command, Option<String>)> {
-    let config = data.join("Sunshine");
-    #[cfg(windows)]
-    let warning = match firewall::allow_lan(path, &config, arguments) {
-        Ok(true) => {
-            let _ = fs::remove_file(config.join("meetdesk-firewall.log"));
-            None
-        }
-        Ok(false) => None,
-        Err(error) => {
-            let message = format!("无法设置 Sunshine 局域网防火墙规则：{error}");
-            if fs::create_dir_all(&config).is_ok() {
-                let _ = fs::write(config.join("meetdesk-firewall.log"), &message);
-            }
-            Some(message)
-        }
-    };
-    #[cfg(not(windows))]
-    let warning = {
-        let _ = arguments;
-        None
-    };
-
-    let mut command = Command::new(path);
-    if let Some(directory) = path.parent() {
-        command.current_dir(directory);
-    }
-    command.env("MEETDESK_SUNSHINE_DATA", config);
-    command.args([
-        "lan_encryption_mode=2",
-        "wan_encryption_mode=2",
-        "origin_web_ui_allowed=pc",
-        "upnp=disabled",
-    ]);
-    Ok((command, warning))
 }
 
 fn install_key(dir: &Path) -> Result<String> {
@@ -429,58 +328,7 @@ impl Panel {
             .bearer_auth(&user.welcome.token)
     }
 
-    #[cfg(windows)]
-    async fn sunshine_running(&self) -> bool {
-        let mut sunshine = self.sunshine.lock().await;
-        if sunshine
-            .as_mut()
-            .is_some_and(|child| !matches!(child.try_wait(), Ok(None)))
-        {
-            *sunshine = None;
-        }
-        sunshine.is_some()
-    }
-
-    #[cfg(windows)]
-    async fn stop_sunshine(&self) {
-        if let Some(mut child) = self.sunshine.lock().await.take() {
-            let _ = child.kill().await;
-        }
-    }
-
-    #[cfg(windows)]
-    async fn start_sunshine(&self) -> Result<()> {
-        if self.sunshine_running().await {
-            return Ok(());
-        }
-        let path = meetdesk::streaming_paths::sunshine().context("被控端缺少内置 Sunshine 组件")?;
-        let data = match &self.portable_data {
-            Some(data) => data.clone(),
-            None => default_data_dir(false)?,
-        };
-        let (command, warning) =
-            tokio::task::spawn_blocking(move || sunshine_command(&path, &[], &data)).await??;
-        if self.account().await.is_none() {
-            bail!("请先登录");
-        }
-        let mut sunshine = self.sunshine.lock().await;
-        if sunshine.is_none() {
-            *sunshine = Some(
-                tokio::process::Command::from(command)
-                    .kill_on_drop(true)
-                    .spawn()
-                    .context("无法启动内置 Sunshine")?,
-            );
-        }
-        if let Some(warning) = warning {
-            bail!("已启动 Sunshine。{warning}");
-        }
-        Ok(())
-    }
-
     async fn logout(&self) {
-        #[cfg(windows)]
-        self.stop_sunshine().await;
         if let Some(mut host) = self.host.lock().await.take() {
             let _ = self.api(&host.account, Method::POST, "logout").send().await;
             drop(host._input);
@@ -488,7 +336,13 @@ impl Panel {
         }
     }
 
-    async fn launch(self: &Arc<Self>, user: SignedIn, target: String, mode: Mode) -> Result<()> {
+    async fn launch(
+        self: &Arc<Self>,
+        user: SignedIn,
+        target: String,
+        target_name: String,
+        mode: Mode,
+    ) -> Result<()> {
         let grant: Grant = checked(
             self.api(&user, Method::POST, "sessions")
                 .json(&Start { target, mode })
@@ -506,6 +360,7 @@ impl Panel {
                     profile: self.profile(&user.welcome),
                     grant,
                     tool: mode,
+                    target_name,
                 },
             )
             .await;
@@ -562,8 +417,6 @@ struct Snapshot {
     account: Option<SignedIn>,
     devices: Result<Vec<Device>>,
     expired: bool,
-    #[cfg(windows)]
-    sunshine_running: bool,
 }
 
 enum Action {
@@ -575,8 +428,6 @@ enum Action {
     Logout,
     Refresh,
     SetSharing(bool),
-    #[cfg(windows)]
-    SetSunshine(bool),
     Rename {
         device: String,
         name: String,
@@ -584,6 +435,7 @@ enum Action {
     Remove(String),
     Launch {
         device: String,
+        name: String,
         mode: Mode,
     },
 }
@@ -595,8 +447,6 @@ impl Panel {
                 account: None,
                 devices: Ok(Vec::new()),
                 expired: false,
-                #[cfg(windows)]
-                sunshine_running: false,
             };
         };
         let result = self.api(&account, Method::GET, "devices").send().await;
@@ -609,8 +459,6 @@ impl Panel {
                 account: None,
                 devices: Ok(Vec::new()),
                 expired: true,
-                #[cfg(windows)]
-                sunshine_running: false,
             };
         }
         let devices = async {
@@ -625,8 +473,6 @@ impl Panel {
             account: Some(account),
             devices,
             expired: false,
-            #[cfg(windows)]
-            sunshine_running: self.sunshine_running().await,
         }
     }
 
@@ -646,13 +492,6 @@ impl Panel {
         };
         let account = self.account().await.context("请先登录")?;
         let request = match action {
-            #[cfg(windows)]
-            Action::SetSunshine(true) => return self.start_sunshine().await,
-            #[cfg(windows)]
-            Action::SetSunshine(false) => {
-                self.stop_sunshine().await;
-                return Ok(());
-            }
             Action::SetSharing(enabled) => self
                 .api(&account, Method::PUT, "sharing")
                 .json(&serde_json::json!({ "enabled": enabled })),
@@ -662,7 +501,9 @@ impl Panel {
             Action::Remove(device) => {
                 self.api(&account, Method::DELETE, &format!("devices/{device}"))
             }
-            Action::Launch { device, mode } => return self.launch(account, device, mode).await,
+            Action::Launch { device, name, mode } => {
+                return self.launch(account, device, name, mode).await
+            }
             _ => unreachable!("account actions are handled before fetching the account"),
         };
         checked(request.send().await?).await?;

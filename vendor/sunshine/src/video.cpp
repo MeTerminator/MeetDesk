@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <cstdlib>
 #include <list>
 #include <thread>
 #include <utility>
@@ -1505,6 +1506,11 @@ namespace video {
   void refresh_displays(platf::mem_type_e dev_type, std::vector<std::string> &display_names, int &current_display_index) {
     // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
     const auto output_name {display_device::map_output_name(config::video.output_name)};
+    if (!output_name.empty() && std::getenv("MEETDESK_SUNSHINE_DISPLAY")) {
+      display_names = {output_name};
+      current_display_index = 0;
+      return;
+    }
     std::string current_display_name;
 
     // If we have a current display index, let's start with that
@@ -3084,6 +3090,14 @@ namespace video {
     // First, test encoder viability
     config_t config_max_ref_frames {1920, 1080, 60, 6000, 1000, 1, 1, 1, 0, 0, 0, 0};
     config_t config_autoselect {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 0, 0};
+
+    if (std::getenv("MEETDESK_SUNSHINE_DISPLAY")) {
+      const auto displays = platf::display_names(encoder.platform_formats->dev_type);
+      if (output_name.empty() || std::ranges::find(displays, output_name) == displays.end()) {
+        BOOST_LOG(warning) << "The selected MeetDesk display is unavailable for this capture backend"sv;
+        return false;
+      }
+    }
 
     // If the encoder isn't supported at all (not even H.264), bail early
     reset_display(disp, encoder.platform_formats->dev_type, output_name, config_autoselect);

@@ -76,8 +76,6 @@ struct Desktop {
     devices: Vec<Device>,
     pending: bool,
     #[cfg(windows)]
-    sunshine_running: bool,
-    #[cfg(windows)]
     elevated: bool,
     #[cfg(windows)]
     elevating: Option<mpsc::Receiver<std::io::Result<bool>>>,
@@ -129,8 +127,6 @@ impl Desktop {
             account: None,
             devices: Vec::new(),
             pending: false,
-            #[cfg(windows)]
-            sunshine_running: false,
             #[cfg(windows)]
             elevated: super::elevation::is_elevated(),
             #[cfg(windows)]
@@ -225,13 +221,7 @@ impl Desktop {
                 account,
                 devices,
                 expired,
-                #[cfg(windows)]
-                sunshine_running,
             } = result.snapshot;
-            #[cfg(windows)]
-            {
-                self.sunshine_running = sunshine_running;
-            }
             if expired {
                 self.notice = Some("会话已过期，请重新登录。".into());
             }
@@ -638,6 +628,7 @@ impl Desktop {
                 ctx,
                 Action::Launch {
                     device: device.id.clone(),
+                    name: device.name.clone(),
                     mode,
                 },
             );
@@ -749,27 +740,6 @@ impl Desktop {
             .changed()
         {
             self.dispatch(ui.ctx(), Action::SetSharing(enabled));
-        }
-        #[cfg(windows)]
-        {
-            ui.add_space(8.0);
-            let installed = meetdesk::streaming_paths::sunshine().is_some();
-            let label = if self.sunshine_running {
-                "停止 Sunshine"
-            } else {
-                "启动 Sunshine 局域网串流"
-            };
-            if ui
-                .add_enabled(!self.pending && installed, egui::Button::new(label))
-                .clicked()
-            {
-                self.dispatch(ui.ctx(), Action::SetSunshine(!self.sunshine_running));
-            }
-            if !installed {
-                ui.label("本机缺少内置 Sunshine 组件");
-            } else if self.sunshine_running {
-                ui.hyperlink_to("打开本机 Sunshine 管理页", "https://localhost:47990");
-            }
         }
         ui.add_space(10.0);
         if ui

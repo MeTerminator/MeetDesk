@@ -4,20 +4,27 @@ var svg_display = <svg viewBox="0 0 640 512">
     <path d="M592 0H48A48 48 0 0 0 0 48v320a48 48 0 0 0 48 48h240v32H112a16 16 0 0 0-16 16v32a16 16 0 0 0 16 16h416a16 16 0 0 0 16-16v-32a16 16 0 0 0-16-16H352v-32h240a48 48 0 0 0 48-48V48a48 48 0 0 0-48-48zm-16 352H64V64h512z"/>
 </svg>;
 
-var svg_secure = <svg viewBox="0 0 347.97 347.97">
-    <path fill="#2ea043" d="m317.31 54.367c-59.376 0-104.86-16.964-143.33-54.367-38.461 37.403-83.947 54.367-143.32 54.367 0 97.405-20.155 236.94 143.32 293.6 163.48-56.666 143.33-196.2 143.33-293.6zm-155.2 171.41-47.749-47.756 21.379-21.378 26.37 26.376 50.121-50.122 21.378 21.378-71.499 71.502z"/>
-</svg>;
+var session_latency = null;
+function updateSessionSignal(delay) {
+    if (delay === null || delay < 0 || delay == session_latency) return;
+    session_latency = delay;
+    var signal = $(.session-signal);
+    if (signal) {
+        signal.content(sessionSignal());
+        signal.attributes["title"] = session_latency + " ms RTT";
+    }
+}
 
-var svg_insecure = <svg viewBox="0 0 347.97 347.97"><path d="M317.469 61.615c-59.442 0-104.976-16.082-143.489-51.539-38.504 35.457-84.04 51.539-143.479 51.539 0 92.337-20.177 224.612 143.479 278.324 163.661-53.717 143.489-185.992 143.489-278.324z" fill="none" stroke="#d93025" stroke-width="14.827"/><g fill="#d93025"><path d="M238.802 115.023l-111.573 114.68-8.6-8.367L230.2 106.656z"/><path d="M125.559 108.093l114.68 111.572-8.368 8.601-114.68-111.572z"/></g></svg>;
-
-var svg_secure_relay = <svg viewBox="0 0 347.97 347.97"><path d="M317.469 61.615c-59.442 0-104.976-16.082-143.489-51.539-38.504 35.457-84.04 51.539-143.479 51.539 0 92.337-20.177 224.612 143.479 278.324 163.661-53.717 143.489-185.992 143.489-278.324z" fill="#2ea043" stroke="#2ea043" stroke-width="14.827"/><g fill="#fff"><path d="M231.442 247.498l-7.754-10.205c-17.268 12.441-38.391 17.705-59.478 14.822-21.087-2.883-39.613-13.569-52.166-30.088-25.916-34.101-17.997-82.738 17.65-108.42 32.871-23.685 78.02-19.704 105.172 7.802l-32.052 7.987 3.082 12.369 48.722-12.142-11.712-46.998-12.822 3.196 4.496 18.039c-31.933-24.008-78.103-25.342-112.642-.458-31.361 22.596-44.3 60.436-35.754 94.723 2.77 11.115 7.801 21.862 15.192 31.588 30.19 39.727 88.538 47.705 130.066 17.785z"/></g></svg>;
-
-var svg_signal = <svg viewBox="0 0 24 24">
-    <rect x="2" y="15" width="3.5" height="6" rx="1" fill="#2ea043" />
-    <rect x="7.5" y="11" width="3.5" height="10" rx="1" fill="#2ea043" />
-    <rect x="13" y="7" width="3.5" height="14" rx="1" fill="#2ea043" />
-    <rect x="18.5" y="3" width="3.5" height="18" rx="1" fill="#2ea043" />
-</svg>;
+function sessionSignal() {
+    var bars = session_latency === null ? 0 : session_latency < 60 ? 4 : session_latency < 120 ? 3 : session_latency < 250 ? 2 : 1;
+    var color = bars >= 3 ? "#00a978" : bars == 2 ? "#c67814" : "#d93025";
+    return <svg viewBox="0 0 24 24">
+        <rect x="2" y="15" width="3.5" height="6" rx="1" fill={bars >= 1 ? color : "#939a9e"} />
+        <rect x="7.5" y="11" width="3.5" height="10" rx="1" fill={bars >= 2 ? color : "#939a9e"} />
+        <rect x="13" y="7" width="3.5" height="14" rx="1" fill={bars >= 3 ? color : "#939a9e"} />
+        <rect x="18.5" y="3" width="3.5" height="18" rx="1" fill={bars >= 4 ? color : "#939a9e"} />
+    </svg>;
+}
 
 var svg_control_center = <svg viewBox="0 0 24 24">
     <path d="M7 5h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8zm0 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4zm0 8h10a4 4 0 0 1 0 8H7a4 4 0 0 1 0-8zm10 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4z"/>
@@ -89,7 +96,7 @@ function stateChanged() {
 var header;
 var old_window_state = View.WINDOW_SHOWN;
 var session_seconds = 0;
-var session_timer_started = false;
+var session_started_at = null;
 var audio_volume = 100;
 try {
     audio_volume = handler.get_audio_volume();
@@ -110,10 +117,10 @@ function formatDuration(sec) {
 }
 
 function startSessionTimer() {
-    if (session_timer_started) return;
-    session_timer_started = true;
+    if (session_started_at !== null) return;
+    session_started_at = getTime();
     self.timer(1000ms, function() {
-        session_seconds += 1;
+        session_seconds = ((getTime() - session_started_at) / 1000).toInteger();
         var el = $(.session-timer);
         if (el) el.text = formatDuration(session_seconds);
         return true;
@@ -235,16 +242,12 @@ class Header: Reactor.Component {
     }
 
     function render() {
-        var icon_conn;
         var title_conn;
         if (this.secure_connection && this.direct_connection) {
-            icon_conn = svg_secure;
             title_conn = "端到端加密直连";
         } else if (this.secure_connection && !this.direct_connection) {
-            icon_conn = svg_secure_relay;
             title_conn = "端到端加密中转";
         } else {
-            icon_conn = svg_insecure;
             title_conn = "未加密连接";
         }
         var title = get_id();
@@ -263,15 +266,15 @@ class Header: Reactor.Component {
             </button>;
         });
 
+        var device_name = handler.meetdesk_device_name() || pi.hostname || get_id();
         return <div .session-toolbar>
-            <div .session-peer role={is_osx ? "" : "window-caption"} title={title}>{pi.hostname || get_id()}</div>
-            <span #secure title={title_conn}>{icon_conn}</span>
+            <div .session-peer role={is_osx ? "" : "window-caption"} title={device_name}>{device_name}</div>
             <div .display-tabs>
                 {tabs}
             </div>
             <button #add-virtual-display title={creating_virtual_display ? "正在创建虚拟屏" : "创建虚拟屏"} disabled={creating_virtual_display}>{creating_virtual_display ? "…" : "+"}</button>
             <div .session-status role={is_osx ? "" : "window-caption"} title={title_conn}>
-                {svg_signal}
+                <span .session-signal title={session_latency === null ? title_conn : session_latency + " ms RTT"}>{sessionSignal()}</span>
                 <span .session-timer>{formatDuration(session_seconds)}</span>
             </div>
             <div .session-spacer role={is_osx ? "" : "window-caption"} />

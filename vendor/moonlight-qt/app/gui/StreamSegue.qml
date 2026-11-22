@@ -13,6 +13,7 @@ Item {
                                            qsTr("Starting %1...").arg(appName)
     property bool isResume : false
     property bool quitAfter : false
+    property bool managedByMeetDesk : false
 
     function stageStarting(stage)
     {
@@ -61,6 +62,10 @@ Item {
 
     function sessionFinished(portTestResult)
     {
+        if (managedByMeetDesk) {
+            Qt.quit()
+            return
+        }
         if (portTestResult !== 0 && portTestResult !== -1 && streamSegueErrorDialog.text) {
             streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
         }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include <QSemaphore>
 #include <QQuickWindow>
 
@@ -98,7 +100,8 @@ class Session : public QObject
     friend class AsyncConnectionStartThread;
 
 public:
-    explicit Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences = nullptr);
+    explicit Session(NvComputer* computer, NvApp& app, StreamingPreferences* preferences = nullptr,
+                     std::unique_ptr<NvComputer> ownedComputer = {});
     virtual ~Session();
 
     Q_INVOKABLE bool initialize(QQuickWindow* qtWindow);
@@ -249,6 +252,7 @@ private:
     STREAM_CONFIGURATION m_StreamConfig;
     DECODER_RENDERER_CALLBACKS m_VideoCallbacks;
     AUDIO_RENDERER_CALLBACKS m_AudioCallbacks;
+    std::unique_ptr<NvComputer> m_OwnedComputer;
     NvComputer* m_Computer;
     NvApp m_App;
     SDL_Window* m_Window;

@@ -27,7 +27,11 @@ pub(crate) fn active() -> bool {
 }
 
 pub(crate) fn grant_live(id: &str) -> bool {
-    find_grant(|grant| grant.id == id).is_some()
+    GRANTS.read().is_ok_and(|state| {
+        state.as_ref().is_some_and(|(updated, grants)| {
+            updated.elapsed() < PRESENCE_TTL && grants.iter().any(|grant| grant.id == id)
+        })
+    })
 }
 
 pub(crate) fn authorize(
@@ -252,6 +256,12 @@ fn exit_with_parent() {
         stop_helpers();
         std::process::exit(0);
     });
+}
+
+pub(crate) fn viewer_target_name() -> &'static str {
+    VIEWER
+        .get()
+        .map_or("", |viewer| viewer.target_name.as_str())
 }
 
 pub(crate) fn can_use_moonlight() -> bool {

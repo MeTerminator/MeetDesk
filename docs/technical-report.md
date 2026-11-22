@@ -1,6 +1,6 @@
 # MeetDesk 远控链路技术报告
 
-MeetDesk 由 Rust 编写的设备控制台、Rust 账号服务、基于 RustDesk 构建的原生会话程序和自托管的 `hbbs`／`hbbr` 组成。账号服务器负责身份和授权。RustDesk 原生会话提供远控和文件传输。已配置 Sunshine 的直连桌面会话可通过 Moonlight 传输屏幕、声音和输入。设备控制台由原生 Rust 窗口呈现，使用应用内状态发起账号请求和启动本机原生引擎。RustDesk 会话和内核切换在 Sciter 桌面会话窗口中操作。
+MeetDesk 由 Rust 编写的设备控制台、Rust 账号服务、基于 RustDesk 构建的原生会话程序和自托管的 `hbbs`／`hbbr` 组成。账号服务器负责身份和授权。RustDesk 原生会话提供远控和文件传输。完整控制会话可通过内置 Sunshine 和 Moonlight 传输屏幕、声音和输入。设备控制台由原生 Rust 窗口呈现，使用应用内状态发起账号请求和启动本机原生引擎。RustDesk 会话和内核切换在 Sciter 桌面会话窗口中操作。
 
 ## 1. 版本与模块
 
@@ -44,7 +44,7 @@ sequenceDiagram
 
 可审阅 [账号网络路由](../src/broker.rs)、[授权快照与进程启动](../native/session.rs) 和 [RustDesk 登录边界补丁](../tools/overlay.py)。
 
-被控端在完整控制会话通过授权后公布 Sunshine 地址。控制端以 RustDesk 连接层的直连判定为准，启动随 MeetDesk 一起构建的 Moonlight Qt。Moonlight 渲染首帧后通过进程管道通知 MeetDesk，随后暂停 RustDesk 音视频发送，保留 RustDesk 连接和授权校验。切回 RustDesk 时请求刷新画面。Moonlight 启动失败、断流或会话授权撤销时，控制端关闭该 Moonlight 进程。[Moonlight 进程管理](../native/moonlight.rs)
+完整控制会话通过授权后，控制端可请求内置串流。被控端为该会话启动 Sunshine，生成临时 TLS 证书和会话凭据。TLS、RTSP 和媒体数据均通过已授权的加密连接转发。Moonlight 在后台解码，通过进程管道把画面送入 MeetDesk 的同一个视频区域。MeetDesk 显示首帧后暂停 RustDesk 视频发送，保留音频、键鼠、显示器操作和授权校验。切换内核或显示器时使用同一个远控窗口和控制中心。断开会话或撤销授权会关闭会话通道和两端辅助进程。[控制端进程管理](../native/moonlight.rs) [被控端进程管理](../native/sunshine.rs)
 
 ## 3. 屏幕采集
 

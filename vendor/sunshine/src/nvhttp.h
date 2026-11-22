@@ -72,12 +72,10 @@ namespace nvhttp {
   constexpr auto PAIRING_SESSION_TIMEOUT = std::chrono::minutes {5};
 
   /**
-   * @brief Start the nvhttp server.
-   * @examples
-   * nvhttp::start();
-   * @examples_end
+   * @brief Serve GameStream requests on MeetDesk's local TLS listener.
+   * @param token Credential for the authorized MeetDesk control session.
    */
-  void start();
+  void start(std::string token);
 
   /**
    * @brief Setup the nvhttp server.

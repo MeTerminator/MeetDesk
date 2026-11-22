@@ -186,7 +186,7 @@ ApplicationWindow {
             inactivityTimer.stop()
 
             // Restart polling if it was stopped
-            if (!pollingActive) {
+            if (runConfigChecks && !pollingActive) {
                 ComputerManager.startPolling()
                 pollingActive = true
             }
@@ -202,7 +202,7 @@ ApplicationWindow {
             inactivityTimer.stop()
 
             // Restart polling if it was stopped
-            if (!pollingActive) {
+            if (runConfigChecks && !pollingActive) {
                 ComputerManager.startPolling()
                 pollingActive = true
             }

@@ -50,28 +50,11 @@ namespace http {
   net::net_e origin_web_ui_allowed;  ///< Origin web ui allowed.
 
   /**
-   * @brief Load persisted HTTP credentials and initialize shared request state.
+   * @brief Initialize the TLS identity for the current MeetDesk stream.
    */
   int init() {
-    bool clean_slate = config::sunshine.flags[config::flag::FRESH_STATE];
-    origin_web_ui_allowed = net::from_enum_string(config::nvhttp.origin_web_ui_allowed);
-
-    if (clean_slate) {
-      unique_id = uuid_util::uuid_t::generate().string();
-      auto dir = std::filesystem::temp_directory_path() / "Sunshine"sv;
-      config::nvhttp.cert = (dir / ("cert-"s + unique_id)).string();
-      config::nvhttp.pkey = (dir / ("pkey-"s + unique_id)).string();
-    }
-
-    if ((!fs::exists(config::nvhttp.pkey) || !fs::exists(config::nvhttp.cert)) && create_creds(config::nvhttp.pkey, config::nvhttp.cert)) {
-      return -1;
-    }
-    if (!user_creds_exist(config::sunshine.credentials_file)) {
-      BOOST_LOG(info) << "Open the Web UI to set your new username and password and getting started";
-    } else if (reload_user_creds(config::sunshine.credentials_file)) {
-      return -1;
-    }
-    return 0;
+    unique_id = uuid_util::uuid_t::generate().string();
+    return create_creds(config::nvhttp.pkey, config::nvhttp.cert);
   }
 
   /**

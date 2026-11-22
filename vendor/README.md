@@ -24,6 +24,6 @@ MeetDesk 将两个上游源码树及各自使用的 `hbb_common` 版本作为普
 | [sunshine/third-party/moonlight-common-c](sunshine/third-party/moonlight-common-c) | [moonlight-stream/moonlight-common-c](https://github.com/moonlight-stream/moonlight-common-c) | `62e066388f1a1b133e0bee947b9a374311a3354b` |
 | [sunshine/third-party/build-deps](sunshine/third-party/build-deps) | [LizardByte/build-deps](https://github.com/LizardByte/build-deps) | `a1fe2841cbc0d8c4501a1006d2d1cb88f219cc8c`（FFmpeg 构建依赖锁） |
 
-串流源码和构建所需的子模块均以普通文件纳入仓库。MeetDesk 的构建范围包括原生程序、资源和配对界面，已移除上游 CI、文档站、独立安装流程、示例和上游测试套件。Sunshine 的 FFmpeg 工具链依赖由固定版本的第三方构建包提供。构建从本地源码生成两套程序。每个源码树保留各自的许可证和来源记录。
+串流源码和构建所需的子模块均以普通文件纳入仓库。MeetDesk 的构建范围包括原生程序和资源，已移除上游 CI、文档站、独立安装流程、示例和上游测试套件。Sunshine 的 FFmpeg 工具链依赖由固定版本的第三方构建包提供。构建从本地源码生成两套程序。每个源码树保留各自的许可证和来源记录。
 
-本地修改集中在 Moonlight 的首帧与断流信号、独立配对配置及关闭内置组件的独立更新检查，以及 Sunshine 的应用数据目录。采集、编码和传输实现沿用上游。[内置组件构建入口](../tools/build-streaming.sh)
+Moonlight 通过 MeetDesk 提供的本机会话入口和临时证书启动。Sunshine 在回环地址上接受当前 MeetDesk 会话的 HTTPS 请求，采集、编码和串流实现沿用上游。两端的独立配对入口由 MeetDesk 会话授权替代。[内置组件构建入口](../tools/build-streaming.sh)
