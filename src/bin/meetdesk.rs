@@ -212,7 +212,7 @@ fn url(input: &str) -> Result<String> {
         format!("https://{input}")
     };
     let parsed = Url::parse(&address)?;
-    if parsed.scheme() != "https"
+    if !matches!(parsed.scheme(), "http" | "https")
         || parsed.host().is_none()
         || !parsed.username().is_empty()
         || parsed.password().is_some()
@@ -220,7 +220,7 @@ fn url(input: &str) -> Result<String> {
         || parsed.fragment().is_some()
         || parsed.path() != "/"
     {
-        bail!("请输入自托管服务的 HTTPS 地址");
+        bail!("请输入自托管服务的 HTTP 或 HTTPS 地址");
     }
     Ok(parsed.as_str().trim_end_matches('/').into())
 }
