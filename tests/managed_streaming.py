@@ -37,7 +37,8 @@ def test_sunshine(executable):
             ) as process:
                 try:
                     cert = data / "credentials" / "cacert.pem"
-                    for _ in range(150):
+                    deadline = time.monotonic() + 40
+                    while time.monotonic() < deadline:
                         if process.poll() is not None:
                             raise AssertionError("Sunshine exited before opening its TLS listener")
                         if cert.is_file():

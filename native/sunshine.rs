@@ -51,7 +51,7 @@ impl Host {
             .kill_on_drop(true)
             .spawn()?;
 
-        let certificate = time::timeout(Duration::from_secs(15), async {
+        let certificate = time::timeout(Duration::from_secs(40), async {
             let cert_path = data.path().join("credentials/cacert.pem");
             loop {
                 if process.try_wait()?.is_some() {
