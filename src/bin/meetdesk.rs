@@ -40,7 +40,14 @@ struct Panel {
 }
 
 fn main() -> Result<()> {
-    let mut flags = std::env::args_os().skip(1);
+    let mut flags = std::env::args_os().skip(1).peekable();
+    match flags.peek().and_then(|flag| flag.to_str()) {
+        Some("--moonlight") | Some("--sunshine") => {
+            let sunshine = flags.next().is_some_and(|flag| flag == "--sunshine");
+            return run_streaming_component(sunshine, flags);
+        }
+        _ => {}
+    }
     let mut data = None;
     let mut engine = None;
     let mut ca = None;
@@ -96,6 +103,42 @@ fn main() -> Result<()> {
     let result = ui::run(panel.clone(), runtime.handle().clone(), data);
     runtime.block_on(panel.logout());
     result
+}
+
+fn run_streaming_component(
+    sunshine: bool,
+    arguments: impl IntoIterator<Item = std::ffi::OsString>,
+) -> Result<()> {
+    use meetdesk::streaming_paths;
+    let path = if sunshine {
+        streaming_paths::sunshine()
+    } else {
+        streaming_paths::moonlight()
+    }
+    .context("找不到内置串流组件，请先运行 tools/build-streaming.sh")?;
+    let mut command = Command::new(&path);
+    if let Some(directory) = path.parent() {
+        command.current_dir(directory);
+    }
+    if sunshine {
+        let config = directories_next::BaseDirs::new()
+            .context("找不到本机配置目录")?
+            .config_dir()
+            .join("MeetDesk")
+            .join("Sunshine");
+        command.env("MEETDESK_SUNSHINE_DATA", config);
+        command.args([
+            "lan_encryption_mode=2",
+            "wan_encryption_mode=2",
+            "origin_web_ui_allowed=pc",
+            "upnp=disabled",
+        ]);
+    } else {
+        command.env("MEETDESK_BUNDLED_STREAMING", "1");
+    }
+    let status = command.args(arguments).status()?;
+    anyhow::ensure!(status.success(), "串流组件退出，状态 {status}");
+    Ok(())
 }
 
 fn install_key(dir: &Path) -> Result<String> {
@@ -239,7 +282,8 @@ impl Panel {
         let mut child = tokio::process::Command::new(&self.engine)
             .arg(role)
             .stdin(Stdio::piped())
-            .kill_on_drop(true)
+            // Viewers close their Moonlight child when this process drops the pipe.
+            .kill_on_drop(role != "viewer")
             .spawn()?;
         let mut input = child.stdin.take().context("启动通道不可用")?;
         let mut encoded = serde_json::to_vec(value)?;
@@ -292,14 +336,17 @@ impl Panel {
         };
         let panel = self.clone();
         tokio::spawn(async move {
-            let _keep_parent_pipe = input;
+            let mut input = Some(input);
             let mut timer = tokio::time::interval(Duration::from_secs(2));
             loop {
                 tokio::select! {
                     _ = child.wait() => break,
                     _ = timer.tick() => {
                         if !panel.api(&user, Method::GET, &path).send().await.is_ok_and(|r| r.status().is_success()) {
-                            let _ = child.kill().await;
+                            drop(input.take());
+                            if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+                                let _ = child.kill().await;
+                            }
                             break;
                         }
                     }

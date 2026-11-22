@@ -1,9 +1,9 @@
 # MeetDesk
 
-自托管的个人远程桌面。客户端登录你管理的服务器后自动登记设备。控制台提供全部设备、状态、详情、改名、安全设置及会话入口，参考网易 UU 远程的设备操作流程。远控会话使用固定版本 RustDesk 的原生行为及 Sciter 远控窗口。
+自托管的个人远程桌面。客户端登录你管理的服务器后自动登记设备。控制台提供全部设备、状态、详情、改名、安全设置及会话入口，参考网易 UU 远程的设备操作流程。远控默认使用 RustDesk 原生会话，直连桌面可接入 Sunshine 与 Moonlight。
 
 - 账号、设备注册、被控权限和会话授权由 MeetDesk 的 Rust 服务管理。
-- 进入桌面和观看模式使用 RustDesk 原生会话。观看模式在被控端限制输入。
+- 进入桌面时优先尝试为加密直连启用 Moonlight。中继连接与观看模式使用 RustDesk，观看模式在被控端限制输入。
 - 文件传输与加密的多路端口映射使用同版本 RustDesk 的 Sciter 工具。
 - 设备控制台在本机桌面窗口中显示设备分组、详情、工具和快速启动。会话窗口基于 RustDesk Sciter，提供等比自适应缩放及双栏文件传输。
 - 参考版本中仅 Flutter 界面提供的入口和工具，例如终端，超出此次 Sciter 构建的覆盖范围。
@@ -37,6 +37,25 @@ tools/build-meetdesk.sh client build
 2. 在被控电脑上打开「设置」，开启同账号设备访问，并保持会话桌面和客户端运行。macOS 的画面采集和键鼠输入分别需要给运行原生引擎的应用授予屏幕录制和辅助功能权限。
 3. 在控制端选择设备，使用「进入桌面」「观看模式」「文件传输」或「端口映射」。账号服务持续核验会话。关闭访问或移除设备会撤销授权。
 4. 退出登录或关闭 MeetDesk 窗口会结束本机登录和远程访问。
+
+### 构建和启用内置串流
+
+Sunshine、Moonlight Qt 及各自使用的 GameStream 协议源码保存在 `vendor/`。被控端沿用 Sunshine 的平台采集和 FFmpeg 编码链路，控制端沿用 Moonlight 的解码、渲染、音频和输入。MeetDesk 等待内置 Moonlight 渲染首帧，再切换会话内核。
+
+```sh
+bash tools/build-streaming.sh all
+```
+
+构建产物放在 `bin/streaming/`。源码构建需要 Qt 6、CMake、Node.js、编译器及各平台的构建库。构建脚本会验证并缓存固定版本的第三方 FFmpeg、SDL 等构建依赖，Sunshine 的 Web 界面使用锁定的 npm 依赖。macOS 使用 Xcode 和带 Qt Quick、SVG 的 Qt 6，另需 OpenSSL、Opus、miniupnpc 及 pkg-config。Windows 分别在 Qt/MSVC 环境构建 Moonlight、在 MSYS2 UCRT64 构建 Sunshine。Linux 使用发行版的 Qt、SDL、FFmpeg、Vulkan 头文件和抓屏依赖。源码版本与本地改动见 [vendor 说明](vendor/README.md)。
+
+macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。使用安装包时，下列命令里的 `./bin/meetdesk` 对应 `MeetDesk.app/Contents/MacOS/meetdesk`。使用散装客户端时，把 `streaming/` 放在 `meetdesk` 和 `meetdesk-native` 同级。
+
+1. 在被控端执行 `./bin/meetdesk --sunshine` 启动内置主机，打开 [本机 Sunshine 管理页](https://localhost:47990) 并保留 `Desktop` 应用。macOS 需要为内置 Sunshine 授予系统录屏和辅助功能权限。
+2. 在控制端执行 `./bin/meetdesk --moonlight` 打开内置客户端，通过可直达的 Sunshine 地址添加并配对被控端。两套组件均使用 MeetDesk 专用的配对配置。
+3. 在被控端启动 MeetDesk 时设置 `MEETDESK_SUNSHINE_ADDRESS`，例如 `192.168.1.20`、`192.168.1.20:47989` 或 `[fd00::20]:47989`。跨网 P2P 仍需要控制端直达 Sunshine 的 TCP 和 UDP 串流端口。
+4. 选择「进入桌面」。可在 MeetDesk 会话窗口的「控制中心 → 画质 → 远控内核」手动切换。Moonlight 使用独立串流窗口，切回 MeetDesk 窗口即可操作画质菜单。
+
+Sunshine 由被控端单独启动，Sunshine 的配对允许已配对客户端直接访问该主机。MeetDesk 的授权撤销会关闭由该 MeetDesk 会话启动的 Moonlight 进程。需要撤销 Sunshine 的长期配对时，在本机管理界面解除配对。
 
 ### Windows 虚拟屏
 

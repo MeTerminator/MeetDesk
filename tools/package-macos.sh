@@ -11,10 +11,13 @@ sciter_dylib="${MEETDESK_SCITER_DYLIB:-$root/bin/libsciter.dylib}"
 icon_png="${MEETDESK_ICON_PNG:-$root/vendor/meetdesk/res/mac-icon.png}"
 sign_identity="${MACOS_CODESIGN_IDENTITY:--}"
 out_dir="${MEETDESK_DIST_DIR:-$root/dist}"
+streaming_dir="${MEETDESK_STREAMING_DIR:-$root/bin/streaming}"
 
-for required in "$meetdesk_bin" "$native_bin" "$sciter_dylib"; do
+for required in "$meetdesk_bin" "$native_bin" "$sciter_dylib" \
+    "$streaming_dir/Moonlight.app/Contents/MacOS/Moonlight" \
+    "$streaming_dir/Sunshine.app/Contents/MacOS/Sunshine"; do
     if [[ ! -f "$required" ]]; then
-        echo "Missing required client artifact: $required" >&2
+        echo "Missing required client artifact: $required (build streaming components with bash tools/build-streaming.sh)" >&2
         exit 1
     fi
 done
@@ -26,9 +29,16 @@ contents_dir="$app_dir/Contents"
 macos_dir="$contents_dir/MacOS"
 frameworks_dir="$contents_dir/Frameworks"
 resources_dir="$contents_dir/Resources"
+helpers_dir="$contents_dir/Helpers"
 
 rm -rf "$app_dir"
-mkdir -p "$macos_dir" "$frameworks_dir" "$resources_dir"
+mkdir -p "$macos_dir" "$frameworks_dir" "$resources_dir" "$helpers_dir"
+
+ditto "$streaming_dir/Moonlight.app" "$helpers_dir/Moonlight.app"
+ditto "$streaming_dir/Sunshine.app" "$helpers_dir/Sunshine.app"
+cp "$root/vendor/moonlight-qt/LICENSE" "$resources_dir/Moonlight-LICENSE.txt"
+cp "$root/vendor/sunshine/LICENSE" "$resources_dir/Sunshine-LICENSE.txt"
+cp "$root/vendor/sunshine/NOTICE" "$resources_dir/Sunshine-NOTICE.txt"
 
 cp -f "$meetdesk_bin" "$macos_dir/meetdesk"
 cp -f "$native_bin" "$macos_dir/meetdesk-native"
@@ -129,6 +139,9 @@ for dylib in "$frameworks_dir"/*.dylib "$macos_dir"/*.dylib; do
 done
 shopt -u nullglob
 
+for helper in "$helpers_dir/Moonlight.app" "$helpers_dir/Sunshine.app"; do
+    codesign --deep "${sign_args[@]}" "$helper"
+done
 codesign "${sign_args[@]}" "$macos_dir/meetdesk-native"
 codesign "${sign_args[@]}" "$macos_dir/meetdesk"
 codesign "${sign_args[@]}" "$app_dir"

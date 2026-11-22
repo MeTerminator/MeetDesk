@@ -1,5 +1,6 @@
 pub mod broker;
 pub mod protocol;
+pub mod streaming_paths;
 
 pub fn random_key() -> anyhow::Result<String> {
     use base64::Engine;

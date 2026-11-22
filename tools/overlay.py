@@ -26,10 +26,12 @@ if sys.argv[3] == "server":
 
 replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-type = ["rlib"]')
 write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
+write("src/meetdesk_moonlight.rs", (root / "native/moonlight.rs").read_text(encoding="utf-8"))
+write("src/meetdesk_streaming_paths.rs", '#![allow(dead_code)]\n' + (root / "src/streaming_paths.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text(encoding="utf-8"))
 (source / "src/bin").mkdir(exist_ok=True)
 write("src/bin/meetdesk-native.rs", "fn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
-replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
+replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_moonlight;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
 replace(
     "src/server.rs",
     '    #[cfg(target_os = "macos")]\n    {\n        use std::process::Command;',
@@ -248,4 +250,236 @@ replace(
     "        if custom_fps < 5 || custom_fps > 120 {",
     """        let max_fps = if crate::meetdesk_session::active() { 144 } else { 120 };
         if custom_fps < 5 || custom_fps > max_fps {""",
+)
+
+message_proto = "libs/base/protos/message.proto"
+replace(
+    message_proto,
+    "  WindowsSessions windows_sessions = 13;",
+    "  WindowsSessions windows_sessions = 13;\n  string meetdesk_moonlight_address = 50001;",
+)
+replace(
+    message_proto,
+    "    DisplayScale change_display_scale = 40;",
+    "    DisplayScale change_display_scale = 40;\n    bool meetdesk_moonlight_active = 50001;",
+)
+replace(
+    connection,
+    "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,",
+    "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,\n    meetdesk_moonlight_active: bool,",
+)
+replace(
+    connection,
+    "            meetdesk_grant: None,",
+    "            meetdesk_grant: None,\n            meetdesk_moonlight_active: false,",
+)
+replace(
+    connection,
+    '        #[cfg(not(target_os = "android"))]\n        {\n            pi.hostname',
+    '''        if self.is_remote() {
+            if let Some(address) = self.meetdesk_grant.as_ref()
+                .and_then(|grant| crate::meetdesk_moonlight::host_address(grant.mode))
+            {
+                pi.meetdesk_moonlight_address = address;
+            }
+        }
+
+        #[cfg(not(target_os = "android"))]
+        {
+            pi.hostname''',
+)
+replace(
+    connection,
+    "                    if !conn.video_ack_required {",
+    "                    if !conn.video_ack_required || conn.meetdesk_moonlight_active {",
+)
+replace(
+    connection,
+    "                    if let Err(err) = conn.stream.send(&value as &Message).await {",
+    '''                    if conn.meetdesk_moonlight_active {
+                        continue;
+                    }
+                    if let Err(err) = conn.stream.send(&value as &Message).await {''',
+)
+replace(
+    connection,
+    "                    if latency > 1000 {",
+    '''                    if conn.meetdesk_moonlight_active
+                        && matches!(&msg.union, Some(message::Union::AudioFrame(_)))
+                    {
+                        continue;
+                    }
+                    if latency > 1000 {''',
+)
+replace(
+    connection,
+    "        // After handling CloseReason messages, proceed to process other message types",
+    '''        if let Some(message::Union::Misc(misc)) = msg.union.as_ref() {
+            if let Some(misc::Union::MeetdeskMoonlightActive(active)) = misc.union.as_ref() {
+                if self.authorized && self.is_remote() && self.meetdesk_grant.as_ref()
+                    .is_some_and(|grant| crate::meetdesk_moonlight::host_address(grant.mode).is_some())
+                {
+                    let resumed = self.meetdesk_moonlight_active && !*active;
+                    self.meetdesk_moonlight_active = *active;
+                    if resumed {
+                        self.refresh_video_display(None);
+                    }
+                }
+                return true;
+            }
+        }
+        // After handling CloseReason messages, proceed to process other message types''',
+)
+
+io_loop = "src/client/io_loop.rs"
+replace(
+    io_loop,
+    "                let mut peer_gone = false;",
+    '''                let mut peer_gone = false;
+                let mut kernel_round = if self.handler.is_default() && is_secured && direct {
+                    crate::meetdesk_moonlight::Round::begin(round)
+                } else {
+                    None
+                };
+                let mut moonlight_active = false;
+                let mut kernel_timer = time::interval(Duration::from_millis(200));
+                kernel_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);''',
+)
+replace(
+    io_loop,
+    "                                        if !self.handle_msg_from_peer(bytes, &mut peer).await {",
+    "                                        if !self.handle_msg_from_peer(bytes, &mut peer, kernel_round.as_ref()).await {",
+)
+replace(
+    io_loop,
+    "                                if !self.handle_msg_from_ui(d, &mut peer).await {",
+    '''                                if moonlight_active && matches!(
+                                    &d, Data::Message(msg) if crate::meetdesk_moonlight::suppress_rustdesk_input(msg)
+                                ) {
+                                    continue;
+                                }
+                                if !self.handle_msg_from_ui(d, &mut peer).await {''',
+)
+replace(
+    io_loop,
+    "                        _ = status_timer.tick() => {",
+    '''                        _ = kernel_timer.tick(), if kernel_round.is_some() || moonlight_active => {
+                            let active = kernel_round.as_ref().is_some_and(|round| round.poll());
+                            if active != moonlight_active {
+                                moonlight_active = active;
+                                let mut misc = Misc::new();
+                                misc.set_meetdesk_moonlight_active(active);
+                                let mut message = Message::new();
+                                message.set_misc(misc);
+                                if peer.send(&message).await.is_err() {
+                                    break;
+                                }
+                            }
+                        }
+                        _ = status_timer.tick() => {
+                            if kernel_round.is_some() && stream_type.starts_with("WebRTC")
+                                && peer.webrtc_relayed().await != Some(false)
+                            {
+                                drop(kernel_round.take());
+                            }''',
+)
+replace(
+    io_loop,
+    "                log::debug!(\"Exit io_loop of id={}\", self.handler.get_id());",
+    '''                drop(kernel_round);
+                log::debug!("Exit io_loop of id={}", self.handler.get_id());''',
+)
+replace(
+    io_loop,
+    "    async fn handle_msg_from_peer(&mut self, data: &[u8], peer: &mut Stream) -> bool {",
+    '''    async fn handle_msg_from_peer(
+        &mut self,
+        data: &[u8],
+        peer: &mut Stream,
+        kernel_round: Option<&crate::meetdesk_moonlight::Round>,
+    ) -> bool {''',
+)
+replace(
+    io_loop,
+    "                        self.handler.handle_peer_info(pi);",
+    '''                        if !self.is_connected {
+                            if let Some(round) = kernel_round {
+                                round.negotiate(&pi.meetdesk_moonlight_address);
+                            }
+                        }
+                        self.handler.handle_peer_info(pi);''',
+)
+
+remote_ui = "src/ui/remote.rs"
+replace(
+    remote_ui,
+    "        fn get_image_quality();",
+    "        fn get_image_quality();\n        fn meetdesk_kernel_status();\n        fn meetdesk_select_moonlight(bool);",
+)
+replace(
+    remote_ui,
+    "    fn get_audio_volume(&self) -> i32 {",
+    '''    fn meetdesk_kernel_status(&self) -> String {
+        crate::meetdesk_moonlight::status().into()
+    }
+
+    fn meetdesk_select_moonlight(&self, selected: bool) {
+        crate::meetdesk_moonlight::select(selected);
+    }
+
+    fn get_audio_volume(&self) -> i32 {''',
+)
+
+quality_menu = "src/ui/header.tis"
+replace(
+    quality_menu,
+    "class ControlCenter: Reactor.Component {",
+    '''var kernel_status = "";
+self.timer(250ms, function() {
+    if (control_center_open && control_section == "quality") {
+        var status = handler.meetdesk_kernel_status();
+        if (status != kernel_status) refreshControlCenter();
+    }
+    return true;
+});
+
+class ControlCenter: Reactor.Component {''',
+)
+replace(
+    quality_menu,
+    "        var custom_mbps = getCustomBitrateMbps();",
+    '''        kernel_status = handler.meetdesk_kernel_status();
+        var using_moonlight = kernel_status == "moonlight";
+        var starting_moonlight = kernel_status == "starting";
+        var custom_mbps = getCustomBitrateMbps();''',
+)
+replace(
+    quality_menu,
+    "                        <div .control-heading>码率</div>",
+    '''                        <div .control-heading>远控内核</div>
+                        <button #kernel-rustdesk class={!using_moonlight && !starting_moonlight ? "selected" : ""}>
+                            <span .menu-check>{svg_checkmark}</span>RustDesk
+                        </button>
+                        <button #kernel-moonlight class={using_moonlight ? "selected" : ""}
+                            disabled={!kernel_status || starting_moonlight || using_moonlight}>
+                            <span .menu-check>{svg_checkmark}</span>{starting_moonlight ? "Moonlight 连接中…" : "Moonlight"}
+                        </button>
+                        {kernel_status == "failed" ? <div .control-heading>Moonlight 连接失败，已回退至 RustDesk</div> : ""}
+                        {using_moonlight ? <div .control-heading>已在 Moonlight 窗口显示桌面</div> : ""}
+                        <div .control-heading>RustDesk 码率</div>''',
+)
+replace(
+    quality_menu,
+    "    event click $(button.bitrate-preset) (_, me) {",
+    '''    event click $(#kernel-rustdesk) {
+        handler.meetdesk_select_moonlight(false);
+        this.update();
+    }
+
+    event click $(#kernel-moonlight) {
+        handler.meetdesk_select_moonlight(true);
+        this.update();
+    }
+
+    event click $(button.bitrate-preset) (_, me) {''',
 )

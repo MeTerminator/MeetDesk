@@ -1,6 +1,6 @@
 # MeetDesk 远控链路技术报告
 
-MeetDesk 由 Rust 编写的设备控制台、Rust 账号服务、基于 RustDesk 构建的原生会话程序和自托管的 `hbbs`／`hbbr` 组成。账号服务器负责身份和授权。被控端与控制端之间的屏幕、声音、键鼠和文件由 RustDesk 的原生会话处理。设备控制台由原生 Rust 窗口呈现，使用应用内状态发起账号请求和启动本机原生引擎。远控操作在 RustDesk 的 Sciter 桌面会话窗口中完成。
+MeetDesk 由 Rust 编写的设备控制台、Rust 账号服务、基于 RustDesk 构建的原生会话程序和自托管的 `hbbs`／`hbbr` 组成。账号服务器负责身份和授权。RustDesk 原生会话提供远控和文件传输。已配置 Sunshine 的直连桌面会话可通过 Moonlight 传输屏幕、声音和输入。设备控制台由原生 Rust 窗口呈现，使用应用内状态发起账号请求和启动本机原生引擎。RustDesk 会话和内核切换在 Sciter 桌面会话窗口中操作。
 
 ## 1. 版本与模块
 
@@ -43,6 +43,8 @@ sequenceDiagram
 会话凭据通过本机子进程标准输入传递，在 RustDesk 原生挑战应答中以密码证明的形式使用。被控端校验的是在自己当前心跳快照里出现的有效授权，且对端必须先建立可验证的加密连接。通用 RustDesk 设备密码、点击批准和交换控制方向不能发放 MeetDesk 访问权。观看模式额外限制被控端接受的消息类别。显示刷新、切换显示器和必要的会话保活仍可工作，普通按键、鼠标和文件消息不会由被控端执行。
 
 可审阅 [账号网络路由](../src/broker.rs)、[授权快照与进程启动](../native/session.rs) 和 [RustDesk 登录边界补丁](../tools/overlay.py)。
+
+被控端在完整控制会话通过授权后公布 Sunshine 地址。控制端以 RustDesk 连接层的直连判定为准，启动随 MeetDesk 一起构建的 Moonlight Qt。Moonlight 渲染首帧后通过进程管道通知 MeetDesk，随后暂停 RustDesk 音视频发送，保留 RustDesk 连接和授权校验。切回 RustDesk 时请求刷新画面。Moonlight 启动失败、断流或会话授权撤销时，控制端关闭该 Moonlight 进程。[Moonlight 进程管理](../native/moonlight.rs)
 
 ## 3. 屏幕采集
 

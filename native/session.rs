@@ -199,6 +199,7 @@ pub fn run() -> ResultType<()> {
                 .map_err(|_| anyhow!("duplicate viewer"))?;
             exit_with_parent();
             crate::ui::start(&mut arguments);
+            crate::meetdesk_moonlight::shutdown();
             Ok(())
         }
         Some("--cm") => {
@@ -234,9 +235,18 @@ fn exit_with_parent() {
     std::thread::spawn(|| {
         let mut unused = String::new();
         let _ = io::stdin().lock().read_line(&mut unused);
+        crate::meetdesk_moonlight::shutdown();
         stop_helpers();
         std::process::exit(0);
     });
+}
+
+pub(crate) fn can_use_moonlight() -> bool {
+    VIEWER.get().is_some_and(|viewer| {
+        viewer.grant.mode == Mode::Control
+            && viewer.tool == Mode::Control
+            && !viewer.profile.network.force_relay
+    })
 }
 
 fn stop_helpers() {
