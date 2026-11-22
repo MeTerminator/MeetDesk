@@ -65,6 +65,7 @@ impl SciterHandler {
             display.set_item("width", d.width);
             display.set_item("height", d.height);
             display.set_item("name", d.name.clone());
+            display.set_item("friendly_name", d.friendly_name.clone());
             display.set_item("scale", d.scale);
             display.set_item("dpi_scale", d.dpi_scale);
             display.set_item("cursor_embedded", d.cursor_embedded);

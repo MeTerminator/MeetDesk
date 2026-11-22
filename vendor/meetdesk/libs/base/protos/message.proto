@@ -46,6 +46,7 @@ message DisplayInfo {
   Resolution original_resolution = 8;
   double scale = 9;
   int32 dpi_scale = 10;
+  string friendly_name = 11;
 }
 
 message PortForward {

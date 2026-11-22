@@ -872,6 +872,8 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
             let dpi_scale = (scale * 100.0).round() as i32;
             #[cfg(not(target_os = "macos"))]
             let dpi_scale = crate::platform::get_display_dpi_scale(&display_name).unwrap_or(0);
+            let friendly_name =
+                crate::platform::get_display_friendly_name(&display_name).unwrap_or_default();
             DisplayInfo {
                 x: d.origin().0 as _,
                 y: d.origin().1 as _,
@@ -883,6 +885,7 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
                 original_resolution,
                 scale,
                 dpi_scale,
+                friendly_name,
                 ..Default::default()
             }
         })

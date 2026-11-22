@@ -3231,6 +3231,19 @@ struct DisplayConfigSourceDeviceName {
 
 #[repr(C)]
 #[derive(Clone, Copy)]
+struct DisplayConfigTargetDeviceName {
+    header: DisplayConfigDeviceInfoHeader,
+    flags: u32,
+    output_technology: u32,
+    edid_manufacture_id: u16,
+    edid_product_code_id: u16,
+    connector_instance: u32,
+    monitor_friendly_device_name: [u16; 64],
+    monitor_device_path: [u16; 128],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
 struct DisplayConfigGetDpiScale {
     header: DisplayConfigDeviceInfoHeader,
     min_scale_rel: i32,
@@ -3311,7 +3324,7 @@ extern "system" {
     fn DisplayConfigSetDeviceInfo(set_packet: *mut DisplayConfigDeviceInfoHeader) -> i32;
 }
 
-fn find_display_source(name: &str) -> Option<(WinLuid, u32)> {
+fn find_display_path(name: &str) -> Option<DisplayConfigPathInfo> {
     const QDC_ONLY_ACTIVE_PATHS: u32 = 0x00000002;
     const DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME: i32 = 1;
 
@@ -3353,8 +3366,62 @@ fn find_display_source(name: &str) -> Option<(WinLuid, u32)> {
                     .unwrap_or(src_name.view_gdi_device_name.len());
                 let gdi_name = String::from_utf16_lossy(&src_name.view_gdi_device_name[..len]);
                 if gdi_name.eq_ignore_ascii_case(name) {
-                    return Some((path.source_info.adapter_id, path.source_info.id));
+                    return Some(*path);
                 }
+            }
+        }
+    }
+    None
+}
+
+fn find_display_source(name: &str) -> Option<(WinLuid, u32)> {
+    let path = find_display_path(name)?;
+    Some((path.source_info.adapter_id, path.source_info.id))
+}
+
+pub(super) fn get_display_friendly_name(name: &str) -> Option<String> {
+    const DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME: i32 = 2;
+    if let Some(path) = find_display_path(name) {
+        unsafe {
+            let mut target_name: DisplayConfigTargetDeviceName = std::mem::zeroed();
+            target_name.header = DisplayConfigDeviceInfoHeader {
+                info_type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                size: std::mem::size_of::<DisplayConfigTargetDeviceName>() as u32,
+                adapter_id: path.target_info.adapter_id,
+                id: path.target_info.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut target_name.header) == 0 {
+                let len = target_name
+                    .monitor_friendly_device_name
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(target_name.monitor_friendly_device_name.len());
+                let friendly =
+                    String::from_utf16_lossy(&target_name.monitor_friendly_device_name[..len])
+                        .trim()
+                        .to_string();
+                if !friendly.is_empty() {
+                    return Some(friendly);
+                }
+            }
+        }
+    }
+    // Fallback to EnumDisplayDevicesW monitor device string
+    let device_name = str_to_device_name(name);
+    unsafe {
+        let mut dd: DISPLAY_DEVICEW = std::mem::zeroed();
+        dd.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+        if EnumDisplayDevicesW(device_name.as_ptr(), 0, &mut dd, 0) != 0 {
+            let len = dd
+                .DeviceString
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(dd.DeviceString.len());
+            let s = String::from_utf16_lossy(&dd.DeviceString[..len])
+                .trim()
+                .to_string();
+            if !s.is_empty() {
+                return Some(s);
             }
         }
     }

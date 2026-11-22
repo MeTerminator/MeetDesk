@@ -68,12 +68,11 @@ header .display-tabs {
   vertical-align: bottom;
 }
 
-header .display-tab {
-  flow: horizontal;
+header button.display-tab {
+  margin: 7px 0 0 0;
   height: 29px;
-  margin-top: 7px;
+  max-width: 200px;
   padding: 0 11px;
-  border-spacing: 6px;
   border: 1px solid transparent;
   border-bottom: none;
   border-radius: 7px 7px 0 0;
@@ -82,38 +81,32 @@ header .display-tab {
   font: system;
   font-size: 12px;
   white-space: nowrap;
-  vertical-align: middle;
+  overflow: hidden;
+  text-overflow: ellipsis;
   cursor: pointer;
 }
 
-header .display-tab:hover {
+header button.display-tab:hover {
   background: #dcdfe5;
   color: #1f2329;
 }
 
-header .display-tab.active {
+header button.display-tab.active {
   background: #ffffff;
   border-color: #cfd4dc;
   color: #1f2329;
   font-weight: 500;
 }
 
-header .display-tab svg {
+header button.display-tab svg {
   size: 13px;
   fill: #4e5664;
-  margin: * 0;
+  vertical-align: middle;
+  margin-right: 5px;
 }
 
-header .display-tab.active svg {
+header button.display-tab.active svg {
   fill: #1f2329;
-}
-
-header .display-tab-label {
-  max-width: 160px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  margin: * 0;
 }
 
 header button#add-virtual-display {
@@ -139,7 +132,7 @@ header button#add-virtual-display:hover {
 header .session-status {
   flow: horizontal;
   margin: * 0 * 6px;
-  border-spacing: 5px;
+  border-spacing: 4px;
   vertical-align: middle;
   color: #5c6472;
   font-size: 11px;
@@ -150,18 +143,19 @@ header .session-status svg {
   margin: * 0;
 }
 
-header .session-timer {
+header .session-status span.session-timer {
+  padding: 0;
   margin: * 0;
+  color: #5c6472;
   font-variant-numeric: tabular-nums;
 }
 
 header .session-spacer {
   width: *;
+  height: *;
 }
 
 header button#control-center {
-  flow: horizontal;
-  border-spacing: 5px;
   margin: * 0;
   max-width: max-content;
   height: 26px;
@@ -174,7 +168,6 @@ header button#control-center {
   font-size: 12px;
   font-weight: 500;
   white-space: nowrap;
-  vertical-align: middle;
   cursor: pointer;
 }
 
@@ -187,13 +180,14 @@ header button#control-center:owns-popup {
 header button#control-center svg {
   size: 13px;
   fill: #2c313a;
-  margin: * 0;
+  vertical-align: middle;
+  margin-right: 5px;
 }
 
 /* UU Remote light frosted Control Center popup menu */
 menu.uu-menu {
   padding: 5px;
-  min-width: 175px;
+  min-width: 185px;
   background: #eff1f4;
   border: 1px solid #c9ced7;
   border-radius: 10px;
@@ -204,10 +198,11 @@ menu.uu-menu {
 }
 
 menu.uu-menu > li {
-  padding: 6px 26px 6px 26px;
+  padding: 6px 26px 6px 28px;
   color: #1f2329;
   border-radius: 6px;
   white-space: nowrap;
+  position: relative;
 }
 
 menu.uu-menu > li:hover,
@@ -227,16 +222,21 @@ menu.uu-menu > li.disabled-item:current {
   background: transparent;
 }
 
+/* Override common.css `menu li span { display: none; }` explicitly */
 menu.uu-menu > li span.menu-check {
+  display: none;
+  padding: 0;
+  margin: 0;
   position: absolute;
-  left: 7px;
-  top: 5px;
-  size: 13px;
-  visibility: hidden;
+  left: 8px;
+  top: 6px;
+  size: 12px;
 }
 
 menu.uu-menu > li.selected span.menu-check {
-  visibility: visible;
+  display: inline-block;
+  left: 8px;
+  top: 6px;
 }
 
 menu.uu-menu > li span.menu-check svg {
@@ -250,8 +250,11 @@ menu.uu-menu > li:current span.menu-check svg {
 }
 
 menu.uu-menu > li span.menu-icon {
+  display: inline-block;
+  padding: 0;
+  margin: 0;
   position: absolute;
-  left: 7px;
+  left: 8px;
   top: 6px;
   size: 14px;
 }
@@ -264,6 +267,13 @@ menu.uu-menu > li span.menu-icon svg {
 menu.uu-menu > li:hover span.menu-icon svg,
 menu.uu-menu > li:current span.menu-icon svg {
   fill: #ffffff;
+}
+
+menu.uu-menu > li span.menu-text {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  color: inherit;
 }
 
 menu.uu-menu hr {
@@ -295,7 +305,7 @@ menu.uu-menu > li#disconnect-session:current span.menu-icon svg {
 menu.uu-menu > li.volume-slider-box {
   flow: vertical;
   padding: 6px 12px 4px 12px;
-  min-width: 170px;
+  min-width: 175px;
   color: #1f2329;
   background: transparent;
 }
@@ -311,6 +321,13 @@ menu.uu-menu div.volume-slider-header {
   width: *;
   margin-bottom: 4px;
   font-size: 12px;
+  color: #4e5664;
+}
+
+menu.uu-menu div.volume-slider-header span {
+  display: inline-block;
+  padding: 0;
+  margin: 0;
   color: #4e5664;
 }
 

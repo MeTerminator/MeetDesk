@@ -660,7 +660,10 @@ pub mod amyuni_idd {
         let mut is_async = false;
         if let Err(e) = check_install_driver(&mut is_async) {
             log::error!("Failed to install driver: {}", e);
-            bail!("Failed to install driver.");
+            bail!(
+                "创建虚拟屏失败：未安装虚拟屏驱动（需将 usbmmidd_v2 驱动放到被控端目录并以管理员权限运行一次）。详细错误：{}",
+                e
+            );
         }
 
         if get_monitor_count() == VIRTUAL_DISPLAY_MAX_COUNT {

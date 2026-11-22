@@ -129,12 +129,18 @@ function startSessionTimer() {
 
 function formatDisplayTitle(d, index) {
     var base = "显示屏" + (index + 1);
-    if (!d || !d.name) return base;
-    var name = d.name.toString().trim();
-    if (!name || name.indexOf("\\\\.\\DISPLAY") == 0 || name.match(/^DISPLAY\d+$/i) || name.match(/^\d+$/)) {
-        return base;
+    if (!d) return base;
+    if (d.friendly_name) {
+        var fname = d.friendly_name.toString().trim();
+        if (fname) return base + " (" + fname + ")";
     }
-    return base + " (" + name + ")";
+    if (d.name) {
+        var name = d.name.toString().trim();
+        if (name && name.indexOf("\\\\.\\DISPLAY") != 0 && !name.match(/^DISPLAY\d+$/i) && !name.match(/^\d+$/)) {
+            return base + " (" + name + ")";
+        }
+    }
+    return base;
 }
 
 function getCurrentDisplayInfo() {
@@ -194,7 +200,8 @@ function applyBitratePreset(preset, mbps) {
 }
 
 function createVirtualDisplay() {
-    if (pi.platform != "Windows") {
+    var platform = (pi.platform || "").toString().toLowerCase();
+    if (platform != "windows") {
         msgbox("nocancel", "创建虚拟屏", "当前被控端系统暂不支持虚拟屏（目前仅支持 Windows 10 2004 及以上版本）。", "", function() {});
         return;
     }
@@ -230,7 +237,7 @@ class Header: Reactor.Component {
         var title = get_id();
         if (pi.hostname) title += " (" + pi.username + "@" + pi.hostname + ")";
         if (is_file_transfer || is_port_forward || (pi.displays || []).length == 0) {
-            return <div .ellipsis style="size:*;text-align:center;margin:* 0;">{title}</div>;
+            return <div .ellipsis role="window-caption" style="size:*;text-align:center;margin:* 0;">{title}</div>;
         }
         startSessionTimer();
         updateWindowToolbarPosition();
@@ -239,25 +246,24 @@ class Header: Reactor.Component {
         var tabs = pi.displays.map(function(d, i) {
             var active = pi.current_display == i;
             var label = formatDisplayTitle(d, i);
-            return <div class={active ? "display-tab active" : "display-tab"} display-index={i} title={label + " (" + d.width + "×" + d.height + ")"}>
-                {svg_display}
-                <span .display-tab-label>{label}</span>
-            </div>;
+            return <button class={active ? "display-tab active" : "display-tab"} display-index={i} title={label + " (" + d.width + "×" + d.height + ")"}>
+                {svg_display} {label}
+            </button>;
         });
 
         return <div .session-toolbar>
-            <div .session-peer title={title}>{pi.hostname || get_id()}</div>
+            <div .session-peer role="window-caption" title={title}>{pi.hostname || get_id()}</div>
             <span #secure title={title_conn}>{icon_conn}</span>
             <div .display-tabs>
                 {tabs}
             </div>
             <button #add-virtual-display title="创建虚拟屏">+</button>
-            <div .session-status title={title_conn}>
+            <div .session-status role="window-caption" title={title_conn}>
                 {svg_signal}
                 <span .session-timer>{formatDuration(session_seconds)}</span>
             </div>
-            <div .session-spacer />
-            <button #control-center>{svg_control_center}<span>控制中心</span></button>
+            <div .session-spacer role="window-caption" />
+            <button #control-center>{svg_control_center} 控制中心</button>
             {this.renderControlCenterMenu()}
         </div>;
     }
@@ -312,6 +318,7 @@ class Header: Reactor.Component {
 
         var is_fs = view.windowState == View.WINDOW_FULL_SCREEN;
         var has_multi_display = (pi.displays || []).length > 1;
+        var is_win_remote = (pi.platform || "").toString().toLowerCase() == "windows";
 
         return <popup>
             <menu.context .uu-menu #display-options>
@@ -334,7 +341,7 @@ class Header: Reactor.Component {
                         </li>
                         <hr />
                         <li #menu-create-virtual-display>创建虚拟屏</li>
-                        {pi.platform == "Windows" && has_multi_display ? <li #menu-remove-virtual-displays>移除虚拟屏</li> : ""}
+                        {is_win_remote && has_multi_display ? <li #menu-remove-virtual-displays>移除虚拟屏</li> : ""}
                     </menu>
                 </li>
                 <li #next-display class={has_multi_display ? "" : "disabled-item"}>
@@ -387,14 +394,14 @@ class Header: Reactor.Component {
                     </menu>
                 </li>
                 <hr />
-                <li #fullscreen><span .menu-icon>{svg_fullscreen}</span><span #fullscreen-label>{is_fs ? "退出全屏" : "进入全屏"}</span></li>
+                <li #fullscreen><span .menu-icon>{svg_fullscreen}</span><span #fullscreen-label .menu-text>{is_fs ? "退出全屏" : "进入全屏"}</span></li>
                 <hr />
                 <li #disconnect-session><span .menu-icon>{svg_exit}</span>退出远控</li>
             </menu>
         </popup>;
     }
 
-    event click $(.display-tab) (_, me) {
+    event click $(button.display-tab) (_, me) {
         var index = me.attributes["display-index"].toInteger();
         if (pi.current_display != index) {
             handler.switch_display(index);
@@ -407,7 +414,10 @@ class Header: Reactor.Component {
 
     event click $(#control-center) (_, me) {
         toggleMenuState();
-        me.popup($(menu#display-options));
+        var menu = this.$(menu#display-options) || $(menu#display-options);
+        if (menu) {
+            me.popup(menu);
+        }
     }
 
     event click $(#menu-create-virtual-display) {
@@ -566,49 +576,53 @@ function handleCustomBitrate() {
 }
 
 function toggleMenuState() {
-    var preset = getBitratePreset();
-    for (var el in $$(li.bitrate-preset)) {
-        el.attributes.toggleClass("selected", el.attributes["bitrate-preset"] == preset);
-    }
+    try {
+        var preset = getBitratePreset();
+        for (var el in $$(li.bitrate-preset)) {
+            el.attributes.toggleClass("selected", el.attributes["bitrate-preset"] == preset);
+        }
 
-    var fps = getCurrentFps();
-    for (var el in $$(li.frame-rate)) {
-        el.attributes.toggleClass("selected", el.attributes["frame-rate"].toInteger() == fps);
-    }
+        var fps = getCurrentFps();
+        for (var el in $$(li.frame-rate)) {
+            el.attributes.toggleClass("selected", el.attributes["frame-rate"].toInteger() == fps);
+        }
 
-    var is_i444 = handler.get_toggle_option("i444");
-    var el_true = $(#color-true);
-    var el_normal = $(#color-normal);
-    if (el_true) el_true.attributes.toggleClass("selected", is_i444);
-    if (el_normal) el_normal.attributes.toggleClass("selected", !is_i444);
+        var is_i444 = handler.get_toggle_option("i444");
+        var el_true = $(#color-true);
+        var el_normal = $(#color-normal);
+        if (el_true) el_true.attributes.toggleClass("selected", is_i444);
+        if (el_normal) el_normal.attributes.toggleClass("selected", !is_i444);
 
-    var style = viewStyle();
-    for (var el in $$(li.view-style)) {
-        el.attributes.toggleClass("selected", el.id == style);
-    }
+        var style = viewStyle();
+        for (var el in $$(li.view-style)) {
+            el.attributes.toggleClass("selected", el.id == style);
+        }
 
-    for (var el in $$(li.remote-resolution)) {
-        el.attributes.toggleClass("selected", el.attributes["display-width"].toInteger() == display_width &&
-            el.attributes["display-height"].toInteger() == display_height);
-    }
+        for (var el in $$(li.remote-resolution)) {
+            el.attributes.toggleClass("selected", el.attributes["display-width"].toInteger() == display_width &&
+                el.attributes["display-height"].toInteger() == display_height);
+        }
 
-    var cur_scale = getCurrentDpiScale();
-    for (var el in $$(li.display-scale)) {
-        el.attributes.toggleClass("selected", el.attributes["scale-value"].toInteger() == cur_scale);
-    }
+        var cur_scale = getCurrentDpiScale();
+        for (var el in $$(li.display-scale)) {
+            el.attributes.toggleClass("selected", el.attributes["scale-value"].toInteger() == cur_scale);
+        }
 
-    var slider = $(#audio-volume-slider);
-    if (slider) slider.value = audio_volume;
-    var vol_label = $(#audio-vol-text);
-    if (vol_label) vol_label.text = audio_volume + "%";
-    for (var el in $$(li.audio-preset)) {
-        el.attributes.toggleClass("selected", el.attributes["volume-value"].toInteger() == audio_volume);
-    }
+        var slider = $(#audio-volume-slider);
+        if (slider) slider.value = audio_volume;
+        var vol_label = $(#audio-vol-text);
+        if (vol_label) vol_label.text = audio_volume + "%";
+        for (var el in $$(li.audio-preset)) {
+            el.attributes.toggleClass("selected", el.attributes["volume-value"].toInteger() == audio_volume);
+        }
 
-    var fs_label = $(#fullscreen-label);
-    if (fs_label) {
-        var fs = view.windowState == View.WINDOW_FULL_SCREEN;
-        fs_label.text = fs ? "退出全屏" : "进入全屏";
+        var fs_label = $(#fullscreen-label);
+        if (fs_label) {
+            var fs = view.windowState == View.WINDOW_FULL_SCREEN;
+            fs_label.text = fs ? "退出全屏" : "进入全屏";
+        }
+    } catch (e) {
+        stderr.println("toggleMenuState error: " + e);
     }
 }
 
@@ -616,7 +630,6 @@ if (!is_file_transfer && !is_port_forward) $(header).attributes.addClass("sessio
 
 if (is_osx) {
     $(header).content(<Header />);
-    $(header).attributes["role"] = "window-caption";
 } else {
     if (is_file_transfer || is_port_forward) {
         $(caption).content(<Header />);

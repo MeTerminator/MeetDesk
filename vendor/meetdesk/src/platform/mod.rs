@@ -123,6 +123,19 @@ pub fn get_display_dpi_scale(name: &str) -> Option<i32> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
+pub fn get_display_friendly_name(name: &str) -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        windows::get_display_friendly_name(name)
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = name;
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub fn change_display_scale(name: &str, scale_percent: u32) -> ResultType<()> {
     #[cfg(target_os = "windows")]
     {
