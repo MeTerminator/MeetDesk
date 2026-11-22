@@ -97,14 +97,23 @@ var header;
 var old_window_state = View.WINDOW_SHOWN;
 var session_seconds = 0;
 var session_timer_started = false;
-var audio_volume = handler.get_audio_volume();
+var audio_volume = 100;
+try {
+    audio_volume = handler.get_audio_volume();
+} catch(_) {
+    audio_volume = 100;
+}
 var pending_dpi_scales = {};
+
+function pad2(n) {
+    return n < 10 ? ("0" + n) : ("" + n);
+}
 
 function formatDuration(sec) {
     var h = (sec / 3600).toInteger();
     var m = ((sec % 3600) / 60).toInteger();
     var s = (sec % 60).toInteger();
-    return String.printf("%02d:%02d:%02d", h, m, s);
+    return pad2(h) + ":" + pad2(m) + ":" + pad2(s);
 }
 
 function startSessionTimer() {
@@ -122,7 +131,7 @@ function formatDisplayTitle(d, index) {
     var base = "显示屏" + (index + 1);
     if (!d || !d.name) return base;
     var name = d.name.toString().trim();
-    if (!name || name.indexOf("\\\\.\\DISPLAY") == 0 || /^DISPLAY\d+$/i.test(name) || /^\d+$/.test(name)) {
+    if (!name || name.indexOf("\\\\.\\DISPLAY") == 0 || name.match(/^DISPLAY\d+$/i) || name.match(/^\d+$/)) {
         return base;
     }
     return base + " (" + name + ")";
@@ -316,17 +325,17 @@ class Header: Reactor.Component {
                             <span .menu-check>{svg_checkmark}</span>跟随被控端 ({orig_w} × {orig_h})
                         </li>
                         {resolutions.length ? <li>其他分辨率
-                            <menu.context .uu-menu>{resolutions}</menu.context>
+                            <menu.context .uu-menu>{resolutions}</menu>
                         </li> : ""}
                         <hr />
                         {primary_scales}
                         <li>其他缩放
-                            <menu.context .uu-menu>{extra_scales}</menu.context>
+                            <menu.context .uu-menu>{extra_scales}</menu>
                         </li>
                         <hr />
                         <li #menu-create-virtual-display>创建虚拟屏</li>
                         {pi.platform == "Windows" && has_multi_display ? <li #menu-remove-virtual-displays>移除虚拟屏</li> : ""}
-                    </menu.context>
+                    </menu>
                 </li>
                 <li #next-display class={has_multi_display ? "" : "disabled-item"}>
                     <span .menu-icon>{svg_switch_screen}</span>切换下一个屏幕
@@ -347,35 +356,35 @@ class Header: Reactor.Component {
                         <li #color-normal><span .menu-check>{svg_checkmark}</span>常规色彩</li>
                         <hr />
                         <li #hdr-placeholder .disabled-item>HDR</li>
-                    </menu.context>
+                    </menu>
                 </li>
                 <li>
                     <span .menu-icon>{svg_window}</span>窗口
                     <menu.context .uu-menu>
-                        <li #fit type="view-style"><span .menu-check>{svg_checkmark}</span>自适应</li>
-                        <li #original type="view-style"><span .menu-check>{svg_checkmark}</span>实际大小 1:1</li>
-                    </menu.context>
+                        <li #fit .view-style><span .menu-check>{svg_checkmark}</span>自适应</li>
+                        <li #original .view-style><span .menu-check>{svg_checkmark}</span>实际大小 1:1</li>
+                    </menu>
                 </li>
                 <li>
                     <span .menu-icon>{svg_audio}</span>声音
                     <menu.context .uu-menu #audio-menu>
-                        <div .volume-slider-box>
+                        <li .volume-slider-box>
                             <div .volume-slider-header>
                                 <span>远控音量</span>
-                                <span .vol-val #audio-vol-text>{audio_volume}%</span>
+                                <span #audio-vol-text .vol-val>{audio_volume}%</span>
                             </div>
                             <input #audio-volume-slider type="hslider" min="0" max="100" value={audio_volume} />
-                        </div>
+                        </li>
                         <hr />
                         {volume_presets}
-                    </menu.context>
+                    </menu>
                 </li>
                 <li>
                     <span .menu-icon>{svg_tools}</span>工具
                     <menu.context .uu-menu>
                         <li #transfer-file>文件传输</li>
                         <li #tunnel>端口映射</li>
-                    </menu.context>
+                    </menu>
                 </li>
                 <hr />
                 <li #fullscreen><span .menu-icon>{svg_fullscreen}</span><span #fullscreen-label>{is_fs ? "退出全屏" : "进入全屏"}</span></li>
@@ -481,7 +490,7 @@ class Header: Reactor.Component {
         toggleMenuState();
     }
 
-    event click $(li[type="view-style"]) (_, me) {
+    event click $(li.view-style) (_, me) {
         handler.set_option("meetdesk-view-style", me.id);
         adaptDisplay();
         toggleMenuState();
@@ -574,7 +583,7 @@ function toggleMenuState() {
     if (el_normal) el_normal.attributes.toggleClass("selected", !is_i444);
 
     var style = viewStyle();
-    for (var el in $$(li[type="view-style"])) {
+    for (var el in $$(li.view-style)) {
         el.attributes.toggleClass("selected", el.id == style);
     }
 

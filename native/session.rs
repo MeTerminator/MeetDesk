@@ -235,9 +235,25 @@ fn stop_helpers() {
 
 pub(crate) fn quiet_sciter_debug_output() {
     // The pinned Sciter binding treats the console callback's sized UTF-16 buffer
-    // as NUL-terminated. The GUI event handlers and their logging are independent.
-    extern "system" fn ignore<P, S, L, T, N>(_: P, _: S, _: L, _: T, _: N) {}
-    (sciter::SciterAPI().SciterSetupDebugOutput)(0 as _, 0 as _, ignore);
+    // as NUL-terminated. Handle the explicit UTF-16 length safely and log errors.
+    extern "system" fn log_sciter<P, S, L: std::fmt::Debug>(
+        _param: P,
+        _subsystem: S,
+        severity: L,
+        text: *const u16,
+        length: u32,
+    ) {
+        if text.is_null() || length == 0 {
+            return;
+        }
+        let sev = format!("{severity:?}");
+        if sev.contains("ERROR") || sev.contains("WARNING") {
+            let slice = unsafe { std::slice::from_raw_parts(text, length as usize) };
+            let msg = String::from_utf16_lossy(slice);
+            eprintln!("[sciter {sev}] {}", msg.trim_end());
+        }
+    }
+    (sciter::SciterAPI().SciterSetupDebugOutput)(0 as _, 0 as _, log_sciter);
 }
 
 fn load_sciter() -> ResultType<()> {

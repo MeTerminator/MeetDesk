@@ -292,11 +292,18 @@ menu.uu-menu > li#disconnect-session:current span.menu-icon svg {
   fill: #ffffff;
 }
 
-menu.uu-menu div.volume-slider-box {
+menu.uu-menu > li.volume-slider-box {
   flow: vertical;
   padding: 6px 12px 4px 12px;
   min-width: 170px;
   color: #1f2329;
+  background: transparent;
+}
+
+menu.uu-menu > li.volume-slider-box:hover,
+menu.uu-menu > li.volume-slider-box:current {
+  color: #1f2329;
+  background: transparent;
 }
 
 menu.uu-menu div.volume-slider-header {
