@@ -343,36 +343,58 @@ impl Panel {
         target_name: String,
         mode: Mode,
     ) -> Result<()> {
-        let grant: Grant = checked(
-            self.api(&user, Method::POST, "sessions")
-                .json(&Start { target, mode })
-                .send()
-                .await?,
-        )
-        .await?
-        .json()
-        .await?;
-        let path = format!("sessions/{}", grant.id);
-        let output = self
+        use tokio::io::AsyncWriteExt;
+
+        let target_peer = target.get(..23).context("无效的设备编号")?;
+        let (mut child, mut input) = self
             .spawn(
                 "viewer",
-                &NativeViewer {
+                &NativeViewerLaunch {
                     profile: self.profile(&user.welcome),
-                    grant,
-                    tool: mode,
+                    target: format!("m{target_peer}"),
                     target_name,
+                    tool: mode,
+                    account: NativeAccount {
+                        server: user.server.clone(),
+                        token: user.welcome.token.clone(),
+                    },
                 },
             )
-            .await;
-        let (mut child, input) = match output {
-            Ok(value) => value,
-            Err(error) => {
-                let _ = self.api(&user, Method::DELETE, &path).send().await;
-                return Err(error);
+            .await?;
+        let grant: Result<Grant> = async {
+            Ok(checked(
+                self.api(&user, Method::POST, "sessions")
+                    .json(&Start { target, mode })
+                    .send()
+                    .await?,
+            )
+            .await?
+            .json()
+            .await?)
+        }
+        .await;
+        let path = grant
+            .as_ref()
+            .ok()
+            .map(|grant| format!("sessions/{}", grant.id));
+        if mode == Mode::Tunnel && grant.is_err() {
+            return grant.map(|_| ());
+        }
+        let reply = grant.map_err(|error| error.to_string());
+        let mut encoded = serde_json::to_vec(&reply)?;
+        encoded.push(b'\n');
+        if let Err(error) = input.write_all(&encoded).await {
+            if let Some(path) = &path {
+                let _ = self.api(&user, Method::DELETE, path).send().await;
             }
-        };
+            return Err(error.into());
+        }
         let panel = self.clone();
         tokio::spawn(async move {
+            let Some(path) = path else {
+                let _ = child.wait().await;
+                return;
+            };
             let mut input = Some(input);
             let mut timer = tokio::time::interval(Duration::from_secs(2));
             loop {

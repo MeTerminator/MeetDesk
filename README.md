@@ -29,7 +29,7 @@ tools/build-meetdesk.sh client build
 3. 运行 `./bin/meetdesk-server meetdesk-server.json`。默认示例账号服务端口为 `8443/TCP`，信令为 `21115/TCP` 和 `21116/TCP+UDP`，中继为 `21117/TCP`。
 4. 如使用 WSS，把反向代理的 TLS 地址填到 `transport.rendezvous` 与 `transport.relay`，分别转发到 OSS 的 `21118` 和 `21119`。开启 `transport.websocket`，并在 `transport.registration` 填写原生注册地址。可选 `forceRelay`、`enableTcp`、`enableUdp`、`enableIpv6` 和 `enableWebrtc` 对应原版连接入口。需要跨 NAT 的 ICE 服务器时建议填写自托管 `iceServers`。
 
-局域网测试时将 `transport.forceRelay` 保持为 `false`，并启用 TCP 直连。直连失败后客户端会回退到中继。
+默认按局域网直连、P2P 直连、中继的顺序尝试。局域网直连需要被控端防火墙允许 `meetdesk-native` 接收 TCP 连接。跨网时，两端会尝试 UPnP 端口映射，任意一端的映射可达即可直连，同时也会尝试已启用的原生打洞方式。设置 `transport.forceRelay` 为 `true` 可直接使用中继。部署这套路径选择时请一起更新两端客户端、MeetDesk 账号服务和 `hbbs`。
 
 账号服务保留设备登记。重启账号服务后需重新登录。使用此前版本的设备文件和原安装密钥可继续使用原有设备记录。
 

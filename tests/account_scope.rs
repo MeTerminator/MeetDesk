@@ -58,6 +58,7 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
             .post(format!("{base}/pulse"))
             .json(&Pulse {
                 signaling_online: true,
+                direct: None,
             })
             .bearer_auth(&device.token)
             .send()
@@ -102,11 +103,62 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
         .error_for_status()?
         .json()
         .await?;
+    let direct_url = format!("{base}/sessions/{}/direct", grant.id);
+    let host_offer = DirectHost {
+        key: network.key.clone(),
+        lan: vec!["192.168.20.4:21120".parse()?],
+        mapped: Some("203.0.114.3:21120".parse()?),
+    };
+    client
+        .post(format!("{base}/pulse"))
+        .bearer_auth(&b.token)
+        .json(&Pulse {
+            signaling_online: true,
+            direct: Some(host_offer.clone()),
+        })
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        client
+            .get(&direct_url)
+            .bearer_auth(&foreign.token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let lan: DirectHost = client
+        .get(&direct_url)
+        .bearer_auth(&a.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(lan.lan, host_offer.lan);
+    assert_eq!(lan.key, host_offer.key);
+    assert!(lan.mapped.is_none());
+    let reverse = DirectRequest {
+        p2p: true,
+        mapped: Some("204.0.114.2:21120".parse()?),
+    };
+    let p2p: DirectHost = client
+        .put(&direct_url)
+        .bearer_auth(&a.token)
+        .json(&reverse)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(p2p.mapped, host_offer.mapped);
     let get_grants = |token: &str| {
         let request = client
             .post(format!("{base}/pulse"))
             .json(&Pulse {
                 signaling_online: true,
+                direct: None,
             })
             .bearer_auth(token);
         async move {
@@ -124,6 +176,9 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
     assert_eq!(for_target.grants[0].secret, grant.secret);
     assert!(for_target.grants[0].mode == Mode::View);
     assert_eq!(for_target.grants[0].controller, peer_id(&a.device_id));
+    assert_eq!(for_target.direct_requests[0].0, grant.id);
+    assert_eq!(for_target.direct_requests[0].1.mapped, reverse.mapped);
+    assert!(get_grants(&foreign.token).await?.direct_requests.is_empty());
 
     client
         .put(format!("{base}/sharing"))
@@ -139,6 +194,15 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
         .send()
         .await?;
     assert_eq!(renewal.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        client
+            .get(&direct_url)
+            .bearer_auth(&a.token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     client
         .delete(format!("{base}/devices/{}", b.device_id))
         .bearer_auth(&a.token)
@@ -149,6 +213,7 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
         .post(format!("{base}/pulse"))
         .json(&Pulse {
             signaling_online: true,
+            direct: None,
         })
         .bearer_auth(&b.token)
         .send()

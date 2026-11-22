@@ -49,7 +49,11 @@ header.session-header {
 }
 
 .session-toolbar .session-peer {
+  display: block;
+  width: max-content;
   max-width: 150px;
+  height: 20px;
+  line-height: 20px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -98,9 +102,7 @@ header.session-header {
 }
 
 .session-toolbar button.display-tab svg {
-  size: 13px;
   fill: #4e5664;
-  margin: * 0;
 }
 
 .session-toolbar button.display-tab.active svg {
@@ -112,7 +114,14 @@ header.session-header {
   height: 20px;
   border-spacing: 5px;
   margin: * 0;
+  content-vertical-align: middle;
   pointer-events: none;
+}
+
+.session-toolbar .toolbar-button-content svg {
+  display: block;
+  size: 13px;
+  margin: 0;
 }
 
 .session-toolbar .toolbar-button-content .toolbar-label {
@@ -154,19 +163,32 @@ header.session-header {
   flow: horizontal;
   margin: * 0 * 6px;
   border-spacing: 4px;
-  vertical-align: middle;
+  height: 20px;
+  content-vertical-align: middle;
   color: #5c6472;
   font-size: 11px;
 }
 
+.session-toolbar .session-signal {
+  display: block;
+  width: 13px;
+  height: 20px;
+  flow: vertical;
+  content-vertical-align: middle;
+}
+
 .session-toolbar .session-status svg {
+  display: block;
   size: 13px;
-  margin: * 0;
+  margin: 0;
 }
 
 .session-toolbar .session-status span.session-timer {
+  display: block;
+  height: 20px;
+  line-height: 20px;
   padding: 0;
-  margin: * 0;
+  margin: 0;
   color: #5c6472;
   font-variant-numeric: tabular-nums;
 }
@@ -199,9 +221,7 @@ header.session-header {
 }
 
 .session-toolbar button#control-center svg {
-  size: 13px;
   fill: #2c313a;
-  margin: * 0;
 }
 
 @media (width < 900px) {
@@ -321,7 +341,9 @@ header.session-header {
   box-sizing: border-box;
   width: *;
   min-height: 29px;
-  padding: 3px 7px 3px 26px;
+  padding: 5px 7px 5px 26px;
+  line-height: 19px;
+  content-vertical-align: middle;
   border: none;
   border-radius: 5px;
   background: transparent;
@@ -363,6 +385,7 @@ header.session-header {
 }
 
 #control-center-panel svg {
+  display: block;
   size: 13px;
   fill: #3c424d;
 }

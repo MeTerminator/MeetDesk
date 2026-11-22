@@ -301,3 +301,359 @@ table#port-forward tr.value td {
   font-size: 1.5em;
   color: black;
 }
+
+/* File transfer panes and shortcut menus */
+#file-transfer.file-window {
+  padding: 14px 18px 16px;
+  border-spacing: 14px;
+  background: #edf1f6;
+  color: #1b2b3f;
+  font: system;
+}
+
+.file-window .transfer-browsers {
+  height: 3*;
+  border-spacing: 14px;
+}
+
+.file-window .transfer-browsers > .file-pane {
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  border-spacing: 7px;
+  min-width: 0;
+}
+
+.file-pane-heading, .file-navigation, .location-bar {
+  flow: horizontal;
+  border-spacing: 5px;
+  content-vertical-align: middle;
+}
+
+.file-pane-heading {
+  width: *;
+  height: 29px;
+  border-spacing: 7px;
+}
+
+.file-device-name {
+  display: block;
+  width: max-content;
+  max-width: 190px;
+  height: 23px;
+  line-height: 23px;
+  color: #21364d;
+  font-size: 15px;
+  font-weight: 600;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-pane-heading .spacer {
+  width: *;
+}
+
+.file-window .side-tag {
+  padding: 2px 5px;
+  border-radius: 4px;
+  display: block;
+  height: 15px;
+  line-height: 15px;
+  background: #e2e9f1;
+  color: #35516c;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.file-window .remote-tag {
+  background: #d9eee7;
+  color: #1d6556;
+}
+
+.file-browser {
+  size: *;
+  border: 1px solid #cbd6e3;
+  border-radius: 7px;
+  background: #fff;
+}
+
+.file-navigation {
+  position: relative;
+  z-index: 3;
+  overflow: visible;
+  width: *;
+  padding: 5px 6px;
+  border-bottom: 1px solid #dce4ed;
+}
+
+.file-window button {
+  appearance: none;
+  cursor: pointer;
+  margin: 0;
+  padding: 3px 6px;
+  border: 1px solid #d7e0eb;
+  border-radius: 5px;
+  background: #fff;
+  color: #233a53;
+  white-space: nowrap;
+}
+
+.file-window button:hover {
+  background: #e9f2ff;
+  border-color: #adc7e9;
+}
+
+.file-window button:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+
+.file-pane-heading button.send {
+  flow: horizontal;
+  height: 25px;
+  content-vertical-align: middle;
+  padding: 0 6px;
+  border-spacing: 5px;
+  background: #e3edfa;
+  border-color: #b8cfe9;
+}
+
+.file-pane-heading button.send > span {
+  display: block;
+  height: 18px;
+  line-height: 18px;
+  pointer-events: none;
+}
+
+.file-window button svg {
+  display: block;
+  size: 13px;
+  fill: #35516c;
+  margin: 0;
+  pointer-events: none;
+}
+
+.file-navigation > button {
+  width: 23px;
+  height: 23px;
+  text-align: center;
+  padding: 0;
+  content-horizontal-align: center;
+  content-vertical-align: middle;
+}
+
+.location-bar {
+  position: relative;
+  overflow: visible;
+  width: *;
+  min-width: 0;
+  height: 23px;
+  padding: 0 4px;
+  border: 1px solid #ccd9e9;
+  border-radius: 5px;
+  background: #fcfdff;
+}
+
+.location-bar input.select-dir {
+  width: *;
+  height: 20px;
+  line-height: 20px;
+  min-width: 0;
+  appearance: none;
+  margin: 0;
+  padding: 0 1px;
+  border: none;
+  background: transparent;
+  color: #1b2b3f;
+  font: system;
+}
+
+.location-bar button.show-locations {
+  width: 19px;
+  height: 17px;
+  padding: 0;
+  border-color: #c4d9f1;
+  background: #e7f0fc;
+  color: #1f578d;
+  text-align: center;
+}
+
+.file-locations {
+  display: none;
+  flow: vertical;
+  position: absolute;
+  z-index: 4;
+  top: 25px;
+  left: 0;
+  right: 0;
+  min-width: 178px;
+  max-height: 260px;
+  overflow-y: auto;
+  padding: 5px;
+  border: 1px solid #c6d4e4;
+  border-radius: 7px;
+  background: #fafdff;
+  color: #1b2b3f;
+}
+
+.file-locations.open {
+  display: block;
+}
+
+.file-window .file-locations > button {
+  display: block;
+  flow: horizontal;
+  width: *;
+  border: none;
+  background: transparent;
+  text-align: left;
+  border-spacing: 6px;
+  padding: 0 8px 0 3px;
+  height: 24px;
+  content-vertical-align: middle;
+  white-space: nowrap;
+}
+
+.file-window .file-locations > button:hover, .file-window .file-locations > button:focus {
+  background: #e4eeff;
+  color: #163d72;
+}
+
+.file-locations .active {
+  font-weight: 600;
+}
+
+.file-locations .location-check {
+  display: block;
+  width: 13px;
+  height: 20px;
+  line-height: 20px;
+  text-align: center;
+  color: #23619c;
+}
+
+.file-location-icon {
+  display: block;
+  size: 16px;
+  margin: 0;
+  pointer-events: none;
+}
+
+.file-location-icon.missing-icon {
+  background: #d6e3ee;
+  border-radius: 3px;
+}
+
+.file-locations .location-label {
+  display: block;
+  height: 20px;
+  line-height: 20px;
+  width: *;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-window table {
+  border: none;
+}
+
+.file-window table th {
+  background: #f6f8fc;
+  color: #354b61;
+  font-weight: 500;
+  text-align: left;
+}
+
+.file-window table td {
+  line-height: 17px;
+  content-vertical-align: middle;
+  color: #263950;
+  padding: 3px 6px;
+}
+
+.file-window table.folder-view th:nth-child(1) { width: 23px; }
+.file-window table.folder-view th:nth-child(2) { width: 3*; }
+.file-window table.folder-view th:nth-child(3) { width: 2*; min-width: 111px; }
+.file-window table.folder-view th:nth-child(4) { width: 48px; }
+.file-window table.folder-view th:nth-child(5) { width: 62px; text-align: right; }
+.file-window table.folder-view td:nth-child(4) { text-align: left; }
+.file-window table.folder-view td:nth-child(5) { text-align: right; }
+
+.file-window .transfer-queue {
+  background: #fff;
+  border-color: #cbd6e3;
+  padding: 0;
+}
+
+.file-window .transfer-queue-heading {
+  width: *;
+  padding: 7px 9px;
+  content-vertical-align: middle;
+}
+
+.file-window .transfer-queue-heading .transfer-count {
+  font-size: 11px;
+  color: #556b83;
+}
+
+.file-window table.job-table th:nth-child(1) { width: 2*; }
+.file-window table.job-table th:nth-child(2) { width: 100px; }
+.file-window table.job-table th:nth-child(3) { width: 65px; }
+.file-window table.job-table th:nth-child(4),
+.file-window table.job-table th:nth-child(5) { width: *; }
+.file-window table.job-table th:nth-child(6) { width: 75px; }
+
+.file-window table.job-table tr td {
+  flow: horizontal;
+  text-align: left;
+  padding: 3px 6px;
+  border-bottom: 1px solid #e7edf4;
+  height: 1.8em;
+  white-space: nowrap;
+}
+
+.file-window .job-path-content {
+  width: *;
+  height: 21px;
+  flow: horizontal;
+  border-spacing: 5px;
+  content-vertical-align: middle;
+}
+
+.file-window .job-path-text {
+  display: block;
+  width: *;
+  height: 17px;
+  line-height: 17px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.file-window .job-actions {
+  border-spacing: 4px;
+  content-vertical-align: middle;
+}
+
+.file-window .job-actions button {
+  padding: 1px 4px;
+}
+
+.file-pane-heading button.send-right svg {
+  transform: rotate(180deg);
+}
+
+
+.file-navigation button.goup {
+  transform: none;
+}
+
+.file-navigation button.goup svg {
+  transform: rotate(90deg);
+}
+
+header .file-transfer-caption {
+  color: #283b50;
+  font-weight: 600;
+}

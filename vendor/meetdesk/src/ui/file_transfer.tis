@@ -1,5 +1,3 @@
-var remote_home_dir;
-
 var svg_add_folder = <svg viewBox="0 0 443.29 443.29">
 <path d="m277.06 332.47h27.706v-55.412h55.412v-27.706h-55.412v-55.412h-27.706v55.412h-55.412v27.706h55.412z"/>
 <path d="m415.59 83.118h-202.06l-51.353-51.353c-2.597-2.597-6.115-4.058-9.794-4.058h-124.68c-15.274-1e-3 -27.706 12.431-27.706 27.705v332.47c0 15.273 12.432 27.706 27.706 27.706h387.88c15.273 0 27.706-12.432 27.706-27.706v-277.06c0-15.274-12.432-27.706-27.706-27.706zm0 304.76h-387.88v-332.47h118.94l51.354 51.353c2.597 2.597 6.115 4.058 9.794 4.058h207.79z"/>
@@ -12,24 +10,52 @@ var svg_trash = <svg viewBox="0 0 473.41 473.41">
 var svg_arrow = <svg viewBox="0 0 482.24 482.24">
 <path d="m206.81 447.79-206.81-206.67 206.74-206.67 24.353 24.284-165.17 165.17h416.31v34.445h-416.31l165.24 165.24z"/>
 </svg>;
-var svg_home = <svg viewBox="0 0 476.91 476.91">
-<path d="m461.78 209.41-212.21-204.89c-6.182-6.026-16.042-6.026-22.224 0l-212.2 204.88c-3.124 3.015-4.888 7.17-4.888 11.512 0 8.837 7.164 16 16 16h28.2v224c0 8.837 7.163 16 16 16h112c8.837 0 16-7.163 16-16v-128h80v128c0 8.837 7.163 16 16 16h112c8.837 0 16-7.163 16-16v-224h28.2c4.338 0 8.489-1.761 11.504-4.88 6.141-6.354 5.969-16.483-0.384-22.624zm-39.32 11.504c-8.837 0-16 7.163-16 16v224h-112v-128c0-8.837-7.163-16-16-16h-80c-8.837 0-16 7.163-16 16v128h-112v-224c0-8.837-7.163-16-16-16h-28.2l212.2-204.88 212.28 204.88h-28.28z"/>
-</svg>;
 var svg_refresh = <svg viewBox="0 0 551.13 551.13">
 <path d="m482.24 310.01c0 113.97-92.707 206.67-206.67 206.67s-206.67-92.708-206.67-206.67c0-102.21 74.639-187.09 172.23-203.56v65.78l86.114-86.114-86.114-86.115v71.641c-116.65 16.802-206.67 117.14-206.67 238.37 0 132.96 108.16 241.12 241.12 241.12s241.12-108.16 241.12-241.12z"/>
 </svg>;
 var svg_cancel = <svg .cancel viewBox="0 0 612 612"><polygon points="612 36.004 576.52 0.603 306 270.61 35.478 0.603 0 36.004 270.52 306.01 0 576 35.478 611.4 306 341.41 576.52 611.4 612 576 341.46 306.01"/></svg>;
 var svg_continue = <svg .continue t="1652493728825" class="icon" viewBox="0 0 1024 1024" version="1.1" xmlns="http://www.w3.org/2000/svg" p-id="793" ne="0.8429451094012732" width="200" height="200"><path d="M458.69056 948.9408v74.39872c-102.4512-10.22464-196.25472-51.00544-272.1024-113.024l52.2752-52.2752c62.09024 48.87552 137.58464 81.39776 219.8272 90.89536z m562.47296-434.70848c0 263.99744-202.6496 482.9696-460.06784 509.0304v-74.5472c216.6272-25.99424 385.95584-211.73248 385.95584-435.072 0-223.27296-169.32352-409.00096-385.95584-434.9952V5.19168c257.42336 26.07104 460.06784 245.0432 460.06784 509.04064zM166.24128 785.83296l-52.13696 52.14208C50.82112 760.9088 9.51808 665.20576 0 560.67584h73.36448c9.1136 84.41856 42.44992 161.85344 92.8768 225.15712zM113.77664 190.88384l51.65056 51.6608C117.12 303.5392 84.64384 377.56928 74.3424 458.2656H0.95744C12.032 357.632 52.60288 265.53344 113.77664 190.88384zM458.69056 5.12v73.30304c-82.69312 9.55392-158.5664 42.37824-220.8512 91.6992L186.17856 118.4768C262.10304 56.2688 356.06528 15.36 458.69568 5.12z" p-id="794"></path><path d="M652.8 512l-276.48 166.4v-332.8z" p-id="795"></path></svg>;
-var svg_computer = <svg .computer viewBox="0 0 480 480">
-<g>
-<path fill="#2C8CFF" d="m276 395v11.148c0 2.327-1.978 4.15-4.299 3.985-21.145-1.506-42.392-1.509-63.401-0.011-2.322 0.166-4.3-1.657-4.3-3.985v-11.137c0-2.209 1.791-4 4-4h64c2.209 0 4 1.791 4 4zm204-340v288c0 17.65-14.35 32-32 32h-416c-17.65 0-32-14.35-32-32v-288c0-17.65 14.35-32 32-32h416c17.65 0 32 14.35 32 32zm-125.62 386.36c-70.231-21.843-158.71-21.784-228.76 0-4.22 1.31-6.57 5.8-5.26 10.02 1.278 4.085 5.639 6.591 10.02 5.26 66.093-20.58 151.37-21.125 219.24 0 4.22 1.31 8.71-1.04 10.02-5.26s-1.04-8.71-5.26-10.02z"/>
-</g>
-</svg>;
+var fileLocationLabels = {
+  computer: "此电脑", home: "个人目录", desktop: "桌面", downloads: "下载",
+  documents: "文档", pictures: "图片", music: "音乐", videos: "视频",
+};
+
+function fileLocationIcon(location) {
+  if (location && location.icon) {
+    return <img .file-location-icon src={"data:image/png;base64," + location.icon} aria-hidden="true" />;
+  }
+  return <span .file-location-icon .missing-icon aria-hidden="true" />;
+}
+
+function fileLocationEntries(encoded) {
+  if (encoded) {
+    try {
+      var entries = JSON.parse(encoded);
+      if (entries && entries.length) return entries;
+    } catch (error) {
+      stderr.println("Invalid file locations: " + error);
+    }
+  }
+  return [];
+}
+
+function windowsPathKey(path) {
+  path = path.toLowerCase();
+  while (path.length && (path[path.length - 1] == "\\" || path[path.length - 1] == "/")) {
+    path = path.substr(0, path.length - 1);
+  }
+  return path;
+}
+
+function locationMatches(a, b, windows) {
+  if (!a || !b) return false;
+  return windows ? windowsPathKey(a) == windowsPathKey(b) : a == b;
+}
 
 function getSize(type, size) {
   if (!size) {
     if (type <= 3) return "";
-    return "0B";
+    return "0 B";
   }
   size = size.toFloat();
   var toFixed = function(size) {
@@ -41,14 +67,15 @@ function getSize(type, size) {
     if (b < 10) b = '0' + b;
     return a + '.' + b;
   }
-  if (size < 1024) return size.toInteger() + "B";
-  if (size < 1024 * 1024) return toFixed(size / 1024) + "K";
-  if (size < 1024 * 1024 * 1024) return toFixed(size / (1024 * 1024)) + "M";
-  return toFixed(size / (1024 * 1024 * 1024)) + "G";
+  if (size < 1024) return size.toInteger() + " B";
+  if (size < 1024 * 1024) return toFixed(size / 1024) + " KB";
+  if (size < 1024 * 1024 * 1024) return toFixed(size / (1024 * 1024)) + " MB";
+  return toFixed(size / (1024 * 1024 * 1024)) + " GB";
 }
 
 function getParentPath(is_remote, path) {
   var sep = handler.get_path_sep(is_remote);
+  if (sep == "\\" && path[1] == ":" && windowsPathKey(path).length == 2) return "/";
   var res = path.lastIndexOf(sep);
   if (res <= 0) return "/";
   return path.substr(0, res);
@@ -121,12 +148,13 @@ class JobTable: Reactor.Component {
     var completed = this.jobs.filter(function(job) { return job.finished; }).length;
     return <section .transfer-queue>
       <div .transfer-queue-heading>
-        <b>{translate("Transfer queue")}</b>
-        <span>{completed} / {rows.length}</span>
+        <b>传输列表</b>
+        <span .transfer-count>已完成 {completed} 项 · 共 {rows.length} 项</span>
         <div .queue-spacer />
-        <button #clear-completed disabled={completed == 0 ? true : null}>{translate("Clear completed")}</button>
+        <button #clear-completed disabled={completed == 0 ? true : null}>清除已完成</button>
       </div>
       <table .has_current .job-table>
+        <thead><tr><th>名称</th><th>状态</th><th>大小</th><th>来源</th><th>目标</th><th>操作</th></tr></thead>
         <tbody key={rows.length}>{rows}</tbody>
       </table>
     </section>;
@@ -139,9 +167,10 @@ class JobTable: Reactor.Component {
     this.update();
   }
     
-  event click $(svg.cancel) (_, me) {
-    var job = this.jobs[me.parent.parent.index];
-    var id = job.id;
+  event click $(button.job-remove) (_, me) {
+    var id = me.attributes["job-id"].toInteger();
+    var job = this.job_map[id];
+    if (!job) return;
     handler.cancel_job(id);
     delete this.job_map[id];
     var i = -1;
@@ -155,10 +184,8 @@ class JobTable: Reactor.Component {
     refreshDir(is_remote);
   }
 
-  event click $(svg.continue) (_, me) {
-    var job = this.jobs[me.parent.parent.parent.index];
-    var id = job.id;
-    this.continueJob(id);
+  event click $(button.job-resume) (_, me) {
+    this.continueJob(me.attributes["job-id"].toInteger());
     this.update();
   }
 
@@ -274,52 +301,35 @@ class JobTable: Reactor.Component {
     this.update();
   }
 
-  function getSvg(job) {
-    if (job.type == "transfer") {
-      return svg_send;
-    } else if (job.type == "del-dir" || job.type == "del-file") {
-      return svg_trash;
-    }
-  }
-
   function getStatus(job) {
-    if (job.type == "del-file"){
-      if (job.err) {
-        if (job.err == "cancel") return translate("Cancel");
-      } else {
-        if (job.finished) return translate("Finished");
-        else return translate("Waiting");
-      }
-    }
-    if (job.err == "cancel") return translate("Cancel");
-    if (!job.entries) return translate("Waiting");
-    var i = job.file_num + 1;
-    var n = job.num_entries || job.entries.length;
-    if (i > n) i = n;
-    var res = i + ' / ' + n + " " + translate("files");
-    if (job.total_size > 0) {
-      var s = getSize(0, job.finished_size);
-      if (s) s += " / ";
-      res += ", " + s + getSize(0, job.total_size);
-    }
-    // below has problem if some file skipped
-    var percent = job.total_size == 0 ? 100 : (100. * job.finished_size / job.total_size).toInteger(); // (100. * i / (n || 1)).toInteger();
-    if (job.finished) percent = '100';
-    if (percent) res += ", " + percent + "%";
+    if (job.err == "cancel") return "已取消";
+    if (job.err == "skipped") return "已跳过";
+    if (job.err) return "失败";
     if (job.finished) {
-      if (job.err == "skipped") {
-        res = translate("Skipped") + " " + res;
-      } else {
-        res = translate("Finished") + " " + res;
-      }
+      if (job.type != "transfer") return "已删除";
+      return job.is_remote ? "已接收" : "已发送";
     }
-    if (job.speed) res += ", " + getSize(0, job.speed) + "/s";
-    return res;
+    if (job.is_last) return "等待继续";
+    if (!job.entries) return "等待中";
+    var count = job.num_entries || job.entries.length;
+    var shown = job.file_num + 1;
+    var progress = (shown < count ? shown : count) + " / " + count + " 个文件";
+    if (job.speed) progress += " · " + getSize(0, job.speed) + "/秒";
+    return progress;
   }
 
   function updateJob(job) {
-    var el = this.select("div[id=s" + job.id + "]");
-    if (el) el.text = this.getStatus(job);
+    var status = this.select("td[id=s" + job.id + "]");
+    if (status) status.text = this.getStatus(job);
+    var size = this.select("td[id=z" + job.id + "]");
+    if (size) size.text = job.total_size ? getSize(0, job.total_size) : "—";
+    var count = this.$(.transfer-count);
+    if (count) {
+      var completed = this.jobs.filter(function(item) { return item.finished; }).length;
+      count.text = "已完成 " + completed + " 项 · 共 " + this.jobs.length + " 项";
+      var clear = this.$(#clear-completed);
+      if (clear) clear.state.disabled = completed == 0;
+    }
   }
 
   function updateJobStatus(id, file_num = -1, err = null, speed = null, finished_size = 0) {
@@ -335,7 +345,7 @@ class JobTable: Reactor.Component {
     }
     if (file_num < job.file_num) return;
     job.file_num = file_num;
-    var n = job.num_entries || job.entries.length;
+    var n = job.num_entries || (job.entries || []).length;
     job.finished = job.file_num >= n - 1 || err == "cancel" || err == "skipped";
     job.finished_size = finished_size;
     job.speed = speed || 0;
@@ -359,18 +369,20 @@ class JobTable: Reactor.Component {
   }
 
   function renderRow(job, i) {
-    var svg = this.getSvg(job);
-    return <tr class={job.is_remote ? "is_remote" : ""}><td>
-      {svg}
-      <div .text>
-        <div .path>{job.path}</div>
-        <div id={"s" + job.id}>{this.getStatus(job)}</div>
-      </div>
-      <div class="svg_continue" style={job.is_last ? "" : "visibility: hidden"}>
-        {svg_continue}
-      </div>
-      {svg_cancel}
-    </td></tr>;
+    var source = job.is_remote ? "远端" : "本机";
+    var destination = job.is_remote ? "本机" : "远端";
+    var name = getFileName(job.is_remote, job.path) || job.path;
+    return <tr>
+      <td title={job.path}>{name}</td>
+      <td id={"s" + job.id}>{this.getStatus(job)}</td>
+      <td id={"z" + job.id}>{job.total_size ? getSize(0, job.total_size) : "—"}</td>
+      <td title={job.path}><div .job-path-content><span class={"side-tag " + (job.is_remote ? "remote-tag" : "")}>{source}</span><span .job-path-text>{job.path}</span></div></td>
+      <td title={job.to || ""}><div .job-path-content>{job.to ? <span class={"side-tag " + (!job.is_remote ? "remote-tag" : "")}>{destination}</span> : ""}<span .job-path-text>{job.to || "—"}</span></div></td>
+      <td .job-actions>
+        {job.is_last && !job.finished ? <button .job-resume job-id={job.id} title="继续任务">{svg_continue}</button> : ""}
+        <button .job-remove job-id={job.id} title={job.finished ? "移除记录" : "取消任务"}>{job.finished ? svg_trash : svg_cancel}</button>
+      </td>
+    </tr>;
   }
 }
 
@@ -378,6 +390,9 @@ class FolderView : Reactor.Component {
     this var fd = {};
     this var history = [];
     this var show_hidden = false;
+    this var local_locations = [];
+    this var local_device_name = "";
+    this var locations_open = false;
 
     function sep() {
       return handler.get_path_sep(this.is_remote);
@@ -391,6 +406,7 @@ class FolderView : Reactor.Component {
         this.show_hidden = !!handler.get_option("local_show_hidden");
       }
       if (!this.is_remote) {
+        this.local_device_name = handler.meetdesk_local_computer_name() || "本机设备";
         var dir = handler.get_option("local_dir");
         if (dir) {
           this.fd = handler.read_dir(dir, this.show_hidden);
@@ -408,55 +424,95 @@ class FolderView : Reactor.Component {
       return a.name.toLowerCase().lexicalCompare(b.name.toLowerCase());
     }
 
-    function render() 
-    {
-      return <section>
-            {this.renderTitle()}
-            {this.renderNavBar()}
-            {this.renderOpBar()}
-            {this.renderTable()}
-            </section>;
+    function render() {
+      var name = this.is_remote ? (handler.meetdesk_device_name() || pi.hostname || "远端设备")
+                                : this.local_device_name;
+      return <section .file-pane>
+        <div .file-pane-heading>
+          <span .file-device-name title={name}>{name}</span>
+          <span class={"side-tag " + (this.is_remote ? "remote-tag" : "")}>{this.is_remote ? "远端" : "本机"}</span>
+          <div .spacer />
+          {this.is_remote
+            ? <button .send title="发送到本机">{svg_arrow}<span>发送到本机</span></button>
+            : <button .send .send-right title="发送到远端"><span>发送到远端</span>{svg_arrow}</button>}
+        </div>
+        <div .file-browser>
+          {this.renderNavBar()}
+          {this.renderTable()}
+        </div>
+      </section>;
     }
 
-    function renderTitle() {
-      return <div .title>
-        {svg_computer}
-        <div .platform>{platformSvg(handler.get_platform(this.is_remote), "white")}</div>
-        <div><span>{translate(this.is_remote ? "Remote Computer" : "Local Computer")}</span></div>
-      </div>
+    function locations() {
+      if (!this.is_remote) {
+        if (this.local_locations.length) return this.local_locations;
+        return [{ kind: "computer", path: "/" }, { kind: "home", path: handler.get_home_dir() }];
+      }
+      var additions = pi.platform_additions || {};
+      var locations = fileLocationEntries(additions.meetdesk_file_locations);
+      if (locations.length) return locations;
+      return [{ kind: "computer", path: "/" }, { kind: "home", path: "" }];
     }
 
     function renderNavBar() {
-      return <div .toolbar .navbar>
-        <div .home .button>{svg_home}</div>
-        <div .goback .button>{svg_arrow}</div>
-        <div .goup .button>{svg_arrow}</div>
-        {this.renderSelect()}
-        <div .refresh .button>{svg_refresh}</div>
-      </div>;
-    }
-
-    function renderSelect() {
-      return <select editable .select-dir @{this.select_dir}>    
-        <option>/</option>    
-      </select>;
-    }
-
-    function renderOpBar() {
-      if (this.is_remote) {
-        return <div .toolbar .remote>
-          <div .send .button>{svg_send}<span>{translate('Receive')}</span></div>
-          <div .spacer></div>
-          <div .add-folder .button>{svg_add_folder}</div>
-          <div .trash .button>{svg_trash}</div>
-        </div>;
+      var windows = this.sep() == "\\";
+      var current = this.fd.path || "";
+      var locations = this.locations();
+      var current_location = null;
+      for (var location in locations) {
+        if (locationMatches(location.path, current, windows)) {
+          current_location = location;
+          break;
+        }
       }
-      return <div .toolbar>
-        <div .add-folder .button>{svg_add_folder}</div>
-        <div .trash .button>{svg_trash}</div>
-        <div .spacer></div>
-        <div .send .button><span>{translate('Send')}</span>{svg_send}</div>
+      return <div .file-navigation>
+        <button .goback title="后退">{svg_arrow}</button>
+        <button .goup title="上一级">{svg_arrow}</button>
+        <button .refresh title="刷新">{svg_refresh}</button>
+        <button .add-folder title="新建文件夹">{svg_add_folder}</button>
+        <button .trash title="删除选中项">{svg_trash}</button>
+        <div .location-bar>
+          {fileLocationIcon(current_location)}
+          <input|text .select-dir @{this.select_dir} value={current} title="输入路径后按回车" />
+          <button .show-locations title="常用位置" aria-label="常用位置" aria-expanded={this.locations_open ? "true" : "false"}>⌄</button>
+          <div class={"file-locations " + (this.locations_open ? "open" : "")} role="menu" aria-label="常用位置">
+            {locations.map(function(location) {
+              var selected = locationMatches(location.path, current, windows);
+              var name = location.name || fileLocationLabels[location.kind] || "文件夹";
+              return <button role="menuitem" path={location.path} title={location.path} class={selected ? "location-option active" : "location-option"}>
+                <span .location-check>{selected ? "✓" : ""}</span>
+                {fileLocationIcon(location)}
+                <span .location-label>{name}</span>
+              </button>;
+            })}
+          </div>
+        </div>
       </div>;
+    }
+
+    function setLocationsOpen(open) {
+      this.locations_open = open;
+      var menu = this.$(.file-locations);
+      if (menu) menu.attributes.toggleClass("open", open);
+      var button = this.$(.show-locations);
+      if (button) button.attributes["aria-expanded"] = open ? "true" : "false";
+    }
+
+    event click $(.show-locations) () {
+      var other = this.is_remote ? file_transfer.local_folder_view : file_transfer.remote_folder_view;
+      other.setLocationsOpen(false);
+      this.setLocationsOpen(!this.locations_open);
+    }
+
+    event click $(.location-option) (_, item) {
+      this.setLocationsOpen(false);
+      var path = item.attributes["path"];
+      if (path === "" && this.is_remote) {
+        this.pushHistory();
+        handler.read_remote_dir("", this.show_hidden);
+      } else if (!locationMatches(path, this.fd.path, this.sep() == "\\")) {
+        this.goto(path, true);
+      }
     }
 
     function get_updated() {
@@ -480,7 +536,7 @@ class FolderView : Reactor.Component {
       var id = (this.is_remote ? "remote" : "local") + "-folder-view";
       return <table @{this.table} .folder-view .has_current id={id}>    
         <thead>    
-          <tr><th></th><th .sortable>{translate('Name')}</th><th .sortable>{translate('Modified')}</th><th .sortable>{translate('Size')}</th></tr>    
+          <tr><th></th><th .sortable>名称</th><th .sortable>修改日期</th><th .sortable>类型</th><th .sortable>大小</th></tr>
         </thead>      
         <tbody> 
           {rows}
@@ -513,6 +569,14 @@ class FolderView : Reactor.Component {
         me.goto(path, true);
       }
       this.get_updated();
+      if (!this.is_remote) {
+        this.timer(60ms, function() {
+          var encoded = handler.meetdesk_local_file_locations();
+          if (!encoded) return true;
+          me.update({ local_locations: fileLocationEntries(encoded) });
+          return false;
+        });
+      }
     }
 
     function goto(path, push) {
@@ -520,20 +584,23 @@ class FolderView : Reactor.Component {
       if (this.sep() == "\\" && path.length == 2) { // windows drive
         path += "\\";
       }
-      if (push) this.pushHistory();
       if (this.is_remote) {
+        if (push) this.pushHistory();
         handler.read_remote_dir(path, this.show_hidden);
       } else {
         var fd = handler.read_dir(path, this.show_hidden);
+        if (!fd || !fd.path) {
+          handler.msgbox("custom-error", "无法打开文件夹", "请检查路径是否存在以及是否有访问权限。");
+          this.get_updated();
+          return;
+        }
+        if (push) this.pushHistory();
         this.refresh({ fd: fd });
       }
     }
 
     function refresh(data) {
       if (!data.fd || !data.fd.path) return;
-      if (this.is_remote && !remote_home_dir) {
-        remote_home_dir = data.fd.path;
-      }
       this.update(data);
       var me = this;
       self.timer(1ms, function() { me.get_updated(); });
@@ -546,11 +613,18 @@ class FolderView : Reactor.Component {
       } else {
         path = this.joinPath(entry.name);
       }
-      var tm = entry.time ? new Date(entry.time.toFloat() * 1000.).toLocaleString() : 0;
+      var tm = "";
+      if (entry.time) {
+        var date = new Date(entry.time.toFloat() * 1000.);
+        tm = String.printf("%04d年%02d月%02d日", date.year, date.month, date.day);
+      }
+      var type = entry.name == ".." ? "" : entry.type == 3 ? "磁盘" : entry.type <= 3
+        ? "文件夹" : getExt(entry.name) || "文件";
       return <tr role="option">
         <td type={entry.type} filename={path}></td>
         <td>{entry.name}</td>
-        <td value={entry.time || 0}>{tm || ""}</td>
+        <td value={entry.time || 0}>{tm}</td>
+        <td>{type}</td>
         <td value={entry.size || 0}>{getSize(entry.type, entry.size)}</td>
       </tr>;
     }
@@ -629,13 +703,6 @@ class FolderView : Reactor.Component {
       this.refreshDir();
     }
 
-    event click $(.home) () {
-      var path = this.is_remote ? remote_home_dir : handler.get_home_dir();
-      if (!path) return;
-      if (path == this.fd.path) return;
-      this.goto(path, true);
-    }
-
     function getCurrentRow() {
       var row = this.table.getCurrentRow();
       if (!row) return;
@@ -664,23 +731,21 @@ class FolderView : Reactor.Component {
     event click $(.send) () {
       var rows = this.getCurrentRows();
       if (!rows || rows.length == 0) return;
+      var destination = this.is_remote ? file_transfer.local_folder_view : file_transfer.remote_folder_view;
+      if (!destination.fd.path || (destination.fd.path == "/" && destination.sep() == "\\")) {
+        handler.msgbox("custom-error", "无法发送", "请先选择接收文件的文件夹。");
+        return;
+      }
       var conflict_batch_id = file_transfer.job_table.nextConflictBatchId();
       for (var i = 0; i < rows.length; ++i) {
         file_transfer.job_table.send(rows[i][0], this.is_remote, conflict_batch_id);
       }
     }
 
-    event change $(.select-dir) (_, el) {
-      var x = getTime() - last_key_time;
-      if (x < 1000) return;
-      if (this.fd.path != el.value) {
-        this.goto(el.value, true);
-      }
-    }
-
     event keydown $(.select-dir) (evt, me) {
       if (isEnterKey(evt)) {
         this.goto(me.value, true);
+        return true;
       }
     }
 
@@ -699,7 +764,7 @@ class FileTransfer: Reactor.Component {
     }
 
     function render() {
-      return <div #file-transfer>
+      return <div #file-transfer .file-window>
             <div .transfer-browsers>
               <FolderView is_remote={false} @{this.local_folder_view} />
               <FolderView is_remote={true} @{this.remote_folder_view} />
@@ -714,6 +779,25 @@ function initializeFileTransfer()
   $(#file-transfer-wrapper).content(<FileTransfer />);
   $(#video-wrapper).style.set { visibility: "hidden", position: "absolute" };
   $(#file-transfer-wrapper).style.set { display: "block" };
+}
+
+self << event mousedown (evt) {
+  if (is_file_transfer && file_transfer && !evt.target.$p(.location-bar)) {
+    file_transfer.local_folder_view.setLocationsOpen(false);
+    file_transfer.remote_folder_view.setLocationsOpen(false);
+  }
+}
+
+self << event keydown (evt) {
+  if (is_file_transfer && file_transfer && evt.keyCode == Event.VK_ESCAPE) {
+    var local = file_transfer.local_folder_view;
+    var remote = file_transfer.remote_folder_view;
+    if (local.locations_open || remote.locations_open) {
+      local.setLocationsOpen(false);
+      remote.setLocationsOpen(false);
+      return true;
+    }
+  }
 }
 
 handler.updateFolderFiles = function(fd) {
@@ -750,16 +834,21 @@ handler.jobDone = function(id, file_num = -1) {
 handler.jobError = function(id, err, file_num = -1) {
   var job = deleting_single_file_jobs[id];
   if (job) {
-    msgbox("custom-error", "Delete File", err);
+    msgbox("custom-error", "删除失败", "无法删除选中的文件，请检查访问权限。");
     return;
   }
   job = create_dir_jobs[id];
   if (job) {
-    msgbox("custom-error", "Create Folder", err);
+    msgbox("custom-error", "新建文件夹失败", "请检查文件夹名称和访问权限。");
     return;
   }
   if (file_num < 0) {
-    handler.msgbox("custom-error", "Failed", err);
+    if (!id) {
+      handler.msgbox("custom-error", "无法打开远端文件夹", "请检查路径和访问权限。");
+      file_transfer.remote_folder_view.get_updated();
+      return;
+    }
+    handler.msgbox("custom-error", "传输失败", "请检查连接和目标文件夹的访问权限。");
   }
   file_transfer.job_table.updateJobStatus(id, file_num, err);
 }
@@ -854,7 +943,7 @@ handler.overrideFileConfirm = function(id, file_num, to, is_upload, is_identical
     return;
   }
   var identical_msg = is_identical ? translate("identical_file_tip"): "";
-  msgbox("custom-skip", "Confirm Write Strategy", "<div .form> \
+  msgbox("custom-skip", "确认覆盖文件", "<div .form> \
         <div>" + translate('Overwrite') + " " + translate('files') + ".</div> \
         <div>" + translate('This file exists, skip or overwrite this file?') + "</div> \
         <div.ellipsis style=\"font-weight: bold;\" .text>" + to + "</div> \

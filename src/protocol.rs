@@ -1,3 +1,5 @@
+use std::net::SocketAddr;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -82,12 +84,61 @@ pub struct Grant {
 #[derive(Deserialize, Serialize)]
 pub struct Pulse {
     pub signaling_online: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direct: Option<DirectHost>,
 }
 
 #[derive(Deserialize, Serialize)]
 pub struct Presence {
     pub sharing: bool,
     pub grants: Vec<Grant>,
+    #[serde(default)]
+    pub direct_requests: Vec<(String, DirectRequest)>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct DirectHost {
+    pub key: String,
+    pub lan: Vec<SocketAddr>,
+    pub mapped: Option<SocketAddr>,
+}
+
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct DirectRequest {
+    pub p2p: bool,
+    pub mapped: Option<SocketAddr>,
+}
+
+pub fn lan_candidate(addr: SocketAddr) -> bool {
+    addr.port() != 0
+        && match addr {
+            SocketAddr::V4(addr) => {
+                let ip = addr.ip();
+                !ip.is_unspecified()
+                    && !ip.is_loopback()
+                    && !ip.is_multicast()
+                    && !ip.is_broadcast()
+            }
+            SocketAddr::V6(addr) => {
+                let ip = addr.ip();
+                addr.scope_id() == 0
+                    && matches!(ip.segments()[0], 0x2000..=0x3fff | 0xfc00..=0xfdff)
+            }
+        }
+}
+
+pub fn public_candidate(addr: SocketAddr) -> bool {
+    let std::net::IpAddr::V4(ip) = addr.ip() else {
+        return false;
+    };
+    let [a, b, ..] = ip.octets();
+    addr.port() != 0
+        && (1..224).contains(&a)
+        && !(a == 100 && (64..128).contains(&b))
+        && !ip.is_loopback()
+        && !ip.is_private()
+        && !ip.is_link_local()
+        && !ip.is_documentation()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -111,6 +162,23 @@ pub struct NativeViewer {
     pub tool: Mode,
     #[serde(default)]
     pub target_name: String,
+    #[serde(default)]
+    pub account: Option<NativeAccount>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct NativeAccount {
+    pub server: String,
+    pub token: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct NativeViewerLaunch {
+    pub profile: NativeProfile,
+    pub target: String,
+    pub target_name: String,
+    pub tool: Mode,
+    pub account: NativeAccount,
 }
 
 pub fn peer_id(device: &str) -> String {

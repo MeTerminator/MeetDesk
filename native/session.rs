@@ -11,15 +11,17 @@ use hbb_common::{
     config::{self, Config, LocalConfig},
     tokio, ResultType,
 };
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Deserialize};
 
 use crate::meetdesk_protocol::{
-    Grant, Mode, NativeHost, NativeProfile, NativeViewer, Presence, Pulse,
+    Grant, Mode, NativeHost, NativeProfile, NativeViewer, NativeViewerLaunch, Presence, Pulse,
 };
 
 static ROLE: OnceLock<()> = OnceLock::new();
 static GRANTS: RwLock<Option<(Instant, Vec<Grant>)>> = RwLock::new(None);
-static VIEWER: OnceLock<NativeViewer> = OnceLock::new();
+static VIEWER_NAME: OnceLock<String> = OnceLock::new();
+static VIEWER: OnceLock<Result<NativeViewer, String>> = OnceLock::new();
+static VIEWER_READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 const PRESENCE_TTL: Duration = Duration::from_secs(4);
 
 pub(crate) fn active() -> bool {
@@ -32,6 +34,36 @@ pub(crate) fn grant_live(id: &str) -> bool {
             updated.elapsed() < PRESENCE_TTL && grants.iter().any(|grant| grant.id == id)
         })
     })
+}
+
+pub(crate) fn sharing_live() -> bool {
+    GRANTS.read().is_ok_and(|state| {
+        state
+            .as_ref()
+            .is_some_and(|(updated, _)| updated.elapsed() < PRESENCE_TTL)
+    })
+}
+
+pub(crate) fn viewer() -> Option<&'static NativeViewer> {
+    VIEWER.get()?.as_ref().ok()
+}
+
+pub(crate) async fn wait_for_viewer() -> ResultType<Option<&'static NativeViewer>> {
+    if VIEWER_NAME.get().is_none() {
+        return Ok(None);
+    }
+    loop {
+        let ready = VIEWER_READY.notified();
+        let mut ready = std::pin::pin!(ready);
+        ready.as_mut().enable();
+        if let Some(viewer) = VIEWER.get() {
+            return viewer
+                .as_ref()
+                .map(Some)
+                .map_err(|message| anyhow!("{message}"));
+        }
+        ready.await;
+    }
 }
 
 pub(crate) fn authorize(
@@ -165,6 +197,13 @@ fn flag(enabled: bool) -> String {
     if enabled { "Y" } else { "N" }.to_owned()
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum ViewerInput {
+    Launch(NativeViewerLaunch),
+    Authorized(NativeViewer),
+}
+
 pub fn run() -> ResultType<()> {
     let _ = hbb_common::env_logger::Builder::from_env(
         hbb_common::env_logger::Env::default().default_filter_or("warn"),
@@ -190,35 +229,7 @@ pub fn run() -> ResultType<()> {
             stop_helpers();
             result
         }
-        Some("viewer") => {
-            let settings: NativeViewer = read_settings()?;
-            if !valid_id(&settings.grant.target) || settings.grant.controller != settings.profile.id
-            {
-                bail!("invalid MeetDesk viewer grant");
-            }
-            configure(&settings.profile, true)?;
-            load_sciter()?;
-            let option = match settings.tool {
-                Mode::Files => "--file-transfer",
-                Mode::Tunnel => "--port-forward",
-                Mode::Control | Mode::View => "--connect",
-            };
-            let mut arguments = vec![
-                option.to_owned(),
-                settings.grant.target.clone(),
-                settings.grant.secret.clone(),
-            ];
-            if settings.profile.network.force_relay {
-                arguments.push("--relay".into());
-            }
-            VIEWER
-                .set(settings)
-                .map_err(|_| anyhow!("duplicate viewer"))?;
-            exit_with_parent();
-            crate::ui::start(&mut arguments);
-            crate::meetdesk_moonlight::shutdown();
-            Ok(())
-        }
+        Some("viewer") => run_viewer(read_settings()?),
         Some("--cm") => {
             set_identity(
                 &std::env::var("MEETDESK_CM_ID").context("missing connection manager profile")?,
@@ -232,6 +243,75 @@ pub fn run() -> ResultType<()> {
         }
         _ => bail!("MeetDesk native engine requires a host or viewer role"),
     }
+}
+
+fn run_viewer(input: ViewerInput) -> ResultType<()> {
+    let (profile, target, name, tool) = match &input {
+        ViewerInput::Launch(launch) => (
+            &launch.profile,
+            &launch.target,
+            &launch.target_name,
+            launch.tool,
+        ),
+        ViewerInput::Authorized(viewer) => (
+            &viewer.profile,
+            &viewer.grant.target,
+            &viewer.target_name,
+            viewer.tool,
+        ),
+    };
+    if !valid_id(target) {
+        bail!("invalid MeetDesk viewer target");
+    }
+    configure(profile, true)?;
+    load_sciter()?;
+    if tool == Mode::Files {
+        crate::meetdesk_file_locations::prefetch_local();
+    }
+    VIEWER_NAME
+        .set(name.clone())
+        .map_err(|_| anyhow!("duplicate viewer"))?;
+    let option = match tool {
+        Mode::Files => "--file-transfer",
+        Mode::Tunnel => "--port-forward",
+        Mode::Control | Mode::View => "--connect",
+    };
+    let mut arguments = vec![option.to_owned(), target.clone(), String::new()];
+    if profile.network.force_relay {
+        arguments.push("--relay".into());
+    }
+    std::thread::spawn(move || {
+        let viewer = match input {
+            ViewerInput::Launch(launch) => read_settings::<Result<Grant, String>>()
+                .map_err(|error| error.to_string())
+                .and_then(|result| result)
+                .and_then(|grant| {
+                    if grant.target != launch.target || grant.mode != launch.tool {
+                        return Err("invalid MeetDesk session grant".into());
+                    }
+                    Ok(NativeViewer {
+                        profile: launch.profile,
+                        grant,
+                        tool: launch.tool,
+                        target_name: launch.target_name,
+                        account: Some(launch.account),
+                    })
+                }),
+            ViewerInput::Authorized(viewer) => Ok(viewer),
+        }
+        .and_then(|viewer| {
+            if viewer.grant.controller != viewer.profile.id {
+                return Err("invalid MeetDesk viewer grant".into());
+            }
+            Ok(viewer)
+        });
+        let _ = VIEWER.set(viewer);
+        VIEWER_READY.notify_waiters();
+        quit_on_parent_exit();
+    });
+    crate::ui::start(&mut arguments);
+    crate::meetdesk_moonlight::shutdown();
+    Ok(())
 }
 
 #[derive(Clone, Default)]
@@ -249,24 +329,23 @@ impl crate::ui_cm_interface::InvokeUiCM for HeadlessCmHandler {
 }
 
 fn exit_with_parent() {
-    std::thread::spawn(|| {
-        let mut unused = String::new();
-        let _ = io::stdin().lock().read_line(&mut unused);
-        crate::meetdesk_moonlight::shutdown();
-        stop_helpers();
-        std::process::exit(0);
-    });
+    std::thread::spawn(quit_on_parent_exit);
+}
+
+fn quit_on_parent_exit() {
+    let mut unused = String::new();
+    let _ = io::stdin().lock().read_line(&mut unused);
+    crate::meetdesk_moonlight::shutdown();
+    stop_helpers();
+    std::process::exit(0);
 }
 
 pub(crate) fn viewer_target_name() -> &'static str {
-    VIEWER
-        .get()
-        .map_or("", |viewer| viewer.target_name.as_str())
+    VIEWER_NAME.get().map_or("", String::as_str)
 }
 
 pub(crate) fn can_use_moonlight() -> bool {
-    VIEWER
-        .get()
+    viewer()
         .is_some_and(|viewer| viewer.grant.mode == Mode::Control && viewer.tool == Mode::Control)
 }
 
@@ -321,7 +400,7 @@ fn load_sciter() -> ResultType<()> {
 }
 
 pub(crate) fn spawn_viewer_tool(tool: Mode) -> ResultType<bool> {
-    let Some(viewer) = VIEWER.get() else {
+    let Some(viewer) = viewer() else {
         return Ok(false);
     };
     if viewer.grant.mode != Mode::Control {
@@ -343,17 +422,22 @@ pub(crate) fn spawn_viewer_tool(tool: Mode) -> ResultType<bool> {
     Ok(true)
 }
 
-async fn presence(settings: NativeHost) -> ResultType<()> {
+pub(crate) fn account_client(profile: &NativeProfile) -> ResultType<reqwest::Client> {
     let mut builder = reqwest::Client::builder()
         .no_proxy()
         .timeout(Duration::from_secs(3))
         .redirect(reqwest::redirect::Policy::none());
-    if let Some(ca) = &settings.profile.ca {
+    if let Some(ca) = &profile.ca {
         for cert in reqwest::Certificate::from_pem_bundle(&std::fs::read(ca)?)? {
             builder = builder.add_root_certificate(cert);
         }
     }
-    let client = builder.build()?;
+    Ok(builder.build()?)
+}
+
+async fn presence(settings: NativeHost) -> ResultType<()> {
+    let client = account_client(&settings.profile)?;
+    let mut paths = crate::meetdesk_paths::HostPaths::default();
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     loop {
         timer.tick().await;
@@ -364,6 +448,9 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
                 signaling_online: Config::get_id() == settings.profile.id
                     && Config::get_key_confirmed()
                     && config::get_online_state() > 0,
+                direct: (!settings.profile.network.force_relay)
+                    .then(|| paths.offer())
+                    .flatten(),
             })
             .send()
             .await;
@@ -375,12 +462,16 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
             _ => None,
         };
         if let Ok(mut state) = GRANTS.write() {
-            *state = available.filter(|p| p.sharing).map(|mut presence| {
-                presence
+            *state = available.as_ref().filter(|p| p.sharing).map(|presence| {
+                let grants = presence
                     .grants
-                    .retain(|grant| grant.target == settings.profile.id);
-                (Instant::now(), presence.grants)
+                    .iter()
+                    .filter(|grant| grant.target == settings.profile.id)
+                    .cloned()
+                    .collect();
+                (Instant::now(), grants)
             });
         }
+        paths.update(available.as_ref());
     }
 }

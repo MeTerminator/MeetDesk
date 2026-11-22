@@ -1,0 +1,426 @@
+use std::{
+    collections::HashMap,
+    io,
+    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
+    pin::Pin,
+    sync::{Arc, OnceLock},
+    task::{Context as TaskContext, Poll},
+    time::Duration,
+};
+
+use hbb_common::{
+    anyhow::{bail, Context},
+    config::Config,
+    futures::future::select_ok,
+    log,
+    tcp::FramedStream,
+    tokio::{
+        self,
+        io::{AsyncRead, AsyncWrite, ReadBuf},
+        net::{TcpListener, TcpStream},
+        sync::{oneshot, watch},
+        time::{self, timeout},
+    },
+    ResultType, Stream,
+};
+use igd_next::{aio::tokio::search_gateway, PortMappingProtocol, SearchOptions};
+
+use crate::{
+    client::Client,
+    meetdesk_protocol::{
+        lan_candidate, public_candidate, DirectHost, DirectRequest, NativeViewer, Presence,
+    },
+    server::{create_tcp_connection, ConnectionMeta, ServerPtr},
+};
+
+static HOST: OnceLock<(Option<u16>, ServerPtr)> = OnceLock::new();
+const LAN_TIMEOUT: Duration = Duration::from_millis(1150);
+const P2P_TIMEOUT: Duration = Duration::from_secs(5);
+const MAPPING_LEASE: u32 = 120;
+
+pub(crate) async fn listen(server: ServerPtr) -> ResultType<()> {
+    let listener = hbb_common::tcp::listen_any(0).await;
+    let port = listener
+        .as_ref()
+        .ok()
+        .and_then(|listener| listener.local_addr().ok())
+        .map(|addr| addr.port());
+    HOST.set((port, server.clone()))
+        .map_err(|_| hbb_common::anyhow::anyhow!("MeetDesk direct listener already started"))?;
+    let listener = listener?;
+    loop {
+        let (socket, _) = listener.accept().await?;
+        if crate::meetdesk_session::sharing_live() {
+            tokio::spawn(serve(socket, server.clone()));
+        }
+    }
+}
+
+async fn serve(socket: TcpStream, server: ServerPtr) {
+    let result = async {
+        let address = socket.peer_addr()?;
+        socket.set_nodelay(true)?;
+        let local = socket.local_addr()?;
+        create_tcp_connection(
+            server,
+            Stream::from(socket, local),
+            address,
+            true,
+            ConnectionMeta::default(),
+        )
+        .await
+    }
+    .await;
+    if let Err(error) = result {
+        log::trace!("MeetDesk direct connection ended: {error}");
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct HostPaths {
+    mapping: Option<Mapping>,
+    reversed: HashMap<String, SocketAddr>,
+}
+
+impl HostPaths {
+    pub(crate) fn offer(&self) -> Option<DirectHost> {
+        let (port, _) = HOST.get()?;
+        let (_, key) = Config::get_key_pair();
+        let mut lan = port
+            .iter()
+            .flat_map(|port| local_networks().map(move |(ip, _)| SocketAddr::new(ip, *port)))
+            .filter(|addr| lan_candidate(*addr))
+            .collect::<Vec<_>>();
+        lan.sort_unstable();
+        lan.dedup();
+        lan.truncate(16);
+        Some(DirectHost {
+            key: crate::encode64(key),
+            lan,
+            mapped: self.mapping.as_ref().and_then(Mapping::address),
+        })
+    }
+
+    pub(crate) fn update(&mut self, presence: Option<&Presence>) {
+        let Some((port, server)) = HOST.get() else {
+            return;
+        };
+        let requests = presence
+            .filter(|presence| presence.sharing)
+            .map(|presence| presence.direct_requests.as_slice())
+            .unwrap_or_default();
+        if requests.is_empty() {
+            self.mapping = None;
+            self.reversed.clear();
+            return;
+        }
+        if let Some(port) = port {
+            self.mapping.get_or_insert_with(|| Mapping::start(*port));
+        }
+        self.reversed
+            .retain(|id, _| requests.iter().any(|(active, _)| active == id));
+        for (id, request) in requests {
+            let Some(endpoint) = request.mapped.filter(|addr| public_candidate(*addr)) else {
+                continue;
+            };
+            if !crate::meetdesk_session::grant_live(id)
+                || self.reversed.insert(id.clone(), endpoint) == Some(endpoint)
+            {
+                continue;
+            }
+            let server = server.clone();
+            tokio::spawn(async move {
+                if let Ok(Ok(socket)) =
+                    timeout(Duration::from_secs(2), TcpStream::connect(endpoint)).await
+                {
+                    serve(socket, server).await;
+                }
+            });
+        }
+    }
+}
+
+fn local_networks() -> impl Iterator<Item = (IpAddr, u8)> {
+    default_net::get_interfaces()
+        .into_iter()
+        .flat_map(|interface| {
+            interface
+                .ipv4
+                .into_iter()
+                .map(|net| (net.addr.into(), net.prefix_len))
+                .chain(
+                    interface
+                        .ipv6
+                        .into_iter()
+                        .map(|net| (net.addr.into(), net.prefix_len)),
+                )
+        })
+}
+
+fn same_subnet(address: SocketAddr, networks: &[(IpAddr, u8)]) -> bool {
+    lan_candidate(address)
+        && networks
+            .iter()
+            .any(|&(local, prefix)| match (address.ip(), local) {
+                (IpAddr::V4(peer), IpAddr::V4(local)) if (1..=32).contains(&prefix) => {
+                    (u32::from(peer) ^ u32::from(local)) >> (32 - prefix) == 0
+                }
+                (IpAddr::V6(peer), IpAddr::V6(local)) if (1..=128).contains(&prefix) => {
+                    (u128::from(peer) ^ u128::from(local)) >> (128 - prefix) == 0
+                }
+                _ => false,
+            })
+}
+
+struct Exchange<'a> {
+    client: reqwest::Client,
+    viewer: &'a NativeViewer,
+    url: String,
+}
+
+impl<'a> Exchange<'a> {
+    fn new(viewer: &'a NativeViewer) -> Option<Self> {
+        let account = viewer.account.as_ref()?;
+        Some(Self {
+            client: crate::meetdesk_session::account_client(&viewer.profile).ok()?,
+            viewer,
+            url: format!("{}/v1/sessions/{}/direct", account.server, viewer.grant.id),
+        })
+    }
+
+    async fn offer(&self, update: Option<DirectRequest>) -> ResultType<Option<DirectHost>> {
+        let account = self
+            .viewer
+            .account
+            .as_ref()
+            .context("MeetDesk account unavailable")?;
+        let request = match update {
+            Some(update) => self.client.put(&self.url).json(&update),
+            None => self.client.get(&self.url),
+        };
+        Ok(request
+            .bearer_auth(&account.token)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?)
+    }
+
+    async fn authenticate(
+        &self,
+        socket: TcpStream,
+        offer: &DirectHost,
+        mapping: Option<Arc<Mapping>>,
+    ) -> ResultType<(Stream, Option<Vec<u8>>)> {
+        let local = socket.local_addr()?;
+        socket.set_nodelay(true)?;
+        let mut stream = match mapping {
+            Some(mapping) => Stream::Tcp(FramedStream::from(
+                MappedSocket {
+                    socket,
+                    _mapping: mapping,
+                },
+                local,
+            )),
+            None => Stream::from(socket, local),
+        };
+        let pk =
+            Client::secure_direct_connection(&self.viewer.grant.target, &offer.key, &mut stream)
+                .await?;
+        Ok((stream, pk))
+    }
+
+    async fn dial(
+        &self,
+        address: SocketAddr,
+        offer: &DirectHost,
+    ) -> ResultType<(Stream, Option<Vec<u8>>)> {
+        self.authenticate(TcpStream::connect(address).await?, offer, None)
+            .await
+    }
+}
+
+pub(crate) async fn lan(viewer: &NativeViewer) -> Option<(Stream, Option<Vec<u8>>)> {
+    let exchange = Exchange::new(viewer)?;
+    let offer = timeout(LAN_TIMEOUT, exchange.offer(None))
+        .await
+        .ok()?
+        .ok()??;
+    let networks = local_networks().collect::<Vec<_>>();
+    let candidates = offer
+        .lan
+        .iter()
+        .copied()
+        .filter(|address| same_subnet(*address, &networks));
+    let attempts = candidates
+        .map(|address| Box::pin(exchange.dial(address, &offer)))
+        .collect::<Vec<_>>();
+    if attempts.is_empty() {
+        return None;
+    }
+    let (connection, _) = timeout(LAN_TIMEOUT, select_ok(attempts)).await.ok()?.ok()?;
+    Some(connection)
+}
+
+pub(crate) async fn mapped(viewer: &NativeViewer) -> Option<(Stream, Option<Vec<u8>>)> {
+    let exchange = Exchange::new(viewer)?;
+    let offer = timeout(LAN_TIMEOUT, exchange.offer(None))
+        .await
+        .ok()?
+        .ok()??;
+    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok();
+    let mapping = listener
+        .as_ref()
+        .and_then(|listener| listener.local_addr().ok())
+        .map(|addr| Arc::new(Mapping::start(addr.port())));
+    timeout(P2P_TIMEOUT, async {
+        tokio::select! {
+            result = async {
+                let mut mapped = None;
+                loop {
+                    let local = mapping.as_deref().and_then(Mapping::address);
+                    let request = DirectRequest { p2p: true, mapped: local };
+                    if let Some(offer) = exchange.offer(Some(request)).await? {
+                        if let Some(endpoint) = offer.mapped.filter(|addr| public_candidate(*addr)) {
+                            if mapped != Some(endpoint) {
+                                mapped = Some(endpoint);
+                                if let Ok(Ok((stream, pk))) =
+                                    timeout(LAN_TIMEOUT, exchange.dial(endpoint, &offer)).await
+                                {
+                                    return Ok::<_, hbb_common::anyhow::Error>((stream, pk));
+                                }
+                            }
+                        }
+                    }
+                    time::sleep(Duration::from_millis(350)).await;
+                }
+            } => result,
+            result = async {
+                loop {
+                    let Some(listener) = listener.as_ref() else {
+                        return std::future::pending().await;
+                    };
+                    let (socket, _) = listener.accept().await?;
+                    if let Ok(Ok((stream, pk))) =
+                        timeout(LAN_TIMEOUT, exchange.authenticate(socket, &offer, mapping.clone())).await
+                    {
+                        return Ok((stream, pk));
+                    }
+                }
+            } => result,
+        }
+    }).await.ok()?.ok()
+}
+
+struct MappedSocket {
+    socket: TcpStream,
+    _mapping: Arc<Mapping>,
+}
+
+impl AsyncRead for MappedSocket {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.socket).poll_read(cx, buffer)
+    }
+}
+
+impl AsyncWrite for MappedSocket {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut TaskContext<'_>,
+        buffer: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.socket).poll_write(cx, buffer)
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.socket).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut TaskContext<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.socket).poll_shutdown(cx)
+    }
+}
+
+struct Mapping {
+    address: watch::Receiver<Option<SocketAddr>>,
+    _stop: oneshot::Sender<()>,
+}
+
+impl Mapping {
+    fn start(port: u16) -> Self {
+        let (tx, address) = watch::channel(None);
+        let (stop_tx, stop_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            if let Err(error) = maintain_mapping(port, tx, stop_rx).await {
+                log::debug!("MeetDesk UPnP unavailable: {error}");
+            }
+        });
+        Self {
+            address,
+            _stop: stop_tx,
+        }
+    }
+
+    fn address(&self) -> Option<SocketAddr> {
+        *self.address.borrow()
+    }
+}
+
+async fn maintain_mapping(
+    port: u16,
+    address: watch::Sender<Option<SocketAddr>>,
+    mut stop: oneshot::Receiver<()>,
+) -> ResultType<()> {
+    const TCP: PortMappingProtocol = PortMappingProtocol::TCP;
+    const DESCRIPTION: &str = "MeetDesk";
+    let (gateway, local, external) = timeout(Duration::from_secs(2), async {
+        let interface =
+            default_net::get_default_interface().map_err(hbb_common::anyhow::Error::msg)?;
+        let ip = interface
+            .ipv4
+            .first()
+            .context("no local IPv4 address")?
+            .addr;
+        let local = SocketAddrV4::new(ip, port).into();
+        let mut options = SearchOptions::default();
+        options.bind_addr = SocketAddrV4::new(ip, 0).into();
+        let gateway = search_gateway(options).await?;
+        let external = gateway
+            .get_any_address(TCP, local, MAPPING_LEASE, DESCRIPTION)
+            .await?;
+        Ok::<_, hbb_common::anyhow::Error>((gateway, local, external))
+    })
+    .await??;
+
+    if public_candidate(external) {
+        let _ = address.send(Some(external));
+        let refresh = Duration::from_secs(u64::from(MAPPING_LEASE / 3));
+        loop {
+            tokio::select! {
+                _ = &mut stop => break,
+                _ = time::sleep(refresh) => {
+                    if !matches!(timeout(Duration::from_secs(2),
+                        gateway.add_port(TCP, external.port(), local, MAPPING_LEASE, DESCRIPTION)
+                    ).await, Ok(Ok(()))) {
+                        let _ = address.send(None);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let _ = timeout(
+        Duration::from_secs(2),
+        gateway.remove_port(TCP, external.port()),
+    )
+    .await;
+    if !public_candidate(external) {
+        bail!("gateway has no reachable public IPv4 address");
+    }
+    Ok(())
+}

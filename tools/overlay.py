@@ -16,7 +16,7 @@ def replace(path, old, new):
     if new in contents:
         return
     if contents.count(old) != 1:
-        raise SystemExit(f"Unexpected reference layout in {path}")
+        raise SystemExit(f"Unexpected reference layout in {path}: {old[:120]!r}")
     write(path, contents.replace(old, new, 1))
 
 
@@ -26,6 +26,9 @@ if sys.argv[3] == "server":
 
 replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-type = ["rlib"]')
 write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
+write("src/meetdesk_file_location_icons.rs", (root / "native/file_location_icons.rs").read_text(encoding="utf-8"))
+write("src/meetdesk_file_locations.rs", (root / "native/file_locations.rs").read_text(encoding="utf-8"))
+write("src/meetdesk_paths.rs", (root / "native/paths.rs").read_text(encoding="utf-8"))
 replace("Cargo.toml", '[dependencies]\n', '[dependencies]\ntempfile = "=3.10.1"\n')
 replace("Cargo.lock", ' "termios 0.3.3",\n "tiny-skia",', ' "tempfile",\n "termios 0.3.3",\n "tiny-skia",')
 write("src/meetdesk_sunshine.rs", (root / "native/sunshine.rs").read_text(encoding="utf-8"))
@@ -35,7 +38,7 @@ write("src/meetdesk_streaming_paths.rs", '#![allow(dead_code)]\n' + (root / "src
 write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text(encoding="utf-8"))
 (source / "src/bin").mkdir(exist_ok=True)
 write("src/bin/meetdesk-native.rs", "fn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
-replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
+replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
 replace(
     "libs/hbb_common/src/config.rs",
     "    pub fn path<P: AsRef<Path>>(p: P) -> PathBuf {",
@@ -61,6 +64,19 @@ replace(
     "src/rendezvous_mediator.rs",
     "        crate::hbbs_http::sync::start();",
     "        if !crate::meetdesk_session::active() {\n            crate::hbbs_http::sync::start();\n        }",
+)
+replace(
+    "src/rendezvous_mediator.rs",
+    "        let server = new_server();",
+    '''        let server = new_server();
+        if crate::meetdesk_session::active() {
+            let direct_server = server.clone();
+            tokio::spawn(async move {
+                if let Err(error) = crate::meetdesk_paths::listen(direct_server).await {
+                    log::warn!("MeetDesk direct listener stopped: {error}");
+                }
+            });
+        }''',
 )
 replace(
     "src/common.rs",
@@ -732,4 +748,616 @@ replace(
     }
 
     event click $(button.bitrate-preset) (_, me) {''',
+)
+
+# MeetDesk chooses transports in order and reports each stage to its session window.
+client = "src/client.rs"
+replace(
+    client,
+    "impl Client {\n    const CLIENT_CLIPBOARD_NAME",
+    '''hbb_common::tokio::task_local! {
+    static MEETDESK_DIRECT_ONLY: ();
+    static MEETDESK_RELAY_ONLY: ();
+}
+
+impl Client {
+    const CLIENT_CLIPBOARD_NAME''',
+)
+replace(
+    client,
+    "        match Self::_start(peer, key, token, conn_type, interface.clone()).await {",
+    '''        let attempt = if let Some(viewer) = crate::meetdesk_session::wait_for_viewer().await? {
+            if !interface.is_policy_relay() {
+                interface.msgbox("meetdesk-connection-stage", "优化连接路径", "正在尝试局域网连接", "");
+                if let Some((stream, pk)) = crate::meetdesk_paths::lan(viewer).await {
+                    log::info!("MeetDesk selected LAN");
+                    return Ok(((stream, true, pk, None, "LAN"), (0, String::new())));
+                }
+                interface.msgbox("meetdesk-connection-stage", "优化连接路径", "正在尝试 P2P 直连", "");
+                let mapped = async {
+                    let (stream, pk) = crate::meetdesk_paths::mapped(viewer).await
+                        .context("No reachable UPnP port mapping")?;
+                    Ok(((stream, true, pk, None, "P2P/UPnP"), (0, String::new())))
+                };
+                let punch = MEETDESK_DIRECT_ONLY.scope(
+                    (),
+                    Box::pin(Self::_start(peer, key, token, conn_type, interface.clone())),
+                );
+                let punch = async move {
+                    let (connection, feedback, _) = punch.await?;
+                    if connection.0.is_secured() && connection.1 {
+                        Ok((connection, feedback))
+                    } else {
+                        connection.0.close_webrtc();
+                        bail!("No secured direct transport available");
+                    }
+                };
+                let direct = async {
+                    tokio::pin!(mapped, punch);
+                    tokio::select! {
+                        result = &mut mapped => match result {
+                            Ok(path) => Ok(path),
+                            Err(_) => punch.await,
+                        },
+                        result = &mut punch => match result {
+                            Ok(path) => Ok(path),
+                            Err(_) => mapped.await,
+                        },
+                    }
+                };
+                if let Ok(Ok(result)) = timeout(6500, direct).await {
+                    log::info!("MeetDesk selected P2P ({})", result.0.4);
+                    return Ok(result);
+                }
+            }
+            interface.msgbox("meetdesk-connection-stage", "优化连接路径", "正在连接中继", "");
+            MEETDESK_RELAY_ONLY.scope(
+                (),
+                Box::pin(Self::_start(peer, key, token, conn_type, interface.clone())),
+            ).await
+        } else {
+            Box::pin(Self::_start(peer, key, token, conn_type, interface.clone())).await
+        };
+        match attempt {''',
+)
+replace(
+    client,
+    "        self.get_lch().read().unwrap().force_relay\n",
+    "        MEETDESK_RELAY_ONLY.try_with(|_| ()).is_ok() || self.get_lch().read().unwrap().force_relay\n",
+)
+replace(
+    client,
+    "        self.get_lch().read().unwrap().policy_relay\n",
+    "        MEETDESK_RELAY_ONLY.try_with(|_| ()).is_ok() || self.get_lch().read().unwrap().policy_relay\n",
+)
+replace(
+    client,
+    "            webrtc_sdp_offer,\n            ..Default::default()\n        });",
+    '''            webrtc_sdp_offer,
+            meetdesk_path: if MEETDESK_DIRECT_ONLY.try_with(|_| ()).is_ok() {
+                1
+            } else if MEETDESK_RELAY_ONLY.try_with(|_| ()).is_ok() {
+                2
+            } else {
+                0
+            },
+            ..Default::default()
+        });''',
+)
+replace(
+    client,
+    '''                        let relay_server_rr = rr.relay_server.clone();
+                        let fut = Self::create_relay(''',
+    '''                        let direct_only = MEETDESK_DIRECT_ONLY.try_with(|_| ()).is_ok();
+                        let relay_server_rr = rr.relay_server.clone();
+                        if !direct_only {
+                        let fut = Self::create_relay(''',
+)
+replace(
+    client,
+    '''                        // Keep the adopted offerer in a guard that stays armed across the race AND''',
+    '''                        }
+                        // Keep the adopted offerer in a guard that stays armed across the race AND''',
+)
+replace(
+    client,
+    '''                                Ok((Stream::WebRTC(raced), None, "WebRTC", !relayed))
+                            }
+                            .boxed();
+                            if interface.is_policy_relay()''',
+    '''                                if direct_only && relayed {
+                                    bail!("WebRTC requires a relay");
+                                }
+                                Ok((Stream::WebRTC(raced), None, "WebRTC", !relayed))
+                            }
+                            .boxed();
+                            if connect_futures.is_empty() {
+                                webrtc_fut.await
+                            } else if interface.is_policy_relay()''',
+)
+replace(
+    client,
+    '''                            // Run all connection attempts concurrently, take the first success.
+                            select_ok(connect_futures).await.map(|r| r.0)''',
+    '''                            // Run all connection attempts concurrently, take the first success.
+                            if connect_futures.is_empty() {
+                                Err(anyhow!("No direct transport available"))
+                            } else {
+                                select_ok(connect_futures).await.map(|r| r.0)
+                            }''',
+)
+replace(
+    client,
+    '                            Err(e) if typ == "WebRTC" => {',
+    '                            Err(e) if typ == "WebRTC" && !direct_only => {',
+)
+replace(
+    client,
+    '''        let mut webrtc_guard = webrtc_offerer.map(OffererGuard::new);
+        let direct_failures''',
+    '''        let mut webrtc_guard = webrtc_offerer.map(OffererGuard::new);
+        let direct_only = MEETDESK_DIRECT_ONLY.try_with(|_| ()).is_ok();
+        let direct_failures''',
+)
+replace(
+    client,
+    '''
+                    Ok((Stream::WebRTC(raced), None, "WebRTC", !relayed))''',
+    '''
+                    if direct_only && relayed {
+                        bail!("WebRTC requires a relay");
+                    }
+                    Ok((Stream::WebRTC(raced), None, "WebRTC", !relayed))''',
+)
+replace(
+    client,
+    '''        if (interface.is_force_relay() && typ != "WebRTC") || conn.is_err() {
+            if !relay_server.is_empty()''',
+    '''        if (interface.is_force_relay() && typ != "WebRTC") || conn.is_err() {
+            if direct_only {
+                bail!("No direct transport available");
+            }
+            if !relay_server.is_empty()''',
+)
+replace(
+    client,
+    '''            Err(e) if typ == "WebRTC" && !relay_server.is_empty() => {''',
+    '''            Err(e) if typ == "WebRTC" && !direct_only && !relay_server.is_empty() => {''',
+)
+replace(
+    client,
+    """        let sign_pk = match sign_pk {""",
+    """        Self::secure_peer(peer_id, sign_pk, option_pk, conn).await
+    }
+
+    pub(crate) async fn secure_direct_connection(
+        peer_id: &str,
+        key: &str,
+        conn: &mut Stream,
+    ) -> ResultType<Option<Vec<u8>>> {
+        let pk = get_rs_pk(key).context("Invalid MeetDesk peer public key")?;
+        let option_pk = Some(pk.0.to_vec());
+        let verified = Self::secure_peer(peer_id, Some(pk), option_pk, conn).await?;
+        if !conn.is_secured() {
+            bail!("MeetDesk requires an authenticated peer connection");
+        }
+        Ok(verified)
+    }
+
+    async fn secure_peer(
+        peer_id: &str,
+        sign_pk: Option<sign::PublicKey>,
+        option_pk: Option<Vec<u8>>,
+        conn: &mut Stream,
+    ) -> ResultType<Option<Vec<u8>>> {
+        let is_webrtc = conn.is_webrtc();
+        let sign_pk = match sign_pk {""",
+)
+replace(
+    client,
+    "        let is_webrtc = conn.is_webrtc();\n        let mut sign_pk = None;",
+    "        let mut sign_pk = None;",
+)
+
+replace(
+    "src/ui/common.tis",
+    '''    if (!type) {
+        closeMsgbox();
+        return;
+    }
+    var remember''',
+    '''    if (!type) {
+        closeMsgbox();
+        return;
+    }
+    if (type == "meetdesk-connection-stage") {
+        meetdeskConnectionStage(title, content);
+        return;
+    }
+    var remember''',
+)
+replace(
+    "src/ui/remote.tis",
+    '''    if (!is_port_forward) connecting();
+    if (is_file_transfer) initializeFileTransfer();''',
+    '''    if (!is_port_forward) meetdeskConnectionStage("初始化连接", "");
+    if (is_file_transfer) initializeFileTransfer();''',
+)
+replace(
+    "src/ui/remote.tis",
+    "function self.ready() {",
+    '''function meetdeskConnectionStage(title, detail) {
+    var card = $(#meetdesk-connection-card);
+    if (!card) {
+        closeMsgbox();
+        var status = $(#meetdesk-connection-status);
+        status.content(<div #meetdesk-connection-card role="status">
+            <svg #meetdesk-connection-spinner viewBox="0 0 24 24">
+                <path d="M21 13A9 9 0 1 1 12 3" fill="none" stroke="#66758a" stroke-width="2.2" stroke-linecap="round" />
+            </svg>
+            <div #meetdesk-connection-title />
+            <div #meetdesk-connection-detail />
+        </div>);
+        status.style["display"] = "block";
+        var spinner = $(#meetdesk-connection-spinner);
+        var arc = spinner.$(path);
+        var angle = 0;
+        spinner.timer(40ms, function() {
+            angle = (angle + 16) % 360;
+            arc.attributes["transform"] = "rotate(" + angle + " 12 12)";
+            return true;
+        });
+    }
+    $(#meetdesk-connection-title).text = title;
+    var subtitle = $(#meetdesk-connection-detail);
+    subtitle.text = detail;
+    subtitle.style["display"] = detail ? "block" : "none";
+}
+
+function self.ready() {''',
+)
+remote_css = "src/ui/remote.css"
+write(remote_css, (source / remote_css).read_text(encoding="utf-8") + """
+#session-content {
+    position: relative;
+    size: *;
+    min-height: 0;
+}
+#meetdesk-connection-status {
+    display: none;
+    position: absolute;
+    z-index: 4;
+    top: 0;
+    left: 0;
+    size: *;
+    background: linear-gradient(top left, #e3e9f6, #d3dbee);
+}
+#meetdesk-connection-card {
+    margin: *;
+    width: max-content;
+    min-width: 116dip;
+    padding: 17dip 24dip;
+    border-radius: 9dip;
+    background: #fcfdff;
+    text-align: center;
+    color: #172436;
+}
+#meetdesk-connection-spinner {
+    display: block;
+    margin: 0 * 7dip;
+    size: 22dip;
+}
+#meetdesk-connection-title {
+    font-size: 14dip;
+    font-weight: 600;
+}
+#meetdesk-connection-detail {
+    margin-top: 4dip;
+    color: #4c5a6d;
+    font-size: 12dip;
+}
+""")
+
+replace(
+    client,
+    "    lc.write().unwrap().hash = hash.clone();",
+    """    let password_preset = crate::meetdesk_session::viewer()
+        .map_or(password_preset, |viewer| viewer.grant.secret.as_str());
+    lc.write().unwrap().hash = hash.clone();""",
+)
+replace(
+    "src/ui_session_interface.rs",
+    '''            self.msgbox(
+                "success",
+                "Successful",
+                "Connected, waiting for image...",
+                "",
+            );''',
+    '''            if crate::meetdesk_session::active() {
+                self.msgbox("meetdesk-connection-stage", "正在等待远程画面", "", "");
+            } else {
+                self.msgbox(
+                    "success",
+                    "Successful",
+                    "Connected, waiting for image...",
+                    "",
+                );
+            }''',
+)
+
+replace(
+    "src/rendezvous_mediator.rs",
+    "        if relay_v4 {\n            let uuid = Uuid::new_v4().to_string();",
+    "        if relay_v4 && !ph.meetdesk_direct_only {\n            let uuid = Uuid::new_v4().to_string();",
+)
+replace(
+    "src/rendezvous_mediator.rs",
+    '''        if ph.udp_port > 0 {
+            peer_addr.set_port(ph.udp_port as u16);''',
+    '''        if relay_v4 {
+            let mut msg_out = Message::new();
+            msg_out.set_punch_hole_sent(msg_punch);
+            let mut socket = connect_tcp(&*self.host, CONNECT_TIMEOUT).await?;
+            if !msg_out.punch_hole_sent().webrtc_sdp_answer.is_empty() {
+                crate::secure_tcp_required(&mut socket, &crate::get_key(true).await).await?;
+            }
+            socket.send(&msg_out).await?;
+            return Ok(());
+        }
+        if ph.udp_port > 0 {
+            peer_addr.set_port(ph.udp_port as u16);''',
+)
+
+replace(
+    "src/ui_session_interface.rs",
+    '''        if self.is_file_transfer() {
+            self.close_success();''',
+    '''        if self.is_file_transfer() || (crate::meetdesk_session::active() && self.is_port_forward()) {
+            self.close_success();''',
+)
+
+replace(
+    "src/ui/remote.html",
+    '''    <div #video-wrapper>
+        <video #handler>
+            <div style="position: relative">
+                <img #cursor src="in-memory:cursor" />
+            </div>
+        </video>
+    </div>
+    <div #quality-monitor />
+    <div #file-transfer-wrapper>
+    </div>''',
+    '''    <div #session-content>
+        <div #video-wrapper>
+            <video #handler>
+                <div style="position: relative">
+                    <img #cursor src="in-memory:cursor" />
+                </div>
+            </video>
+        </div>
+        <div #quality-monitor />
+        <div #file-transfer-wrapper />
+        <div #meetdesk-connection-status />
+    </div>''',
+)
+replace(
+    "src/ui/msgbox.tis",
+    '    $(#msgbox).content(<span />);',
+    '''    $(#msgbox).content(<span />);
+    clearConnectionStage();
+}
+
+function clearConnectionStage() {
+    var status = $(#meetdesk-connection-status);
+    if (status && status.first) {
+        status.style["display"] = "none";
+        status.html = "";
+    }''',
+)
+replace(
+    "src/ui/common.tis",
+    '''        meetdeskConnectionStage(title, content);
+        return;
+    }
+    var remember''',
+    '''        meetdeskConnectionStage(title, content);
+        return;
+    }
+    clearConnectionStage();
+    var remember''',
+)
+replace(
+    quality_menu,
+    '''        if (is_file_transfer || is_port_forward || (pi.displays || []).length == 0) {
+            return <div .ellipsis role="window-caption" style="size:*;text-align:center;margin:* 0;">{title}</div>;''',
+    '''        if (is_file_transfer || is_port_forward) {
+            return <div .ellipsis role="window-caption" style="size:*;text-align:center;margin:* 0;">{title}</div>;''',
+)
+replace(
+    quality_menu,
+    '''        startSessionTimer();
+        updateWindowToolbarPosition();
+
+        var tabs = pi.displays.map(function(d, i) {''',
+    '''        var displays = pi.displays || [];
+        var ready = displays.length > 0;
+        if (ready) startSessionTimer();
+        updateWindowToolbarPosition();
+
+        var tabs = displays.map(function(d, i) {''',
+)
+replace(
+    quality_menu,
+    'disabled={creating_virtual_display}>{creating_virtual_display ? "…" : "+"}',
+    'disabled={!ready || creating_virtual_display}>{creating_virtual_display ? "…" : "+"}',
+)
+replace(
+    quality_menu,
+    '            <div .session-status role={is_osx ? "" : "window-caption"} title={title_conn}>',
+    '            <div .session-status role={is_osx ? "" : "window-caption"} title={ready ? title_conn : ""} style={ready ? "" : "visibility:hidden"}>',
+)
+replace(
+    quality_menu,
+    '<button #control-center class={control_center_open ? "active" : ""}>',
+    '<button #control-center class={control_center_open ? "active" : ""} style={ready ? "" : "opacity:0.45"}>',
+)
+replace(
+    remote_ui,
+    '''    #[inline]
+    fn call(&self, func: &str, args: &[Value]) {
+        if let Some(ref e) = self.element.lock().unwrap().as_ref() {
+            allow_err!(e.call_method(func, args));
+        }
+    }
+
+    #[inline]
+    fn call2(&self, func: &str, args: &[Value]) {
+        if let Some(ref e) = self.element.lock().unwrap().as_ref() {
+            allow_err!(e.call_method(func, &super::value_crash_workaround(args)[..]));
+        }
+    }''',
+    '''    fn call(&self, func: &str, args: &[Value]) {
+        #[cfg(target_os = "macos")]
+        {
+            let handler = self.clone();
+            let func = func.to_owned();
+            let args = args.to_vec();
+            dispatch::Queue::main().exec_async(move || handler.call_on_ui(&func, &args));
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.call_on_ui(func, args);
+    }
+
+    fn call_on_ui(&self, func: &str, args: &[Value]) {
+        let element = self.element.lock().unwrap().clone();
+        if let Some(element) = element {
+            allow_err!(element.call_method(func, args));
+        }
+    }
+
+    fn call2(&self, func: &str, args: &[Value]) {
+        self.call(func, &super::value_crash_workaround(args));
+    }''',
+)
+
+toolbar_position = '''function updateWindowToolbarPosition() {
+    if (is_osx) return;
+    self.timer(1ms, function() {
+        var el = $(div.window-toolbar);
+        if (el) el.style.set { display: "block" };
+    });
+}
+
+'''
+header_script = (source / quality_menu).read_text(encoding="utf-8")
+if header_script.count(toolbar_position) != 1:
+    raise SystemExit(f"Unexpected toolbar position function in {quality_menu}")
+write(quality_menu, header_script.replace(toolbar_position, "", 1))
+replace(
+    quality_menu,
+    "class Header: Reactor.Component {",
+    toolbar_position + "class Header: Reactor.Component {",
+)
+
+replace(
+    quality_menu,
+    '''    event click $(#control-center) {
+        showControlCenter(!control_center_open);
+    }''',
+    '''    event click $(#control-center) {
+        if ((pi.displays || []).length) showControlCenter(!control_center_open);
+    }''',
+)
+
+replace(
+    connection,
+    '''        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if !platform_additions.is_empty() {''',
+    '''        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if self.file_transfer.is_some() && self.meetdesk_grant.is_some() {
+            match tokio::task::spawn_blocking(crate::meetdesk_file_locations::list).await {
+                Ok(locations) => {
+                    platform_additions.insert(
+                        "meetdesk_file_locations".into(),
+                        json!(serde_json::to_string(&locations).unwrap_or_default()),
+                    );
+                }
+                Err(error) => log::debug!("Could not enumerate file locations: {error}"),
+            }
+        }
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        if !platform_additions.is_empty() {''',
+)
+replace(
+    remote_ui,
+    '        fn get_home_dir();\n',
+    '        fn get_home_dir();\n        fn meetdesk_local_file_locations();\n        fn meetdesk_local_computer_name();\n',
+)
+replace(
+    remote_ui,
+    '''    pub fn t(&self, name: String) -> String {
+        crate::client::translate(name)
+    }''',
+    '''    fn meetdesk_local_file_locations(&self) -> String {
+        crate::meetdesk_file_locations::local()
+    }
+
+    fn meetdesk_local_computer_name(&self) -> String {
+        hbb_common::whoami::fallible::devicename().unwrap_or_else(|_| crate::hostname())
+    }
+
+    pub fn t(&self, name: String) -> String {
+        if self.is_file_transfer() {
+            crate::lang::translate_language(name, "zh-cn")
+        } else {
+            crate::client::translate(name)
+        }
+    }''',
+)
+replace(
+    "src/lang.rs",
+    '''        cjk_ui_unavailable(),
+    );
+    let m = match lang.as_str() {''',
+    '''        cjk_ui_unavailable(),
+    );
+    translate_language(name, &lang)
+}
+
+pub(crate) fn translate_language(name: String, lang: &str) -> String {
+    let m = match lang {''',
+)
+
+replace(
+    quality_menu,
+    '''        if (is_file_transfer || is_port_forward) {
+            return <div .ellipsis role="window-caption" style="size:*;text-align:center;margin:* 0;">{title}</div>;''',
+    '''        if (is_file_transfer || is_port_forward) {
+            return <div class={is_file_transfer ? "ellipsis file-transfer-caption" : "ellipsis"} role="window-caption" style="size:*;text-align:center;margin:* 0;">{is_file_transfer ? "文件传输" : title}</div>;''',
+)
+replace(
+    quality_menu,
+    '''handler.updatePi = function(v) {
+    pi = v;
+    header.update();''',
+    '''handler.updatePi = function(v) {
+    pi = v;
+    header.update();
+    if (is_file_transfer && file_transfer && file_transfer.remote_folder_view) {
+        file_transfer.remote_folder_view.update();
+    }''',
+)
+
+replace(
+    remote_ui,
+    '''                match v {
+                    serde_json::Value::String(s) => {''',
+    '''                match v {
+                    serde_json::Value::String(s) if k == "meetdesk_file_locations" => {
+                        if let Some(locations) = crate::meetdesk_file_locations::sanitize_remote(&s) {
+                            value.set_item(k, locations);
+                        }
+                    }
+                    serde_json::Value::String(s) => {''',
 )

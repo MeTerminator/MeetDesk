@@ -40,6 +40,7 @@ message PunchHoleRequest {
   int32 upnp_port = 9;
   bytes socket_addr_v6 = 10;
   string switch_code = 11;
+  uint32 meetdesk_path = 23; // 1: P2P only, 2: relay only
   // The offer's envelope declares its own ICE transport policy (`ice_policy` key inside
   // the webrtc:// payload): under force_relay it tells the peer whether the relay is
   // transport-forced (WebSocket — answer may use full ICE) or policy (Relay-only + TURN).
@@ -81,6 +82,7 @@ message PunchHole {
   ControlPermissions control_permissions = 8;
   ControlledContext controlled_context = 9;
   string webrtc_sdp_offer = 10;
+  bool meetdesk_direct_only = 23;
 }
 
 message TestNatRequest {

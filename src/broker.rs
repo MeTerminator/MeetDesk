@@ -50,6 +50,8 @@ struct Registered {
     last_seen: Option<Instant>,
     #[serde(skip)]
     signaling_online: bool,
+    #[serde(skip)]
+    direct: Option<DirectHost>,
 }
 
 #[derive(Clone)]
@@ -64,6 +66,7 @@ struct Lease {
     from: String,
     to: String,
     expires: Instant,
+    direct: DirectRequest,
 }
 
 type ApiError = (StatusCode, &'static str);
@@ -137,6 +140,7 @@ impl Broker {
             .route("/v1/pulse", post(pulse))
             .route("/v1/sessions", post(start))
             .route("/v1/sessions/{id}", get(renew).merge(delete(stop)))
+            .route("/v1/sessions/{id}/direct", get(direct).put(direct))
             .layer(DefaultBodyLimit::max(16 * 1024))
             .with_state(self)
     }
@@ -329,6 +333,7 @@ async fn login(
                 device,
                 last_seen: None,
                 signaling_online: false,
+                direct: None,
             },
         );
         if b.persist(&state).is_err() {
@@ -470,13 +475,34 @@ async fn pulse(
     device.last_seen = Some(Instant::now());
     device.signaling_online = input.signaling_online;
     let sharing = device.device.sharing && device.signaling_online;
+    device.direct = input
+        .direct
+        .filter(|offer| {
+            use base64::engine::general_purpose::STANDARD;
+            offer.key.len() == 44
+                && STANDARD.decode(&offer.key).is_ok_and(|key| key.len() == 32)
+                && offer.lan.len() <= 16
+                && offer.lan.iter().copied().all(lan_candidate)
+                && offer.mapped.is_none_or(public_candidate)
+        })
+        .filter(|_| sharing && !b.network.force_relay);
     let grants = state
         .leases
         .values()
         .filter(|l| sharing && l.to == user.device)
         .map(|l| l.grant.clone())
         .collect();
-    Ok(Json(Presence { sharing, grants }))
+    let direct_requests = state
+        .leases
+        .values()
+        .filter(|l| sharing && !b.network.force_relay && l.to == user.device && l.direct.p2p)
+        .map(|l| (l.grant.id.clone(), l.direct.clone()))
+        .collect();
+    Ok(Json(Presence {
+        sharing,
+        grants,
+        direct_requests,
+    }))
 }
 
 async fn start(
@@ -515,9 +541,48 @@ async fn start(
             from: user.device,
             to: input.target,
             expires: Instant::now() + GRANT_FOR,
+            direct: DirectRequest::default(),
         },
     );
     Ok(Json(grant))
+}
+
+async fn direct(
+    State(b): State<Arc<Broker>>,
+    headers: HeaderMap,
+    Route(id): Route<String>,
+    input: Option<Json<DirectRequest>>,
+) -> Result<Json<Option<DirectHost>>, ApiError> {
+    let mut state = b.registry()?;
+    let user = state.member(&headers)?;
+    let lease = state
+        .leases
+        .get_mut(&id)
+        .filter(|lease| lease.from == user.device)
+        .ok_or(NOT_FOUND)?;
+    if b.network.force_relay {
+        return Ok(Json(None));
+    }
+    let p2p = input.is_some_and(|Json(mut request)| {
+        request.mapped = request
+            .mapped
+            .filter(|addr| request.p2p && public_candidate(*addr));
+        let p2p = request.p2p;
+        lease.direct = request;
+        p2p
+    });
+    let target = lease.to.clone();
+    let mut offer = state
+        .devices
+        .get(&target)
+        .filter(|device| device.device.sharing && is_online(device))
+        .and_then(|device| device.direct.clone());
+    if !p2p {
+        if let Some(offer) = &mut offer {
+            offer.mapped = None;
+        }
+    }
+    Ok(Json(offer))
 }
 
 async fn renew(

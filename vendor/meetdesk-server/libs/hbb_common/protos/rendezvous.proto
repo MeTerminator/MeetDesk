@@ -29,6 +29,7 @@ message PunchHoleRequest {
   int32 upnp_port = 9;
   bytes socket_addr_v6 = 10;
   string switch_code = 11;
+  uint32 meetdesk_path = 23; // 1: P2P only, 2: relay only
 }
 
 message ControlPermissions {
@@ -64,6 +65,7 @@ message PunchHole {
   bytes socket_addr_v6 = 7;
   ControlPermissions control_permissions = 8;
   ControlledContext controlled_context = 9;
+  bool meetdesk_direct_only = 23;
 }
 
 message TestNatRequest {
