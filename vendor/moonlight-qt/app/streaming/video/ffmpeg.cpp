@@ -2,6 +2,7 @@
 #include "ffmpeg.h"
 #include "utils.h"
 #include "streaming/session.h"
+#include "streaming/meetdesk_ipc.h"
 
 #include <h264_stream.h>
 
@@ -2120,6 +2121,17 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
 
     // Flip stats windows roughly every second
     if (LiGetMicroseconds() > m_ActiveWndVideoStats.measurementStartUs + 1000000) {
+        if (MeetDeskIpc::enabled() && m_ActiveWndVideoStats.totalFrames != 0) {
+            VIDEO_STATS current = {};
+            addVideoStats(m_ActiveWndVideoStats, current);
+            const double loss = 100.0 * current.networkDroppedFrames / current.totalFrames;
+            const double decodeMs = current.decodedFrames == 0 ? -1.0
+                : (double)current.totalDecodeTimeUs / current.decodedFrames / 1000.0;
+            char sample[128];
+            std::snprintf(sample, sizeof(sample), "MEETDESK_MOONLIGHT_STATS %.1f %.2f %u %.2f %.1f",
+                          current.renderedFps, m_BwTracker.GetAverageMbps(), current.lastRtt, loss, decodeMs);
+            MeetDeskIpc::notify(sample);
+        }
         // Update overlay stats if it's enabled
         if (Session::get()->getOverlayManager().isOverlayEnabled(Overlay::OverlayDebug)) {
             VIDEO_STATS lastTwoWndStats = {};

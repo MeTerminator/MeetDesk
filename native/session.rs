@@ -255,11 +255,9 @@ fn exit_with_parent() {
 }
 
 pub(crate) fn can_use_moonlight() -> bool {
-    VIEWER.get().is_some_and(|viewer| {
-        viewer.grant.mode == Mode::Control
-            && viewer.tool == Mode::Control
-            && !viewer.profile.network.force_relay
-    })
+    VIEWER
+        .get()
+        .is_some_and(|viewer| viewer.grant.mode == Mode::Control && viewer.tool == Mode::Control)
 }
 
 fn stop_helpers() {

@@ -32,6 +32,7 @@ static STATE: Mutex<State> = Mutex::new(State {
 struct Offer {
     executable: PathBuf,
     address: SocketAddr,
+    relayed: bool,
 }
 
 struct State {
@@ -48,6 +49,7 @@ struct Stream {
     child: Child,
     started: Instant,
     event: Arc<AtomicU8>,
+    stats: Arc<Mutex<String>>,
 }
 
 impl Stream {
@@ -55,6 +57,9 @@ impl Stream {
         let mut command = Command::new(&offer.executable);
         if let Some(directory) = offer.executable.parent() {
             command.current_dir(directory);
+        }
+        if offer.relayed {
+            command.env("MEETDESK_MOONLIGHT_RELAY", offer.address.to_string());
         }
         let mut child = command
             .args([
@@ -77,14 +82,17 @@ impl Stream {
             .stdout(Stdio::piped())
             .spawn()?;
         let event = Arc::new(AtomicU8::new(WAITING));
+        let stats = Arc::new(Mutex::new(String::new()));
         if let Some(stdout) = child.stdout.take() {
             let event = event.clone();
-            std::thread::spawn(move || monitor_output(stdout, event));
+            let stats = stats.clone();
+            std::thread::spawn(move || monitor_output(stdout, event, stats));
         }
         Ok(Self {
             child,
             started: Instant::now(),
             event,
+            stats,
         })
     }
 
@@ -109,10 +117,22 @@ impl Drop for Stream {
     }
 }
 
-fn monitor_output(stdout: impl Read, event: Arc<AtomicU8>) {
+fn monitor_output(stdout: impl Read, event: Arc<AtomicU8>, stats: Arc<Mutex<String>>) {
     for line in BufReader::new(stdout).lines().map_while(Result::ok) {
         if record_event(&line, &event) {
             return;
+        }
+        if let Some(sample) = line.strip_prefix("MEETDESK_MOONLIGHT_STATS ") {
+            let fields: Vec<_> = sample.split_ascii_whitespace().collect();
+            if fields.len() == 5
+                && fields
+                    .iter()
+                    .all(|field| field.parse::<f64>().is_ok_and(f64::is_finite))
+            {
+                if let Ok(mut stats) = stats.lock() {
+                    *stats = sample.to_owned();
+                }
+            }
         }
     }
     event.store(ENDED, Ordering::Release);
@@ -146,12 +166,12 @@ fn parse_address(value: &str) -> Option<SocketAddr> {
         .then(|| SocketAddr::new(ip, address.port()))
 }
 
-pub(crate) async fn host_address(mode: Mode, local: SocketAddr) -> Option<String> {
+pub(crate) async fn host_address(mode: Mode, local: SocketAddr) -> Option<SocketAddr> {
     if mode != Mode::Control {
         return None;
     }
     if let Ok(address) = std::env::var("MEETDESK_SUNSHINE_ADDRESS") {
-        return parse_address(address.trim()).map(|address| address.to_string());
+        return parse_address(address.trim());
     }
     crate::meetdesk_streaming_paths::sunshine()?;
     let mut address = local;
@@ -164,13 +184,17 @@ pub(crate) async fn host_address(mode: Mode, local: SocketAddr) -> Option<String
     .await
     .ok()?
     .ok()?;
-    Some(address.to_string())
+    Some(address)
 }
 
-pub(crate) struct Round(u32);
+pub(crate) struct Round {
+    id: u32,
+    relayed: bool,
+    relay: Option<crate::meetdesk_moonlight_relay::Relay>,
+}
 
 impl Round {
-    pub(crate) fn begin(round: u32) -> Option<Self> {
+    pub(crate) fn begin(round: u32, relayed: bool) -> Option<Self> {
         if !crate::meetdesk_session::can_use_moonlight() {
             return None;
         }
@@ -180,19 +204,53 @@ impl Round {
         }
         state.reset();
         state.round = Some(round);
-        Some(Self(round))
+        Some(Self {
+            id: round,
+            relayed,
+            relay: None,
+        })
     }
 
-    pub(crate) fn negotiate(&self, address: &str) {
+    pub(crate) async fn negotiate(
+        &mut self,
+        address: &str,
+        relay_supported: bool,
+        relay_output: crate::meetdesk_moonlight_relay::Sender,
+    ) {
+        let executable = crate::meetdesk_streaming_paths::moonlight();
+        let mut address = parse_address(address);
+        let mut unavailable = "";
+        if self.relayed && executable.is_some() {
+            if !relay_supported {
+                unavailable = "relay-unavailable";
+            } else if let Some(host) = address {
+                match crate::meetdesk_moonlight_relay::Relay::viewer(host.port(), relay_output)
+                    .await
+                {
+                    Ok(relay) => {
+                        self.relay = Some(relay);
+                        address = Some(SocketAddr::from(([127, 0, 0, 1], host.port())));
+                    }
+                    Err(error) => {
+                        hbb_common::log::warn!("Could not bind Moonlight relay ports: {error}");
+                        unavailable = "relay-ports-busy";
+                    }
+                }
+            }
+        }
         if let Ok(mut state) = STATE.lock() {
-            if state.round != Some(self.0) || state.offer.is_some() {
+            if state.round != Some(self.id) || state.offer.is_some() {
                 return;
             }
-            let Some(executable) = crate::meetdesk_streaming_paths::moonlight() else {
+            let Some(executable) = executable else {
                 state.unavailable = "client-missing";
                 return;
             };
-            let Some(address) = parse_address(address) else {
+            if !unavailable.is_empty() {
+                state.unavailable = unavailable;
+                return;
+            }
+            let Some(address) = address else {
                 state.unavailable = "host-unavailable";
                 return;
             };
@@ -200,6 +258,7 @@ impl Round {
             state.offer = Some(Offer {
                 executable,
                 address,
+                relayed: self.relayed,
             });
             if !state.prefer_rustdesk {
                 state.select(true);
@@ -207,11 +266,17 @@ impl Round {
         }
     }
 
+    pub(crate) fn receive_relay(&self, payload: &[u8]) {
+        if let Some(relay) = &self.relay {
+            relay.receive(payload);
+        }
+    }
+
     pub(crate) fn poll(&self) -> bool {
         let Ok(mut state) = STATE.lock() else {
             return false;
         };
-        if state.round != Some(self.0) {
+        if state.round != Some(self.id) {
             return false;
         }
         if state.stream.as_mut().is_some_and(Stream::ended) {
@@ -225,7 +290,7 @@ impl Round {
 impl Drop for Round {
     fn drop(&mut self) {
         if let Ok(mut state) = STATE.lock() {
-            if state.round == Some(self.0) {
+            if state.round == Some(self.id) {
                 state.reset();
             }
         }
@@ -305,6 +370,22 @@ pub(crate) fn status() -> &'static str {
     }
 }
 
+pub(crate) fn stats() -> String {
+    STATE
+        .lock()
+        .ok()
+        .and_then(|state| {
+            state
+                .stream
+                .as_ref()?
+                .stats
+                .lock()
+                .ok()
+                .map(|stats| stats.clone())
+        })
+        .unwrap_or_default()
+}
+
 pub(crate) fn shutdown() {
     if let Ok(mut state) = STATE.lock() {
         state.stopped = true;
@@ -358,6 +439,7 @@ mod tests {
                 child,
                 started: Instant::now(),
                 event: event.clone(),
+                stats: Arc::new(Mutex::new(String::new())),
             }),
             failed: false,
             unavailable: "",

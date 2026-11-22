@@ -88,6 +88,7 @@ private:
         // Since QThread inherit the priority of the current thread, this also
         // ensures that the NAM's worker thread will inherit our lower priority.
         QNetworkAccessManager nam;
+        const QString meetdeskRelay = qEnvironmentVariable("MEETDESK_MOONLIGHT_RELAY");
 
         // Always fetch the applist the first time
         int pollsSinceLastAppListFetch = POLLS_PER_APPLIST_FETCH;
@@ -101,6 +102,9 @@ private:
                         return;
                     }
 
+                    if (!meetdeskRelay.isEmpty() && address.toString() != meetdeskRelay) {
+                        continue;
+                    }
                     if (tryPollComputer(&nam, address, stateChanged)) {
                         if (!wasOnline) {
                             qInfo() << m_Computer->name << "is now online at" << m_Computer->activeAddress.toString();
@@ -905,7 +909,7 @@ private:
                 newComputer->ipv6Address = m_MdnsIpv6Address;
             }
         }
-        else {
+        else if (m_Address.toString() != qEnvironmentVariable("MEETDESK_MOONLIGHT_RELAY")) {
             newComputer->manualAddress = m_Address;
         }
 

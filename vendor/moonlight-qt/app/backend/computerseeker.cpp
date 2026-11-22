@@ -40,6 +40,10 @@ void ComputerSeeker::onComputerUpdated(NvComputer *computer)
     if (!m_TimeoutTimer->isActive()) {
         return;
     }
+    const QString meetdeskRelay = qEnvironmentVariable("MEETDESK_MOONLIGHT_RELAY");
+    if (!meetdeskRelay.isEmpty() && computer->activeAddress.toString() != meetdeskRelay) {
+        return;
+    }
     if (matchComputer(computer) && isOnline(computer)) {
         m_ComputerManager->stopPollingAsync();
         m_TimeoutTimer->stop();

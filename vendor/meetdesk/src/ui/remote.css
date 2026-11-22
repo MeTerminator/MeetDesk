@@ -23,14 +23,16 @@ div#video-wrapper.fitted video#handler {
 }
 
 div#quality-monitor {
+    display: none;
+    position: absolute;
     bottom: 12px;
     right: 12px;
-    background: #172b42e8;
-    padding: 5px;
-    min-width: 150px;
-    color: azure;
-    border: 1px solid #52768a;
+    background: #080d17ee;
+    padding: 6px 9px;
+    color: #e8edf5;
+    font: bold 12px monospace;
     border-radius: 5px;
+    pointer-events: none;
 }
 
 video#handler {

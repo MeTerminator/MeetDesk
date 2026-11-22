@@ -27,11 +27,12 @@ if sys.argv[3] == "server":
 replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-type = ["rlib"]')
 write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight.rs", (root / "native/moonlight.rs").read_text(encoding="utf-8"))
+write("src/meetdesk_moonlight_relay.rs", (root / "native/moonlight_relay.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_streaming_paths.rs", '#![allow(dead_code)]\n' + (root / "src/streaming_paths.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text(encoding="utf-8"))
 (source / "src/bin").mkdir(exist_ok=True)
 write("src/bin/meetdesk-native.rs", "fn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
-replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_moonlight;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
+replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
 replace(
     "libs/hbb_common/src/config.rs",
     "    pub fn path<P: AsRef<Path>>(p: P) -> PathBuf {",
@@ -270,33 +271,34 @@ message_proto = "libs/base/protos/message.proto"
 replace(
     message_proto,
     "  WindowsSessions windows_sessions = 13;",
-    "  WindowsSessions windows_sessions = 13;\n  string meetdesk_moonlight_address = 50001;",
+    "  WindowsSessions windows_sessions = 13;\n  string meetdesk_moonlight_address = 50001;\n  bool meetdesk_moonlight_relay = 50002;",
 )
 replace(
     message_proto,
     "    DisplayScale change_display_scale = 40;",
-    "    DisplayScale change_display_scale = 40;\n    bool meetdesk_moonlight_active = 50001;",
+    "    DisplayScale change_display_scale = 40;\n    bool meetdesk_moonlight_active = 50001;\n    bytes meetdesk_moonlight_relay = 50002;",
 )
 replace(
     connection,
     "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,",
-    "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,\n    meetdesk_moonlight_active: bool,\n    meetdesk_moonlight_offered: bool,",
+    "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,\n    meetdesk_moonlight_active: bool,\n    meetdesk_moonlight_address: Option<std::net::SocketAddr>,",
 )
 replace(
     connection,
     "            meetdesk_grant: None,",
-    "            meetdesk_grant: None,\n            meetdesk_moonlight_active: false,\n            meetdesk_moonlight_offered: false,",
+    "            meetdesk_grant: None,\n            meetdesk_moonlight_active: false,\n            meetdesk_moonlight_address: None,",
 )
 replace(
     connection,
     '        #[cfg(not(target_os = "android"))]\n        {\n            pi.hostname',
-    '''        if self.is_remote() {
+    '''        if self.is_remote() && self.stream.is_secured() {
             if let Some(grant) = self.meetdesk_grant.as_ref() {
                 if let Some(address) =
                     crate::meetdesk_moonlight::host_address(grant.mode, self.stream.local_addr()).await
                 {
-                    pi.meetdesk_moonlight_address = address;
-                    self.meetdesk_moonlight_offered = true;
+                    pi.meetdesk_moonlight_address = address.to_string();
+                    pi.meetdesk_moonlight_relay = true;
+                    self.meetdesk_moonlight_address = Some(address);
                 }
             }
         }
@@ -333,7 +335,7 @@ replace(
     "        // After handling CloseReason messages, proceed to process other message types",
     '''        if let Some(message::Union::Misc(misc)) = msg.union.as_ref() {
             if let Some(misc::Union::MeetdeskMoonlightActive(active)) = misc.union.as_ref() {
-                if self.authorized && self.meetdesk_moonlight_offered {
+                if self.authorized && self.meetdesk_moonlight_address.is_some() {
                     let resumed = self.meetdesk_moonlight_active && !*active;
                     self.meetdesk_moonlight_active = *active;
                     if resumed {
@@ -345,17 +347,85 @@ replace(
         }
         // After handling CloseReason messages, proceed to process other message types''',
 )
+replace(
+    connection,
+    "        let (tx_input, _rx_input) = std_mpsc::channel();",
+    '''        let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<Message>(128);
+        let mut moonlight_relay: Option<crate::meetdesk_moonlight_relay::Relay> = None;
+        let (tx_input, _rx_input) = std_mpsc::channel();''',
+)
+replace(
+    connection,
+    "                                    if !conn.on_message(msg_in).await {",
+    '''                                    if let Some(payload) = crate::meetdesk_moonlight_relay::payload(&msg_in) {
+                                        if conn.authorized && conn.meetdesk_grant.as_ref()
+                                            .is_some_and(|grant| crate::meetdesk_session::grant_live(&grant.id))
+                                        {
+                                            if let Some(address) = conn.meetdesk_moonlight_address {
+                                                if moonlight_relay.is_none() {
+                                                    moonlight_relay = crate::meetdesk_moonlight_relay::Relay::host(
+                                                        address, moonlight_tx.clone(),
+                                                    ).await.ok();
+                                                }
+                                                if let Some(relay) = &moonlight_relay {
+                                                    relay.receive(payload);
+                                                }
+                                            }
+                                        }
+                                        continue;
+                                    }
+                                    if !conn.on_message(msg_in).await {''',
+)
+replace(
+    connection,
+    "                Some((instant, value)) = rx_video.recv() => {",
+    '''                Some(msg) = moonlight_rx.recv(), if moonlight_relay.is_some() => {
+                    if let Err(err) = conn.stream.send(&msg).await {
+                        conn.on_close(&err.to_string(), false).await;
+                        break;
+                    }
+                },
+                Some((instant, value)) = rx_video.recv() => {''',
+)
 
 io_loop = "src/client/io_loop.rs"
+replace(
+    "src/client.rs",
+    '''        self.peer_relay =
+            config::option2bool("force-always-relay", &self.get_option("force-always-relay"))
+                || force_relay;''',
+    '''        // MeetDesk receives the current relay policy at login. Older clients saved that
+        // policy as a peer preference, which kept forcing relay after the server changed it.
+        self.peer_relay = force_relay || (!crate::meetdesk_session::active()
+            && config::option2bool("force-always-relay", &self.get_option("force-always-relay")));''',
+)
+replace(
+    "src/client.rs",
+    '''        if self.peer_relay {
+            config
+                .options
+                .insert("force-always-relay".to_owned(), "Y".to_owned());
+        }''',
+    '''        if crate::meetdesk_session::active() {
+            config.options.remove("force-always-relay");
+        } else if self.peer_relay {
+            config
+                .options
+                .insert("force-always-relay".to_owned(), "Y".to_owned());
+        }''',
+)
 replace(
     io_loop,
     "                let mut peer_gone = false;",
     '''                let mut peer_gone = false;
-                let mut kernel_round = if self.handler.is_default() && is_secured && direct {
-                    crate::meetdesk_moonlight::Round::begin(round)
+                let mut kernel_round = if self.handler.is_default() && is_secured {
+                    let relayed = !direct || (stream_type.starts_with("WebRTC")
+                        && peer.webrtc_relayed().await != Some(false));
+                    crate::meetdesk_moonlight::Round::begin(round, relayed)
                 } else {
                     None
                 };
+                let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<Message>(128);
                 let mut moonlight_active = false;
                 let mut kernel_timer = time::interval(Duration::from_millis(200));
                 kernel_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);''',
@@ -363,7 +433,7 @@ replace(
 replace(
     io_loop,
     "                                        if !self.handle_msg_from_peer(bytes, &mut peer).await {",
-    "                                        if !self.handle_msg_from_peer(bytes, &mut peer, kernel_round.as_ref()).await {",
+    "                                        if !self.handle_msg_from_peer(bytes, &mut peer, kernel_round.as_mut(), &moonlight_tx).await {",
 )
 replace(
     io_loop,
@@ -378,7 +448,12 @@ replace(
 replace(
     io_loop,
     "                        _ = status_timer.tick() => {",
-    '''                        _ = kernel_timer.tick(), if kernel_round.is_some() || moonlight_active => {
+    '''                        Some(msg) = moonlight_rx.recv(), if kernel_round.is_some() => {
+                            if peer.send(&msg).await.is_err() {
+                                break;
+                            }
+                        }
+                        _ = kernel_timer.tick(), if kernel_round.is_some() || moonlight_active => {
                             let active = kernel_round.as_ref().is_some_and(|round| round.poll());
                             if active != moonlight_active {
                                 moonlight_active = active;
@@ -391,12 +466,7 @@ replace(
                                 }
                             }
                         }
-                        _ = status_timer.tick() => {
-                            if kernel_round.is_some() && stream_type.starts_with("WebRTC")
-                                && peer.webrtc_relayed().await != Some(false)
-                            {
-                                drop(kernel_round.take());
-                            }''',
+                        _ = status_timer.tick() => {''',
 )
 replace(
     io_loop,
@@ -411,15 +481,32 @@ replace(
         &mut self,
         data: &[u8],
         peer: &mut Stream,
-        kernel_round: Option<&crate::meetdesk_moonlight::Round>,
+        mut kernel_round: Option<&mut crate::meetdesk_moonlight::Round>,
+        moonlight_tx: &crate::meetdesk_moonlight_relay::Sender,
     ) -> bool {''',
+)
+replace(
+    io_loop,
+    "        if let Ok(msg_in) = Message::parse_from_bytes(&data) {\n            match msg_in.union {",
+    '''        if let Ok(msg_in) = Message::parse_from_bytes(&data) {
+            if let Some(payload) = crate::meetdesk_moonlight_relay::payload(&msg_in) {
+                if let Some(round) = kernel_round.as_ref() {
+                    round.receive_relay(payload);
+                }
+                return true;
+            }
+            match msg_in.union {''',
 )
 replace(
     io_loop,
     "                        self.handler.handle_peer_info(pi);",
     '''                        if !self.is_connected {
-                            if let Some(round) = kernel_round {
-                                round.negotiate(&pi.meetdesk_moonlight_address);
+                            if let Some(round) = kernel_round.as_mut() {
+                                round.negotiate(
+                                    &pi.meetdesk_moonlight_address,
+                                    pi.meetdesk_moonlight_relay,
+                                    moonlight_tx.clone(),
+                                ).await;
                             }
                         }
                         self.handler.handle_peer_info(pi);''',
@@ -429,13 +516,17 @@ remote_ui = "src/ui/remote.rs"
 replace(
     remote_ui,
     "        fn get_image_quality();",
-    "        fn get_image_quality();\n        fn meetdesk_kernel_status();\n        fn meetdesk_select_moonlight(bool);",
+    "        fn get_image_quality();\n        fn meetdesk_kernel_status();\n        fn meetdesk_moonlight_stats();\n        fn meetdesk_select_moonlight(bool);",
 )
 replace(
     remote_ui,
     "    fn get_audio_volume(&self) -> i32 {",
     '''    fn meetdesk_kernel_status(&self) -> String {
         crate::meetdesk_moonlight::status().into()
+    }
+
+    fn meetdesk_moonlight_stats(&self) -> String {
+        crate::meetdesk_moonlight::stats()
     }
 
     fn meetdesk_select_moonlight(&self, selected: bool) {
@@ -470,7 +561,8 @@ replace(
         var moonlight_reason = kernel_status == "client-missing" ? "本机缺少内置 Moonlight 组件"
             : kernel_status == "host-unavailable" ? "被控端未提供 Sunshine 地址，请检查内置 Sunshine 是否在运行"
             : kernel_status == "failed" ? "Moonlight 连接失败，已回退至 RustDesk。请检查配对和被控端防火墙"
-            : !kernel_status && header && header.stream_type && !header.direct_connection ? "当前使用中继，仅支持 RustDesk"
+            : kernel_status == "relay-unavailable" ? "被控端暂不支持 Moonlight 中继"
+            : kernel_status == "relay-ports-busy" ? "本机串流端口不可用，已保留 RustDesk"
             : "";
         var custom_mbps = getCustomBitrateMbps();''',
 )

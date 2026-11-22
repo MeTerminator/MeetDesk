@@ -525,49 +525,66 @@ function self.closing() {
 
 var qualityMonitor;
 var qualityMonitorData = [];
+var networkStatusPath = "";
+var networkStatusStarted = null;
+
+function syncNetworkMonitor() {
+    var enabled = !is_file_transfer && !is_port_forward && handler.get_toggle_option("show-quality-monitor");
+    $(#quality-monitor).style["display"] = enabled ? "block" : "none";
+    if (enabled) qualityMonitor.update();
+}
+
+function setNetworkMonitorConnection(direct, stream_type) {
+    networkStatusStarted = getTime();
+    networkStatusPath = stream_type + (direct ? " 直连" : " 中继");
+    qualityMonitorData = [];
+    syncNetworkMonitor();
+}
+
+function networkTimePart(value) {
+    return (value < 10 ? "0" : "") + value;
+}
 
 class QualityMonitor: Reactor.Component
 {
     function this() {
         qualityMonitor = this;
-        if (handler.get_toggle_option("show-quality-monitor")) {
-            $(#quality-monitor).style.set{ display: "block" };
-        }
     }
 
     function render() {
-        return <div >
-            <div>
-                Speed: {qualityMonitorData[0]}
-            </div>
-            <div>
-                FPS: {qualityMonitorData[1]}
-            </div>
-            <div>
-                Delay: {qualityMonitorData[2]} ms
-            </div>
-            <div>
-                Target Bitrate: {qualityMonitorData[3]}kb
-            </div>
-            <div>
-                Codec: {qualityMonitorData[4]}
-            </div>
-            <div>
-                Chroma: {qualityMonitorData[5]}
-            </div>
+        var seconds = networkStatusStarted === null ? 0 : ((getTime() - networkStatusStarted) / 1000).toInteger();
+        var elapsed = networkTimePart((seconds / 3600).toInteger()) + ":" +
+            networkTimePart(((seconds / 60).toInteger()) % 60) + ":" + networkTimePart(seconds % 60);
+        var moonlight = handler.meetdesk_kernel_status() == "moonlight";
+        var moonlightStats = moonlight ? handler.meetdesk_moonlight_stats().split(" ") : [];
+        var hasMoonlightStats = moonlightStats.length == 5;
+        return <div>
+            <div>{elapsed}</div>
+            <div>{networkStatusPath || "连接中…"}</div>
+            <div>{moonlight ? "Moonlight" : "RustDesk"}</div>
+            {!moonlight && qualityMonitorData[1] !== undefined ? <div>{qualityMonitorData[1]} fps</div> : ""}
+            {!moonlight && qualityMonitorData[0] ? <div>{qualityMonitorData[0]}</div> : ""}
+            {!moonlight && qualityMonitorData[2] !== undefined ? <div>{qualityMonitorData[2]} ms RTT</div> : ""}
+            {!moonlight && qualityMonitorData[3] ? <div>目标 {qualityMonitorData[3]} kbps</div> : ""}
+            {hasMoonlightStats ? <div>{moonlightStats[0]} fps</div> : ""}
+            {hasMoonlightStats ? <div>{moonlightStats[1]} Mbps</div> : ""}
+            {hasMoonlightStats && moonlightStats[2] != "0" ? <div>{moonlightStats[2]} ms RTT</div> : ""}
+            {hasMoonlightStats && moonlightStats[4] != "-1.0" ? <div>{moonlightStats[4]} ms 解码</div> : ""}
+            {hasMoonlightStats ? <div>{moonlightStats[3]}% 掉帧</div> : ""}
         </div>;
     }
 }
 
 $(#quality-monitor).content(<QualityMonitor />);
+syncNetworkMonitor();
 handler.updateQualityStatus = function(speed, fps, delay, bitrate, codec_format, chroma) {
     if (speed !== null) qualityMonitorData[0] = speed;
     if (fps !== null) qualityMonitorData[1] = fps;
-    if (delay !== null) qualityMonitorData[2] = qualityMonitorData[1] === 0 ? 0 : delay;
+    if (delay !== null) qualityMonitorData[2] = delay;
     if (bitrate !== null) qualityMonitorData[3] = bitrate;
     if (codec_format !== null) qualityMonitorData[4] = codec_format;
     if (chroma !== null) qualityMonitorData[5] = chroma;
-    qualityMonitor.update();
+    if (handler.get_toggle_option("show-quality-monitor")) qualityMonitor.update();
 }
 
 handler.setPermission = function(name, enabled) {
