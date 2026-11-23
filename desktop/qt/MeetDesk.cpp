@@ -5,6 +5,7 @@
 #include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
+#include <QFile>
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
@@ -280,6 +281,11 @@ private:
         auto *fields = new QFormLayout;
         server = new QLineEdit;
         server->setPlaceholderText("desk.example.com:8443");
+#ifdef Q_OS_MACOS
+        QFile serverUrl(QCoreApplication::applicationDirPath() + "/../Resources/server-url");
+        if (serverUrl.open(QIODevice::ReadOnly))
+            server->setText(QString::fromUtf8(serverUrl.readLine()).trimmed());
+#endif
         username = new QLineEdit;
         password = new QLineEdit;
         password->setEchoMode(QLineEdit::Password);

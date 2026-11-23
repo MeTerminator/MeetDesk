@@ -57,6 +57,9 @@ fi
 rm -rf "$app_dir"
 ditto "$desktop_app" "$app_dir"
 mkdir -p "$macos_dir" "$frameworks_dir" "$resources_dir" "$helpers_dir"
+if [[ -n "${MEETDESK_DEFAULT_SERVER:-}" ]]; then
+    printf '%s\n' "$MEETDESK_DEFAULT_SERVER" > "$resources_dir/server-url"
+fi
 
 ditto "$streaming_dir/Moonlight.app" "$helpers_dir/Moonlight.app"
 ditto "$streaming_dir/Sunshine.app" "$helpers_dir/Sunshine.app"
