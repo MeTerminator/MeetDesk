@@ -18,10 +18,17 @@ jobs:
           echo "QMAKE=$(brew --prefix qt)/bin/qmake" >> "$GITHUB_ENV"
           echo "CMAKE_PREFIX_PATH=$(brew --prefix qt);$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.temp }}/vcpkg-meetdesk/installed
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: meetdesk-macos-deps-9a8c7b5
       - name: Build native engine
         run: |
           vcpkg="$RUNNER_TEMP/vcpkg-meetdesk"
-          git init "$vcpkg"
+          mkdir -p "$vcpkg"; git init "$vcpkg"
           git -C "$vcpkg" fetch --depth 1 https://github.com/microsoft/vcpkg.git 9e593bb18ea69cc5095e012465dcd675a822ed0d
           git -C "$vcpkg" checkout --detach FETCH_HEAD
           "$vcpkg/bootstrap-vcpkg.sh" -disableMetrics
@@ -34,7 +41,18 @@ jobs:
       - name: Build desktop and streaming components
         run: |
           bash tools/build-desktop-macos.sh
-          bash tools/build-streaming.sh
+          bash tools/build-streaming.sh moonlight
+          boost="$RUNNER_TEMP/meetdesk-boost"
+          mkdir -p "$boost"
+          curl --retry 3 -fsSL https://github.com/boostorg/boost/releases/download/boost-1.89.0/boost-1.89.0-cmake.tar.xz -o "$boost/source.tar.xz"
+          printf '%s  %s\n' 67acec02d0d118b5de9eb441f5fb707b3a1cdd884be00ca24b9a73c995511f74 "$boost/source.tar.xz" | shasum -a 256 -c
+          tar -xf "$boost/source.tar.xz" -C "$boost" --strip-components=1
+          sed -i '' 's@source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/include/boost/locale"@source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/include/boost"@' "$boost/libs/locale/CMakeLists.txt"
+          # Apply the same prefix fix when Boost uses a relative path.
+          sed -i '' 's@source_group(TREE include/boost/locale @source_group(TREE include/boost @; s@source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/include/boost/locale"@source_group(TREE "${CMAKE_CURRENT_SOURCE_DIR}/include/boost"@' "$boost/libs/locale/CMakeLists.txt"
+          sed -i '' '/source_group.*TREE.*include.*boost.*locale/s@/boost/locale@/boost@' "$boost/libs/locale/CMakeLists.txt"
+          printf 'set(FETCHCONTENT_SOURCE_DIR_BOOST "%s" CACHE PATH "")\n' "$boost" > "$RUNNER_TEMP/meetdesk-sunshine.cmake"
+          CMAKE_TOOLCHAIN_FILE="$RUNNER_TEMP/meetdesk-sunshine.cmake" bash tools/build-streaming.sh sunshine
       - name: Package and verify
         run: |
           bash tools/package-macos.sh
