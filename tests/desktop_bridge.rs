@@ -37,6 +37,13 @@ async fn desktop_pipe_preserves_local_settings_and_revokes_session_on_close() ->
 IFS= read -r config
 if [ "$1" = host ]; then
     printf '%s\n' "$config" > "$(dirname "$0")/host-settings.json"
+else
+    IFS= read -r grant
+    while IFS= read -r command; do
+        if [ "$command" = activate ]; then
+            touch "$(dirname "$0")/viewer-activated"
+        fi
+    done
 fi
 cat >/dev/null
 "#,
@@ -200,6 +207,20 @@ cat >/dev/null
         .await?;
         assert!(result["notice"].is_null());
     }
+    let reused = exchange(
+        &mut input,
+        &mut output,
+        json!({"action":"launch", "device":id, "mode":"control"}),
+    )
+    .await?;
+    assert!(reused["notice"].is_null());
+    let activated = folder.path().join("viewer-activated");
+    timeout(Duration::from_secs(3), async {
+        while !activated.is_file() {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
     let pulse: Value = client
         .post(format!("{base}/v1/pulse"))
         .bearer_auth(remote_token)

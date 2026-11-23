@@ -59,6 +59,7 @@
 #include <thread>
 
 #ifdef Q_OS_WIN
+#include <qt_windows.h>
 #include <fcntl.h>
 #include <io.h>
 #else
@@ -68,6 +69,29 @@
 namespace {
 
 constexpr quint32 maximumPacket = 128 * 1024 * 1024;
+
+#ifdef Q_OS_WIN
+const UINT activateSessionMessage = RegisterWindowMessageW(L"MeetDesk.ActivateControlWindow");
+
+std::wstring controlWindowProperty(const QString& id)
+{
+  return (QStringLiteral("MeetDesk.ControlWindow.") + id).toStdWString();
+}
+
+struct ControlWindowLookup {
+  std::wstring property;
+  HWND window = nullptr;
+};
+
+BOOL CALLBACK findControlWindow(HWND window, LPARAM data)
+{
+  auto& lookup = *reinterpret_cast<ControlWindowLookup*>(data);
+  if (!IsWindowVisible(window) || !GetPropW(window, lookup.property.c_str()))
+    return TRUE;
+  lookup.window = window;
+  return FALSE;
+}
+#endif
 
 QString
 text(const QJsonObject& event, const char* key)
@@ -252,6 +276,32 @@ protected:
   QTimer* packetTimer;
   bool ready = false;
 
+  void activateSession()
+  {
+    setWindowState(windowState() & ~Qt::WindowMinimized);
+    auto* window = QApplication::activeModalWidget();
+    if (!window)
+      window = this;
+#ifdef Q_OS_MACOS
+    activateMeetDeskMacApp();
+#endif
+    window->raise();
+    window->activateWindow();
+  }
+
+#ifdef Q_OS_WIN
+  bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
+  {
+    if (type == "windows_generic_MSG" && activateSessionMessage
+        && static_cast<const MSG*>(message)->message == activateSessionMessage) {
+      activateSession();
+      *result = 0;
+      return true;
+    }
+    return QMainWindow::nativeEvent(type, message, result);
+  }
+#endif
+
   void send(const QJsonObject& command)
   {
     const bool moving = text(command, "action") == "mouse" && number(command, "mask") == 0;
@@ -277,7 +327,9 @@ protected:
   virtual void receive(const QJsonObject& event)
   {
     const auto type = text(event, "event");
-    if (type == "peer" || type == "mappings") {
+    if (type == "activate") {
+      activateSession();
+    } else if (type == "peer" || type == "mappings") {
       ready = true;
       status->setText("已连接");
     } else if (type == "message") {
@@ -2279,9 +2331,10 @@ public:
     auto* layout = new QVBoxLayout(content);
     layout->setContentsMargins(20, 20, 20, 20);
     auto* header = new QHBoxLayout;
+    header->setSpacing(12);
     header->addWidget(title(device));
-    header->addWidget(status);
-    header->addStretch();
+    status->setContentsMargins(0, 5, 0, 5);
+    header->addWidget(status, 1);
     create = new QPushButton("创建会话");
     create->setEnabled(false);
     header->addWidget(create);
@@ -2289,10 +2342,10 @@ public:
     sessions = new QTreeWidget;
     sessions->setHeaderHidden(true);
     sessions->setRootIsDecorated(false);
-    sessions->setColumnCount(3);
+    sessions->setColumnCount(2);
+    sessions->header()->setStretchLastSection(false);
     sessions->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    for (int col : {1, 2})
-      sessions->header()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
+    sessions->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
     layout->addWidget(sessions, 1);
     setCentralWidget(content);
     connect(create, &QPushButton::clicked, this, [this] {
@@ -2350,20 +2403,27 @@ private:
     const auto date = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm");
     row->setText(0, screen->windowTitle() + "\n" + date);
     row->setSizeHint(0, QSize(150, 56));
+    auto* actions = new QWidget;
+    auto* buttons = new QHBoxLayout(actions);
+    buttons->setContentsMargins(0, 0, 8, 0);
+    buttons->setSpacing(8);
     auto* open = new QPushButton("打开终端");
-    sessions->setItemWidget(row, 1, open);
+    buttons->addWidget(open, 0, Qt::AlignVCenter);
     connect(open, &QPushButton::clicked, screen, [screen] {
       screen->showNormal();
       screen->raise();
       screen->activateWindow();
     });
-    auto* more = new QToolButton;
-    more->setText("···");
+    auto* more = new QPushButton("···");
     more->setAccessibleName("会话操作");
+    more->setStyleSheet("QPushButton::menu-indicator { image: none; width: 0px; }");
     auto* menu = new QMenu(more);
     more->setMenu(menu);
-    more->setPopupMode(QToolButton::InstantPopup);
-    sessions->setItemWidget(row, 2, more);
+    buttons->addWidget(more, 0, Qt::AlignVCenter);
+    sessions->setItemWidget(row, 1, actions);
+    const auto buttonSize = open->sizeHint();
+    open->setFixedSize(buttonSize);
+    more->setFixedSize(buttonSize);
     menu->addAction("重命名", screen, [this, screen, id, date] {
       auto* dialog = new QInputDialog(this);
       dialog->setAttribute(Qt::WA_DeleteOnClose);
@@ -2386,8 +2446,26 @@ private:
 
 } // namespace
 
+#ifdef Q_OS_WIN
+bool activateControlWindow(const QString& controller, const QString& target)
+{
+  if (!activateSessionMessage || controller.size() != 64 || target.size() != 64)
+    return false;
+  ControlWindowLookup lookup{controlWindowProperty("m" + controller.left(23) + "_m" + target.left(23))};
+  EnumWindows(findControlWindow, reinterpret_cast<LPARAM>(&lookup));
+  if (!lookup.window)
+    return false;
+
+  // The foreground dashboard can grant the session process permission to take focus.
+  DWORD process = 0;
+  if (GetWindowThreadProcessId(lookup.window, &process))
+    AllowSetForegroundWindow(process);
+  return PostMessageW(lookup.window, activateSessionMessage, 0, 0);
+}
+#endif
+
 int
-runSessionWindow(const QString& mode, const QString& device)
+runSessionWindow(const QString& mode, const QString& device, const QString& controlWindow)
 {
 #ifdef Q_OS_WIN
   _setmode(_fileno(stdin), _O_BINARY);
@@ -2421,6 +2499,14 @@ runSessionWindow(const QString& mode, const QString& device)
     )").arg(dark ? "#252525" : "#ededed", dark ? "#303030" : "#ffffff",
             dark ? "#484848" : "#dfdfdf", dark ? "#363636" : "#f5f5f5"));
   }
+#ifdef Q_OS_WIN
+  if (mode == "control" && !controlWindow.isEmpty()) {
+    const auto property = controlWindowProperty(controlWindow);
+    SetPropW(reinterpret_cast<HWND>(window->winId()), property.c_str(), reinterpret_cast<HANDLE>(1));
+  }
+#else
+  Q_UNUSED(controlWindow);
+#endif
   window->show();
   return qApp->exec();
 }

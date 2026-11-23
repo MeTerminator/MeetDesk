@@ -68,6 +68,12 @@ impl Output {
     }
 }
 
+pub(crate) fn activate() {
+    if let Some(output) = VIDEO.get() {
+        output.event(json!({"event":"activate"}));
+    }
+}
+
 pub(crate) fn present_frame(width: usize, height: usize, pixels: &mut Vec<u8>) -> bool {
     let Some(output) = VIDEO.get() else {
         return false;
@@ -833,7 +839,13 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
     true
 }
 
-pub(crate) fn run(target: String, name: String, tool: Mode, force_relay: bool) -> ResultType<()> {
+pub(crate) fn run(
+    controller: String,
+    target: String,
+    name: String,
+    tool: Mode,
+    force_relay: bool,
+) -> ResultType<()> {
     let program = std::env::var_os("MEETDESK_QT_FRONTEND")
         .map(PathBuf::from)
         .unwrap_or(std::env::current_exe()?.with_file_name(if cfg!(windows) {
@@ -848,9 +860,14 @@ pub(crate) fn run(target: String, name: String, tool: Mode, force_relay: bool) -
         Mode::Tunnel => ("tunnel", ConnType::PORT_FORWARD),
         Mode::Terminal => ("terminal", ConnType::TERMINAL),
     };
-    let mut ui = Command::new(program)
+    let mut command = Command::new(program);
+    command
         .args(["--meetdesk-session", mode])
-        .arg(format!("device:{name}"))
+        .arg(format!("device:{name}"));
+    if tool == Mode::Control {
+        command.arg(format!("control-window:{controller}_{target}"));
+    }
+    let mut ui = command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()

@@ -328,10 +328,11 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
     #[cfg(any(target_os = "macos", windows))]
     {
         let relay = profile.network.force_relay;
+        let controller = profile.id.clone();
         let target = target.clone();
         let name = name.clone();
         std::thread::spawn(move || install_viewer(input));
-        return crate::meetdesk_qt_session::run(target, name, tool, relay);
+        return crate::meetdesk_qt_session::run(controller, target, name, tool, relay);
     }
 
     #[cfg(not(any(target_os = "macos", windows)))]
@@ -358,6 +359,9 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
 }
 
 fn install_viewer(input: ViewerInput) {
+    #[cfg(any(target_os = "macos", windows))]
+    let accepts_activation =
+        matches!(&input, ViewerInput::Launch(launch) if launch.tool == Mode::Control);
     let viewer = match input {
         ViewerInput::Launch(launch) => read_settings::<Result<Grant, String>>()
             .map_err(|error| error.to_string())
@@ -384,6 +388,16 @@ fn install_viewer(input: ViewerInput) {
     });
     let _ = VIEWER.set(viewer);
     VIEWER_READY.notify_waiters();
+    #[cfg(any(target_os = "macos", windows))]
+    if accepts_activation {
+        for line in io::stdin().lock().lines().map_while(Result::ok) {
+            if line == "activate" {
+                crate::meetdesk_qt_session::activate();
+            }
+        }
+        shutdown_after_parent_exit();
+        return;
+    }
     quit_on_parent_exit();
 }
 
@@ -408,6 +422,10 @@ fn exit_with_parent() {
 fn quit_on_parent_exit() {
     let mut unused = String::new();
     let _ = io::stdin().lock().read_line(&mut unused);
+    shutdown_after_parent_exit();
+}
+
+fn shutdown_after_parent_exit() {
     crate::meetdesk_moonlight::shutdown();
     stop_helpers();
     std::process::exit(0);

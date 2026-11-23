@@ -479,6 +479,11 @@ private:
     {
         auto *button = new QPushButton(QString::fromUtf8(mode.title));
         connect(button, &QPushButton::clicked, this, [this, mode] {
+#ifdef Q_OS_WIN
+            if (QLatin1String(mode.id) == "control"
+                && activateControlWindow(value(account(), "deviceId"), selected))
+                return;
+#endif
             request({{"action", "launch"}, {"device", selected}, {"mode", QLatin1String(mode.id)}});
         });
         return button;
@@ -783,9 +788,16 @@ int main(int argc, char **argv)
     applyMeetDeskStyle();
     const auto arguments = QCoreApplication::arguments().mid(1);
     if (!arguments.isEmpty() && arguments[0] == "--meetdesk-session") {
-        if (arguments.size() != 3 || !arguments[2].startsWith("device:"))
+        if (arguments.size() < 3 || arguments.size() > 4 || !arguments[2].startsWith("device:"))
             return 2;
-        return runSessionWindow(arguments[1], arguments[2].mid(7));
+        QString controlWindow;
+        if (arguments.size() == 4) {
+            const QString prefix = "control-window:";
+            if (arguments[1] != "control" || !arguments[3].startsWith(prefix))
+                return 2;
+            controlWindow = arguments[3].mid(prefix.size());
+        }
+        return runSessionWindow(arguments[1], arguments[2].mid(7), controlWindow);
     }
     DesktopWindow window(arguments);
     window.show();

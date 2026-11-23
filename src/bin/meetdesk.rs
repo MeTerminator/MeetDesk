@@ -21,6 +21,12 @@ use tokio::{
     sync::Mutex,
 };
 
+#[cfg(any(target_os = "macos", windows))]
+use {std::collections::HashMap, tokio::sync::mpsc};
+
+#[cfg(any(target_os = "macos", windows))]
+type ControlWindows = HashMap<(String, String), mpsc::Sender<()>>;
+
 #[derive(Clone)]
 struct SignedIn {
     username: String,
@@ -41,6 +47,8 @@ struct Panel {
     engine: PathBuf,
     ca: Option<String>,
     host: Mutex<Option<Host>>,
+    #[cfg(any(target_os = "macos", windows))]
+    control_windows: Mutex<ControlWindows>,
     #[cfg(windows)]
     portable_data: Option<PathBuf>,
 }
@@ -125,6 +133,8 @@ fn run() -> Result<()> {
         engine,
         ca,
         host: Mutex::new(None),
+        #[cfg(any(target_os = "macos", windows))]
+        control_windows: Mutex::default(),
         #[cfg(windows)]
         portable_data: portable.then(|| data.clone()),
     });
@@ -348,6 +358,42 @@ impl Panel {
         target_name: String,
         mode: Mode,
     ) -> Result<()> {
+        #[cfg(any(target_os = "macos", windows))]
+        if mode == Mode::Control {
+            let key = (user.welcome.device_id.clone(), target.clone());
+            let mut windows = self.control_windows.lock().await;
+            windows.retain(|_, sender| !sender.is_closed());
+            if let Some(sender) = windows.get(&key) {
+                match sender.try_send(()) {
+                    Ok(()) | Err(mpsc::error::TrySendError::Full(())) => return Ok(()),
+                    Err(mpsc::error::TrySendError::Closed(())) => {}
+                }
+            }
+            let (sender, receiver) = mpsc::channel(1);
+            self.start_viewer(user, target, target_name, mode, Some(receiver))
+                .await?;
+            windows.insert(key, sender);
+            return Ok(());
+        }
+        self.start_viewer(
+            user,
+            target,
+            target_name,
+            mode,
+            #[cfg(any(target_os = "macos", windows))]
+            None,
+        )
+        .await
+    }
+
+    async fn start_viewer(
+        self: &Arc<Self>,
+        user: SignedIn,
+        target: String,
+        target_name: String,
+        mode: Mode,
+        #[cfg(any(target_os = "macos", windows))] mut focus: Option<mpsc::Receiver<()>>,
+    ) -> Result<()> {
         use tokio::io::AsyncWriteExt;
 
         let target_peer = target.get(..23).context("无效的设备编号")?;
@@ -396,27 +442,40 @@ impl Panel {
         }
         let panel = self.clone();
         tokio::spawn(async move {
-            let Some(path) = path else {
-                let _ = child.wait().await;
-                return;
-            };
-            let mut input = Some(input);
             let mut timer = tokio::time::interval(Duration::from_secs(2));
             loop {
                 tokio::select! {
                     _ = child.wait() => break,
-                    _ = timer.tick() => {
-                        if !panel.api(&user, Method::GET, &path).send().await.is_ok_and(|r| r.status().is_success()) {
-                            drop(input.take());
-                            if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
-                                let _ = child.kill().await;
-                            }
+                    Some(()) = async {
+                        #[cfg(any(target_os = "macos", windows))]
+                        if let Some(receiver) = &mut focus {
+                            return receiver.recv().await;
+                        }
+                        std::future::pending().await
+                    } => {
+                        if input.write_all(b"activate\n").await.is_err() {
+                            break;
+                        }
+                    }
+                    Some(path) = async { timer.tick().await; path.as_ref() }, if path.is_some() => {
+                        if !panel.api(&user, Method::GET, path).send().await.is_ok_and(|r| r.status().is_success()) {
                             break;
                         }
                     }
                 }
             }
-            let _ = panel.api(&user, Method::DELETE, &path).send().await;
+            drop(input);
+            if tokio::time::timeout(Duration::from_secs(2), child.wait())
+                .await
+                .is_err()
+            {
+                let _ = child.kill().await;
+            }
+            if let Some(path) = path {
+                let _ = panel.api(&user, Method::DELETE, &path).send().await;
+            }
+            #[cfg(any(target_os = "macos", windows))]
+            drop(focus);
         });
         Ok(())
     }

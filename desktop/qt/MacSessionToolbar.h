@@ -8,6 +8,8 @@ class QAction;
 class QMenu;
 class QWidget;
 
+void activateMeetDeskMacApp();
+
 class MacSessionToolbar
 {
 public:

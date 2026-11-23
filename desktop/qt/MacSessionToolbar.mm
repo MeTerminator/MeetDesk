@@ -9,6 +9,11 @@
 #include <QTimer>
 #include <QWidgetAction>
 
+void activateMeetDeskMacApp()
+{
+  [NSApp activateIgnoringOtherApps:YES];
+}
+
 @interface MeetDeskToolbarDelegate : NSObject <NSToolbarDelegate>
 @property(nonatomic, copy) NSArray<NSToolbarItemIdentifier>* identifiers;
 @property(nonatomic, strong) NSMutableDictionary<NSToolbarItemIdentifier, NSToolbarItem*>* items;
