@@ -16,6 +16,14 @@ use crate::meetdesk_protocol::{
     Grant, Mode, NativeHost, NativeProfile, NativeViewer, NativeViewerLaunch, Presence, Pulse,
 };
 
+#[cfg(windows)]
+static DESKTOP_HELPER: OnceLock<()> = OnceLock::new();
+
+#[cfg(windows)]
+pub(crate) fn desktop_helper() -> bool {
+    DESKTOP_HELPER.get().is_some()
+}
+
 static ROLE: OnceLock<()> = OnceLock::new();
 static GRANTS: RwLock<Option<(Instant, Vec<Grant>)>> = RwLock::new(None);
 static VIEWER_NAME: OnceLock<String> = OnceLock::new();
@@ -218,6 +226,7 @@ fn run_desktop_helper(as_system: bool) -> ResultType<()> {
         *config::APP_NAME
             .write()
             .map_err(|_| anyhow!("profile lock poisoned"))? = namespace;
+        let _ = DESKTOP_HELPER.set(());
         portable_service::server::run_portable_service();
     } else if !as_system && windows::is_elevated(None)? && !windows::is_root() {
         windows::run_as_system(&format!(

@@ -1848,6 +1848,18 @@ fn need_to_uppercase(en: &mut Enigo) -> bool {
 }
 
 fn process_chr(en: &mut Enigo, chr: u32, down: bool, _hotkey: bool) {
+    #[cfg(windows)]
+    if (crate::meetdesk_session::active() || crate::meetdesk_session::desktop_helper()) && chr <= 127 && (chr as u8).is_ascii_alphanumeric() {
+        // Qt sends the base key and its modifiers separately. VK events let the host IME compose it.
+        let key = Key::Raw((chr as u8).to_ascii_uppercase() as u16);
+        if down {
+            let _ = en.key_down(key);
+        } else {
+            en.key_up(key);
+        }
+        return;
+    }
+
     // On Wayland with uinput mode:
     // - ASCII printable: input via key events (custom keyboard path, e.g. portal keysym)
     // - Non-ASCII: input via clipboard paste
@@ -2555,6 +2567,12 @@ async fn lock_screen_2() {
 #[cfg(windows)]
 #[tokio::main(flavor = "current_thread")]
 async fn send_sas() -> ResultType<()> {
+    if crate::meetdesk_session::desktop_helper() && crate::platform::is_root() {
+        #[link(name = "sas")]
+        extern "system" { fn SendSAS(as_user: i32); }
+        unsafe { SendSAS(0) }
+        return Ok(());
+    }
     if crate::platform::is_physical_console_session().unwrap_or(true) {
         let mut stream = crate::ipc::connect(1000, crate::POSTFIX_SERVICE).await?;
         timeout(1000, stream.send(&crate::ipc::Data::SAS)).await??;

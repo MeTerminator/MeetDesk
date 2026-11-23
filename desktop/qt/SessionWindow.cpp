@@ -392,6 +392,8 @@ keyName(int key)
     case Qt::Key_Tab:
     case Qt::Key_Backtab:
       return "VK_TAB";
+    case Qt::Key_Space:
+      return "VK_SPACE";
     case Qt::Key_Backspace:
       return "VK_BACK";
     case Qt::Key_Return:
@@ -702,7 +704,7 @@ public:
         send({ { "action", "virtualDisplay" }, { "index", 0 }, { "enabled", false } });
       });
       removeVirtual->setEnabled(false);
-      superScreen->setProperty("subtitle", "关闭被控端实体显示器，继续远程操作");
+      superScreen->setProperty("subtitle", "在被控端显示防窥遮罩，继续远程操作");
       superScreen->setCheckable(true);
       superScreen->setEnabled(false);
       createTimeout = new QTimer(this);
@@ -851,6 +853,8 @@ protected:
       pendingColor = -1;
       superEnabled = false;
       ownedDisplays = {};
+      if (secureAttention) secureAttention->setEnabled(false);
+      if (blockInput) blockInput->setChecked(false);
       if (hostMute) hostMute->setEnabled(false);
       if (virtualDisplay) virtualDisplay->setProperty("busy", false);
       displayProtocolKnown = false;
@@ -908,6 +912,11 @@ protected:
       remotePlatform = text(event, "platform");
       remoteVersion = text(event, "version");
       isWindows = remotePlatform == "Windows";
+      if (secureAttention) {
+        const bool available = isWindows && flag(event, "sas");
+        secureAttention->setEnabled(available);
+        secureAttention->setProperty("subtitle", available ? "" : "需要被控端 Windows 安全注意序列服务");
+      }
       refreshScale();
       updateVirtualDisplay();
     } else if (type == "ownedDisplays") {
@@ -924,10 +933,11 @@ protected:
       }
       displayProtocolKnown = true;
       nativeDisplays = flag(event, "supported");
+      curtainSupported = flag(event, "curtain");
       if (superScreen) {
         superEnabled = flag(event, "exclusive");
         superScreen->setChecked(superEnabled);
-        superScreen->setEnabled(nativeDisplays);
+        superScreen->setEnabled(curtainSupported);
         removeVirtual->setEnabled(nativeDisplays && flag(event, "extended"));
       }
       refreshDisplay();
@@ -941,7 +951,7 @@ protected:
         superEnabled = kind == "meetdesk-super-on";
       if (kind.startsWith("meetdesk-super-") || kind == "meetdesk-virtual-display-error") {
         superScreen->setChecked(superEnabled);
-        superScreen->setEnabled(nativeDisplays);
+        superScreen->setEnabled(curtainSupported);
       }
       if (kind == "meetdesk-display-updated" || kind == "meetdesk-virtual-display-error") {
         createTimeout->stop();
@@ -970,6 +980,8 @@ protected:
       refreshVideoMode();
       if (clipboard)
         clipboard->setChecked(flag(event, "clipboard"));
+    } else if (type == "blocked" && blockInput) {
+      blockInput->setChecked(flag(event, "enabled"));
     } else if (type == "clipboard" && clipboard) {
       clipboard->setChecked(flag(event, "enabled"));
     } else if (type == "permission" && clipboard && text(event, "name") == "clipboard") {
@@ -1012,6 +1024,8 @@ private:
   Screen* screen;
   QJsonObject ownedDisplays;
   QMenu* securityMenu = nullptr;
+  QAction* secureAttention = nullptr;
+  QAction* blockInput = nullptr;
   QAction* hostMute = nullptr;
   QAction* autoLock = nullptr;
   QMenu* displayMenu;
@@ -1024,6 +1038,7 @@ private:
   QAction* removeVirtual = nullptr;
   bool displayProtocolKnown = false;
   bool nativeDisplays = false;
+  bool curtainSupported = false;
   bool superEnabled = false;
   QAction* voice = nullptr;
   QAction* clipboard = nullptr;
@@ -1272,8 +1287,12 @@ private:
     autoLock->setCheckable(true);
     withSymbol(security->addAction("锁定远程桌面", this, [this] { send({ { "action", "lock" } }); }),
                "lock", QStyle::SP_VistaShield);
-    security->addAction("发送 Ctrl+Alt+Del", this, [this] { send({ { "action", "ctrlAltDel" } }); });
-    security->addAction("切换远端输入阻止", this, [this] { toggle("block-input"); });
+    secureAttention = security->addAction("发送 Ctrl+Alt+Del", this, [this] { send({ { "action", "ctrlAltDel" } }); });
+    secureAttention->setEnabled(false);
+    blockInput = security->addAction("阻止被控端本地输入", this, [this](bool enabled) {
+      toggle(enabled ? "block-input" : "unblock-input");
+    });
+    blockInput->setCheckable(true);
 
     auto* devices = section(controls, "外设", "cable.connector");
     clipboard = withSymbol(devices->addAction("共享剪贴板", this, [this] { toggle("disable-clipboard"); }),

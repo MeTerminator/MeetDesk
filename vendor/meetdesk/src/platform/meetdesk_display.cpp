@@ -9,6 +9,8 @@
 #include <newdev.h>
 #include <algorithm>
 #include <filesystem>
+#include <future>
+#include <thread>
 #include <map>
 #include <mutex>
 #include <string>
@@ -77,6 +79,32 @@ void CALLBACK created(HSWDEVICE, HRESULT, PVOID, PCWSTR) {}
 }
 
 namespace {
+std::map<int, HWND> curtains;
+LRESULT CALLBACK curtainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC dc = BeginPaint(hwnd, &ps);
+        RECT rect{};
+        GetClientRect(hwnd, &rect);
+        FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
+        SetTextColor(dc, RGB(255,255,255));
+        SetBkMode(dc, TRANSPARENT);
+        DrawTextW(dc, L"MeetDesk \u8fdc\u7a0b\u4e2d", -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_DESTROY) { PostQuitMessage(0); return 0; }
+    return DefWindowProcW(hwnd, msg, w, l);
+}
+
+bool hideCurtain(int owner) {
+    auto it = curtains.find(owner);
+    if (it == curtains.end()) return true;
+    SendMessageW(it->second, WM_CLOSE, 0, 0);
+    curtains.erase(it);
+    return true;
+}
+
 std::set<int> muteOwners;
 std::wstring mutedDevice;
 BOOL originalMute = FALSE;
@@ -118,6 +146,48 @@ extern "C" bool meetdesk_host_mute(int owner, bool enable) {
     if (muteOwners.empty() && !setSpeakerMute(true)) return false;
     muteOwners.insert(owner);
     return true;
+}
+
+extern "C" bool meetdesk_privacy(int owner, const char *name, bool on) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!on) return hideCurtain(owner);
+    if (curtains.count(owner)) return true;
+    DEVMODEA mode{};
+    mode.dmSize = sizeof(mode);
+    if (!name || !*name || !EnumDisplaySettingsA(name, ENUM_CURRENT_SETTINGS, &mode)) return false;
+    std::promise<HWND> ready;
+    auto result = ready.get_future();
+    std::thread([mode, ready = std::move(ready)]() mutable {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        WNDCLASSW wc{};
+        wc.lpfnWndProc = curtainProc;
+        wc.hInstance = GetModuleHandleW(nullptr);
+        wc.lpszClassName = L"MeetDeskPrivacyCurtain";
+        if (!RegisterClassW(&wc) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS) {
+            ready.set_value(nullptr);
+            return;
+        }
+        HWND hwnd = CreateWindowExW(WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE |
+            WS_EX_LAYERED | WS_EX_TRANSPARENT, wc.lpszClassName, L"MeetDesk", WS_POPUP,
+            mode.dmPosition.x, mode.dmPosition.y, mode.dmPelsWidth, mode.dmPelsHeight,
+            nullptr, nullptr, wc.hInstance, nullptr);
+        DWORD affinity = 0;
+        if (!hwnd || !SetLayeredWindowAttributes(hwnd, 0, 255, LWA_ALPHA) ||
+            !SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE) ||
+            !GetWindowDisplayAffinity(hwnd, &affinity) || affinity != WDA_EXCLUDEFROMCAPTURE) {
+            if (hwnd) DestroyWindow(hwnd);
+            ready.set_value(nullptr);
+            return;
+        }
+        ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        UpdateWindow(hwnd);
+        ready.set_value(hwnd);
+        MSG msg{};
+        while (GetMessageW(&msg, nullptr, 0, 0) > 0) DispatchMessageW(&msg);
+    }).detach();
+    auto hwnd = result.get();
+    if (hwnd) curtains.emplace(owner, hwnd);
+    return hwnd != nullptr;
 }
 
 extern "C" unsigned meetdesk_display_rate(const char *name) {
@@ -260,6 +330,7 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
 
 extern "C" void meetdesk_display_release(int owner) {
     std::lock_guard<std::mutex> lock(mutex);
+    hideCurtain(owner);
     releaseMute(owner);
     auto it = sessions.find(owner);
     if (it == sessions.end()) return;

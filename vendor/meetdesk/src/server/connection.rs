@@ -1319,6 +1319,15 @@ impl Connection {
                         if press {
                             msg.down = true;
                         }
+                        #[cfg(windows)]
+                        let handle_key = |key: &KeyEvent| {
+                            if block_input_mode && key.control_key() != ControlKey::CtrlAltDel {
+                                // Windows permits SendInput only from the thread that called BlockInput.
+                                crate::input_service::handle_key_(key);
+                            } else {
+                                handle_key(key);
+                            }
+                        };
                         handle_key(&msg);
                         if press {
                             msg.down = false;
@@ -1332,6 +1341,7 @@ impl Connection {
                         let (ok, msg) = crate::platform::block_input(true);
                         if ok {
                             block_input_mode = true;
+                            Self::send_block_input_error(&tx, back_notification::BlockInputState::BlkOnSucceeded, String::new());
                         } else {
                             Self::send_block_input_error(
                                 &tx,
@@ -1344,6 +1354,7 @@ impl Connection {
                         let (ok, msg) = crate::platform::block_input(false);
                         if ok {
                             block_input_mode = false;
+                            Self::send_block_input_error(&tx, back_notification::BlockInputState::BlkOffSucceeded, String::new());
                         } else {
                             Self::send_block_input_error(
                                 &tx,
@@ -1354,10 +1365,10 @@ impl Connection {
                     }
                 },
                 Err(err) => {
-                    if block_input_mode {
-                        let _ = crate::platform::block_input(true);
-                    }
                     if std_mpsc::RecvTimeoutError::Disconnected == err {
+                        if block_input_mode {
+                            let _ = crate::platform::block_input(false);
+                        }
                         break;
                     }
                 }
@@ -2021,6 +2032,7 @@ impl Connection {
         if crate::meetdesk_session::active() {
             let supported = unsafe { meetdesk_display_supported() };
             platform_additions.insert("meetdesk_native_displays".into(), supported.into());
+            platform_additions.insert("meetdesk_privacy_curtain".into(), cfg!(windows).into());
             platform_additions.insert("meetdesk_display_handoff".into(), true.into());
             if let Some(lease) = &self.display_lease {
                 use std::sync::atomic::Ordering::Acquire;
@@ -2135,7 +2147,7 @@ impl Connection {
         #[allow(unused_mut)]
         let mut sas_enabled = false;
         #[cfg(windows)]
-        if crate::platform::is_root() {
+        if crate::platform::is_root() || (crate::meetdesk_session::active() && crate::portable_service::client::running()) {
             sas_enabled = true;
         }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -4033,7 +4045,13 @@ impl Connection {
                             let previous = display_service::get_display_info(self.display_idx).map(|d| d.name);
                             let exclusive = t.display == -2;
                             let on = t.on;
+                            #[cfg(windows)]
+                            let target = std::ffi::CString::new(previous.clone().unwrap_or_default()).ok();
                             let ok = tokio::task::spawn_blocking(move || unsafe {
+                                #[cfg(windows)]
+                                if exclusive {
+                                    return target.is_some_and(|name| meetdesk_privacy(owner, name.as_ptr(), on));
+                                }
                                 if t.display < -2 && !on {
                                     (-3_i32).checked_sub(t.display).is_some_and(|key| meetdesk_extra_remove(owner, key))
                                 } else {
@@ -4048,7 +4066,11 @@ impl Connection {
                                 }
                             }
                             let mut reply = Message::new();
-                            let (kind, text) = if !ok {
+                            let (kind, text) = if cfg!(windows) && exclusive {
+                                if !ok { ("meetdesk-virtual-display-error", "无法在目标显示器上设置防窥遮罩") }
+                                else if on { ("meetdesk-super-on", "防窥模式已开启") }
+                                else { ("meetdesk-super-off", "防窥模式已关闭") }
+                            } else if !ok {
                                 ("meetdesk-virtual-display-error", if cfg!(windows) {
                                     "无法创建或更改虚拟显示器。请在被控端以管理员身份启动 MeetDesk，确认驱动安装提示后重试。"
                                 } else { "无法更改被控端的显示器配置。" })
@@ -4065,7 +4087,7 @@ impl Connection {
                                 msgtype: kind.into(), title: serde_json::Value::Object(owned).to_string(), text: text.into(), ..Default::default()
                             });
                             self.send(reply).await;
-                            if ok {
+                            if ok && !(cfg!(windows) && exclusive) {
                                 if let Ok((displays, primary)) = display_service::update_get_sync_displays_on_login().await {
                                     let selected = previous.as_ref().and_then(|name| displays.iter().position(|d| &d.name == name));
                                     let primary = if exclusive { primary } else { selected.unwrap_or(primary) };
@@ -7047,6 +7069,8 @@ impl Default for PortableState {
 
 #[cfg(any(windows, target_os = "macos"))]
 extern "C" {
+    #[cfg(windows)]
+    fn meetdesk_privacy(owner: i32, display: *const std::ffi::c_char, on: bool) -> bool;
     fn meetdesk_host_mute(owner: i32, enable: bool) -> bool;
     fn meetdesk_extra_name(owner: i32, slot: u32, out: *mut std::ffi::c_char, capacity: u32) -> i32;
     fn meetdesk_extra_remove(owner: i32, key: i32) -> bool;

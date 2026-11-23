@@ -207,7 +207,7 @@ impl InvokeUiSession for QtUi {
         self.displays(&peer.displays);
         self.resolutions(&peer.resolutions.resolutions);
         self.set_platform_additions(&peer.platform_additions);
-        self.event(json!({"event":"peer", "hostname":peer.hostname, "platform":peer.platform, "version":peer.version}));
+        self.event(json!({"event":"peer", "hostname":peer.hostname, "platform":peer.platform, "sas":peer.sas_enabled, "version":peer.version}));
     }
     fn set_displays(&self, displays: &Vec<DisplayInfo>) {
         self.displays(displays);
@@ -222,7 +222,7 @@ impl InvokeUiSession for QtUi {
                 crate::meetdesk_session::DISPLAY_LEASES.fetch_or(
                     u8::from(exclusive) * SUPER_SCREEN | u8::from(extended) * EXTRA_DISPLAY, Ordering::AcqRel);
             }
-            self.event(json!({"event":"nativeDisplays", "supported":supported, "exclusive":exclusive, "extended":extended, "owned":object["meetdesk_owned_displays"], "muted":object["meetdesk_host_mute"]}));
+            self.event(json!({"event":"nativeDisplays", "supported":supported, "curtain":object["meetdesk_privacy_curtain"], "exclusive":exclusive, "extended":extended, "owned":object["meetdesk_owned_displays"], "muted":object["meetdesk_host_mute"]}));
         }
         let additions = &object["rustdesk_virtual_displays"];
         let next_virtual = if object["idd_impl"] == "rustdesk_idd" {
@@ -756,7 +756,7 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             if tool == Mode::Control
                 && matches!(
                     option.as_str(),
-                    "lock-after-session-end" | "disable-audio" | "disable-clipboard" | "block-input" | "show-remote-cursor"
+                    "lock-after-session-end" | "disable-audio" | "disable-clipboard" | "block-input" | "unblock-input" | "show-remote-cursor"
                 ) =>
         {
             let is_clipboard = option == "disable-clipboard";

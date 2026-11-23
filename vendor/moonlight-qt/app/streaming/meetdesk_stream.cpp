@@ -290,6 +290,38 @@ private:
         const bool hdr = frame->color_trc == AVCOL_TRC_SMPTE2084 ||
                          (frame->color_trc == AVCOL_TRC_UNSPECIFIED && hdrActive &&
                           descriptor && descriptor->comp[0].depth >= 10);
+        const int stride = w * 4;
+        pixels.resize(static_cast<size_t>(stride) * h);
+        if (hdr) {
+            hdrPixels.resize(pixels.size());
+        }
+        uint8_t* planes[] = {hdr ? reinterpret_cast<uint8_t*>(hdrPixels.data()) : pixels.data()};
+        const int strides[] = {hdr ? stride * 2 : stride};
+#if LIBSWSCALE_VERSION_MAJOR >= 9
+        if (!converter) {
+            converter = sws_alloc_context();
+            if (!converter) return false;
+            converter->threads = std::clamp(std::thread::hardware_concurrency(), 2u, 8u);
+            converter->flags = SWS_BILINEAR;
+        }
+        AVFrame* rgb = av_frame_alloc();
+        if (!rgb) return false;
+        rgb->format = hdr ? AV_PIX_FMT_RGBA64 : AV_PIX_FMT_BGRA;
+        rgb->width = w;
+        rgb->height = h;
+        rgb->colorspace = AVCOL_SPC_RGB;
+        rgb->color_range = AVCOL_RANGE_JPEG;
+        rgb->color_primaries = frame->color_primaries;
+        rgb->color_trc = frame->color_trc;
+        rgb->data[0] = planes[0];
+        rgb->linesize[0] = strides[0];
+        // The output vectors outlive this synchronous conversion.
+        rgb->buf[0] = av_buffer_create(planes[0], size_t(strides[0]) * h,
+                                       [](void*, uint8_t*) {}, nullptr, 0);
+        const bool converted = rgb->buf[0] && sws_scale_frame(converter, rgb, frame) >= 0;
+        av_frame_free(&rgb);
+        if (!converted) return false;
+#else
         converter = sws_getCachedContext(converter, w, h, format,
                                          w, h, hdr ? AV_PIX_FMT_RGBA64 : AV_PIX_FMT_BGRA,
                                          SWS_BILINEAR, nullptr, nullptr, nullptr);
@@ -302,16 +334,10 @@ private:
                                                          ? SWS_CS_ITU601 : SWS_CS_ITU709);
         sws_setColorspaceDetails(converter, coefficients, frame->color_range == AVCOL_RANGE_JPEG,
                                  coefficients, 1, 0, 1 << 16, 1 << 16);
-        const int stride = w * 4;
-        pixels.resize(static_cast<size_t>(stride) * h);
-        if (hdr) {
-            hdrPixels.resize(pixels.size());
-        }
-        uint8_t* planes[] = {hdr ? reinterpret_cast<uint8_t*>(hdrPixels.data()) : pixels.data()};
-        const int strides[] = {hdr ? stride * 2 : stride};
         if (sws_scale(converter, frame->data, frame->linesize, 0, h, planes, strides) != h) {
             return false;
         }
+#endif
         if (hdr) {
             toneMapHdr(hdrPixels, pixels);
         }
@@ -390,7 +416,7 @@ int runMeetDeskStream(int argc, char* argv[])
 
     try {
         NvHTTP http(NvAddress(QStringLiteral("127.0.0.1"), port), port - 5, certificate, false);
-        const QString info = http.getServerInfo(NvHTTP::NVLL_ERROR, true);
+        const QString info = http.getServerInfo(NvHTTP::NVLL_ERROR, false);
         const auto apps = http.getAppList();
         int desktop = 0;
         for (const auto& entry : apps) {
@@ -456,6 +482,9 @@ int runMeetDeskStream(int argc, char* argv[])
         FrameOutput frames;
         output = &frames;
         CONNECTION_LISTENER_CALLBACKS connection {};
+        connection.stageFailed = [](int stage, int error) {
+            std::fprintf(stderr, "Moonlight connection failed at %s (code %d)\n", LiGetStageName(stage), error);
+        };
         connection.connectionTerminated = [](int) { output->finish(); };
         DECODER_RENDERER_CALLBACKS video {};
         video.setup = [](int format, int, int, int, void*, int) { return output->open(format); };
