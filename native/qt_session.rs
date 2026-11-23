@@ -149,6 +149,7 @@ impl QtUi {
             "name": if display.friendly_name.is_empty() { &display.name } else { &display.friendly_name },
             "x":display.x, "y":display.y, "width":display.width, "height":display.height,
             "scale":display.scale,
+            "dpiScale":display.dpi_scale,
         })).collect();
         self.event(json!({"event":"displays", "items":displays}));
     }
@@ -217,9 +218,11 @@ impl InvokeUiSession for QtUi {
         self.event(json!({"event":"closed"}));
     }
     fn update_quality_status(&self, qs: QualityStatus) {
+        let (hdr, true_color) =
+            moonlight::video_mode().unwrap_or((false, qs.chroma.as_deref() == Some("4:4:4")));
         self.event(json!({"event":"quality", "fps":qs.fps.values().next(), "speed":qs.speed,
             "delay":qs.delay, "bitrate":qs.target_bitrate, "codec":qs.codec_format.map(|v| v.to_string()),
-            "kernel":moonlight::status(), "stream":moonlight::stats()}));
+            "kernel":moonlight::status(), "stream":moonlight::stats(), "hdr":hdr, "trueColor":true_color}));
     }
     fn set_connection_type(&self, secured: bool, direct: bool, stream_type: &str) {
         self.event(json!({"event":"connection", "secured":secured, "direct":direct, "transport":stream_type}));
@@ -383,8 +386,19 @@ enum Request {
         width: i32,
         height: i32,
     },
+    DisplayScale {
+        index: i32,
+        percent: i32,
+    },
     Kernel {
         moonlight: bool,
+    },
+    Hdr {
+        enabled: bool,
+    },
+    Color {
+        #[serde(rename = "trueColor")]
+        true_color: bool,
     },
     Quality {
         quality: String,
@@ -492,6 +506,11 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             width,
             height,
         } if tool == Mode::Control => session.change_resolution(index, width, height),
+        Request::DisplayScale { index, percent }
+            if tool == Mode::Control && index >= 0 && (100..=500).contains(&percent) =>
+        {
+            session.change_display_scale(index, percent)
+        }
         Request::VirtualDisplay { index, enabled } if tool == Mode::Control => {
             session.toggle_virtual_display(index, enabled)
         }
@@ -512,6 +531,13 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             }
         }
         Request::Kernel { moonlight } if tool == Mode::Control => moonlight::select(moonlight),
+        Request::Hdr { enabled } if tool == Mode::Control => {
+            session.set_option("meetdesk-hdr".into(), if enabled { "Y" } else { "" }.into());
+        }
+        Request::Color { true_color } if matches!(tool, Mode::Control | Mode::View) => {
+            session.set_option("i444".into(), if true_color { "Y" } else { "" }.into());
+            session.update_supported_decodings();
+        }
         Request::Voice { enabled } if tool == Mode::Control => {
             if enabled {
                 session.request_voice_call();
@@ -557,7 +583,12 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
                     "disable-audio" | "disable-clipboard" | "block-input" | "show-remote-cursor"
                 ) =>
         {
-            session.toggle_option(option)
+            let is_clipboard = option == "disable-clipboard";
+            session.toggle_option(option);
+            if is_clipboard {
+                session.event(json!({"event":"clipboard", "enabled":
+                    !session.get_toggle_option("disable-clipboard".into())}));
+            }
         }
         Request::Toggle { option } if tool == Mode::View && option == "disable-audio" => {
             session.toggle_option(option)
@@ -704,6 +735,9 @@ pub(crate) fn run(target: String, name: String, tool: Mode, force_relay: bool) -
     session.event(
         json!({"event":"options", "volume":saved_volume, "quality":session.get_image_quality(),
         "targetMbps":profile.mbps, "targetFps":profile.fps,
+        "hdrRequested":session.get_option("meetdesk-hdr".into()) == "Y",
+        "trueColorRequested":session.get_option("i444".into()) == "Y",
+        "clipboard":!session.get_toggle_option("disable-clipboard".into()),
         "local":hbb_common::whoami::fallible::devicename().unwrap_or_else(|_| crate::hostname())}),
     );
     session.reconnect(false);

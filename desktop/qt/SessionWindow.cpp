@@ -587,6 +587,23 @@ public:
       displaySeparator = displayMenu->addSeparator();
       resolution = displayMenu->addMenu("远端分辨率");
       resolution->setEnabled(false);
+      scaleSeparator = displayMenu->addSeparator();
+      const auto addScale = [this](QMenu* menu, int percent) {
+        auto* choice = menu->addAction(QString("缩放 %1%").arg(percent), this, [this, percent] {
+          refreshScale();
+          send({ { "action", "displayScale" }, { "index", currentDisplay }, { "percent", percent } });
+        });
+        choice->setCheckable(true);
+        choice->setData(percent);
+        scaleChoices.append(choice);
+      };
+      for (int percent : { 100, 125, 150, 175, 200 })
+        addScale(displayMenu, percent);
+      auto* otherScales = displayMenu->addMenu("其他缩放");
+      scaleChoices.append(otherScales->menuAction());
+      for (int percent : { 225, 250, 300, 350, 400, 450, 500 })
+        addScale(otherScales, percent);
+      refreshScale();
     }
     nextDisplay = controls->addAction("切换下一个屏幕", this, [this] {
       selectDisplay((currentDisplay + 1) % displayChoices->actions().size());
@@ -664,6 +681,9 @@ protected:
       for (auto* choice : displayChoices->actions())
         delete choice;
       const auto items = event["items"].toArray();
+      displayDpi.clear();
+      for (const auto value : items)
+        displayDpi.append(number(value.toObject(), "dpiScale"));
       if (currentDisplay >= 0 && currentDisplay < items.size()) {
         const auto geometry = items.at(currentDisplay).toObject();
         if (geometry.contains("scale") && number(geometry, "width") > 0 && number(geometry, "height") > 0) {
@@ -716,9 +736,11 @@ protected:
 #endif
     } else if (type == "quality") {
       quality = event;
+      refreshVideoMode();
       refreshStats();
     } else if (type == "peer") {
       isWindows = text(event, "platform") == "Windows";
+      refreshScale();
       updateVirtualDisplay();
     } else if (type == "virtualDisplay") {
       nextVirtual = event["index"].toInt(-1);
@@ -731,6 +753,16 @@ protected:
 #endif
       setBitrateLabel(number(event, "targetMbps"));
       setFrameRateLabel(number(event, "targetFps"));
+      setEncoding(text(event, "quality"));
+      hdrRequested = flag(event, "hdrRequested");
+      trueColorRequested = flag(event, "trueColorRequested");
+      refreshVideoMode();
+      if (clipboard)
+        clipboard->setChecked(flag(event, "clipboard"));
+    } else if (type == "clipboard" && clipboard) {
+      clipboard->setChecked(flag(event, "enabled"));
+    } else if (type == "permission" && clipboard && text(event, "name") == "clipboard") {
+      clipboard->setEnabled(flag(event, "enabled"));
     } else if (type == "cursor" && !viewOnly) {
       QPixmap pixmap;
       if (pixmap.loadFromData(QByteArray::fromBase64(text(event, "png").toLatin1()), "PNG")) {
@@ -766,10 +798,21 @@ private:
   QAction* nextDisplay;
   QAction* virtualDisplay = nullptr;
   QAction* voice = nullptr;
+  QAction* clipboard = nullptr;
   QAction* fullscreen = nullptr;
+  QAction* scaleSeparator = nullptr;
+  QAction* customBitrate = nullptr;
   QMenu* resolution = nullptr;
   QMenu* bitrateMenu;
   QMenu* frameRateMenu;
+  QMenu* encodingMenu;
+  QAction* moonlightKernel = nullptr;
+  QAction* rustdeskKernel = nullptr;
+  QAction* hdr = nullptr;
+  QAction* trueColor;
+  QAction* regularColor;
+  QList<QAction*> scaleChoices;
+  QList<int> displayDpi;
 #ifdef Q_OS_MACOS
   std::unique_ptr<MacSessionToolbar> toolbar;
   QSlider* bitrateSlider;
@@ -787,6 +830,8 @@ private:
   bool isWindows = false;
   int nextVirtual = -1;
   bool showStats = false;
+  bool hdrRequested = false;
+  bool trueColorRequested = false;
   int volume = 100;
   int currentDisplay = 0;
   int targetBitrate = 0;
@@ -814,11 +859,12 @@ private:
     bitrateMenu->addSeparator();
 #ifdef Q_OS_MACOS
     auto* custom = bitrateMenu->addMenu("自定义");
+    customBitrate = custom->menuAction();
     bitrateSlider = addSlider(custom, "码率", " Mbps", 1, 100, 20);
     custom->addAction("应用自定义码率", this, [this] { setBitrate(bitrateSlider->value()); });
     connect(bitrateSlider, &QSlider::valueChanged, this, [this](int mbps) { setBitrate(mbps); });
 #else
-    bitrateMenu->addAction("自定义…", this, [this] {
+    customBitrate = bitrateMenu->addAction("自定义…", this, [this] {
       bool accepted = false;
       const int mbps = QInputDialog::getInt(this, "串流码率", "目标码率 (Mbps)",
                                            targetBitrate > 0 ? targetBitrate : 20, 1, 100, 1, &accepted);
@@ -826,16 +872,25 @@ private:
         setBitrate(mbps);
     });
 #endif
-    auto* encoding = quality->addMenu("编码预设");
+    customBitrate->setCheckable(true);
+    encodingMenu = quality->addMenu("编码预设");
     const std::array<std::pair<const char*, const char*>, 3> levels{
       { { "均衡", "balanced" }, { "清晰优先", "best" }, { "流畅优先", "low" } }
     };
     for (const auto& level : levels) {
-      encoding->addAction(QString::fromUtf8(level.first), this, [this, mode = level.second] {
+      auto* item = encodingMenu->addAction(QString::fromUtf8(level.first), this, [this, mode = level.second] {
         send({ { "action", "quality" }, { "quality", QLatin1String(mode) } });
         setBitrateLabel(0);
+        setEncoding(QLatin1String(mode));
       });
+      item->setCheckable(true);
+      item->setData(QLatin1String(level.second));
     }
+    auto* customEncoding = encodingMenu->addAction("自定义码率");
+    customEncoding->setData(QStringLiteral("custom"));
+    customEncoding->setCheckable(true);
+    customEncoding->setEnabled(false);
+    customEncoding->setVisible(false);
     frameRateMenu = quality->addMenu("帧率");
     for (int fps : { 144, 120, 90, 60, 30 }) {
       auto* rate = frameRateMenu->addAction(QString("%1 帧").arg(fps), this, [this, fps] {
@@ -845,14 +900,31 @@ private:
       rate->setCheckable(true);
       rate->setData(fps);
     }
+    quality->addSeparator();
+    auto* colors = quality->addMenu("色彩");
+    const auto selectColor = [this](bool enabled) {
+      trueColorRequested = enabled;
+      send({ { "action", "color" }, { "trueColor", enabled } });
+      refreshVideoMode();
+    };
+    trueColor = colors->addAction("真彩（4:4:4）", this, [selectColor] { selectColor(true); });
+    regularColor = colors->addAction("常规色彩（4:2:0）", this, [selectColor] { selectColor(false); });
+    trueColor->setCheckable(true);
+    regularColor->setCheckable(true);
     if (!viewOnly) {
-      quality->addSeparator();
+      hdr = quality->addAction("HDR", this, [this] {
+        hdrRequested = !hdrRequested;
+        send({ { "action", "hdr" }, { "enabled", hdrRequested } });
+        refreshVideoMode();
+      });
+      hdr->setCheckable(true);
       auto* kernel = quality->addMenu("远控内核");
-      kernel->addAction(
-        "Moonlight", this, [this] { send({ { "action", "kernel" }, { "moonlight", true } }); });
-      kernel->addAction(
-        "RustDesk", this, [this] { send({ { "action", "kernel" }, { "moonlight", false } }); });
+      moonlightKernel = kernel->addAction("Moonlight", this, [this] { selectKernel(true); });
+      rustdeskKernel = kernel->addAction("RustDesk", this, [this] { selectKernel(false); });
+      moonlightKernel->setCheckable(true);
+      rustdeskKernel->setCheckable(true);
     }
+    refreshVideoMode();
   }
 
   void buildWindowMenu(QMenu* controls)
@@ -910,7 +982,8 @@ private:
     security->addAction("切换远端输入阻止", this, [this] { toggle("block-input"); });
 
     auto* devices = section(controls, "外设", "cable.connector");
-    devices->addAction("切换剪贴板同步", this, [this] { toggle("disable-clipboard"); });
+    clipboard = devices->addAction("共享剪贴板", this, [this] { toggle("disable-clipboard"); });
+    clipboard->setCheckable(true);
     voice = devices->addAction("语音通话");
     voice->setCheckable(true);
     connect(voice, &QAction::triggered, this, [this](bool enabled) {
@@ -992,6 +1065,7 @@ private:
     displayMenu->setTitle(name);
     displayMenu->setEnabled(!choices.isEmpty());
     refreshResolution();
+    refreshScale();
 #ifdef Q_OS_MACOS
     toolbar->setDisplay(name, !choices.isEmpty());
 #else
@@ -1007,6 +1081,50 @@ private:
     resolution->setEnabled(!resolution->isEmpty() && currentDisplay >= 0);
     for (auto* choice : resolution->actions())
       choice->setChecked(choice->data().toSize() == screen->remote.size());
+  }
+
+  void refreshScale()
+  {
+    if (scaleSeparator)
+      scaleSeparator->setVisible(isWindows);
+    const int percent = displayDpi.value(currentDisplay);
+    for (auto* choice : scaleChoices) {
+      choice->setVisible(isWindows);
+      choice->setEnabled(percent > 0);
+      if (choice->isCheckable())
+        choice->setChecked(choice->data().toInt() == percent);
+    }
+  }
+
+  void setEncoding(const QString& preset)
+  {
+    for (auto* action : encodingMenu->actions()) {
+      if (action->data().toString() == "custom")
+        action->setVisible(preset == "custom");
+      action->setChecked(action->data().toString() == preset);
+    }
+  }
+
+  void selectKernel(bool moonlight)
+  {
+    send({ { "action", "kernel" }, { "moonlight", moonlight } });
+    refreshVideoMode();
+  }
+
+  void refreshVideoMode()
+  {
+    const bool usingMoonlight = text(quality, "kernel") == "moonlight";
+    const bool usingTrueColor = flag(quality, "trueColor");
+    trueColor->setChecked(usingTrueColor);
+    regularColor->setChecked(!usingTrueColor);
+    trueColor->setText(trueColorRequested && !usingTrueColor ? "真彩（已请求）" : "真彩（4:4:4）");
+    if (hdr) {
+      const bool usingHdr = flag(quality, "hdr");
+      hdr->setChecked(usingHdr);
+      hdr->setText(hdrRequested && !usingHdr ? "HDR（已请求）" : "HDR");
+      moonlightKernel->setChecked(usingMoonlight);
+      rustdeskKernel->setChecked(!usingMoonlight);
+    }
   }
 
   void updateVirtualDisplay()
@@ -1028,9 +1146,10 @@ private:
     targetBitrate = mbps;
     bitrateMenu->setTitle(mbps == 0 ? QStringLiteral("码率 · 自动") : QString("码率 · %1 Mbps").arg(mbps));
     for (auto* preset : bitrateMenu->actions()) {
-      if (preset->isCheckable())
+      if (preset->isCheckable() && preset != customBitrate)
         preset->setChecked(preset->data().toInt() == mbps);
     }
+    customBitrate->setChecked(mbps > 0 && mbps != 8 && mbps != 14 && mbps != 30);
 #ifdef Q_OS_MACOS
     if (mbps > 0) {
       const QSignalBlocker guard(bitrateSlider);
@@ -1050,6 +1169,7 @@ private:
   {
     send({ { "action", "bitrate" }, { "mbps", mbps } });
     setBitrateLabel(mbps);
+    setEncoding(mbps == 0 ? QStringLiteral("balanced") : QStringLiteral("custom"));
   }
 
   void refreshStats()

@@ -275,8 +275,9 @@ int main(int argc, char *argv[]) {
   const bool meetdesk_display_selected = !config::video.output_name.empty()
     && std::getenv("MEETDESK_SUNSHINE_DISPLAY") != nullptr;
   if (meetdesk_display_selected) {
-    // The embedded viewer negotiates H.264. Avoid probing codecs it cannot request.
-    config::video.hevc_mode = 1;
+    // Probe HEVC for HDR sessions only. SDR sessions use H.264.
+    const auto *hdr = std::getenv("MEETDESK_VIDEO_HDR");
+    config::video.hevc_mode = hdr && std::string_view {hdr} == "1" ? 0 : 1;
     config::video.av1_mode = 1;
     config::input.controller = false;
   }

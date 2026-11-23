@@ -219,6 +219,14 @@ pub fn run() -> ResultType<()> {
             let settings: NativeHost = read_settings()?;
             configure(&settings.profile, false)?;
             std::env::set_var("MEETDESK_CM_ID", &settings.profile.id);
+            #[cfg(windows)]
+            if crate::platform::is_elevated(None).unwrap_or(false) && !crate::platform::is_root() {
+                use crate::portable_service::client;
+                client::set_quick_support(true);
+                if let Err(error) = client::start_portable_service(client::StartPara::Direct) {
+                    hbb_common::log::warn!("Could not start Windows desktop helper: {error}");
+                }
+            }
             // Retain RustDesk's local connection manager and file-system IPC.
             std::thread::spawn(|| crate::ipc::start(""));
             exit_with_parent();
@@ -235,6 +243,17 @@ pub fn run() -> ResultType<()> {
             result
         }
         Some("viewer") => run_viewer(read_settings()?),
+        #[cfg(windows)]
+        Some(role @ ("--portable-service" | "--elevate" | "--run-as-system"))
+            if crate::portable_service::portable_service_shmem_name_from_args().is_some() =>
+        {
+            crate::platform::elevate_or_run_as_system(
+                false,
+                role == "--elevate",
+                role == "--run-as-system",
+            );
+            Ok(())
+        }
         Some("--cm") => {
             set_identity(
                 &std::env::var("MEETDESK_CM_ID").context("missing connection manager profile")?,

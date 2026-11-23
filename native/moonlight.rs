@@ -52,6 +52,7 @@ struct Stream {
     child: Child,
     started: Instant,
     event: Arc<AtomicU8>,
+    video_mode: Arc<AtomicU8>,
     stats: Arc<Mutex<String>>,
 }
 
@@ -72,6 +73,14 @@ impl Stream {
             .arg(offer.size.1.to_string())
             .env("MEETDESK_VIDEO_FPS", offer.profile.fps.to_string())
             .env(
+                "MEETDESK_VIDEO_HDR",
+                if offer.profile.hdr { "1" } else { "0" },
+            )
+            .env(
+                "MEETDESK_VIDEO_444",
+                if offer.profile.true_color { "1" } else { "0" },
+            )
+            .env(
                 "MEETDESK_VIDEO_BITRATE_KBPS",
                 offer.profile.bitrate_kbps(offer.size).to_string(),
             )
@@ -83,16 +92,22 @@ impl Stream {
             .stdout(Stdio::piped())
             .spawn()?;
         let event = Arc::new(AtomicU8::new(WAITING));
+        let video_mode = Arc::new(AtomicU8::new(0));
         let stats = Arc::new(Mutex::new(String::new()));
         if let Some(stdout) = child.stdout.take() {
             let event = event.clone();
             let stats = stats.clone();
-            std::thread::spawn(move || monitor_output(stdout, event, stats));
+            let video_mode = video_mode.clone();
+            std::thread::spawn(move || {
+                read_output(stdout, &event, &stats, &video_mode, present_frame);
+                event.store(ENDED, Ordering::Release);
+            });
         }
         Ok(Self {
             child,
             started: Instant::now(),
             event,
+            video_mode,
             stats,
         })
     }
@@ -118,15 +133,11 @@ impl Drop for Stream {
     }
 }
 
-fn monitor_output(stdout: impl Read, event: Arc<AtomicU8>, stats: Arc<Mutex<String>>) {
-    read_output(stdout, &event, &stats, present_frame);
-    event.store(ENDED, Ordering::Release);
-}
-
 fn read_output(
     stdout: impl Read,
     event: &AtomicU8,
     stats: &Mutex<String>,
+    video_mode: &AtomicU8,
     mut present: impl FnMut(u32, u32, &[u8]) -> bool,
 ) {
     let mut input = BufReader::new(stdout);
@@ -156,6 +167,10 @@ fn read_output(
             if event.load(Ordering::Acquire) != ENDED && present(width, height, &pixels) {
                 let _ =
                     event.compare_exchange(WAITING, STREAMING, Ordering::AcqRel, Ordering::Acquire);
+            }
+        } else if let Some(mode) = header.strip_prefix("MEETDESK_VIDEO_MODE ") {
+            if let Some(mode) = mode.parse::<u8>().ok().filter(|mode| *mode < 4) {
+                video_mode.store(mode, Ordering::Release);
             }
         } else if let Some(sample) = header.strip_prefix("MEETDESK_MOONLIGHT_STATS ") {
             let fields: Vec<_> = sample.split_ascii_whitespace().collect();
@@ -217,6 +232,8 @@ struct Display {
 pub(crate) struct VideoProfile {
     pub(crate) mbps: u32,
     pub(crate) fps: u32,
+    hdr: bool,
+    true_color: bool,
     auto_percent: u32,
 }
 
@@ -235,6 +252,8 @@ impl VideoProfile {
         };
         Self {
             mbps: mbps.min(100),
+            hdr: option("meetdesk-hdr") == "Y",
+            true_color: option("i444") == "Y",
             fps: option("custom-fps")
                 .parse::<u32>()
                 .unwrap_or(60)
@@ -281,6 +300,7 @@ pub(crate) struct Round {
     request_id: u32,
     awaiting_offer: bool,
     supported: bool,
+    secure_desktop: bool,
     profile: VideoProfile,
 }
 
@@ -302,6 +322,7 @@ impl Round {
             request_id: 0,
             awaiting_offer: false,
             supported: false,
+            secure_desktop: false,
             profile,
         })
     }
@@ -341,7 +362,12 @@ impl Round {
         if profile == self.profile {
             return None;
         }
+        let restart =
+            self.profile.hdr != profile.hdr || self.profile.true_color != profile.true_color;
         self.profile = profile;
+        if restart {
+            return self.display.and_then(|display| self.start_display(display));
+        }
         if self.awaiting_offer {
             return None;
         }
@@ -373,6 +399,9 @@ impl Round {
             return None;
         }
         self.display = Some(display);
+        if self.secure_desktop {
+            return None;
+        }
         if crate::meetdesk_streaming_paths::moonlight().is_none() {
             state.unavailable = "client-missing";
             return None;
@@ -396,11 +425,31 @@ impl Round {
         misc.set_meetdesk_embedded_request(MeetdeskStreamRequest {
             id: self.request_id,
             display: display.index as u32,
+            hdr: self.profile.hdr,
             ..Default::default()
         });
         let mut message = Message::new();
         message.set_misc(misc);
         Some(message)
+    }
+
+    pub(crate) fn set_secure_desktop(&mut self, secure: bool) -> Option<Message> {
+        if self.secure_desktop == secure {
+            return None;
+        }
+        self.secure_desktop = secure;
+        if !secure {
+            return self.display.and_then(|display| self.start_display(display));
+        }
+        let mut state = STATE.lock().ok()?;
+        if state.round == Some(self.id) {
+            state.stop_stream();
+            state.offer = None;
+            state.unavailable = "secure-desktop";
+            self.relay.take();
+            self.awaiting_offer = false;
+        }
+        None
     }
 
     pub(crate) async fn negotiate(
@@ -583,6 +632,13 @@ pub(crate) fn stats() -> String {
         .unwrap_or_default()
 }
 
+pub(crate) fn video_mode() -> Option<(bool, bool)> {
+    let state = STATE.lock().ok()?;
+    let stream = state.stream.as_ref().filter(|stream| stream.ready())?;
+    let mode = stream.video_mode.load(Ordering::Acquire);
+    Some((mode & 1 != 0, mode & 2 != 0))
+}
+
 pub(crate) fn shutdown() {
     if let Ok(mut state) = STATE.lock() {
         state.stopped = true;
@@ -604,26 +660,44 @@ mod tests {
     #[test]
     fn moonlight_activates_only_after_the_shared_view_presents_a_complete_frame() {
         let event = AtomicU8::new(WAITING);
+        let video_mode = AtomicU8::new(0);
         let stats = Mutex::new(String::new());
         let header = b"MEETDESK_FRAME 1 1\n";
         let incomplete = [header.as_slice(), &[1, 2]].concat();
-        read_output(incomplete.as_slice(), &event, &stats, |_, _, _| {
-            panic!("truncated frame")
-        });
+        read_output(
+            incomplete.as_slice(),
+            &event,
+            &stats,
+            &video_mode,
+            |_, _, _| panic!("truncated frame"),
+        );
         assert_eq!(event.load(Ordering::Acquire), WAITING);
-        let complete = [header.as_slice(), &[1, 2, 3, 255]].concat();
-        read_output(complete.as_slice(), &event, &stats, |_, _, _| false);
+        let complete = [
+            b"MEETDESK_VIDEO_MODE 3\n".as_slice(),
+            header.as_slice(),
+            &[1, 2, 3, 255],
+        ]
+        .concat();
+        read_output(
+            complete.as_slice(),
+            &event,
+            &stats,
+            &video_mode,
+            |_, _, _| false,
+        );
         assert_eq!(event.load(Ordering::Acquire), WAITING);
         read_output(
             complete.as_slice(),
             &event,
             &stats,
+            &video_mode,
             |width, height, pixels| {
                 assert_eq!((width, height, pixels), (1, 1, &[1, 2, 3, 255][..]));
                 true
             },
         );
         assert_eq!(event.load(Ordering::Acquire), STREAMING);
+        assert_eq!(video_mode.load(Ordering::Acquire), 3);
     }
 
     #[test]
@@ -675,6 +749,7 @@ mod tests {
                 child,
                 started: Instant::now(),
                 event: event.clone(),
+                video_mode: Arc::new(AtomicU8::new(0)),
                 stats: Arc::new(Mutex::new(String::new())),
             }),
             failed: false,

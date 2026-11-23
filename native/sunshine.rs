@@ -20,7 +20,12 @@ pub(super) struct Host {
 }
 
 impl Host {
-    pub(super) async fn start(id: u32, display: String, output: Sender) -> io::Result<Self> {
+    pub(super) async fn start(
+        id: u32,
+        display: String,
+        hdr: bool,
+        output: Sender,
+    ) -> io::Result<Self> {
         let executable = crate::meetdesk_streaming_paths::sunshine().ok_or_else(|| {
             io::Error::new(io::ErrorKind::NotFound, "bundled Sunshine is missing")
         })?;
@@ -47,6 +52,7 @@ impl Host {
             .env("MEETDESK_SUNSHINE_DATA", data.path())
             .env("MEETDESK_SUNSHINE_SESSION", &token)
             .env("MEETDESK_SUNSHINE_DISPLAY", display)
+            .env("MEETDESK_VIDEO_HDR", if hdr { "1" } else { "0" })
             .arg(format!("port={}", address.port()))
             .arg("--meetdesk-display-stream")
             .stdin(Stdio::piped())
@@ -90,7 +96,10 @@ impl Host {
         self.offer.clone()
     }
 
-    pub(super) async fn update_profile(&mut self, profile: &MeetdeskStreamProfile) -> io::Result<()> {
+    pub(super) async fn update_profile(
+        &mut self,
+        profile: &MeetdeskStreamProfile,
+    ) -> io::Result<()> {
         if !(5..=144).contains(&profile.fps) || !(1000..=100_000).contains(&profile.bitrate_kbps) {
             return Ok(());
         }

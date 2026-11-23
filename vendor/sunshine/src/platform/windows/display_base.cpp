@@ -774,9 +774,11 @@ namespace platf::dxgi {
   }
 
   float display_base_t::sdr_white_scale() {
+    // Use 203 nits when Windows cannot query the active path's reference white.
+    constexpr float fallback_white_scale = 203.0f / 80.0f;
     DXGI_OUTPUT_DESC output_desc {};
     if (FAILED(output->GetDesc(&output_desc))) {
-      return 1.0f;
+      return fallback_white_scale;
     }
 
     for (int attempt = 0; attempt < 2; ++attempt) {
@@ -812,7 +814,7 @@ namespace platf::dxgi {
       break;
     }
 
-    return 1.0f;
+    return fallback_white_scale;
   }
 
   bool display_base_t::get_hdr_metadata(SS_HDR_METADATA &metadata) {

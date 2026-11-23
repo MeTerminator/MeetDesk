@@ -46,6 +46,8 @@ struct Registered {
     owner: String,
     #[serde(flatten)]
     device: Device,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    windows_sharing: Option<bool>,
     #[serde(skip)]
     last_seen: Option<Instant>,
     #[serde(skip)]
@@ -331,6 +333,7 @@ async fn login(
             Registered {
                 owner: input.username.clone(),
                 device,
+                windows_sharing: None,
                 last_seen: None,
                 signaling_online: false,
                 direct: None,
@@ -452,11 +455,22 @@ async fn sharing(
     let mut state = b.registry()?;
     let user = state.member(&headers)?;
     let device = state.devices.get_mut(&user.device).ok_or(NOT_FOUND)?;
+    if input.enabled && !is_online(device) {
+        return Err(CONFLICT);
+    }
+    if device.device.platform == "windows" && device.windows_sharing != Some(input.enabled) {
+        let previous = device.windows_sharing.replace(input.enabled);
+        if b.persist(&state).is_err() {
+            if let Some(device) = state.devices.get_mut(&user.device) {
+                device.windows_sharing = previous;
+            }
+            return Err(STORAGE_ERROR);
+        }
+    }
+    let device = state.devices.get_mut(&user.device).ok_or(NOT_FOUND)?;
     device.device.sharing = is_online(device) && input.enabled;
     if !input.enabled {
         state.leases.retain(|_, l| l.to != user.device);
-    } else if !device.device.sharing {
-        return Err(CONFLICT);
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -474,6 +488,9 @@ async fn pulse(
     let device = state.devices.get_mut(&user.device).ok_or(NOT_FOUND)?;
     device.last_seen = Some(Instant::now());
     device.signaling_online = input.signaling_online;
+    if device.device.platform == "windows" {
+        device.device.sharing = device.signaling_online && device.windows_sharing.unwrap_or(true);
+    }
     let sharing = device.device.sharing && device.signaling_online;
     device.direct = input
         .direct

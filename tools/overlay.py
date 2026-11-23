@@ -306,6 +306,7 @@ replace(
 message MeetdeskStreamRequest {
   uint32 id = 1;
   uint32 display = 2;
+  bool hdr = 3;
 }
 
 message MeetdeskStreamProfile {
@@ -319,7 +320,7 @@ message Misc {""",
 replace(
     message_proto,
     "    DisplayScale change_display_scale = 40;",
-    "    DisplayScale change_display_scale = 40;\n    uint32 meetdesk_embedded_active = 50007;\n    bytes meetdesk_moonlight_relay = 50002;\n    MeetdeskStreamRequest meetdesk_embedded_request = 50005;\n    MeetdeskStreamOffer meetdesk_stream_offer = 50006;\n    MeetdeskStreamProfile meetdesk_stream_profile = 50008;",
+    "    DisplayScale change_display_scale = 40;\n    uint32 meetdesk_embedded_active = 50007;\n    bytes meetdesk_moonlight_relay = 50002;\n    MeetdeskStreamRequest meetdesk_embedded_request = 50005;\n    MeetdeskStreamOffer meetdesk_stream_offer = 50006;\n    MeetdeskStreamProfile meetdesk_stream_profile = 50008;\n    bool meetdesk_secure_desktop = 50009;",
 )
 replace(
     connection,
@@ -366,7 +367,35 @@ replace(
         let mut stream_start = hbb_common::tokio::task::JoinSet::new();
         let mut stream_host: Option<crate::meetdesk_sunshine::Host> = None;
         let mut stream_request_id = 0;
+        #[cfg(windows)]
+        let mut meetdesk_secure_desktop = false;
         let (tx_input, _rx_input) = std_mpsc::channel();""",
+)
+replace(
+    connection,
+    "                    #[cfg(windows)]\n                    conn.portable_check();",
+    """                    #[cfg(windows)]
+                    conn.portable_check();
+                    #[cfg(windows)]
+                    if conn.meetdesk_stream_supported {
+                        let secure = crate::platform::windows::is_logon_screen();
+                        if secure != meetdesk_secure_desktop {
+                            meetdesk_secure_desktop = secure;
+                            if secure {
+                                stream_start.abort_all();
+                                stream_host.take();
+                                conn.meetdesk_moonlight_active = false;
+                                conn.refresh_video_display(None);
+                            }
+                            let mut misc = Misc::new();
+                            misc.set_meetdesk_secure_desktop(secure);
+                            let mut message = Message::new();
+                            message.set_misc(misc);
+                            if conn.stream.send(&message).await.is_err() {
+                                break;
+                            }
+                        }
+                    }""",
 )
 replace(
     connection,
@@ -381,6 +410,10 @@ replace(
                                             Some(misc::Union::MeetdeskEmbeddedRequest(request)) => {
                                                 if request.id > stream_request_id && stream_authorized() {
                                                     stream_request_id = request.id;
+                                                    #[cfg(windows)]
+                                                    if meetdesk_secure_desktop {
+                                                        continue;
+                                                    }
                                                     stream_start.abort_all();
                                                     stream_host.take();
                                                     if conn.meetdesk_moonlight_active {
@@ -392,9 +425,10 @@ replace(
                                                         .filter(|display| !display.name.is_empty() && request.display as usize == conn.display_idx)
                                                         .map(|display| display.name);
                                                     let id = request.id;
+                                                    let hdr = request.hdr;
                                                     stream_start.spawn(async move {
                                                         let result = match display {
-                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, output).await,
+                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, hdr, output).await,
                                                             None => Err(std::io::Error::other("selected display is unavailable")),
                                                         };
                                                         (id, result)
@@ -593,6 +627,14 @@ replace(
                 return true;
             }
             if let Some(message::Union::Misc(misc)) = msg_in.union.as_ref() {
+                if let Some(misc::Union::MeetdeskSecureDesktop(secure)) = misc.union.as_ref() {
+                    if let Some(request) = kernel_round.as_mut().and_then(|round| round.set_secure_desktop(*secure)) {
+                        if peer.send(&request).await.is_err() {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
                 if let Some(misc::Union::MeetdeskStreamOffer(offer)) = misc.union.as_ref() {
                     if let Some(round) = kernel_round.as_mut() {
                         round.negotiate(offer.clone(), moonlight_tx.clone()).await;

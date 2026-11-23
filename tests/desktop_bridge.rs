@@ -146,6 +146,33 @@ cat >/dev/null
             .await?
             .error_for_status()?;
     }
+    let remote_presence: Value = client
+        .post(format!("{base}/v1/pulse"))
+        .bearer_auth(remote_token)
+        .json(&json!({"signaling_online":true}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(remote_presence["sharing"], true);
+    client
+        .put(format!("{base}/v1/sharing"))
+        .bearer_auth(remote_token)
+        .json(&json!({"enabled":false}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let remote_presence: Value = client
+        .post(format!("{base}/v1/pulse"))
+        .bearer_auth(remote_token)
+        .json(&json!({"signaling_online":true}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(remote_presence["sharing"], false);
     client
         .put(format!("{base}/v1/sharing"))
         .bearer_auth(remote_token)

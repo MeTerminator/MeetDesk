@@ -54,7 +54,7 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
     let foreign = register("other", 2).await?;
     assert_ne!(b.device_id, foreign.device_id);
     for device in [&a, &b, &foreign] {
-        client
+        let presence: Presence = client
             .post(format!("{base}/pulse"))
             .json(&Pulse {
                 signaling_online: true,
@@ -63,7 +63,10 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
             .bearer_auth(&device.token)
             .send()
             .await?
-            .error_for_status()?;
+            .error_for_status()?
+            .json()
+            .await?;
+        assert!(!presence.sharing);
     }
     client
         .put(format!("{base}/sharing"))
