@@ -25,6 +25,7 @@ if sys.argv[3] == "server":
     sys.exit()
 
 replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-type = ["rlib"]')
+write("src/meetdesk_qt_session.rs", (root / "native/qt_session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_file_location_icons.rs", (root / "native/file_location_icons.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_file_locations.rs", (root / "native/file_locations.rs").read_text(encoding="utf-8"))
@@ -37,8 +38,8 @@ write("src/meetdesk_moonlight_relay.rs", (root / "native/moonlight_relay.rs").re
 write("src/meetdesk_streaming_paths.rs", '#![allow(dead_code)]\n' + (root / "src/streaming_paths.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text(encoding="utf-8"))
 (source / "src/bin").mkdir(exist_ok=True)
-write("src/bin/meetdesk-native.rs", "fn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
-replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
+write("src/bin/meetdesk-native.rs", "#![cfg_attr(windows, windows_subsystem = \"windows\")]\nfn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
+replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[cfg(any(target_os = \"macos\", windows))]\nmod meetdesk_qt_session;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
 replace(
     "libs/hbb_common/src/config.rs",
     "    pub fn path<P: AsRef<Path>>(p: P) -> PathBuf {",

@@ -1,12 +1,13 @@
 # MeetDesk 远控链路技术报告
 
-MeetDesk 由 Rust 编写的设备控制台、Rust 账号服务、基于 RustDesk 构建的原生会话程序和自托管的 `hbbs`／`hbbr` 组成。账号服务器负责身份和授权。RustDesk 原生会话提供远控和文件传输。完整控制会话可通过内置 Sunshine 和 Moonlight 传输屏幕、声音和输入。设备控制台由原生 Rust 窗口呈现，使用应用内状态发起账号请求和启动本机原生引擎。RustDesk 会话和内核切换在 Sciter 桌面会话窗口中操作。
+MeetDesk 由设备控制台、Rust 账号服务、基于 RustDesk 构建的原生会话程序和自托管的 `hbbs`／`hbbr` 组成。macOS 和 Windows 使用同一套 Qt Widgets 设备控制台。控制台通过子进程管道向 Rust 核心发出账号和设备请求。Rust 核心管理登录状态、设备身份、会话授权及会话进程的生命周期。完整控制会话可通过内置 Sunshine 和 Moonlight 传输屏幕、声音和输入，RustDesk 会话进程通过匿名管道将事件和画面交给 Qt 会话窗口，并读取键鼠、显示器、文件及端口映射指令。
 
 ## 1. 版本与模块
 
 | 模块 | 责任 | 代码入口 |
 | --- | --- | --- |
-| `meetdesk` | 本机页面、HTTPS 登录、启动与回收原生会话进程 | [控制台](../src/bin/meetdesk.rs)、[页面渲染](../src/bin/meetdesk/ui.rs) |
+| `meetdesk` | 设备控制台、设置与会话入口 | [Qt 控制台](../desktop/qt/MeetDesk.cpp)、[Qt 会话窗口](../desktop/qt/SessionWindow.cpp)、[Linux egui](../src/bin/meetdesk/ui.rs) |
+| `meetdesk-core` | HTTPS 登录、设备状态、启动与回收原生会话进程 | [客户端核心](../src/bin/meetdesk.rs)、[桌面进程接口](../src/bin/meetdesk/bridge.rs) |
 | `meetdesk-server` | TLS 终止、账号、设备注册、在线状态与会话授权 | [服务入口](../src/bin/meetdesk-server.rs)、[账号与设备逻辑](../src/broker.rs) |
 | `meetdesk-native` | 取用授权、接入 RustDesk 被控端和原生会话窗口 | [原生接入](../native/session.rs)、[构建时补丁](../tools/overlay.py) |
 | `hbbs` | RustDesk 设备 ID 与公钥登记、对端发现、打洞协调 | [信令服务](../vendor/meetdesk-server/src/rendezvous_server.rs) |

@@ -1,5 +1,5 @@
 #[cfg(windows)]
-pub(super) use windows::{is_elevated, relaunch, show_startup_error, wait_for_previous};
+pub(super) use windows::{is_elevated, relaunch, wait_for_previous};
 
 fn command_line(arguments: impl IntoIterator<Item = Vec<u16>>) -> Vec<u16> {
     use std::iter::repeat_n;
@@ -64,7 +64,7 @@ mod windows {
         },
         UI::{
             Shell::{ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW},
-            WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, SW_SHOWNORMAL},
+            WindowsAndMessaging::SW_SHOWNORMAL,
         },
     };
 
@@ -90,6 +90,7 @@ mod windows {
 
     pub(in super::super) fn relaunch() -> io::Result<bool> {
         let file: Vec<_> = std::env::current_exe()?
+            .with_file_name("meetdesk.exe")
             .as_os_str()
             .encode_wide()
             .chain([0])
@@ -127,14 +128,6 @@ mod windows {
             Ok(false)
         } else {
             Err(error)
-        }
-    }
-
-    pub(in super::super) fn show_startup_error(error: &anyhow::Error) {
-        let message: Vec<_> = format!("{error:#}").encode_utf16().chain([0]).collect();
-        let title: Vec<_> = "MeetDesk".encode_utf16().chain([0]).collect();
-        unsafe {
-            MessageBoxW(null_mut(), message.as_ptr(), title.as_ptr(), MB_ICONERROR);
         }
     }
 

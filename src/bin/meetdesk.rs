@@ -45,35 +45,18 @@ struct Panel {
     portable_data: Option<PathBuf>,
 }
 
-#[cfg(windows)]
-fn main() -> std::process::ExitCode {
-    match run() {
-        Ok(()) => std::process::ExitCode::SUCCESS,
-        Err(error) => {
-            elevation::show_startup_error(&error);
-            std::process::ExitCode::FAILURE
-        }
-    }
-}
-
-#[cfg(not(windows))]
 fn main() -> Result<()> {
     run()
 }
 
 fn run() -> Result<()> {
-    let mut flags = std::env::args_os().skip(1).peekable();
+    let mut flags = std::env::args_os().skip(1);
     #[cfg(windows)]
     let mut portable = std::env::current_exe()?
         .with_file_name("portable.dat")
         .is_file();
     #[cfg(windows)]
     let mut previous_process = None;
-    #[cfg(windows)]
-    if flags.peek().is_some_and(|flag| flag == "--portable") {
-        flags.next();
-        portable = true;
-    }
     let mut data = None;
     let mut engine = None;
     let mut ca = None;
@@ -146,6 +129,9 @@ fn run() -> Result<()> {
         portable_data: portable.then(|| data.clone()),
     });
     let runtime = tokio::runtime::Runtime::new()?;
+    #[cfg(any(target_os = "macos", windows))]
+    let result = runtime.block_on(bridge::run(&panel, &data));
+    #[cfg(not(any(target_os = "macos", windows)))]
     let result = ui::run(panel.clone(), runtime.handle().clone(), data);
     runtime.block_on(panel.logout());
     result
@@ -185,7 +171,14 @@ fn install_key(dir: &Path) -> Result<String> {
 }
 
 fn hostname() -> String {
-    Command::new("hostname")
+    let mut command = Command::new("hostname");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
         .output()
         .ok()
         .filter(|result| result.status.success())
@@ -308,6 +301,18 @@ impl Panel {
                     .env("MEETDESK_PORTABLE_DATA", data)
                     .env("MEETDESK_MOONLIGHT_DATA", data.join("Moonlight"));
             }
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            let executable = std::env::current_exe()?.with_file_name(if cfg!(windows) {
+                "meetdesk.exe"
+            } else {
+                "meetdesk"
+            });
+            command.env("MEETDESK_QT_FRONTEND", executable);
+            // Keep the desktop protocol pipes private to the core. RustDesk can
+            // start helper processes whose lifetime extends beyond its own.
+            command.stdout(Stdio::null()).stderr(Stdio::null());
         }
         let mut child = command
             .arg(role)
@@ -533,5 +538,10 @@ impl Panel {
     }
 }
 
+#[cfg(any(target_os = "macos", windows))]
+#[path = "meetdesk/bridge.rs"]
+mod bridge;
+
+#[cfg(not(any(target_os = "macos", windows)))]
 #[path = "meetdesk/ui.rs"]
 mod ui;

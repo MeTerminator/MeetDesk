@@ -1,0 +1,787 @@
+#include "SessionWindow.h"
+
+#include <QApplication>
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFormLayout>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMainWindow>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPixmap>
+#include <QStyle>
+#include <QMap>
+#include <QMessageBox>
+#include <QProcess>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QSplitter>
+#include <QStackedWidget>
+#include <QTimer>
+#include <QTreeWidget>
+#include <array>
+
+namespace {
+
+struct Mode {
+    const char *id;
+    const char *title;
+};
+
+constexpr std::array<Mode, 4> modes{{
+    {"control", "进入桌面"}, {"files", "文件传输"},
+    {"view", "观看模式"}, {"tunnel", "端口映射"},
+}};
+
+const QStringList groups{"电脑", "手机和平板", "电视", "其他设备"};
+
+QString value(const QJsonObject &object, const char *key)
+{
+    return object.value(QLatin1String(key)).toString();
+}
+
+bool flag(const QJsonObject &object, const char *key)
+{
+    return object.value(QLatin1String(key)).toBool();
+}
+
+int platformGroup(const QString &platform)
+{
+    if (platform == "windows" || platform == "macos" || platform == "darwin" || platform == "linux")
+        return 0;
+    if (platform == "android" || platform == "ios")
+        return 1;
+    if (platform == "tvos")
+        return 2;
+    return 3;
+}
+
+QString platformName(const QString &platform)
+{
+    const QMap<QString, QString> names{{"windows", "Windows"}, {"macos", "macOS"}, {"darwin", "macOS"},
+                                      {"linux", "Linux"}, {"android", "Android"}, {"ios", "iOS"}, {"tvos", "tvOS"}};
+    return names.value(platform, platform);
+}
+
+QString status(const QJsonObject &device)
+{
+    return flag(device, "online") ? QStringLiteral("在线") : QStringLiteral("离线");
+}
+
+QLabel *plainLabel(const QString &text = {})
+{
+    auto *label = new QLabel(text);
+    label->setTextFormat(Qt::PlainText);
+    return label;
+}
+
+QLabel *heading(const QString &text, int points)
+{
+    auto *label = plainLabel(text);
+    QFont font = label->font();
+    font.setPointSize(points);
+    font.setBold(true);
+    label->setFont(font);
+    return label;
+}
+
+void setMargins(QLayout *layout)
+{
+    layout->setContentsMargins(24, 20, 24, 20);
+    layout->setSpacing(12);
+}
+
+class DeviceCover : public QWidget {
+public:
+    DeviceCover()
+    {
+        setMinimumHeight(170);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform);
+        QPainterPath clip;
+        clip.addRoundedRect(rect(), 11, 11);
+        painter.setClipPath(clip);
+        painter.fillRect(rect(), QColor("#142b3e"));
+        if (!cover.isNull()) {
+            const auto scaled = cover.size().scaled(size(), Qt::KeepAspectRatioByExpanding);
+            const QRect target(QPoint((width() - scaled.width()) / 2, (height() - scaled.height()) / 2), scaled);
+            painter.drawPixmap(target, cover);
+        }
+        QLinearGradient shade(0, 0, width(), height() / 2.0);
+        shade.setColorAt(0, QColor(5, 26, 40, 245));
+        shade.setColorAt(1, QColor(5, 26, 40, 82));
+        painter.fillRect(rect(), shade);
+    }
+
+private:
+    QPixmap cover{":/desktop-cover.jpg"};
+};
+
+class DesktopWindow final : public QMainWindow {
+public:
+    explicit DesktopWindow(const QStringList &arguments)
+    {
+        setWindowTitle("MeetDesk");
+        resize(960, 630);
+        setMinimumSize(700, 500);
+
+        pages = new QStackedWidget;
+        setCentralWidget(pages);
+        buildLogin();
+        buildWorkspace();
+
+        connect(&core, &QProcess::started, this, [this] { request({{"action", "refresh"}}); });
+        connect(&core, &QProcess::readyReadStandardOutput, this, [this] { receive(); });
+        connect(&core, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) {
+                if (closing)
+                    close();
+                else
+                    disconnected("无法启动 MeetDesk 核心：" + core.errorString());
+            }
+        });
+        connect(&core, &QProcess::finished, this, [this](int, QProcess::ExitStatus) {
+            receive();
+            if (closing) {
+                close();
+                return;
+            }
+            const auto details = QString::fromUtf8(core.readAllStandardError()).trimmed();
+            disconnected(details.isEmpty() ? QStringLiteral("MeetDesk 核心已退出。请重新打开应用。") : details);
+        });
+        connect(&poll, &QTimer::timeout, this, [this] {
+            if (!account().isEmpty() && !QApplication::activeModalWidget())
+                request({{"action", "refresh"}});
+        });
+        poll.start(8000);
+
+#ifdef Q_OS_WIN
+        const auto program = QStringLiteral("/meetdesk-core.exe");
+#else
+        const auto program = QStringLiteral("/meetdesk-core");
+#endif
+        core.start(QCoreApplication::applicationDirPath() + program, arguments);
+        render();
+    }
+
+protected:
+    void closeEvent(QCloseEvent *event) override
+    {
+        if (core.state() == QProcess::NotRunning) {
+            event->accept();
+            return;
+        }
+        event->ignore();
+        if (closing)
+            return;
+        closing = true;
+        poll.stop();
+        centralWidget()->setEnabled(false);
+        core.write("{\"action\":\"shutdown\"}\n");
+        core.closeWriteChannel();
+        QTimer::singleShot(20000, &core, [this] {
+            if (core.state() != QProcess::NotRunning)
+                core.kill();
+        });
+    }
+
+private:
+    QJsonObject account() const { return state.value("account").toObject(); }
+    QJsonArray devices() const { return state.value("devices").toArray(); }
+
+    QJsonObject device(const QString &id) const
+    {
+        for (const auto entry : devices()) {
+            const auto object = entry.toObject();
+            if (value(object, "id") == id)
+                return object;
+        }
+        return {};
+    }
+
+    QJsonArray shortcuts(const QString &id) const
+    {
+        return state.value("shortcuts").toObject().value(id).toArray();
+    }
+
+    void request(const QJsonObject &command)
+    {
+        if (busy || closing || core.state() != QProcess::Running)
+            return;
+        busy = true;
+        errorText.clear();
+        const auto message = QJsonDocument(command).toJson(QJsonDocument::Compact) + '\n';
+        if (core.write(message) != message.size()) {
+            busy = false;
+            errorText = "无法向 MeetDesk 核心发送请求。";
+        }
+        render();
+    }
+
+    void receive()
+    {
+        while (core.canReadLine()) {
+            const auto response = QJsonDocument::fromJson(core.readLine());
+            busy = false;
+            if (!response.isObject()) {
+                errorText = "无法读取 MeetDesk 核心响应。";
+                render();
+                continue;
+            }
+            state = response.object();
+            if (flag(state, "closeWindow")) {
+                close();
+                return;
+            }
+            render();
+        }
+    }
+
+    void disconnected(const QString &details)
+    {
+        state = {};
+        busy = false;
+        poll.stop();
+        errorText = details;
+        render();
+    }
+
+    void buildLogin()
+    {
+        auto *page = new QWidget;
+        auto *outer = new QVBoxLayout(page);
+        auto *form = new QWidget;
+        form->setObjectName("loginCard");
+        form->setMinimumWidth(370);
+        form->setMaximumWidth(430);
+        auto *layout = new QVBoxLayout(form);
+        layout->setContentsMargins(26, 24, 26, 24);
+        layout->setSpacing(14);
+        layout->addWidget(heading("MeetDesk", 29));
+        layout->addWidget(plainLabel("登录你的自托管账号"));
+
+        auto *fields = new QFormLayout;
+        server = new QLineEdit;
+        server->setPlaceholderText("desk.example.com:8443");
+        username = new QLineEdit;
+        password = new QLineEdit;
+        password->setEchoMode(QLineEdit::Password);
+        fields->addRow("服务器地址", server);
+        fields->addRow("账号", username);
+        fields->addRow("密码", password);
+        layout->addLayout(fields);
+        login = new QPushButton("登录");
+        login->setProperty("kind", "primary");
+        layout->addWidget(login);
+        loginElevate = elevationButton();
+        layout->addWidget(loginElevate);
+        loginNotice = plainLabel();
+        loginNotice->setObjectName("notice");
+        loginNotice->setWordWrap(true);
+        layout->addWidget(loginNotice);
+        outer->addStretch();
+        outer->addWidget(form, 0, Qt::AlignHCenter);
+        outer->addStretch();
+        pages->addWidget(page);
+
+        for (auto *field : {server, username, password}) {
+            connect(field, &QLineEdit::textChanged, this, [this] { updateLogin(); });
+            connect(field, &QLineEdit::returnPressed, login, &QPushButton::click);
+        }
+        connect(login, &QPushButton::clicked, this, [this] {
+            request({{"action", "login"}, {"server", server->text()},
+                     {"username", username->text()}, {"password", password->text()}});
+            password->clear();
+        });
+    }
+
+    QPushButton *elevationButton()
+    {
+        auto *button = new QPushButton("以管理员身份重启");
+        button->setToolTip("将结束当前会话，重启后需重新登录");
+        connect(button, &QPushButton::clicked, this, [this] { request({{"action", "elevate"}}); });
+        return button;
+    }
+
+    void buildWorkspace()
+    {
+        auto *page = new QWidget;
+        auto *outer = new QVBoxLayout(page);
+        setMargins(outer);
+        auto *bar = new QHBoxLayout;
+        bar->addWidget(heading("MeetDesk", 20));
+        bar->addStretch();
+        progress = new QProgressBar;
+        progress->setRange(0, 0);
+        progress->setTextVisible(false);
+        progress->setFixedWidth(70);
+        progress->setAccessibleName("正在处理请求");
+        bar->addWidget(progress);
+        workspaceElevate = elevationButton();
+        bar->addWidget(workspaceElevate);
+        refresh = new QPushButton("刷新");
+        settings = new QPushButton("设置");
+        bar->addWidget(refresh);
+        bar->addWidget(settings);
+        outer->addLayout(bar);
+        workspaceNotice = plainLabel();
+        workspaceNotice->setObjectName("notice");
+        workspaceNotice->setWordWrap(true);
+        outer->addWidget(workspaceNotice);
+
+        auto *split = new QSplitter;
+        auto *rail = new QWidget;
+        rail->setObjectName("workspaceRail");
+        rail->setMinimumWidth(170);
+        auto *railLayout = new QVBoxLayout(rail);
+        railLayout->setContentsMargins(9, 14, 9, 9);
+        auto *railTitle = heading("我的设备", 13);
+        railTitle->setContentsMargins(9, 0, 0, 0);
+        railLayout->addWidget(railTitle);
+        navigation = new QListWidget;
+        navigation->setObjectName("navigation");
+        navigation->setAccessibleName("设备导航");
+        railLayout->addWidget(navigation, 1);
+        split->addWidget(rail);
+
+        content = new QStackedWidget;
+        split->addWidget(content);
+        split->setCollapsible(0, false);
+        split->setCollapsible(1, false);
+        split->setStretchFactor(1, 1);
+        split->setSizes({190, 720});
+        outer->addWidget(split, 1);
+        pages->addWidget(page);
+
+        auto *overview = new QWidget;
+        auto *overviewLayout = new QVBoxLayout(overview);
+        overviewLayout->addWidget(heading("全部设备", 17));
+        noDevices = plainLabel("在另一台设备登录同一账号后，设备会显示在这里。");
+        noDevices->setWordWrap(true);
+        overviewLayout->addWidget(noDevices);
+        tree = new QTreeWidget;
+        tree->setAccessibleName("全部设备");
+        tree->setHeaderLabels({"设备名称", "平台", "状态"});
+        tree->setUniformRowHeights(true);
+        tree->setAlternatingRowColors(true);
+        overviewLayout->addWidget(tree, 1);
+        auto *actions = new QHBoxLayout;
+        actions->addStretch();
+        treeDetails = new QPushButton("详情");
+        treeOpen = new QPushButton("打开");
+        actions->addWidget(treeDetails);
+        actions->addWidget(treeOpen);
+        overviewLayout->addLayout(actions);
+        content->addWidget(overview);
+
+        buildDevicePage();
+
+        connect(settings, &QPushButton::clicked, this, [this] { settingsDialog(); });
+        connect(refresh, &QPushButton::clicked, this, [this] { request({{"action", "refresh"}}); });
+        connect(navigation, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
+            selected = item ? item->data(Qt::UserRole).toString() : QString();
+            render();
+        });
+        connect(tree, &QTreeWidget::currentItemChanged, this, [this] { updateTreeActions(); });
+        connect(tree, &QTreeWidget::itemActivated, this, [this](QTreeWidgetItem *item) {
+            openDevice(item->data(0, Qt::UserRole).toString());
+        });
+        connect(treeOpen, &QPushButton::clicked, this, [this] { openDevice(treeSelection()); });
+        connect(treeDetails, &QPushButton::clicked, this, [this] { detailsDialog(treeSelection()); });
+    }
+
+    void buildDevicePage()
+    {
+        auto *scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        auto *container = new QWidget;
+        auto *layout = new QVBoxLayout(container);
+        layout->setSpacing(15);
+
+        auto *row = new QHBoxLayout;
+        deviceTitle = heading({}, 18);
+        deviceTitle->setWordWrap(true);
+        row->addWidget(deviceTitle, 1);
+        detail = new QPushButton("详情");
+        row->addWidget(detail);
+        layout->addLayout(row);
+        deviceStatus = plainLabel();
+        layout->addWidget(deviceStatus);
+
+        auto *banner = new DeviceCover;
+        auto *bannerLayout = new QVBoxLayout(banner);
+        bannerLayout->setContentsMargins(21, 16, 21, 18);
+        bannerLayout->addStretch();
+        auto *bannerTitle = heading("远程桌面", 19);
+        bannerTitle->setStyleSheet("color: #ffffff; background: transparent;");
+        bannerLayout->addWidget(bannerTitle);
+        toolButtons[0] = sessionButton(modes[0]);
+        toolButtons[0]->setProperty("kind", "primary");
+        bannerLayout->addWidget(toolButtons[0], 0, Qt::AlignLeft);
+        layout->addWidget(banner);
+
+        auto *tools = new QGroupBox("会话工具");
+        auto *toolsLayout = new QGridLayout(tools);
+        toolsLayout->setSpacing(9);
+        for (size_t index = 1; index < modes.size(); ++index) {
+            const auto mode = modes[index];
+            auto *button = sessionButton(mode);
+            toolsLayout->addWidget(button, 0, static_cast<int>(index - 1));
+            toolButtons[index] = button;
+        }
+        layout->addWidget(tools);
+
+        auto *quick = new QGroupBox("快速启动");
+        auto *quickLayout = new QVBoxLayout(quick);
+        auto *buttons = new QHBoxLayout;
+        for (size_t index = 0; index < modes.size(); ++index) {
+            pinnedButtons[index] = sessionButton(modes[index]);
+            buttons->addWidget(pinnedButtons[index]);
+        }
+        buttons->addStretch();
+        quickLayout->addLayout(buttons);
+        editShortcuts = new QPushButton;
+        quickLayout->addWidget(editShortcuts, 0, Qt::AlignLeft);
+        layout->addWidget(quick);
+        layout->addStretch();
+        scroll->setWidget(container);
+        content->addWidget(scroll);
+
+        connect(detail, &QPushButton::clicked, this, [this] { detailsDialog(selected); });
+        connect(editShortcuts, &QPushButton::clicked, this, [this] { shortcutsDialog(selected); });
+    }
+
+    QPushButton *sessionButton(Mode mode)
+    {
+        auto *button = new QPushButton(QString::fromUtf8(mode.title));
+        connect(button, &QPushButton::clicked, this, [this, mode] {
+            request({{"action", "launch"}, {"device", selected}, {"mode", QLatin1String(mode.id)}});
+        });
+        return button;
+    }
+
+    void updateLogin()
+    {
+        login->setEnabled(core.state() == QProcess::Running && !busy
+                          && !server->text().trimmed().isEmpty()
+                          && !username->text().trimmed().isEmpty() && !password->text().isEmpty());
+    }
+
+    void render()
+    {
+        const auto signedIn = account();
+        const bool authenticated = !signedIn.isEmpty();
+        pages->setCurrentIndex(authenticated ? 1 : 0);
+        const auto notice = errorText.isEmpty() ? value(state, "notice") : errorText;
+        for (auto *label : {loginNotice, workspaceNotice}) {
+            label->setText(notice);
+            label->setVisible(!notice.isEmpty());
+        }
+        for (auto *button : {loginElevate, workspaceElevate}) {
+            button->setVisible(flag(state, "canElevate"));
+            button->setEnabled(!busy);
+        }
+        login->setText(busy ? "正在处理…" : "登录");
+        updateLogin();
+        progress->setVisible(busy);
+        settings->setEnabled(!busy);
+        refresh->setEnabled(!busy);
+        detail->setEnabled(!busy);
+        editShortcuts->setEnabled(!busy);
+
+        const auto local = value(signedIn, "deviceId");
+        if (!selected.isEmpty() && (device(selected).isEmpty() || selected == local))
+            selected.clear();
+        if (devices() != renderedDevices || local != renderedLocal) {
+            rebuildDevices(local);
+            renderedDevices = devices();
+            renderedLocal = local;
+        }
+        updateTreeActions();
+
+        const auto current = device(selected);
+        content->setCurrentIndex(current.isEmpty() ? 0 : 1);
+        if (current.isEmpty())
+            return;
+        deviceTitle->setText(value(current, "name"));
+        auto title = platformName(value(current, "platform")) + " · " + status(current);
+        const bool ready = flag(current, "online") && flag(current, "sharing");
+        if (flag(current, "online") && !flag(current, "sharing"))
+            title += " · 该设备尚未开启同账号访问";
+        deviceStatus->setText(title);
+        const auto pinned = shortcuts(selected);
+        editShortcuts->setText(pinned.isEmpty() ? "添加快捷入口" : "编辑快捷入口");
+        for (size_t index = 0; index < modes.size(); ++index) {
+            toolButtons[index]->setEnabled(ready && !busy);
+            pinnedButtons[index]->setEnabled(ready && !busy);
+            pinnedButtons[index]->setVisible(pinned.contains(QString::fromLatin1(modes[index].id)));
+        }
+    }
+
+    void rebuildDevices(const QString &local)
+    {
+        const QSignalBlocker blockNavigation(navigation);
+        const QSignalBlocker blockTree(tree);
+        const auto previous = treeSelection();
+        navigation->clear();
+        auto *overview = new QListWidgetItem(style()->standardIcon(QStyle::SP_DirHomeIcon), "全部设备", navigation);
+        navigation->setCurrentItem(overview);
+        tree->clear();
+
+        QTreeWidgetItem *previousRow = nullptr;
+        std::array<QTreeWidgetItem *, 4> sections{};
+        for (int index = 0; index < groups.size(); ++index) {
+            sections[index] = new QTreeWidgetItem(QStringList{groups.at(index)});
+            sections[index]->setFlags(Qt::ItemIsEnabled);
+        }
+        for (const auto entry : devices()) {
+            const auto object = entry.toObject();
+            const auto id = value(object, "id");
+            const auto name = value(object, "name");
+            const auto platform = value(object, "platform");
+            auto *row = new QTreeWidgetItem(sections[platformGroup(platform)],
+                {id == local ? name + "（本机）" : name, platformName(platform), status(object)});
+            row->setData(0, Qt::UserRole, id);
+            const auto icon = style()->standardIcon(platformGroup(platform) == 0 ? QStyle::SP_ComputerIcon : QStyle::SP_DriveNetIcon);
+            row->setIcon(0, icon);
+            row->setForeground(2, flag(object, "online") ? QColor("#278b78") : palette().color(QPalette::Mid));
+            if (id == previous)
+                previousRow = row;
+            if (id != local) {
+                auto *item = new QListWidgetItem(icon, name, navigation);
+                item->setData(Qt::UserRole, id);
+                item->setToolTip(status(object));
+                if (id == selected)
+                    navigation->setCurrentItem(item);
+            }
+        }
+        for (auto *section : sections) {
+            if (section->childCount())
+                tree->addTopLevelItem(section);
+            else
+                delete section;
+        }
+        if (previousRow)
+            tree->setCurrentItem(previousRow);
+        tree->expandAll();
+        tree->resizeColumnToContents(0);
+        noDevices->setVisible(devices().isEmpty());
+    }
+
+    QString treeSelection() const
+    {
+        const auto *row = tree->currentItem();
+        return row ? row->data(0, Qt::UserRole).toString() : QString();
+    }
+
+    void updateTreeActions()
+    {
+        const auto id = treeSelection();
+        treeDetails->setEnabled(!busy && !id.isEmpty());
+        treeOpen->setEnabled(!id.isEmpty() && id != value(account(), "deviceId"));
+    }
+
+    void openDevice(const QString &id)
+    {
+        if (id.isEmpty() || id == value(account(), "deviceId"))
+            return;
+        for (int index = 1; index < navigation->count(); ++index) {
+            if (navigation->item(index)->data(Qt::UserRole).toString() == id) {
+                navigation->setCurrentRow(index);
+                break;
+            }
+        }
+    }
+
+    void settingsDialog()
+    {
+        const auto user = account();
+        const auto local = device(value(user, "deviceId"));
+        QDialog dialog(this);
+        dialog.setWindowTitle("设置");
+        dialog.setMinimumWidth(420);
+        auto *layout = new QVBoxLayout(&dialog);
+        setMargins(layout);
+        auto *information = new QFormLayout;
+        information->addRow("账号", plainLabel(value(user, "username")));
+        information->addRow("账号服务器", plainLabel(value(user, "server")));
+        information->addRow("信令", plainLabel(value(user, "rendezvous")));
+        information->addRow("中继", plainLabel(value(user, "relay")));
+        layout->addLayout(information);
+        const bool shared = flag(local, "sharing");
+        auto *share = new QCheckBox("允许同账号设备访问本机");
+        share->setChecked(shared);
+        share->setEnabled(shared || flag(local, "online"));
+        layout->addWidget(share);
+
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+        auto *save = buttons->button(QDialogButtonBox::Save);
+        save->setText("保存");
+        save->setEnabled(false);
+        buttons->button(QDialogButtonBox::Cancel)->setText("关闭");
+        connect(share, &QCheckBox::toggled, &dialog, [=](bool enabled) { save->setEnabled(enabled != shared); });
+        auto *logout = buttons->addButton("退出登录", QDialogButtonBox::DestructiveRole);
+        connect(logout, &QPushButton::clicked, &dialog, [&dialog] { dialog.done(2); });
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+
+        const int choice = dialog.exec();
+        if (choice == 2)
+            request({{"action", "logout"}});
+        else if (choice == QDialog::Accepted)
+            request({{"action", "setSharing"}, {"enabled", share->isChecked()}});
+    }
+
+    void detailsDialog(QString id)
+    {
+        const auto current = device(id);
+        if (busy || current.isEmpty())
+            return;
+        QDialog dialog(this);
+        dialog.setWindowTitle("设备详情");
+        dialog.setMinimumWidth(420);
+        auto *layout = new QVBoxLayout(&dialog);
+        setMargins(layout);
+        layout->addWidget(plainLabel(platformName(value(current, "platform")) + " · " +
+                                     value(current, "arch") + " · " + status(current)));
+        auto *form = new QFormLayout;
+        const auto original = value(current, "name");
+        auto *name = new QLineEdit(original);
+        form->addRow("设备名称", name);
+        layout->addLayout(form);
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+        auto *save = buttons->button(QDialogButtonBox::Save);
+        save->setText("保存名称");
+        save->setEnabled(false);
+        buttons->button(QDialogButtonBox::Cancel)->setText("关闭");
+        if (id != value(account(), "deviceId")) {
+            auto *remove = buttons->addButton("移除设备", QDialogButtonBox::DestructiveRole);
+            connect(remove, &QPushButton::clicked, &dialog, [&dialog] {
+                QMessageBox confirm(QMessageBox::Question, "移除设备？",
+                                    "移除后，该设备的登录和远控会话将失效。", QMessageBox::NoButton, &dialog);
+                auto *yes = confirm.addButton("移除", QMessageBox::DestructiveRole);
+                auto *cancel = confirm.addButton("取消", QMessageBox::RejectRole);
+                confirm.setDefaultButton(cancel);
+                confirm.exec();
+                if (confirm.clickedButton() == yes)
+                    dialog.done(2);
+            });
+        }
+        connect(name, &QLineEdit::textChanged, &dialog, [=](const QString &input) {
+            const auto trimmed = input.trimmed();
+            save->setEnabled(!trimmed.isEmpty() && trimmed.toUcs4().size() <= 64 && trimmed != original);
+        });
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        name->selectAll();
+
+        const int choice = dialog.exec();
+        if (choice == 2)
+            request({{"action", "remove"}, {"device", id}});
+        else if (choice == QDialog::Accepted)
+            request({{"action", "rename"}, {"device", id}, {"name", name->text().trimmed()}});
+    }
+
+    void shortcutsDialog(QString id)
+    {
+        const auto pinned = shortcuts(id);
+        QDialog dialog(this);
+        dialog.setWindowTitle("编辑快捷入口");
+        auto *layout = new QVBoxLayout(&dialog);
+        setMargins(layout);
+        std::array<QCheckBox *, modes.size()> checks{};
+        for (size_t index = 0; index < modes.size(); ++index) {
+            auto *box = new QCheckBox(QString::fromUtf8(modes[index].title));
+            box->setChecked(pinned.contains(QString::fromLatin1(modes[index].id)));
+            layout->addWidget(box);
+            checks[index] = box;
+        }
+        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+        buttons->button(QDialogButtonBox::Save)->setText("保存");
+        buttons->button(QDialogButtonBox::Cancel)->setText("取消");
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+        layout->addWidget(buttons);
+        if (dialog.exec() == QDialog::Accepted) {
+            QJsonArray updated;
+            for (size_t index = 0; index < modes.size(); ++index) {
+                if (checks[index]->isChecked())
+                    updated.append(QString::fromLatin1(modes[index].id));
+            }
+            request({{"action", "saveShortcuts"}, {"device", id}, {"modes", updated}});
+        }
+    }
+
+    QProcess core;
+    QTimer poll;
+    QJsonObject state;
+    QJsonArray renderedDevices;
+    QString renderedLocal;
+    QString selected;
+    QString errorText;
+    bool busy = false;
+    bool closing = false;
+
+    QStackedWidget *pages;
+    QLineEdit *server;
+    QLineEdit *username;
+    QLineEdit *password;
+    QPushButton *login;
+    QPushButton *loginElevate;
+    QLabel *loginNotice;
+    QProgressBar *progress;
+    QPushButton *workspaceElevate;
+    QPushButton *refresh;
+    QPushButton *settings;
+    QLabel *workspaceNotice;
+    QListWidget *navigation;
+    QStackedWidget *content;
+    QLabel *noDevices;
+    QTreeWidget *tree;
+    QPushButton *treeDetails;
+    QPushButton *treeOpen;
+    QLabel *deviceTitle;
+    QLabel *deviceStatus;
+    QPushButton *detail;
+    QPushButton *editShortcuts;
+    std::array<QPushButton *, modes.size()> toolButtons;
+    std::array<QPushButton *, modes.size()> pinnedButtons;
+};
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QApplication app(argc, argv);
+    app.setApplicationName("MeetDesk");
+    applyMeetDeskStyle();
+    const auto arguments = QCoreApplication::arguments().mid(1);
+    if (!arguments.isEmpty() && arguments[0] == "--meetdesk-session") {
+        if (arguments.size() != 3 || !arguments[2].startsWith("device:"))
+            return 2;
+        return runSessionWindow(arguments[1], arguments[2].mid(7));
+    }
+    DesktopWindow window(arguments);
+    window.show();
+    return app.exec();
+}

@@ -4,23 +4,28 @@
 
 - 账号、设备注册、被控权限和会话授权由 MeetDesk 的 Rust 服务管理。
 - 进入桌面时优先尝试内置 Moonlight。无论设备直连还是经过中继，串流均在 MeetDesk 已授权的加密连接内传输。观看模式使用 RustDesk，并在被控端限制输入。
-- 文件传输与加密的多路端口映射使用同版本 RustDesk 的 Sciter 工具。
-- 设备控制台在本机桌面窗口中显示设备分组、详情、工具和快速启动。会话窗口基于 RustDesk Sciter，提供等比自适应缩放及双栏文件传输。
-- 参考版本中仅 Flutter 界面提供的入口和工具，例如终端，超出此次 Sciter 构建的覆盖范围。
+- 文件传输与加密的多路端口映射沿用同版本 RustDesk 的传输引擎。
+- macOS 和 Windows 的设备控制台、远控（含观看模式）、文件传输和端口映射使用 Qt Widgets，提供设备分组、详情、快速启动、远控控制中心和双栏文件传输。
 
 ## 构建
 
 需要 Rust、Python 3、Git 和目标平台的 RustDesk 原生构建依赖。使用 [随项目管理的 vcpkg 清单](vendor/meetdesk/vcpkg.json) 准备依赖，指定 `VCPKG_ROOT`。原版 RustDesk 编解码器在同一构建中链接。macOS 27 的 SDK 与较旧 Rust 工具链组合遇到 `mis-aligned LINKEDIT string pool` 时，可指定 `CARGO_PROFILE_DEV_STRIP=none`。
 
 ```sh
-cargo build --locked
+cargo build --locked --bin meetdesk-server
 tools/build-meetdesk.sh server build
 tools/build-meetdesk.sh client build
 ```
 
-`cargo build` 产生 `target/debug/meetdesk` 与 `target/debug/meetdesk-server`。RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在 [vendor](vendor/README.md)。构建从这些源码生成 `.build/meetdesk/` 下的暂存目录，并应用 MeetDesk 适配。发布源码时把 `vendor/` 一并打包，原来的 `reference/` 可删除。可运行 `tools/build-meetdesk.sh client prepare` 和 `tools/build-meetdesk.sh server prepare` 查到具体路径。其 `target/debug/` 中分别有 `meetdesk-native` 和 `hbbs`／`hbbr`。设置了 `CARGO_TARGET_DIR` 时使用指定输出目录。
+账号服务构建产物位于 `target/debug/meetdesk-server`。RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在 [vendor](vendor/README.md)。构建从这些源码生成 `.build/meetdesk/` 下的暂存目录，并应用 MeetDesk 适配。发布源码时把 `vendor/` 一并打包，原来的 `reference/` 可删除。可运行 `tools/build-meetdesk.sh client prepare` 和 `tools/build-meetdesk.sh server prepare` 查到具体路径。其 `target/debug/` 中分别有 `meetdesk-native` 和 `hbbs`／`hbbr`。设置了 `CARGO_TARGET_DIR` 时使用指定输出目录。
 
-部署时将 `meetdesk`、`meetdesk-native` 和对应平台的原版 Sciter 运行库放在一起。运行库文件在 macOS 上是 `libsciter.dylib`，Windows 上是 `sciter.dll`，Linux 上是 `libsciter-gtk.so`。平台对应下载地址见 [随附的 RustDesk README](vendor/meetdesk/docs/README-ZH.md)。Cargo 按锁文件解析外部依赖，Sciter 运行库按部署平台单独准备。也可用 `--engine PATH` 或 `MEETDESK_SCITER` 指定本机安装路径。
+### 构建设备控制台
+
+- **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。脚本将 Qt 应用和 Rust 核心部署到 `bin/desktop/meetdesk.app`。将同架构的 `meetdesk-native` 和串流组件放入 `bin/`，执行 `bash tools/package-macos.sh` 生成应用包和 DMG。最低 macOS 版本取决于构建时使用的 Qt。
+- **Windows**：安装同架构且包含 SVG 模块的 Qt 6.5 或更新版本、CMake、Visual Studio C++ 工具链及 Rust MSVC 工具链。在 Visual Studio Developer PowerShell 中执行 `powershell -File tools/build-desktop-windows.ps1 -QtDir C:/Qt/6.x.x/msvc2022_64`，把路径替换为实际的 Qt 安装目录。脚本将 Qt 应用、Rust 核心及 Qt 运行库部署到 `bin/desktop/`。
+- **Linux**：执行 `cargo build --locked --bin meetdesk`，使用现有 egui 控制台和 Sciter 会话窗口。Sciter 运行库的下载地址见 [RustDesk README](vendor/meetdesk/docs/README-ZH.md)。
+
+桌面应用在同级目录启动 Rust 核心和 RustDesk 会话引擎。可用 `--engine PATH` 指定会话程序。
 
 ## 服务端
 
@@ -35,7 +40,7 @@ tools/build-meetdesk.sh client build
 
 ## 客户端
 
-1. 运行 `./bin/meetdesk`，在 MeetDesk 桌面窗口输入自托管 HTTPS 地址和账号。使用私有 CA 时运行 `./bin/meetdesk --ca /path/to/ca.pem`。
+1. 打开 `MeetDesk.app` 或运行桌面程序 `meetdesk`（Windows 为 `meetdesk.exe`），在 MeetDesk 窗口输入自托管 HTTPS 地址和账号。使用私有 CA 时运行 `./bin/meetdesk --ca /path/to/ca.pem`。
 2. 在被控电脑上打开「设置」，开启同账号设备访问，并保持会话桌面和客户端运行。macOS 的画面采集和键鼠输入分别需要给运行原生引擎的应用授予屏幕录制和辅助功能权限。
 3. 在控制端选择设备，使用「进入桌面」「观看模式」「文件传输」或「端口映射」。账号服务持续核验会话。关闭访问或移除设备会撤销授权。
 4. 退出登录或关闭 MeetDesk 窗口会结束本机登录和远程访问。
@@ -60,7 +65,7 @@ macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。�
 
 ### Windows 便携版
 
-将同一架构的 `meetdesk.exe`、`meetdesk-native.exe`、`sciter.dll` 和编译好的 Windows `streaming/` 放入 `bin/`，执行 `python tools/package-windows.py` 生成便携 ZIP。将完整目录解压到普通用户可写的位置，双击 `meetdesk.exe`。便携包通过同级的 `portable.dat` 启用便携模式，将设备身份、RustDesk 配置和 Moonlight 的本地设置保存在同级 `data/` 目录。也可用 `--portable` 启用该模式。
+先构建 Qt 控制台。将同一架构的 `meetdesk-native.exe` 和编译好的 Windows `streaming/` 放入 `bin/`，保留脚本生成的 `bin/desktop/`，执行 `python tools/package-windows.py` 生成便携 ZIP。将完整目录解压到普通用户可写的位置，双击 `meetdesk.exe`。便携包通过同级的 `portable.dat` 启用便携模式，将设备身份、RustDesk 配置和 Moonlight 的本地设置保存在同级 `data/` 目录。也可用 `--portable` 启用该模式。
 
 Windows 默认用普通权限启动。登录页和设备主界面的「以管理员身份重启」会发起系统 UAC 确认。确认后旧实例结束会话，新实例接着启动，需要重新登录。取消 UAC 会回到原窗口。防火墙放行与驱动安装属于 Windows 系统配置。
 

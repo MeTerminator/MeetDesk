@@ -1,0 +1,199 @@
+#![cfg(target_os = "macos")]
+
+use std::{collections::HashMap, os::unix::fs::PermissionsExt, process::Stdio, sync::Arc};
+
+use anyhow::{Context, Result};
+use meetdesk::{broker::Broker, protocol::Network};
+use reqwest::{Client, StatusCode};
+use serde_json::{json, Value};
+use tokio::{
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader, Lines},
+    process::{ChildStdin, ChildStdout, Command},
+    time::{sleep, timeout, Duration},
+};
+
+async fn exchange(
+    input: &mut ChildStdin,
+    output: &mut Lines<BufReader<ChildStdout>>,
+    request: Value,
+) -> Result<Value> {
+    let mut data = serde_json::to_vec(&request)?;
+    data.push(b'\n');
+    input.write_all(&data).await?;
+    let response = timeout(Duration::from_secs(8), output.next_line())
+        .await??
+        .context("desktop core closed its response pipe")?;
+    Ok(serde_json::from_str(&response)?)
+}
+
+#[tokio::test]
+async fn desktop_pipe_preserves_local_settings_and_revokes_session_on_close() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let engine = folder.path().join("engine");
+    let host_settings = folder.path().join("host-settings.json");
+    std::fs::write(
+        &engine,
+        r#"#!/bin/sh
+IFS= read -r config
+if [ "$1" = host ]; then
+    printf '%s\n' "$config" > "$(dirname "$0")/host-settings.json"
+fi
+cat >/dev/null
+"#,
+    )?;
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+    let shortcuts = folder.path().join("desktop-shortcuts.json");
+
+    let network: Network = serde_json::from_value(json!({
+        "rendezvous": "127.0.0.1:21116", "relay": "127.0.0.1:21117",
+        "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    }))?;
+    let router = Arc::new(Broker::new(
+        HashMap::from([("owner".into(), "test-password".into())]),
+        network,
+        folder.path().join("devices.json"),
+    )?)
+    .routes();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let server = tokio::spawn(async move { axum::serve(listener, router).await });
+
+    let client = Client::new();
+    let remote: Value = client
+        .post(format!("{base}/v1/login"))
+        .json(&json!({"username":"owner", "password":"test-password",
+            "installKey":"1".repeat(64), "name":"远程设备", "platform":"windows", "arch":"x86_64"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = remote["deviceId"].as_str().context("missing remote ID")?;
+    let remote_token = remote["token"].as_str().context("missing remote token")?;
+    std::fs::write(&shortcuts, json!({id: ["files", "view"]}).to_string())?;
+
+    let mut core = Command::new(env!("CARGO_BIN_EXE_meetdesk"))
+        .arg("--data-dir")
+        .arg(folder.path())
+        .arg("--engine")
+        .arg(&engine)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()?;
+    let mut input = core.stdin.take().unwrap();
+    let mut output = BufReader::new(core.stdout.take().unwrap()).lines();
+    let initial = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+    assert!(initial["account"].is_null());
+    assert_eq!(initial["shortcuts"][id], json!(["files", "view"]));
+
+    let signed_in = exchange(
+        &mut input,
+        &mut output,
+        json!({
+            "action":"login", "server":base, "username":"owner", "password":"test-password"
+        }),
+    )
+    .await?;
+    assert_eq!(signed_in["account"]["username"], "owner");
+    assert!(signed_in["account"].get("token").is_none());
+    assert_eq!(signed_in["devices"].as_array().unwrap().len(), 2);
+
+    let renamed = exchange(
+        &mut input,
+        &mut output,
+        json!({
+            "action":"rename", "device":id, "name":" 客厅 💻 "
+        }),
+    )
+    .await?;
+    assert!(renamed["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|device| { device["id"] == id && device["name"] == "客厅 💻" }));
+
+    let updated = exchange(
+        &mut input,
+        &mut output,
+        json!({
+            "action":"saveShortcuts", "device":id, "modes":["control", "tunnel"]
+        }),
+    )
+    .await?;
+    let saved: Value = serde_json::from_slice(&std::fs::read(&shortcuts)?)?;
+    assert_eq!(updated["shortcuts"], saved);
+    assert_eq!(saved[id], json!(["control", "tunnel"]));
+
+    let host: Value = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(contents) = std::fs::read(&host_settings) {
+                if let Ok(value) = serde_json::from_slice(&contents) {
+                    break value;
+                }
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+    let token = host["token"].as_str().context("missing local token")?;
+    for token in [token, remote_token] {
+        client
+            .post(format!("{base}/v1/pulse"))
+            .bearer_auth(token)
+            .json(&json!({"signaling_online":true}))
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    client
+        .put(format!("{base}/v1/sharing"))
+        .bearer_auth(remote_token)
+        .json(&json!({"enabled":true}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let sharing = exchange(
+        &mut input,
+        &mut output,
+        json!({
+            "action":"setSharing", "enabled":true
+        }),
+    )
+    .await?;
+    assert_eq!(sharing["devices"][0]["sharing"], true);
+    for mode in ["control", "view", "files", "tunnel"] {
+        let result = exchange(
+            &mut input,
+            &mut output,
+            json!({
+                "action":"launch", "device":id, "mode":mode
+            }),
+        )
+        .await?;
+        assert!(result["notice"].is_null());
+    }
+    let pulse: Value = client
+        .post(format!("{base}/v1/pulse"))
+        .bearer_auth(remote_token)
+        .json(&json!({"signaling_online":true}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(pulse["grants"].as_array().unwrap().len(), 4);
+
+    drop(input);
+    assert!(timeout(Duration::from_secs(9), core.wait())
+        .await??
+        .success());
+    let revoked = client
+        .get(format!("{base}/v1/devices"))
+        .bearer_auth(token)
+        .send()
+        .await?;
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    server.abort();
+    Ok(())
+}

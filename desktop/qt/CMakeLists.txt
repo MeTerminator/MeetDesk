@@ -1,0 +1,36 @@
+cmake_minimum_required(VERSION 3.21)
+project(MeetDeskDesktop LANGUAGES CXX)
+
+set(CMAKE_INSTALL_BINDIR ".")
+set(CMAKE_INSTALL_LIBDIR ".")
+find_package(Qt6 6.5 REQUIRED COMPONENTS Widgets)
+find_package(Qt6Svg 6.5 REQUIRED CONFIG)
+if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
+    get_target_property(qt_macos_minimum Qt6::Core QT_DARWIN_MIN_DEPLOYMENT_TARGET)
+    if(qt_macos_minimum)
+        set(CMAKE_OSX_DEPLOYMENT_TARGET "${qt_macos_minimum}")
+    endif()
+endif()
+qt_standard_project_setup()
+
+qt_add_executable(meetdesk WIN32 MACOSX_BUNDLE MeetDesk.cpp SessionWindow.cpp Style.cpp)
+target_link_libraries(meetdesk PRIVATE Qt6::Widgets Qt6::Svg)
+target_compile_features(meetdesk PRIVATE cxx_std_17)
+set_target_properties(meetdesk PROPERTIES
+    MACOSX_BUNDLE_BUNDLE_NAME MeetDesk
+    MACOSX_BUNDLE_GUI_IDENTIFIER com.meetdesk.client
+)
+qt_add_resources(meetdesk "cover" PREFIX "/" BASE "../../assets" FILES "../../assets/desktop-cover.jpg")
+if(MSVC)
+    target_compile_options(meetdesk PRIVATE /utf-8)
+endif()
+
+install(TARGETS meetdesk BUNDLE DESTINATION . RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+if(WIN32 OR APPLE)
+    qt_generate_deploy_app_script(
+        TARGET meetdesk
+        OUTPUT_SCRIPT deploy_script
+        NO_TRANSLATIONS
+    )
+    install(SCRIPT ${deploy_script})
+endif()

@@ -5,24 +5,43 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)"
 version="${version:-0.0.0}"
 
-meetdesk_bin="${MEETDESK_BIN:-$root/bin/meetdesk}"
+desktop_app="${MEETDESK_DESKTOP_APP:-$root/bin/desktop/meetdesk.app}"
+meetdesk_bin="$desktop_app/Contents/MacOS/meetdesk"
+core_bin="$desktop_app/Contents/MacOS/meetdesk-core"
 native_bin="${MEETDESK_NATIVE_BIN:-$root/bin/meetdesk-native}"
-sciter_dylib="${MEETDESK_SCITER_DYLIB:-$root/bin/libsciter.dylib}"
 icon_png="${MEETDESK_ICON_PNG:-$root/vendor/meetdesk/res/mac-icon.png}"
 sign_identity="${MACOS_CODESIGN_IDENTITY:--}"
 out_dir="${MEETDESK_DIST_DIR:-$root/dist}"
 streaming_dir="${MEETDESK_STREAMING_DIR:-$root/bin/streaming}"
 
-for required in "$meetdesk_bin" "$native_bin" "$sciter_dylib" \
+for required in "$meetdesk_bin" "$core_bin" "$native_bin" "$desktop_app/Contents/PlugIns/platforms/libqcocoa.dylib" \
     "$streaming_dir/Moonlight.app/Contents/MacOS/Moonlight" \
     "$streaming_dir/Sunshine.app/Contents/MacOS/Sunshine"; do
     if [[ ! -f "$required" ]]; then
-        echo "Missing required client artifact: $required (build streaming components with bash tools/build-streaming.sh)" >&2
+        echo "Missing required client artifact: $required (see the build instructions in README.md)" >&2
         exit 1
     fi
 done
 
 arch="$(lipo -archs "$meetdesk_bin" | tr ' ' '-')"
+minimum_macos="$(
+    {
+        for executable in "$meetdesk_bin" "$core_bin" "$native_bin"; do
+            xcrun vtool -show-build "$executable"
+        done
+        for framework in "$desktop_app/Contents/Frameworks"/*.framework; do
+            name="${framework##*/}"
+            xcrun vtool -show-build "$framework/${name%.framework}"
+        done
+    } | awk '/minos/ {print $2}' | sort -t . -k1,1n -k2,2n -k3,3n | tail -n 1
+)"
+minimum_macos="${minimum_macos:-12.0}"
+for executable in "$core_bin" "$native_bin"; do
+    if [[ "$(lipo -archs "$executable" | tr ' ' '-')" != "$arch" ]]; then
+        echo "Architecture mismatch: $executable" >&2
+        exit 1
+    fi
+done
 app_name="MeetDesk.app"
 app_dir="$out_dir/$app_name"
 contents_dir="$app_dir/Contents"
@@ -31,7 +50,12 @@ frameworks_dir="$contents_dir/Frameworks"
 resources_dir="$contents_dir/Resources"
 helpers_dir="$contents_dir/Helpers"
 
+if [[ "$desktop_app" -ef "$app_dir" ]]; then
+    echo "Choose a distribution directory separate from the Qt build artifacts." >&2
+    exit 1
+fi
 rm -rf "$app_dir"
+ditto "$desktop_app" "$app_dir"
 mkdir -p "$macos_dir" "$frameworks_dir" "$resources_dir" "$helpers_dir"
 
 ditto "$streaming_dir/Moonlight.app" "$helpers_dir/Moonlight.app"
@@ -40,10 +64,8 @@ cp "$root/vendor/moonlight-qt/LICENSE" "$resources_dir/Moonlight-LICENSE.txt"
 cp "$root/vendor/sunshine/LICENSE" "$resources_dir/Sunshine-LICENSE.txt"
 cp "$root/vendor/sunshine/NOTICE" "$resources_dir/Sunshine-NOTICE.txt"
 
-cp -f "$meetdesk_bin" "$macos_dir/meetdesk"
 cp -f "$native_bin" "$macos_dir/meetdesk-native"
-cp -f "$sciter_dylib" "$macos_dir/libsciter.dylib"
-chmod 755 "$macos_dir/meetdesk" "$macos_dir/meetdesk-native" "$macos_dir/libsciter.dylib"
+chmod 755 "$macos_dir/meetdesk" "$macos_dir/meetdesk-core" "$macos_dir/meetdesk-native"
 
 # Bundle any non-system dynamic libraries referenced by the executables.
 bundle_dylibs() {
@@ -73,6 +95,7 @@ bundle_dylibs() {
 }
 
 bundle_dylibs "$macos_dir/meetdesk"
+bundle_dylibs "$macos_dir/meetdesk-core"
 bundle_dylibs "$macos_dir/meetdesk-native"
 
 # Generate MeetDesk.icns from PNG if available.
@@ -88,6 +111,7 @@ if [[ -f "$icon_png" ]]; then
     rm -rf "$(dirname "$tmp_iconset")"
 fi
 
+chmod u+w "$contents_dir/Info.plist"
 cat > "$contents_dir/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -114,7 +138,7 @@ cat > "$contents_dir/Info.plist" <<PLIST
     <key>CFBundleVersion</key>
     <string>${version}</string>
     <key>LSMinimumSystemVersion</key>
-    <string>11.0</string>
+    <string>${minimum_macos}</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>
@@ -142,8 +166,15 @@ shopt -u nullglob
 for helper in "$helpers_dir/Moonlight.app" "$helpers_dir/Sunshine.app"; do
     codesign --deep "${sign_args[@]}" "$helper"
 done
+codesign "${sign_args[@]}" "$macos_dir/meetdesk-core"
 codesign "${sign_args[@]}" "$macos_dir/meetdesk-native"
 codesign "${sign_args[@]}" "$macos_dir/meetdesk"
+for plugin in "$contents_dir"/PlugIns/*/*.dylib; do
+    [[ ! -f "$plugin" ]] || codesign "${sign_args[@]}" "$plugin"
+done
+for framework in "$frameworks_dir"/*.framework; do
+    [[ ! -d "$framework" ]] || codesign "${sign_args[@]}" "$framework"
+done
 codesign "${sign_args[@]}" "$app_dir"
 codesign --verify --deep --strict --verbose=2 "$app_dir"
 

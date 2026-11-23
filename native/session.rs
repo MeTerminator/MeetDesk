@@ -1,6 +1,5 @@
 use std::{
     io::{self, BufRead, Write},
-    path::PathBuf,
     process::{Command, Stdio},
     sync::{OnceLock, RwLock},
     time::{Duration, Instant},
@@ -264,54 +263,69 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
         bail!("invalid MeetDesk viewer target");
     }
     configure(profile, true)?;
-    load_sciter()?;
-    if tool == Mode::Files {
-        crate::meetdesk_file_locations::prefetch_local();
-    }
+
     VIEWER_NAME
         .set(name.clone())
         .map_err(|_| anyhow!("duplicate viewer"))?;
-    let option = match tool {
-        Mode::Files => "--file-transfer",
-        Mode::Tunnel => "--port-forward",
-        Mode::Control | Mode::View => "--connect",
-    };
-    let mut arguments = vec![option.to_owned(), target.clone(), String::new()];
-    if profile.network.force_relay {
-        arguments.push("--relay".into());
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let relay = profile.network.force_relay;
+        let target = target.clone();
+        let name = name.clone();
+        std::thread::spawn(move || install_viewer(input));
+        return crate::meetdesk_qt_session::run(target, name, tool, relay);
     }
-    std::thread::spawn(move || {
-        let viewer = match input {
-            ViewerInput::Launch(launch) => read_settings::<Result<Grant, String>>()
-                .map_err(|error| error.to_string())
-                .and_then(|result| result)
-                .and_then(|grant| {
-                    if grant.target != launch.target || grant.mode != launch.tool {
-                        return Err("invalid MeetDesk session grant".into());
-                    }
-                    Ok(NativeViewer {
-                        profile: launch.profile,
-                        grant,
-                        tool: launch.tool,
-                        target_name: launch.target_name,
-                        account: Some(launch.account),
-                    })
-                }),
-            ViewerInput::Authorized(viewer) => Ok(viewer),
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        load_sciter()?;
+        if tool == Mode::Files {
+            crate::meetdesk_file_locations::prefetch_local();
         }
-        .and_then(|viewer| {
-            if viewer.grant.controller != viewer.profile.id {
-                return Err("invalid MeetDesk viewer grant".into());
-            }
-            Ok(viewer)
-        });
-        let _ = VIEWER.set(viewer);
-        VIEWER_READY.notify_waiters();
-        quit_on_parent_exit();
+        let option = match tool {
+            Mode::Files => "--file-transfer",
+            Mode::Tunnel => "--port-forward",
+            Mode::Control | Mode::View => "--connect",
+        };
+        let mut arguments = vec![option.to_owned(), target.clone(), String::new()];
+        if profile.network.force_relay {
+            arguments.push("--relay".into());
+        }
+        std::thread::spawn(move || install_viewer(input));
+        crate::ui::start(&mut arguments);
+        crate::meetdesk_moonlight::shutdown();
+        Ok(())
+    }
+}
+
+fn install_viewer(input: ViewerInput) {
+    let viewer = match input {
+        ViewerInput::Launch(launch) => read_settings::<Result<Grant, String>>()
+            .map_err(|error| error.to_string())
+            .and_then(|result| result)
+            .and_then(|grant| {
+                if grant.target != launch.target || grant.mode != launch.tool {
+                    return Err("invalid MeetDesk session grant".into());
+                }
+                Ok(NativeViewer {
+                    profile: launch.profile,
+                    grant,
+                    tool: launch.tool,
+                    target_name: launch.target_name,
+                    account: Some(launch.account),
+                })
+            }),
+        ViewerInput::Authorized(viewer) => Ok(viewer),
+    }
+    .and_then(|viewer| {
+        if viewer.grant.controller != viewer.profile.id {
+            return Err("invalid MeetDesk viewer grant".into());
+        }
+        Ok(viewer)
     });
-    crate::ui::start(&mut arguments);
-    crate::meetdesk_moonlight::shutdown();
-    Ok(())
+    let _ = VIEWER.set(viewer);
+    VIEWER_READY.notify_waiters();
+    quit_on_parent_exit();
 }
 
 #[derive(Clone, Default)]
@@ -381,7 +395,9 @@ pub(crate) fn quiet_sciter_debug_output() {
     (sciter::SciterAPI().SciterSetupDebugOutput)(0 as _, 0 as _, log_sciter);
 }
 
+#[cfg(not(any(target_os = "macos", windows)))]
 fn load_sciter() -> ResultType<()> {
+    use std::path::PathBuf;
     let filename = if cfg!(windows) {
         "sciter.dll"
     } else if cfg!(target_os = "macos") {

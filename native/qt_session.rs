@@ -1,0 +1,722 @@
+// RustDesk owns the connection. The Qt child exchanges JSON commands and receives
+// length-prefixed events or packed BGRA frames over anonymous pipes.
+use std::{
+    collections::HashSet,
+    io::{self, BufRead, BufReader, BufWriter, Write},
+    path::PathBuf,
+    process::{Command, Stdio},
+    sync::{
+        atomic::{AtomicI32, Ordering},
+        mpsc, Arc, Mutex, OnceLock,
+    },
+    time::Duration,
+};
+
+use base::{fs, message_proto::*};
+use hbb_common::base64::{engine::general_purpose::STANDARD, Engine};
+use hbb_common::{
+    anyhow::{bail, Context},
+    rendezvous_proto::ConnType,
+    ResultType,
+};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use crate::{
+    client::{FileManager, QualityStatus},
+    meetdesk_moonlight as moonlight,
+    meetdesk_protocol::Mode,
+    ui_session_interface::{InvokeUiSession, Session},
+};
+
+const MAX_PACKET: usize = 128 * 1024 * 1024;
+static VIDEO: OnceLock<Output> = OnceLock::new();
+
+struct Frame {
+    width: u32,
+    height: u32,
+    pixels: Vec<u8>,
+}
+
+enum Packet {
+    Event(Vec<u8>),
+    Frame,
+}
+
+#[derive(Clone)]
+struct Output {
+    sender: mpsc::Sender<Packet>,
+    frame: Arc<Mutex<Option<Frame>>>,
+}
+
+impl Output {
+    fn event(&self, event: Value) {
+        if let Ok(encoded) = serde_json::to_vec(&event) {
+            if encoded.len() < MAX_PACKET {
+                let _ = self.sender.send(Packet::Event(encoded));
+            }
+        }
+    }
+}
+
+pub(crate) fn present_frame(width: usize, height: usize, pixels: &[u8]) -> bool {
+    let Some(output) = VIDEO.get() else {
+        return false;
+    };
+    let Some(length) = width
+        .checked_mul(height)
+        .and_then(|area| area.checked_mul(4))
+    else {
+        return false;
+    };
+    if width == 0 || height == 0 || length != pixels.len() || length >= MAX_PACKET - 9 {
+        return false;
+    }
+    let Ok(mut latest) = output.frame.lock() else {
+        return false;
+    };
+    let queued = latest.is_some();
+    *latest = Some(Frame {
+        width: width as u32,
+        height: height as u32,
+        pixels: pixels.to_vec(),
+    });
+    queued || output.sender.send(Packet::Frame).is_ok()
+}
+
+fn write_packets(
+    stream: impl Write,
+    receiver: mpsc::Receiver<Packet>,
+    latest: Arc<Mutex<Option<Frame>>>,
+) -> io::Result<()> {
+    let mut stream = BufWriter::new(stream);
+    while let Ok(packet) = receiver.recv() {
+        match packet {
+            Packet::Event(bytes) => {
+                stream.write_all(&((bytes.len() + 1) as u32).to_le_bytes())?;
+                stream.write_all(&[b'J'])?;
+                stream.write_all(&bytes)?;
+            }
+            Packet::Frame => {
+                let Some(frame) = latest.lock().ok().and_then(|mut frame| frame.take()) else {
+                    continue;
+                };
+                stream.write_all(&((frame.pixels.len() + 9) as u32).to_le_bytes())?;
+                stream.write_all(&[b'V'])?;
+                stream.write_all(&frame.width.to_le_bytes())?;
+                stream.write_all(&frame.height.to_le_bytes())?;
+                stream.write_all(&frame.pixels)?;
+            }
+        }
+        stream.flush()?;
+    }
+    Ok(())
+}
+
+#[derive(Clone, Default)]
+struct QtUi {
+    selected: Arc<AtomicI32>,
+    output: Option<Output>,
+    deletion_listings: Arc<Mutex<HashSet<i32>>>,
+}
+
+impl QtUi {
+    fn event(&self, event: Value) {
+        if let Some(output) = &self.output {
+            output.event(event);
+        }
+    }
+
+    fn folder(&self, path: String, entries: &[FileEntry], remote: bool) {
+        let entries: Vec<_> = entries.iter().map(|entry| json!({
+            "name": entry.name, "size": entry.size, "modified": entry.modified_time,
+            "directory": matches!(entry.entry_type.enum_value(), Ok(FileType::Dir | FileType::DirLink | FileType::DirDrive)),
+            "drive": entry.entry_type.enum_value() == Ok(FileType::DirDrive),
+        })).collect();
+        self.event(json!({"event":"folder", "remote":remote, "path":path, "entries":entries}));
+    }
+
+    fn resolutions(&self, resolutions: &[Resolution]) {
+        let items: Vec<_> = resolutions
+            .iter()
+            .map(|size| json!({"width": size.width, "height": size.height}))
+            .collect();
+        self.event(json!({"event":"resolutions", "items":items}));
+    }
+
+    fn displays(&self, displays: &[DisplayInfo]) {
+        let displays: Vec<_> = displays.iter().map(|display| json!({
+            "name": if display.friendly_name.is_empty() { &display.name } else { &display.friendly_name },
+            "width":display.width, "height":display.height,
+        })).collect();
+        self.event(json!({"event":"displays", "items":displays}));
+    }
+}
+
+impl InvokeUiSession for QtUi {
+    fn set_cursor_data(&self, cd: CursorData) {
+        let mut png = Vec::new();
+        if repng::encode(&mut png, cd.width as u32, cd.height as u32, &cd.colors).is_ok() {
+            self.event(
+                json!({"event":"cursor", "id":cd.id.to_string(), "x":cd.hotx, "y":cd.hoty,
+                "png": STANDARD.encode(&png)}),
+            );
+        }
+    }
+    fn set_cursor_id(&self, id: String) {
+        self.event(json!({"event":"cursorId", "id":id}));
+    }
+    fn set_cursor_position(&self, _cp: CursorPosition) {}
+    fn set_display(&self, x: i32, y: i32, w: i32, h: i32, cursor_embedded: bool, _scale: f64) {
+        self.event(json!({"event":"geometry", "x":x, "y":y, "width":w, "height":h, "embedded":cursor_embedded}));
+    }
+    fn switch_display(&self, display: &SwitchDisplay) {
+        self.set_current_display(display.display);
+        self.resolutions(&display.resolutions.resolutions);
+    }
+    fn set_peer_info(&self, peer: &PeerInfo) {
+        self.set_current_display(peer.current_display);
+        self.displays(&peer.displays);
+        self.resolutions(&peer.resolutions.resolutions);
+        self.set_platform_additions(&peer.platform_additions);
+        self.event(json!({"event":"peer", "platform":peer.platform}));
+    }
+    fn set_displays(&self, displays: &Vec<DisplayInfo>) {
+        self.displays(displays);
+    }
+    fn set_platform_additions(&self, data: &str) {
+        let object = serde_json::from_str::<Value>(data).unwrap_or_default();
+        let additions = &object["rustdesk_virtual_displays"];
+        let next_virtual = if object["idd_impl"] == "rustdesk_idd" {
+            (1..=64).find(|index| {
+                !additions
+                    .as_array()
+                    .is_some_and(|items| items.iter().any(|item| item.as_i64() == Some(*index)))
+            })
+        } else {
+            Some(0)
+        };
+        let next_virtual =
+            next_virtual.filter(|_| object["meetdesk_virtual_display"].as_bool() != Some(false));
+        self.event(json!({"event":"virtualDisplay", "index":next_virtual}));
+        let locations = object["meetdesk_file_locations"]
+            .as_str()
+            .and_then(crate::meetdesk_file_locations::sanitize_remote)
+            .and_then(|encoded| serde_json::from_str::<Value>(&encoded).ok());
+        if let Some(locations) = locations {
+            self.event(json!({"event":"locations", "remote":true, "items":locations}));
+        }
+    }
+    fn on_connected(&self, _conn_type: ConnType) {}
+    fn update_privacy_mode(&self) {}
+    fn set_permission(&self, name: &str, value: bool) {
+        self.event(json!({"event":"permission", "name":name, "enabled":value}));
+    }
+    fn close_success(&self) {
+        self.event(json!({"event":"closed"}));
+    }
+    fn update_quality_status(&self, qs: QualityStatus) {
+        self.event(json!({"event":"quality", "fps":qs.fps.values().next(), "speed":qs.speed,
+            "delay":qs.delay, "bitrate":qs.target_bitrate, "codec":qs.codec_format.map(|v| v.to_string()),
+            "kernel":moonlight::status(), "stream":moonlight::stats()}));
+    }
+    fn set_connection_type(&self, secured: bool, direct: bool, stream_type: &str) {
+        self.event(json!({"event":"connection", "secured":secured, "direct":direct, "transport":stream_type}));
+    }
+    fn set_fingerprint(&self, fingerprint: String) {
+        self.event(json!({"event":"fingerprint", "text":fingerprint}));
+    }
+    fn job_error(&self, id: i32, err: String, _file_num: i32) {
+        if id == 0 {
+            self.event(json!({"event":"fileError", "remote":true, "text":err}));
+            return;
+        }
+        self.deletion_listings.lock().unwrap().remove(&id);
+        self.event(json!({"event":"job", "id":id, "state":"error", "text":err}));
+    }
+    fn job_done(&self, id: i32, file_num: i32) {
+        self.event(json!({"event":"job", "id":id, "file":file_num, "state":"done"}));
+    }
+    fn clear_all_jobs(&self) {}
+    fn new_message(&self, msg: String) {
+        self.event(json!({"event":"chat", "text":msg}));
+    }
+    fn update_transfer_list(&self) {}
+    fn load_last_job(&self, id: i32, job_json: &str, _auto_start: bool) {
+        if let Ok(job) = serde_json::from_str::<Value>(job_json) {
+            self.event(json!({"event":"restoreJob", "id":id, "job":job}));
+        }
+    }
+    fn update_folder_files(
+        &self,
+        id: i32,
+        entries: &Vec<FileEntry>,
+        path: String,
+        is_local: bool,
+        only_count: bool,
+    ) {
+        if id <= 0 && !only_count {
+            self.folder(path, entries, !is_local);
+        } else if id > 0 {
+            if self.deletion_listings.lock().unwrap().remove(&id) {
+                self.event(
+                    json!({"event":"deleteListing", "id":id, "files":entries.len(),
+                    "first":entries.first().map(|entry| &entry.name)}),
+                );
+                return;
+            }
+            let size = entries
+                .iter()
+                .fold(0_u64, |size, entry| size.saturating_add(entry.size));
+            self.event(json!({"event":"jobSize", "id":id, "size":size, "files":entries.len()}));
+        }
+    }
+    fn confirm_delete_files(&self, id: i32, file_num: i32, name: String) {
+        self.event(json!({"event":"confirmDelete", "id":id, "file":file_num, "name":name}));
+    }
+    fn override_file_confirm(
+        &self,
+        id: i32,
+        file_num: i32,
+        to: String,
+        is_upload: bool,
+        is_identical: bool,
+    ) {
+        self.event(
+            json!({"event":"overwrite", "id":id, "file":file_num, "path":to,
+            "upload":is_upload, "identical":is_identical}),
+        );
+    }
+    fn update_block_input_state(&self, on: bool) {
+        self.event(json!({"event":"blocked", "enabled":on}));
+    }
+    fn job_progress(&self, id: i32, _file_num: i32, speed: f64, bytes: f64) {
+        self.event(
+            json!({"event":"job", "id":id, "state":"running", "speed":speed, "bytes":bytes}),
+        );
+    }
+    fn adapt_size(&self) {}
+    fn on_rgba(&self, display: usize, image: &mut scrap::ImageRgb) {
+        let active = self.selected.load(Ordering::Acquire);
+        if (active < 0 || active as usize == display) && !moonlight::presenting_video() {
+            present_frame(image.w, image.h, &image.raw);
+        }
+    }
+    fn msgbox(&self, kind: &str, title: &str, text: &str, _link: &str, retry: bool) {
+        self.event(
+            json!({"event":"message", "kind":kind, "title":title, "text":text, "retry":retry}),
+        );
+    }
+    fn cancel_msgbox(&self, _tag: &str) {}
+    fn switch_back(&self, _id: &str) {}
+    fn portable_service_running(&self, _running: bool) {}
+    fn on_voice_call_started(&self) {
+        self.event(json!({"event":"voice", "active":true}));
+    }
+    fn on_voice_call_closed(&self, _reason: &str) {
+        self.event(json!({"event":"voice", "active":false}));
+    }
+    fn on_voice_call_waiting(&self) {
+        self.event(json!({"event":"voice", "active":true}));
+    }
+    fn on_voice_call_incoming(&self) {}
+    fn get_rgba(&self, _display: usize) -> *const u8 {
+        std::ptr::null()
+    }
+    fn next_rgba(&self, _display: usize) {}
+    fn set_multiple_windows_session(&self, sessions: Vec<WindowsSession>) {
+        let items: Vec<_> = sessions
+            .iter()
+            .map(|session| json!({"id":session.sid.to_string(), "name":session.name}))
+            .collect();
+        self.event(json!({"event":"windowsSessions", "items":items}));
+    }
+    fn set_current_display(&self, display: i32) {
+        self.selected.store(display, Ordering::Release);
+        self.event(json!({"event":"display", "index":display}));
+    }
+    fn update_record_status(&self, _recording: bool) {}
+    fn printer_request(&self, _id: i32, _path: String) {}
+    fn handle_screenshot_resp(&self, _id: String, _msg: String) {}
+    fn handle_terminal_response(&self, _response: TerminalResponse) {}
+}
+
+#[derive(Default, Deserialize)]
+struct Modifiers {
+    #[serde(default)]
+    alt: bool,
+    #[serde(default)]
+    ctrl: bool,
+    #[serde(default)]
+    shift: bool,
+    #[serde(default)]
+    meta: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "camelCase")]
+enum Request {
+    Mouse {
+        mask: i32,
+        x: i32,
+        y: i32,
+        mods: Modifiers,
+    },
+    Key {
+        key: String,
+        down: bool,
+        mods: Modifiers,
+    },
+    Text {
+        text: String,
+    },
+    Display {
+        index: i32,
+    },
+    VirtualDisplay {
+        index: i32,
+        enabled: bool,
+    },
+    Resolution {
+        index: i32,
+        width: i32,
+        height: i32,
+    },
+    Kernel {
+        moonlight: bool,
+    },
+    Quality {
+        quality: String,
+    },
+    Volume {
+        percent: u32,
+    },
+    Toggle {
+        option: String,
+    },
+    CtrlAltDel,
+    Lock,
+    OpenTool {
+        tool: Mode,
+    },
+    Voice {
+        enabled: bool,
+    },
+    WindowsSession {
+        id: String,
+    },
+    Retry,
+    Close,
+    List {
+        remote: bool,
+        path: String,
+    },
+    CreateDir {
+        remote: bool,
+        id: i32,
+        path: String,
+    },
+    Delete {
+        remote: bool,
+        id: i32,
+        path: String,
+        directory: bool,
+    },
+    DeleteContents {
+        remote: bool,
+        id: i32,
+        first: String,
+    },
+    FinishDelete {
+        remote: bool,
+        id: i32,
+        path: String,
+    },
+    Transfer {
+        remote: bool,
+        id: i32,
+        path: String,
+        to: String,
+    },
+    Restore {
+        remote: bool,
+        id: i32,
+        path: String,
+        to: String,
+        file: i32,
+    },
+    Resume {
+        remote: bool,
+        id: i32,
+    },
+    Cancel {
+        id: i32,
+    },
+    Overwrite {
+        id: i32,
+        file: i32,
+        replace: bool,
+        upload: bool,
+    },
+    AddMapping {
+        local: i32,
+        host: String,
+        port: i32,
+    },
+    RemoveMapping {
+        local: i32,
+    },
+}
+
+fn mapping_state(session: &Session<QtUi>) {
+    let mappings = session.load_config().port_forwards;
+    session.event(json!({"event":"mappings", "items":mappings}));
+}
+
+fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
+    match command {
+        Request::Close => return false,
+        Request::Retry if tool != Mode::Tunnel => session.reconnect(false),
+        Request::Display { index } if matches!(tool, Mode::Control | Mode::View) && index >= 0 => {
+            session.switch_display(index)
+        }
+        Request::Resolution {
+            index,
+            width,
+            height,
+        } if tool == Mode::Control => session.change_resolution(index, width, height),
+        Request::VirtualDisplay { index, enabled } if tool == Mode::Control => {
+            session.toggle_virtual_display(index, enabled)
+        }
+        Request::Mouse { mask, x, y, mods } if tool == Mode::Control => {
+            session.send_mouse(mask, x, y, mods.alt, mods.ctrl, mods.shift, mods.meta)
+        }
+        Request::Key { key, down, mods } if tool == Mode::Control => session.input_key(
+            &key, down, false, mods.alt, mods.ctrl, mods.shift, mods.meta,
+        ),
+        Request::Text { text } if tool == Mode::Control => session.input_string(&text),
+        Request::CtrlAltDel if tool == Mode::Control => session.ctrl_alt_del(),
+        Request::Lock if tool == Mode::Control => session.lock_screen(),
+        Request::OpenTool { tool: requested }
+            if tool == Mode::Control && matches!(requested, Mode::Files | Mode::Tunnel) =>
+        {
+            if let Err(error) = crate::meetdesk_session::spawn_viewer_tool(requested) {
+                session.msgbox("error", "打开工具失败", &error.to_string(), "", false);
+            }
+        }
+        Request::Kernel { moonlight } if tool == Mode::Control => moonlight::select(moonlight),
+        Request::Voice { enabled } if tool == Mode::Control => {
+            if enabled {
+                session.request_voice_call();
+            } else {
+                session.close_voice_call();
+            }
+        }
+        Request::WindowsSession { id } => session.send_selected_session_id(id),
+        Request::Quality { quality } if matches!(tool, Mode::Control | Mode::View) => {
+            session.save_image_quality(quality)
+        }
+        Request::Toggle { option }
+            if tool == Mode::Control
+                && matches!(
+                    option.as_str(),
+                    "disable-audio" | "disable-clipboard" | "block-input" | "show-remote-cursor"
+                ) =>
+        {
+            session.toggle_option(option)
+        }
+        Request::Toggle { option } if tool == Mode::View && option == "disable-audio" => {
+            session.toggle_option(option)
+        }
+        Request::Volume { percent } if matches!(tool, Mode::Control | Mode::View) => {
+            crate::client::set_audio_volume_percent(percent.min(100));
+            session.set_option("meetdesk-audio-volume".into(), percent.min(100).to_string());
+        }
+        Request::List { remote: true, path } if tool == Mode::Files => {
+            session.read_remote_dir(path, false)
+        }
+        Request::List {
+            remote: false,
+            path,
+        } if tool == Mode::Files => match fs::read_dir(&fs::get_path(&path), false) {
+            Ok(folder) => session.folder(path, &folder.entries, false),
+            Err(error) => session
+                .event(json!({"event":"fileError", "remote":false, "text":error.to_string()})),
+        },
+        Request::CreateDir { remote, id, path } if tool == Mode::Files => {
+            session.create_dir(id, path, remote)
+        }
+        Request::Delete {
+            remote,
+            id,
+            path,
+            directory,
+        } if tool == Mode::Files => {
+            if directory {
+                session.deletion_listings.lock().unwrap().insert(id);
+                session.remove_dir_all(id, path, remote, true);
+            } else {
+                session.remove_file(id, path, 0, remote);
+            }
+        }
+        Request::DeleteContents { remote, id, first } if tool == Mode::Files => {
+            session.set_no_confirm(id);
+            session.remove_file(id, first, 0, remote);
+        }
+        Request::FinishDelete { remote, id, path } if tool == Mode::Files => {
+            session.remove_dir(id, path, remote);
+        }
+        Request::Transfer {
+            remote,
+            id,
+            path,
+            to,
+        } if tool == Mode::Files => session.send_files(id, 0, path, to, 0, false, remote),
+        Request::Restore {
+            remote,
+            id,
+            path,
+            to,
+            file,
+        } if tool == Mode::Files => session.add_job(id, 0, path, to, file, false, remote),
+        Request::Resume { remote, id } if tool == Mode::Files => session.resume_job(id, remote),
+        Request::Cancel { id } if tool == Mode::Files => session.cancel_job(id),
+        Request::Overwrite {
+            id,
+            file,
+            replace,
+            upload,
+        } if tool == Mode::Files => {
+            session.set_confirm_override_file(id, file, replace, false, upload);
+        }
+        Request::AddMapping { local, host, port } if tool == Mode::Tunnel => {
+            if (1..=65535).contains(&local)
+                && (1..=65535).contains(&port)
+                && !host.trim().is_empty()
+                && !host.chars().any(char::is_control)
+            {
+                session.add_port_forward(local, host, port);
+                mapping_state(session);
+            }
+        }
+        Request::RemoveMapping { local } if tool == Mode::Tunnel => {
+            session.remove_port_forward(local);
+            mapping_state(session);
+        }
+        _ => {}
+    }
+    true
+}
+
+pub(crate) fn run(target: String, name: String, tool: Mode, force_relay: bool) -> ResultType<()> {
+    let program = std::env::var_os("MEETDESK_QT_FRONTEND")
+        .map(PathBuf::from)
+        .unwrap_or(std::env::current_exe()?.with_file_name(if cfg!(windows) {
+            "meetdesk.exe"
+        } else {
+            "meetdesk"
+        }));
+    let (mode, conn) = match tool {
+        Mode::Control => ("control", ConnType::DEFAULT_CONN),
+        Mode::View => ("view", ConnType::DEFAULT_CONN),
+        Mode::Files => ("files", ConnType::FILE_TRANSFER),
+        Mode::Tunnel => ("tunnel", ConnType::PORT_FORWARD),
+    };
+    let mut ui = Command::new(program)
+        .args(["--meetdesk-session", mode])
+        .arg(format!("device:{name}"))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .context("启动 MeetDesk Qt 会话窗口失败")?;
+    let commands = ui.stdout.take().context("Qt command pipe")?;
+    let events = ui.stdin.take().context("Qt event pipe")?;
+    let (sender, receiver) = mpsc::channel();
+    let output = Output {
+        sender,
+        frame: Default::default(),
+    };
+    if VIDEO.set(output.clone()).is_err() {
+        bail!("duplicate Qt viewer");
+    }
+    let latest = output.frame.clone();
+    std::thread::spawn(move || {
+        let _ = write_packets(events, receiver, latest);
+    });
+
+    let mut session = Session::<QtUi>::default();
+    session.ui_handler = QtUi {
+        selected: Arc::new(AtomicI32::new(-1)),
+        output: Some(output),
+        ..Default::default()
+    };
+    *session.server_keyboard_enabled.write().unwrap() = tool == Mode::Control;
+    *session.server_file_transfer_enabled.write().unwrap() = tool != Mode::View;
+    *session.server_clipboard_enabled.write().unwrap() = tool == Mode::Control;
+    session
+        .lc
+        .write()
+        .unwrap()
+        .initialize(target, conn, None, force_relay, None, None, None, "");
+    let saved_volume = session
+        .get_option("meetdesk-audio-volume".into())
+        .parse::<u32>()
+        .unwrap_or(100)
+        .min(100);
+    crate::client::set_audio_volume_percent(saved_volume);
+    session.event(
+        json!({"event":"options", "volume":saved_volume, "quality":session.get_image_quality(),
+        "local":hbb_common::whoami::fallible::devicename().unwrap_or_else(|_| crate::hostname())}),
+    );
+    session.reconnect(false);
+    if tool == Mode::Files {
+        let handler = session.ui_handler.clone();
+        std::thread::spawn(move || {
+            handler.event(json!({"event":"locations", "remote":false, "items":crate::meetdesk_file_locations::list()}));
+        });
+        let path = fs::get_home_as_string();
+        handle(
+            &session,
+            tool,
+            Request::List {
+                remote: false,
+                path,
+            },
+        );
+    }
+    if tool == Mode::Tunnel {
+        let grant = hbb_common::tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?
+            .block_on(crate::meetdesk_session::wait_for_viewer());
+        if let Err(error) = grant {
+            session.msgbox("error", "连接失败", &error.to_string(), "", false);
+        } else {
+            for _ in 0..100 {
+                if session.sender.read().unwrap().is_some() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            mapping_state(&session);
+        }
+    }
+    for line in BufReader::new(commands).lines().map_while(Result::ok) {
+        if let Ok(request) = serde_json::from_str(&line) {
+            if !handle(&session, tool, request) {
+                break;
+            }
+        }
+    }
+    session.close();
+    if let Some(worker) = session.thread.lock().unwrap().take() {
+        // The tunnel runtime sends close reasons and transfer jobs flush their state.
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while !worker.is_finished() && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    moonlight::shutdown();
+    let _ = ui.wait();
+    Ok(())
+}

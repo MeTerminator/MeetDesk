@@ -9,16 +9,27 @@ ROOT = Path(__file__).resolve().parent.parent
 def main():
     parser = argparse.ArgumentParser(description="Build a portable MeetDesk Windows ZIP.")
     parser.add_argument("--bin", type=Path, default=ROOT / "bin")
+    parser.add_argument("--desktop", type=Path, help="deployed Qt frontend (default: BIN/desktop)")
     parser.add_argument("--streaming", type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "dist/MeetDesk-Portable-windows.zip")
     args = parser.parse_args()
 
+    desktop = args.desktop or args.bin / "desktop"
     streaming = args.streaming or args.bin / "streaming"
-    files = {
-        name: args.bin / name for name in ("meetdesk.exe", "meetdesk-native.exe", "sciter.dll")
-    }
-    for path in args.bin.glob("*.dll"):
-        files[path.name] = path
+    for name in ("meetdesk.exe", "meetdesk-core.exe", "Qt6Widgets.dll", "qt.conf"):
+        if not (desktop / name).is_file():
+            parser.error(f"missing {desktop / name}; run tools/build-desktop-windows.ps1 first")
+    if not any(desktop.glob("**/platforms/qwindows.dll")):
+        parser.error(f"missing the Qt Windows platform plugin under {desktop}")
+
+    files = {path.name: path for path in args.bin.glob("*.dll")}
+    files["meetdesk-native.exe"] = args.bin / "meetdesk-native.exe"
+    files.pop("sciter.dll", None)
+    # Qt deployment writes the platform plugin path into qt.conf. Preserve that layout.
+    files.update({
+        path.relative_to(desktop).as_posix(): path
+        for path in desktop.rglob("*") if path.is_file()
+    })
     for component, program in (("moonlight", "Moonlight.exe"), ("sunshine", "sunshine.exe")):
         directory = streaming / component
         if not (directory / program).is_file():
