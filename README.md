@@ -12,7 +12,7 @@
 需要 Rust、Python 3、Git 和目标平台的 RustDesk 原生构建依赖。使用 [随项目管理的 vcpkg 清单](vendor/meetdesk/vcpkg.json) 准备依赖，指定 `VCPKG_ROOT`。原版 RustDesk 编解码器在同一构建中链接。macOS 27 的 SDK 与较旧 Rust 工具链组合遇到 `mis-aligned LINKEDIT string pool` 时，可指定 `CARGO_PROFILE_DEV_STRIP=none`。
 
 ```sh
-cargo build --locked --bin meetdesk-server
+cargo build --locked --no-default-features --bin meetdesk-server
 tools/build-meetdesk.sh server build
 tools/build-meetdesk.sh client build
 ```
@@ -29,10 +29,20 @@ tools/build-meetdesk.sh client build
 
 ## 服务端
 
-1. 在同一个持久目录运行 `hbbs -k _ -r desk.example.com:21117` 与 `hbbr -k _`。将域名替换为客户端可访问的自托管地址。
-2. 复制 [配置模板](meetdesk-server.example.json) 得到 `meetdesk-server.json`。填写账号密码、TLS 证书及私钥，填写信令与中继地址，把 `hbbs` 生成的 `id_ed25519.pub` 内容填到 `transport.key`。配置含明文密码，限制配置和私钥文件的读取权限。
-3. 运行 `./bin/meetdesk-server meetdesk-server.json`。默认示例账号服务端口为 `8443/TCP`，信令为 `21115/TCP` 和 `21116/TCP+UDP`，中继为 `21117/TCP`。
-4. 如使用 WSS，把反向代理的 TLS 地址填到 `transport.rendezvous` 与 `transport.relay`，分别转发到 OSS 的 `21118` 和 `21119`。开启 `transport.websocket`，并在 `transport.registration` 填写原生注册地址。可选 `forceRelay`、`enableTcp`、`enableUdp`、`enableIpv6` 和 `enableWebrtc` 对应原版连接入口。需要跨 NAT 的 ICE 服务器时建议填写自托管 `iceServers`。
+### 独立部署账号 Web 服务
+
+`meetdesk-server` 提供 `/v1` 登录、设备和会话授权 API。两端客户端都使用账号服务的 HTTPS 地址，例如 `https://accounts.example.com`。信令、画面、声音、输入和文件流量走客户端直连或 `hbbr` 中继。账号服务与信令、中继可以部署在不同主机和域名，无需彼此建立网络连接。
+
+1. 构建账号服务时执行 `cargo build --locked --release --no-default-features --bin meetdesk-server`。部署 `target/release/meetdesk-server` 和 [配置模板](meetdesk-server.example.json) 即可。账号服务的构建无需 Qt、RustDesk 或串流组件。
+2. 将模板复制为 `meetdesk-server.json`，填写账号和独立密码。`transport.rendezvous` 和 `transport.relay` 填写**客户端可访问的传输地址**，例如 `transport.example.com:21116` 和 `transport.example.com:21117`。将 `hbbs` 生成的 `id_ed25519.pub` 填入 `transport.key`。传输私钥留在传输主机上。
+3. 由现有 Web 服务器提供 HTTPS 时，把整个 `/v1/` 路径转发给账号服务并保留原路径，将 `listen` 设为 `127.0.0.1:8080`，移除 `tlsCert` 和 `tlsKey`。如果由账号服务直接提供 HTTPS，使用模板的 `0.0.0.0:8443` 和有效的证书链、私钥路径。
+4. 在持久、可写目录运行 `./meetdesk-server /path/to/meetdesk-server.json`。`devicesFile` 建议使用绝对路径，且所在目录必须可写。限制配置和私钥的读取权限，并保持一个常驻实例，因为登录状态和会话授权保存在进程内存中。部署后可用 `curl -i https://accounts.example.com/v1/devices` 检查路由，未登录时应返回 `401`。
+
+### 信令和中继
+
+在传输主机的同一个持久目录运行 `hbbs -k _ -r transport.example.com:21117` 与 `hbbr -k _`。客户端需要能访问 `21115/TCP`、`21116/TCP+UDP` 和 `21117/TCP`。`hbbs` 的 `-r` 地址应与账号服务下发的中继地址一致。
+
+如使用 WSS，把反向代理的 TLS 地址填到 `transport.rendezvous` 与 `transport.relay`，分别转发到 OSS 的 `21118` 和 `21119`。开启 `transport.websocket`，并在 `transport.registration` 填写原生注册地址。可选 `forceRelay`、`enableTcp`、`enableUdp`、`enableIpv6` 和 `enableWebrtc` 对应原版连接入口。需要跨 NAT 的 ICE 服务器时可填写自托管 `iceServers`。
 
 默认按局域网直连、P2P 直连、中继的顺序尝试。局域网直连需要被控端防火墙允许 `meetdesk-native` 接收 TCP 连接。跨网时，两端会尝试 UPnP 端口映射，任意一端的映射可达即可直连，同时也会尝试已启用的原生打洞方式。设置 `transport.forceRelay` 为 `true` 可直接使用中继。部署这套路径选择时请一起更新两端客户端、MeetDesk 账号服务和 `hbbs`。
 

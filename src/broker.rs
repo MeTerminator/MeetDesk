@@ -174,7 +174,7 @@ fn check_endpoint(endpoint: &str, websocket: bool) -> anyhow::Result<()> {
     } else {
         format!("tcp://{endpoint}")
     };
-    let url = reqwest::Url::parse(&raw)?;
+    let url = url::Url::parse(&raw)?;
     let host = url
         .host_str()
         .unwrap_or_default()
