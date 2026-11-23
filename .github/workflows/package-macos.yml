@@ -1,0 +1,47 @@
+name: Package MeetDesk macOS
+on:
+  push:
+    branches: [build/macos-9a8c7b5]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 80
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build dependencies
+        run: |
+          brew install qt nasm pkgconf miniupnpc opus openssl@3
+          echo "$(brew --prefix qt)/bin" >> "$GITHUB_PATH"
+          echo "QT_DIR=$(brew --prefix qt)" >> "$GITHUB_ENV"
+          echo "QMAKE=$(brew --prefix qt)/bin/qmake" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$(brew --prefix qt);$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$(brew --prefix openssl@3)/lib/pkgconfig" >> "$GITHUB_ENV"
+      - name: Build native engine
+        run: |
+          vcpkg="$RUNNER_TEMP/vcpkg-meetdesk"
+          git init "$vcpkg"
+          git -C "$vcpkg" fetch --depth 1 https://github.com/microsoft/vcpkg.git 9e593bb18ea69cc5095e012465dcd675a822ed0d
+          git -C "$vcpkg" checkout --detach FETCH_HEAD
+          "$vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          export VCPKG_ROOT="$vcpkg" VCPKG_INSTALLED_ROOT="$vcpkg/installed" VCPKG_DEFAULT_HOST_TRIPLET=arm64-osx
+          (cd "$vcpkg" && ./vcpkg install aom libvpx libyuv opus --classic --triplet arm64-osx --overlay-ports="$GITHUB_WORKSPACE/vendor/meetdesk/res/vcpkg" --overlay-triplets="$GITHUB_WORKSPACE/vendor/meetdesk/res/vcpkg-triplets")
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/native-target" CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_INCREMENTAL=false CARGO_PROFILE_DEV_OPT_LEVEL=2
+          bash tools/build-meetdesk.sh client build
+          mkdir -p bin
+          install -m 755 "$CARGO_TARGET_DIR/debug/meetdesk-native" bin/meetdesk-native
+      - name: Build desktop and streaming components
+        run: |
+          bash tools/build-desktop-macos.sh
+          bash tools/build-streaming.sh
+      - name: Package and verify
+        run: |
+          bash tools/package-macos.sh
+          codesign --verify --deep --strict dist/MeetDesk.app
+          for dmg in dist/*.dmg; do hdiutil verify "$dmg"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: MeetDesk-macOS-arm64-9a8c7b5
+          path: dist/*.dmg
+          if-no-files-found: error
