@@ -57,6 +57,7 @@ const MIN_RUNTIME_SHMEM_LEN: usize = ADDR_CAPTURE_FRAME + FRAME_ALIGN;
 const IPC_SUFFIX: &str = "_portable_service";
 pub const SHMEM_NAME: &str = "_portable_service";
 pub const SHMEM_ARG_PREFIX: &str = "--portable-service-shmem-name=";
+pub(crate) const PORTABLE_PROFILE_ARG: &str = "--meetdesk-profile=";
 const SHMEM_PARENT_DIR: &str = "portable_service_shmem";
 const SHMEM_NAME_MAX_LEN: usize = 64;
 const MAX_NACK: usize = 3;
@@ -591,6 +592,14 @@ pub mod server {
             if EXIT.lock().unwrap().clone() {
                 break;
             }
+            if crate::platform::windows::desktop_changed() {
+                c = None;
+                dxgi_failed_times = 0;
+                if !crate::platform::try_change_desktop() {
+                    std::thread::sleep(spf);
+                    continue;
+                }
+            }
             unsafe {
                 let para_ptr = shmem.as_ptr().add(ADDR_CAPTURER_PARA);
                 let para = para_ptr as *const CapturerPara;
@@ -695,9 +704,6 @@ pub mod server {
                     },
                     Some(Err(e)) => {
                         if crate::platform::windows::desktop_changed() {
-                            crate::platform::try_change_desktop();
-                            c = None;
-                            std::thread::sleep(spf);
                             continue;
                         }
                         if e.kind() != std::io::ErrorKind::WouldBlock {
@@ -843,6 +849,7 @@ pub mod client {
 
     pub enum StartPara {
         Direct,
+        MeetDesk(String),
         Logon(String, String),
     }
 
@@ -1069,15 +1076,20 @@ pub mod client {
             };
             drop(shmem_lock);
             set_runtime_ipc_token(ipc_token.clone());
-            let portable_service_arg = format!(
+            let mut portable_service_arg = format!(
                 "--portable-service {}",
                 crate::portable_service::portable_service_shmem_arg(&shmem_name)
             );
+            if let StartPara::MeetDesk(profile) = &para {
+                portable_service_arg.push(' ');
+                portable_service_arg.push_str(PORTABLE_PROFILE_ARG);
+                portable_service_arg.push_str(profile);
+            }
             {
                 let _sender = SENDER.lock().unwrap();
             }
             match para {
-                StartPara::Direct => {
+                StartPara::Direct | StartPara::MeetDesk(_) => {
                     match crate::platform::run_background(
                         &std::env::current_exe()?.to_string_lossy().to_string(),
                         &portable_service_arg,

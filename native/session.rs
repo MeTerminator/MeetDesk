@@ -98,16 +98,21 @@ fn valid_id(id: &str) -> bool {
     id.len() == 24 && id.starts_with('m') && id.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
-fn set_identity(id: &str, viewer: bool) -> ResultType<()> {
+fn profile_namespace(id: &str, viewer: bool) -> ResultType<String> {
     if !valid_id(id) {
         bail!("invalid MeetDesk peer id");
     }
+    let suffix = if viewer { "-Viewer" } else { "" };
+    Ok(format!("MeetDeskTransport-{id}{suffix}"))
+}
+
+fn set_identity(id: &str, viewer: bool) -> ResultType<()> {
+    let namespace = profile_namespace(id, viewer)?;
     ROLE.set(())
         .map_err(|_| anyhow!("MeetDesk profile already set"))?;
-    let suffix = if viewer { "-Viewer" } else { "" };
     *config::APP_NAME
         .write()
-        .map_err(|_| anyhow!("profile lock poisoned"))? = format!("MeetDeskTransport-{id}{suffix}");
+        .map_err(|_| anyhow!("profile lock poisoned"))? = namespace;
     #[cfg(windows)]
     if let Some(data) = std::env::var_os("MEETDESK_PORTABLE_DATA") {
         let path = std::path::PathBuf::from(data).join("RustDesk");
@@ -197,6 +202,34 @@ fn flag(enabled: bool) -> String {
     if enabled { "Y" } else { "N" }.to_owned()
 }
 
+#[cfg(windows)]
+fn run_desktop_helper(as_system: bool) -> ResultType<()> {
+    use crate::platform::windows;
+    use crate::portable_service::{self, PORTABLE_PROFILE_ARG};
+
+    let shmem = portable_service::portable_service_shmem_name_from_args()
+        .context("missing desktop helper shared memory name")?;
+    let profile = std::env::args()
+        .find_map(|arg| arg.strip_prefix(PORTABLE_PROFILE_ARG).map(str::to_owned))
+        .context("missing MeetDesk desktop helper profile")?;
+    let namespace = profile_namespace(&profile, false)?;
+    if as_system && windows::is_root() {
+        // Shared memory and the named pipe must use the same namespace as the host.
+        *config::APP_NAME
+            .write()
+            .map_err(|_| anyhow!("profile lock poisoned"))? = namespace;
+        portable_service::server::run_portable_service();
+    } else if !as_system && windows::is_elevated(None)? && !windows::is_root() {
+        windows::run_as_system(&format!(
+            "--run-as-system {} {PORTABLE_PROFILE_ARG}{profile}",
+            portable_service::portable_service_shmem_arg(&shmem)
+        ))?;
+    } else {
+        bail!("invalid privileges for the MeetDesk desktop helper role");
+    }
+    Ok(())
+}
+
 #[derive(Deserialize)]
 #[serde(untagged)]
 enum ViewerInput {
@@ -224,7 +257,9 @@ pub fn run() -> ResultType<()> {
             if crate::platform::is_elevated(None).unwrap_or(false) && !crate::platform::is_root() {
                 use crate::portable_service::client;
                 client::set_quick_support(true);
-                if let Err(error) = client::start_portable_service(client::StartPara::Direct) {
+                if let Err(error) = client::start_portable_service(client::StartPara::MeetDesk(
+                    settings.profile.id.clone(),
+                )) {
                     hbb_common::log::warn!("Could not start Windows desktop helper: {error}");
                 }
             }
@@ -245,15 +280,8 @@ pub fn run() -> ResultType<()> {
         }
         Some("viewer") => run_viewer(read_settings()?),
         #[cfg(windows)]
-        Some(role @ ("--portable-service" | "--elevate" | "--run-as-system"))
-            if crate::portable_service::portable_service_shmem_name_from_args().is_some() =>
-        {
-            crate::platform::elevate_or_run_as_system(
-                false,
-                role == "--elevate",
-                role == "--run-as-system",
-            );
-            Ok(())
+        Some(role @ ("--portable-service" | "--run-as-system")) => {
+            run_desktop_helper(role == "--run-as-system")
         }
         #[cfg(windows)]
         Some("--terminal-helper") => crate::server::terminal_helper::run_terminal_helper(
