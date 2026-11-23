@@ -150,6 +150,7 @@ impl QtUi {
         let entries: Vec<_> = entries.iter().map(|entry| json!({
             "name": entry.name, "size": entry.size, "modified": entry.modified_time,
             "directory": matches!(entry.entry_type.enum_value(), Ok(FileType::Dir | FileType::DirLink | FileType::DirDrive)),
+            "icon": entry.meetdesk_icon,
             "drive": entry.entry_type.enum_value() == Ok(FileType::DirDrive),
         })).collect();
         self.event(json!({"event":"folder", "remote":remote, "path":path, "entries":entries}));
@@ -200,7 +201,7 @@ impl InvokeUiSession for QtUi {
         self.displays(&peer.displays);
         self.resolutions(&peer.resolutions.resolutions);
         self.set_platform_additions(&peer.platform_additions);
-        self.event(json!({"event":"peer", "platform":peer.platform, "version":peer.version}));
+        self.event(json!({"event":"peer", "hostname":peer.hostname, "platform":peer.platform, "version":peer.version}));
     }
     fn set_displays(&self, displays: &Vec<DisplayInfo>) {
         self.displays(displays);
@@ -329,9 +330,9 @@ impl InvokeUiSession for QtUi {
     fn update_block_input_state(&self, on: bool) {
         self.event(json!({"event":"blocked", "enabled":on}));
     }
-    fn job_progress(&self, id: i32, _file_num: i32, speed: f64, bytes: f64) {
+    fn job_progress(&self, id: i32, file_num: i32, speed: f64, bytes: f64) {
         self.event(
-            json!({"event":"job", "id":id, "state":"running", "speed":speed, "bytes":bytes}),
+            json!({"event":"job", "id":id, "state":"running", "file":file_num, "speed":speed, "bytes":bytes}),
         );
     }
     fn adapt_size(&self) {}
@@ -399,7 +400,30 @@ impl InvokeUiSession for QtUi {
     fn update_record_status(&self, _recording: bool) {}
     fn printer_request(&self, _id: i32, _path: String) {}
     fn handle_screenshot_resp(&self, _id: String, _msg: String) {}
-    fn handle_terminal_response(&self, _response: TerminalResponse) {}
+    fn handle_terminal_response(&self, response: TerminalResponse) {
+        use terminal_response::Union;
+        let event = match response.union {
+            Some(Union::Opened(r)) => {
+                json!({"event":"terminalOpened","id":r.terminal_id,"success":r.success,"text":r.message})
+            }
+            Some(Union::Closed(r)) => {
+                json!({"event":"terminalClosed","id":r.terminal_id,"code":r.exit_code})
+            }
+            Some(Union::Error(r)) => {
+                json!({"event":"terminalError","id":r.terminal_id,"text":r.message})
+            }
+            Some(Union::Data(r)) => {
+                let data = if r.compressed {
+                    hbb_common::compress::decompress(&r.data)
+                } else {
+                    r.data.to_vec()
+                };
+                json!({"event":"terminalData","id":r.terminal_id,"data":STANDARD.encode(data)})
+            }
+            _ => return,
+        };
+        self.event(event);
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -539,7 +563,24 @@ enum Request {
         replace: bool,
         upload: bool,
     },
+    TerminalOpen {
+        id: i32,
+    },
+    TerminalInput {
+        id: i32,
+        data: String,
+    },
+    TerminalResize {
+        id: i32,
+        rows: u32,
+        cols: u32,
+    },
+    TerminalClose {
+        id: i32,
+    },
     AddMapping {
+        #[serde(default)]
+        name: String,
         local: i32,
         host: String,
         port: i32,
@@ -549,9 +590,24 @@ enum Request {
     },
 }
 
+pub(crate) fn mapping_listener(port: i32, listening: bool) {
+    if let Some(output) = VIDEO.get() {
+        output.event(json!({"event":"mappingListener", "local":port, "listening":listening}));
+    }
+}
+
 fn mapping_state(session: &Session<QtUi>) {
     let mappings = session.load_config().port_forwards;
-    session.event(json!({"event":"mappings", "items":mappings}));
+    let names: serde_json::Map<_, _> = mappings
+        .iter()
+        .map(|(local, _, _)| {
+            (
+                local.to_string(),
+                json!(session.get_option(format!("meetdesk-mapping-{local}"))),
+            )
+        })
+        .collect();
+    session.event(json!({"event":"mappings", "items":mappings, "names":names}));
 }
 
 fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
@@ -592,7 +648,8 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
         Request::CtrlAltDel if tool == Mode::Control => session.ctrl_alt_del(),
         Request::Lock if tool == Mode::Control => session.lock_screen(),
         Request::OpenTool { tool: requested }
-            if tool == Mode::Control && matches!(requested, Mode::Files | Mode::Tunnel) =>
+            if tool == Mode::Control
+                && matches!(requested, Mode::Files | Mode::Tunnel | Mode::Terminal) =>
         {
             if let Err(error) = crate::meetdesk_session::spawn_viewer_tool(requested) {
                 session.msgbox("error", "打开工具失败", &error.to_string(), "", false);
@@ -727,18 +784,33 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
         } if tool == Mode::Files => {
             session.set_confirm_override_file(id, file, replace, false, upload);
         }
-        Request::AddMapping { local, host, port } if tool == Mode::Tunnel => {
+        Request::TerminalOpen { id } if tool == Mode::Terminal => session.open_terminal(id, 28, 96),
+        Request::TerminalInput { id, data } if tool == Mode::Terminal => {
+            session.send_terminal_input(id, data)
+        }
+        Request::TerminalResize { id, rows, cols } if tool == Mode::Terminal => {
+            session.resize_terminal(id, rows.clamp(1, 500), cols.clamp(1, 1000))
+        }
+        Request::TerminalClose { id } if tool == Mode::Terminal => session.close_terminal(id),
+        Request::AddMapping {
+            name,
+            local,
+            host,
+            port,
+        } if tool == Mode::Tunnel => {
             if (1..=65535).contains(&local)
                 && (1..=65535).contains(&port)
                 && !host.trim().is_empty()
                 && !host.chars().any(char::is_control)
             {
                 session.add_port_forward(local, host, port);
+                session.set_option(format!("meetdesk-mapping-{local}"), name);
                 mapping_state(session);
             }
         }
         Request::RemoveMapping { local } if tool == Mode::Tunnel => {
             session.remove_port_forward(local);
+            session.set_option(format!("meetdesk-mapping-{local}"), String::new());
             mapping_state(session);
         }
         _ => {}
@@ -759,6 +831,7 @@ pub(crate) fn run(target: String, name: String, tool: Mode, force_relay: bool) -
         Mode::View => ("view", ConnType::DEFAULT_CONN),
         Mode::Files => ("files", ConnType::FILE_TRANSFER),
         Mode::Tunnel => ("tunnel", ConnType::PORT_FORWARD),
+        Mode::Terminal => ("terminal", ConnType::TERMINAL),
     };
     let mut ui = Command::new(program)
         .args(["--meetdesk-session", mode])

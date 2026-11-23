@@ -5,6 +5,13 @@
 #endif
 
 #include <QActionGroup>
+#include <QBuffer>
+#include <QImageReader>
+#include <QIntValidator>
+#include <QDialogButtonBox>
+#include <QDesktopServices>
+#include <QUrl>
+#include "TerminalScreen.h"
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -83,6 +90,15 @@ label(const QString& content = {})
 {
   auto* result = new QLabel(content);
   result->setTextFormat(Qt::PlainText);
+  return result;
+}
+
+QLabel*
+badge(const QString& caption, bool remote)
+{
+  auto* result = label(caption);
+  result->setStyleSheet(remote ? "color:#205c46;background:#b9ebd8;border-radius:3px;padding:2px 5px"
+                               : "color:#555;background:#dedede;border-radius:3px;padding:2px 5px");
   return result;
 }
 
@@ -1126,6 +1142,7 @@ private:
     withSymbol(tools->addAction("文件传输", this, [this] {
       send({ { "action", "openTool" }, { "tool", "files" } });
     }), "folder", QStyle::SP_DirIcon);
+    tools->addAction("远程终端", this, [this] { send({ { "action", "openTool" }, { "tool", "terminal" } }); });
     tools->addAction(
       "端口映射", this, [this] { send({ { "action", "openTool" }, { "tool", "tunnel" } }); });
   }
@@ -1422,20 +1439,28 @@ public:
   using List = std::function<void(const QString&)>;
   using Create = std::function<void(const QString&)>;
 
-  FolderPane(const QString& caption, List list, Create create)
-    : request(std::move(list))
+  FolderPane(const QString& caption, bool remote, List list, Create create)
+    : request(std::move(list)), remoteSide(remote)
   {
     setObjectName("card");
     auto* outer = new QVBoxLayout(this);
-    outer->setContentsMargins(12, 10, 12, 10);
-    outer->addWidget(title(caption));
+    outer->setContentsMargins(6, 6, 6, 4);
     auto* bar = new QHBoxLayout;
     back = new QPushButton("后退");
     up = new QPushButton("上级");
     auto* refresh = new QPushButton("刷新");
     auto* newFolder = new QPushButton("新建文件夹");
-    for (auto* button : { back, up, refresh, newFolder })
+    const std::array symbols{QStyle::SP_ArrowBack, QStyle::SP_ArrowUp,
+                             QStyle::SP_BrowserReload, QStyle::SP_FileDialogNewFolder};
+    int symbol = 0;
+    for (auto* button : { back, up, refresh, newFolder }) {
+      button->setToolTip(button->text());
+      button->setAccessibleName(button->text());
+      button->setText({});
+      button->setIcon(style()->standardIcon(symbols[symbol++]));
+      button->setFixedWidth(30);
       bar->addWidget(button);
+    }
     bar->addStretch();
     outer->addLayout(bar);
 
@@ -1444,7 +1469,7 @@ public:
     locations->setInsertPolicy(QComboBox::NoInsert);
     locations->setAccessibleName(caption + "路径");
     locations->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-    outer->addWidget(locations);
+    bar->addWidget(locations, 1);
     tree = new QTreeWidget;
     tree->setHeaderLabels({ "名称", "修改日期", "类型", "大小" });
     tree->setRootIsDecorated(false);
@@ -1535,8 +1560,10 @@ public:
     locations->setEditText(folder);
     back->setEnabled(!history.isEmpty());
     up->setEnabled(!folder.isEmpty() && folder != "/");
+    const QSignalBlocker loading(tree);
     tree->clear();
     QFileIconProvider icons;
+    QList<QIcon> received;
     for (const auto item : entries) {
       const auto entry = item.toObject();
       const auto name = text(entry, "name");
@@ -1548,13 +1575,46 @@ public:
       const auto size = directory ? QString() : QLocale().formattedDataSize(entry["size"].toInteger());
       const auto suffix = QFileInfo(name).suffix();
       auto* row = new QTreeWidgetItem(tree, { name, date, directory ? "文件夹" : suffix, size });
-      row->setIcon(0, icons.icon(directory ? QFileIconProvider::Folder : QFileIconProvider::File));
+      QIcon icon;
+      if (remoteSide) {
+        const auto encoded = text(entry, "icon");
+        if (encoded.startsWith('@')) {
+          bool ok;
+          const int index = encoded.mid(1).toInt(&ok);
+          if (ok && index >= 0 && index < received.size())
+            icon = received.at(index);
+        } else if (!encoded.isEmpty() && encoded.size() <= 6144) {
+          QBuffer data;
+          data.setData(QByteArray::fromBase64(encoded.toLatin1()));
+          data.open(QIODevice::ReadOnly);
+          QImageReader reader(&data, "PNG");
+          const auto size = reader.size();
+          if (size.isValid() && size.width() <= 32 && size.height() <= 32)
+            icon = QIcon(QPixmap::fromImage(reader.read()));
+        }
+        received.append(icon);
+      } else {
+        icon = icons.icon(QFileInfo(flag(entry, "drive") ? name + "\\" : join(path, name)));
+      }
+      row->setIcon(0, icon.isNull() ? icons.icon(directory ? QFileIconProvider::Folder : QFileIconProvider::File) : icon);
+      row->setCheckState(0, Qt::Unchecked);
       row->setData(0, Qt::UserRole, name);
       row->setData(0, Qt::UserRole + 1, directory);
       row->setData(0, Qt::UserRole + 2, flag(entry, "drive"));
       row->setToolTip(0, name);
     }
     setEnabled(true);
+  }
+
+  QList<QTreeWidgetItem*> transferSelection() const
+  {
+    QList<QTreeWidgetItem*> checked;
+    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+      auto* row = tree->topLevelItem(i);
+      if (row->checkState(0) == Qt::Checked)
+        checked.append(row);
+    }
+    return checked.isEmpty() ? tree->selectedItems() : checked;
   }
 
   void setLocations(const QJsonArray& items)
@@ -1581,6 +1641,7 @@ public:
 
 private:
   List request;
+  bool remoteSide;
   QComboBox* locations;
   QPushButton* back;
   QPushButton* up;
@@ -1607,23 +1668,28 @@ public:
   explicit FileWindow(const QString& device)
     : SessionWindow(device)
   {
-    setWindowTitle("文件传输 · " + device);
-    resize(1130, 760);
+    setWindowTitle("文件传输");
+    resize(962, 616);
     setMinimumSize(790, 540);
     auto* content = new QWidget;
     auto* layout = new QVBoxLayout(content);
-    layout->setContentsMargins(18, 14, 18, 18);
+    layout->setContentsMargins(24, 14, 24, 24);
 
     auto* actions = new QHBoxLayout;
+    localName = title(QSysInfo::machineHostName());
+    actions->addWidget(localName);
+    actions->addWidget(badge("本机", false));
     actions->addStretch();
-    upload = new QPushButton("发送到远端  →");
-    download = new QPushButton("←  接收到本机");
-    upload->setProperty("kind", "primary");
+    upload = new QPushButton("发送 →");
+    download = new QPushButton("← 发送");
     actions->addWidget(upload);
+    actions->addSpacing(12);
     actions->addWidget(download);
     actions->addStretch();
+    actions->addWidget(badge("远端", true));
+    remoteName = title(device);
+    actions->addWidget(remoteName);
     layout->addLayout(actions);
-    layout->addWidget(status);
 
     auto* vertical = new QSplitter(Qt::Vertical);
     auto* panes = new QSplitter(Qt::Horizontal);
@@ -1634,6 +1700,7 @@ public:
     remote = buildPane("远端 · " + device, true);
     panes->addWidget(local);
     panes->addWidget(remote);
+    panes->setHandleWidth(24);
     panes->setSizes({ 450, 450 });
     panes->setChildrenCollapsible(false);
     vertical->addWidget(panes);
@@ -1642,43 +1709,70 @@ public:
     transfers->setObjectName("card");
     auto* transferLayout = new QVBoxLayout(transfers);
     auto* transferBar = new QHBoxLayout;
-    transferBar->addWidget(title("传输列表"));
+    transferBar->addWidget(label("传输列表"));
+    counts = label();
+    transferBar->addWidget(counts);
+    transferBar->addWidget(status);
     transferBar->addStretch();
-    auto* resume = new QPushButton("继续所选");
-    auto* cancel = new QPushButton("取消所选");
-    auto* clear = new QPushButton("清除已结束");
-    for (auto* button : { resume, cancel, clear })
+    resume = new QPushButton("全部开始");
+    pause = new QPushButton("全部暂停");
+    cancel = new QPushButton("全部取消");
+    clear = new QPushButton("清除完结任务");
+    for (auto* button : { resume, pause, cancel, clear })
       transferBar->addWidget(button);
     transferLayout->addLayout(transferBar);
     queue = new QTreeWidget;
-    queue->setHeaderLabels({ "名称", "状态", "已传输", "发送路径", "接收路径" });
+    queue->setHeaderLabels({ "名称", "状态", "大小", "发送路径", "接收路径", "操作" });
     queue->setRootIsDecorated(false);
-    queue->setAlternatingRowColors(true);
+    queue->setTextElideMode(Qt::ElideMiddle);
     queue->setSelectionMode(QAbstractItemView::ExtendedSelection);
     queue->header()->setSectionResizeMode(QHeaderView::Stretch);
+    for (int col : {2, 5})
+      queue->header()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
     transferLayout->addWidget(queue, 1);
     vertical->addWidget(transfers);
-    vertical->setSizes({ 420, 240 });
+    vertical->setHandleWidth(18);
+    vertical->setSizes({ 225, 280 });
     vertical->setChildrenCollapsible(false);
     layout->addWidget(vertical, 1);
     setCentralWidget(content);
 
     connect(local->tree, &QTreeWidget::itemSelectionChanged, this, [this] { updateActions(); });
     connect(remote->tree, &QTreeWidget::itemSelectionChanged, this, [this] { updateActions(); });
+    for (auto* pane : {local, remote})
+      connect(pane->tree, &QTreeWidget::itemChanged, this, [this] { updateActions(); });
     setupDeletion(local, false);
     setupDeletion(remote, true);
     connect(upload, &QPushButton::clicked, this, [this] { transfer(false); });
     connect(download, &QPushButton::clicked, this, [this] { transfer(true); });
+    connect(pause, &QPushButton::clicked, this, [this] {
+      // Restore the current file under a fresh protocol id. Late completions from
+      // the cancelled operation must never finish the replacement job.
+      for (auto* row : jobs.values()) {
+        if (row->text(1) != "正在传输") continue;
+        const int oldId = row->data(0, Qt::UserRole).toInt();
+        send({{"action","cancel"},{"id",oldId}});
+        jobs.remove(oldId);
+        const int id = nextId++;
+        jobs.insert(id, row);
+        row->setData(0, Qt::UserRole, id);
+        row->setText(1, "等待继续");
+        send({{"action","restore"},{"id",id},{"remote",row->data(0, Qt::UserRole + 1).toBool()},
+              {"path",row->toolTip(3)},{"to",row->toolTip(4)},{"file",row->data(1, Qt::UserRole).toInt()}});
+      }
+      updateQueue();
+    });
     connect(cancel, &QPushButton::clicked, this, [this] {
-      for (auto* row : queue->selectedItems()) {
+      for (auto* row : jobs.values()) {
         if (row->text(1) == "已完成" || row->text(1) == "已取消" || row->text(1) == "失败")
           continue;
         send({ { "action", "cancel" }, { "id", row->data(0, Qt::UserRole).toInt() } });
         row->setText(1, "已取消");
       }
+      updateQueue();
     });
     connect(resume, &QPushButton::clicked, this, [this] {
-      for (auto* row : queue->selectedItems()) {
+      for (auto* row : jobs.values()) {
         if (row->text(1) == "等待继续") {
           send({ { "action", "resume" },
                  { "id", row->data(0, Qt::UserRole).toInt() },
@@ -1686,6 +1780,7 @@ public:
           row->setText(1, "正在传输");
         }
       }
+      updateQueue();
     });
     connect(clear, &QPushButton::clicked, this, [this] {
       for (auto it = jobs.begin(); it != jobs.end();) {
@@ -1697,7 +1792,9 @@ public:
           ++it;
         }
       }
+      updateQueue();
     });
+    updateQueue();
     updateActions();
   }
 
@@ -1708,22 +1805,29 @@ protected:
     const auto type = text(event, "event");
     auto* pane = flag(event, "remote") ? remote : local;
     if (type == "peer") {
+      status->hide();
+      if (!text(event, "hostname").isEmpty()) remoteName->setText(text(event, "hostname"));
       remote->windows = text(event, "platform") == "Windows";
       requestFolder(true, remote->path);
+    } else if (type == "message") {
+      status->setVisible(text(event, "kind") == "error" || flag(event, "retry"));
     } else if (type == "folder") {
       pane->showFolder(text(event, "path"), event["entries"].toArray());
       updateActions();
     } else if (type == "fileError") {
       pane->fail();
+      status->show();
       status->setText("无法打开文件夹 · " + text(event, "text"));
     } else if (type == "locations") {
       pane->setLocations(event["items"].toArray());
     } else if (type == "options") {
-      setWindowTitle("文件传输 · " + text(event, "local") + " ↔ " + device);
+      localName->setText(text(event, "local"));
     } else if (type == "job") {
       updateJob(event);
+      updateQueue();
     } else if (type == "jobSize") {
       if (auto* row = jobs.value(number(event, "id"))) {
+        row->setText(2, QLocale().formattedDataSize(event["size"].toInteger()));
         row->setData(2, Qt::UserRole, event["size"].toInteger());
         row->setData(2, Qt::UserRole + 1, number(event, "files"));
       }
@@ -1750,7 +1854,10 @@ protected:
       const bool incoming = flag(job, "is_remote");
       const auto source = text(job, incoming ? "remote" : "to");
       const auto target = text(job, incoming ? "to" : "remote");
-      addRow(id, incoming, source, target)->setText(1, "等待继续");
+      auto* restored = addRow(id, incoming, source, target);
+      restored->setText(1, "等待继续");
+      restored->setData(1, Qt::UserRole, number(job, "file_num"));
+      updateQueue();
       send({ { "action", "restore" },
              { "id", id },
              { "remote", incoming },
@@ -1779,11 +1886,34 @@ protected:
   }
 
 private:
+  QLabel* localName;
+  QLabel* remoteName;
   FolderPane* local;
   FolderPane* remote;
   QPushButton* upload;
   QPushButton* download;
   QTreeWidget* queue;
+  QPushButton *resume, *pause, *cancel, *clear;
+  QLabel* counts;
+
+  void updateQueue()
+  {
+    int completed = 0, ended = 0, running = 0, waiting = 0;
+    for (auto* row : jobs) {
+      const auto state = row->text(1);
+      if (state == "正在传输") ++running;
+      else if (state == "等待继续") ++waiting;
+      else {
+        ++ended;
+        if (state == "已完成") ++completed;
+      }
+    }
+    counts->setText(QString("已完成 %1 项").arg(completed));
+    resume->setEnabled(waiting > 0);
+    pause->setEnabled(running > 0);
+    cancel->setEnabled(running + waiting > 0);
+    clear->setEnabled(ended > 0);
+  }
   QMap<int, QTreeWidgetItem*> jobs;
   QMap<int, bool> creates;
   struct Removal
@@ -1853,7 +1983,7 @@ private:
   FolderPane* buildPane(const QString& name, bool remote)
   {
     return new FolderPane(
-      name,
+      name, remote,
       [this, remote](const QString& path) { requestFolder(remote, path); },
       [this, remote](const QString& path) {
         const int id = nextId++;
@@ -1871,15 +2001,15 @@ private:
   {
     const bool usable = ready && !local->path.isEmpty() && !remote->path.isEmpty() &&
                         !local->computerRoot() && !remote->computerRoot();
-    upload->setEnabled(usable && !local->tree->selectedItems().isEmpty());
-    download->setEnabled(usable && !remote->tree->selectedItems().isEmpty());
+    upload->setEnabled(usable && !local->transferSelection().isEmpty());
+    download->setEnabled(usable && !remote->transferSelection().isEmpty());
   }
 
   void transfer(bool incoming)
   {
     auto* from = incoming ? remote : local;
     auto* to = incoming ? local : remote;
-    for (auto* selected : from->tree->selectedItems()) {
+    for (auto* selected : from->transferSelection()) {
       const auto source = from->entryPath(selected);
       const auto target = to->join(to->path, selected->data(0, Qt::UserRole).toString());
       const int id = nextId++;
@@ -1902,7 +2032,32 @@ private:
     row->setData(0, Qt::UserRole + 1, incoming);
     row->setToolTip(3, source);
     row->setToolTip(4, target);
+    row->setText(3, (incoming ? "远端  " : "本机  ") + source);
+    row->setText(4, (incoming ? "本机  " : "远端  ") + target);
+    auto* actions = new QWidget;
+    auto* buttons = new QHBoxLayout(actions);
+    buttons->setContentsMargins(2, 0, 2, 0);
+    auto* reveal = new QToolButton;
+    reveal->setIcon(style()->standardIcon(QStyle::SP_DirOpenIcon));
+    reveal->setToolTip("打开本机文件夹");
+    buttons->addWidget(reveal);
+    connect(reveal, &QToolButton::clicked, this, [incoming, source, target] {
+      QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(incoming ? target : source).absolutePath()));
+    });
+    auto* remove = new QToolButton;
+    remove->setIcon(style()->standardIcon(QStyle::SP_TrashIcon));
+    remove->setToolTip("移除任务");
+    buttons->addWidget(remove);
+    connect(remove, &QToolButton::clicked, this, [this, row] {
+      const int id = row->data(0, Qt::UserRole).toInt();
+      if (row->text(1) == "正在传输" || row->text(1) == "等待继续")
+        send({{"action","cancel"},{"id",id}});
+      delete jobs.take(id);
+      updateQueue();
+    });
+    queue->setItemWidget(row, 5, actions);
     jobs.insert(id, row);
+    updateQueue();
     return row;
   }
 
@@ -1912,6 +2067,7 @@ private:
     const auto state = text(event, "state");
     if (auto removal = removals.find(id); removal != removals.end()) {
       if (state == "error") {
+        status->show();
         status->setText("删除失败 · " + text(event, "text"));
         removals.erase(removal);
       } else if (state == "done" && number(event, "file") >= removal->files - 1) {
@@ -1923,8 +2079,10 @@ private:
       const bool incoming = creates.take(id);
       if (state == "done")
         requestFolder(incoming, (incoming ? remote : local)->path);
-      else
+      else {
+        status->show();
         status->setText(text(event, "text"));
+      }
       return;
     }
     if (auto* row = jobs.value(id); row && row->text(1) != "已取消") {
@@ -1941,6 +2099,7 @@ private:
         row->setToolTip(1, text(event, "text"));
       } else {
         row->setText(1, "正在传输");
+        row->setData(1, Qt::UserRole, qMax(0, number(event, "file")));
         const auto sent = QLocale().formattedDataSize(event["bytes"].toVariant().toLongLong());
         const auto size = row->data(2, Qt::UserRole).toLongLong();
         row->setText(2, size > 0 ? sent + " / " + QLocale().formattedDataSize(size) : sent);
@@ -1952,66 +2111,185 @@ private:
 class TunnelWindow : public SessionWindow
 {
 public:
-  explicit TunnelWindow(const QString& device)
-    : SessionWindow(device)
+  explicit TunnelWindow(const QString& device) : SessionWindow(device)
   {
-    setWindowTitle("端口映射 · " + device);
-    resize(690, 430);
-    setMinimumSize(520, 350);
+    setWindowTitle("端口映射");
+    resize(920, 680);
     auto* content = new QWidget;
     auto* layout = new QVBoxLayout(content);
-    layout->setContentsMargins(20, 18, 20, 18);
-    layout->addWidget(title("端口映射"));
-    layout->addWidget(label(device));
-    layout->addWidget(status);
-    auto* form = new QFormLayout;
-    auto* local = new QSpinBox;
-    local->setRange(1, 65535);
-    local->setValue(8080);
-    auto* host = new QLineEdit("127.0.0.1");
-    auto* port = new QSpinBox;
-    port->setRange(1, 65535);
-    port->setValue(8080);
-    form->addRow("本地端口", local);
-    form->addRow("远端主机", host);
-    form->addRow("远端端口", port);
-    layout->addLayout(form);
-    auto* buttons = new QHBoxLayout;
-    buttons->addStretch();
-    add = new QPushButton("添加映射");
-    add->setProperty("kind", "primary");
-    add->setEnabled(false);
-    remove = new QPushButton("移除所选");
-    remove->setEnabled(false);
-    buttons->addWidget(add);
-    buttons->addWidget(remove);
-    layout->addLayout(buttons);
+    layout->setContentsMargins(24, 16, 24, 24);
+    auto* heading = new QHBoxLayout;
+    heading->addWidget(title(device));
+    heading->addWidget(status);
+    heading->addStretch();
+    layout->addLayout(heading);
+    auto* card = new QWidget;
+    card->setObjectName("card");
+    auto* list = new QVBoxLayout(card);
+    auto* toolbar = new QHBoxLayout;
+    toolbar->addWidget(label("映射列表"));
+    toolbar->addStretch();
+    add = new QPushButton("⊕ 添加");
+    toolbar->addWidget(add);
+    list->addLayout(toolbar);
     mappings = new QTreeWidget;
     mappings->setRootIsDecorated(false);
-    mappings->setHeaderLabels({ "本地端口", "远端主机", "远端端口" });
+    mappings->setHeaderLabels({"名称", "本地端口", "目标地址", "目标端口", "映射状态", "操作"});
     mappings->header()->setSectionResizeMode(QHeaderView::Stretch);
-    layout->addWidget(mappings, 1);
+    list->addWidget(mappings, 1);
+    auto* emptyLayout = new QVBoxLayout(mappings->viewport());
+    empty = new QWidget;
+    auto* prompt = new QVBoxLayout(empty);
+    auto* illustration = label();
+    illustration->setAlignment(Qt::AlignCenter);
+    illustration->setPixmap(style()->standardIcon(QStyle::SP_DirOpenIcon).pixmap(56, 56));
+    prompt->addWidget(illustration);
+    prompt->addWidget(label("暂无映射规则"), 0, Qt::AlignCenter);
+    auto* first = new QPushButton("添加");
+    prompt->addWidget(first, 0, Qt::AlignCenter);
+    emptyLayout->addWidget(empty, 0, Qt::AlignCenter);
+    layout->addWidget(card, 1);
     setCentralWidget(content);
+    for (auto* button : {add, first})
+      connect(button, &QPushButton::clicked, this, [this] { addRule(); });
+    add->setEnabled(false);
+    empty->setEnabled(false);
+  }
 
-    connect(add, &QPushButton::clicked, this, [=] {
-      const auto name = host->text().trimmed();
-      if (name.isEmpty()) {
-        status->setText("请输入远端主机。");
-      } else if (!mappings->findItems(QString::number(local->value()), Qt::MatchExactly).isEmpty()) {
-        status->setText("该本地端口已有映射。");
-      } else {
-        send({ { "action", "addMapping" },
-               { "local", local->value() },
-               { "host", name },
-               { "port", port->value() } });
-      }
+protected:
+  void receive(const QJsonObject& event) override
+  {
+    SessionWindow::receive(event);
+    if (text(event, "event") == "mappings" || text(event, "event") == "peer")
+      status->setText("🟢 已连接");
+    if (text(event, "event") == "mappingListener") {
+      const auto port = QString::number(number(event, "local"));
+      const auto state = flag(event, "listening") ? "监听中" : "监听失败";
+      listenerStates.insert(port, state);
+      for (auto* row : mappings->findItems(port, Qt::MatchExactly, 1))
+        row->setText(4, state);
+      return;
+    }
+    if (text(event, "event") != "mappings")
+      return;
+    mappings->clear();
+    const auto names = event["names"].toObject();
+    for (const auto value : event["items"].toArray()) {
+      const auto rule = value.toArray();
+      if (rule.size() < 3) continue;
+      const int local = rule[0].toInt();
+      const auto key = QString::number(local);
+      const auto host = rule[1].toString(), port = QString::number(rule[2].toInt());
+      auto name = names[key].toString();
+      auto* row = new QTreeWidgetItem(mappings, {name.isEmpty() ? host + ":" + port : name,
+                                                 key, host, port, listenerStates.value(key, "正在启用")});
+      auto* remove = new QPushButton("移除");
+      mappings->setItemWidget(row, 5, remove);
+      connect(remove, &QPushButton::clicked, this, [this, local] {
+        listenerStates.remove(QString::number(local));
+        send({{"action", "removeMapping"}, {"local", local}});
+      });
+    }
+    empty->setVisible(mappings->topLevelItemCount() == 0);
+    empty->setEnabled(true);
+    add->setEnabled(true);
+  }
+
+private:
+  QTreeWidget* mappings;
+  QMap<QString, QString> listenerStates;
+  QPushButton* add;
+  QWidget* empty;
+
+  void addRule()
+  {
+    auto* dialog = new QDialog(this);
+    dialog->setWindowTitle("添加映射规则");
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowModality(Qt::WindowModal);
+    dialog->resize(496, 380);
+    auto* layout = new QVBoxLayout(dialog);
+    layout->setContentsMargins(20, 18, 20, 18);
+    layout->addWidget(title("添加映射规则"));
+    auto* card = new QWidget;
+    card->setObjectName("card");
+    auto* form = new QFormLayout(card);
+    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
+    form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    form->setVerticalSpacing(22);
+    form->setContentsMargins(12, 20, 12, 20);
+    auto* name = new QLineEdit;
+    name->setPlaceholderText("名称");
+    auto* local = new QLineEdit;
+    auto* host = new QLineEdit("127.0.0.1");
+    auto* port = new QLineEdit;
+    for (auto* field : {local, port}) {
+      field->setValidator(new QIntValidator(1, 65535, field));
+      field->setPlaceholderText("请输入端口");
+    }
+    for (auto* field : {name, local, host, port})
+      field->setFixedWidth(240);
+    form->setFormAlignment(Qt::AlignVCenter | Qt::AlignHCenter);
+    form->setHorizontalSpacing(110);
+    form->addRow("名称", name);
+    form->addRow("本地端口", local);
+    form->addRow("目标地址", host);
+    form->addRow("目标端口", port);
+    layout->addWidget(card);
+    auto* error = label();
+    layout->addWidget(error);
+    auto* buttons = new QDialogButtonBox;
+    auto* save = buttons->addButton("保存后立即启用", QDialogButtonBox::AcceptRole);
+    buttons->addButton("取消", QDialogButtonBox::RejectRole);
+    layout->addWidget(buttons);
+    save->setEnabled(false);
+    for (auto* field : {name, local, host, port})
+      connect(field, &QLineEdit::textChanged, dialog, [=] {
+        const bool duplicate = !mappings->findItems(QString::number(local->text().toInt()), Qt::MatchExactly, 1).isEmpty();
+        error->setText(duplicate ? "该本地端口已有映射。" : "");
+        save->setEnabled(!duplicate && !name->text().trimmed().isEmpty() && !host->text().trimmed().isEmpty()
+                         && local->hasAcceptableInput() && port->hasAcceptableInput());
+      });
+    connect(buttons, &QDialogButtonBox::accepted, dialog, [=] {
+      send({{"action","addMapping"}, {"name",name->text().trimmed()}, {"local",local->text().toInt()},
+            {"host",host->text().trimmed()}, {"port",port->text().toInt()}});
+      dialog->accept();
     });
-    connect(remove, &QPushButton::clicked, this, [this] {
-      if (const auto* row = mappings->currentItem())
-        send({ { "action", "removeMapping" }, { "local", row->text(0).toInt() } });
-    });
-    connect(mappings, &QTreeWidget::currentItemChanged, this, [this] {
-      remove->setEnabled(mappings->currentItem() != nullptr);
+    connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    dialog->open();
+    name->setFocus();
+  }
+};
+
+class TerminalWindow : public SessionWindow
+{
+public:
+  explicit TerminalWindow(const QString& device) : SessionWindow(device)
+  {
+    setWindowTitle("终端远控");
+    resize(680, 480);
+    auto* content = new QWidget;
+    auto* layout = new QVBoxLayout(content);
+    layout->setContentsMargins(20, 20, 20, 20);
+    auto* header = new QHBoxLayout;
+    header->addWidget(title(device));
+    header->addWidget(status);
+    header->addStretch();
+    create = new QPushButton("创建会话");
+    create->setEnabled(false);
+    header->addWidget(create);
+    layout->addLayout(header);
+    sessions = new QTreeWidget;
+    sessions->setHeaderHidden(true);
+    sessions->setRootIsDecorated(false);
+    sessions->setColumnCount(3);
+    sessions->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+    for (int col : {1, 2})
+      sessions->header()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
+    layout->addWidget(sessions, 1);
+    setCentralWidget(content);
+    connect(create, &QPushButton::clicked, this, [this] {
+      send({{"action","terminalOpen"}, {"id",nextId++}});
     });
   }
 
@@ -2019,23 +2297,84 @@ protected:
   void receive(const QJsonObject& event) override
   {
     SessionWindow::receive(event);
-    if (text(event, "event") != "mappings")
-      return;
-    status->setText("本地监听地址 127.0.0.1");
-    mappings->clear();
-    for (const auto value : event["items"].toArray()) {
-      const auto row = value.toArray();
-      if (row.size() == 3)
-        new QTreeWidgetItem(
-          mappings, { QString::number(row[0].toInt()), row[1].toString(), QString::number(row[2].toInt()) });
+    const auto type = text(event, "event");
+    const int id = number(event, "id");
+    if (type == "peer") {
+      status->setText("🟢 已连接");
+      create->setEnabled(true);
+    } else if (type == "terminalOpened" && flag(event, "success")) {
+      if (!screens.contains(id))
+        addSession(id);
+    } else if (type == "terminalOpened" || type == "terminalError") {
+      status->setText(text(event, "text"));
+    } else if (type == "terminalData") {
+      if (auto* screen = screens.value(id))
+        screen->append(QByteArray::fromBase64(text(event, "data").toLatin1()));
+    } else if (type == "terminalClosed") {
+      delete screens.take(id);
+      delete rows.take(id);
+      status->setText(QString("会话已结束 · 退出码 %1").arg(number(event, "code")));
+    } else if (type == "message" && (flag(event, "retry") || text(event, "kind") == "error")) {
+      create->setEnabled(false);
+      qDeleteAll(screens);
+      screens.clear();
+      rows.clear();
+      sessions->clear();
     }
-    add->setEnabled(true);
   }
 
 private:
-  QPushButton* add;
-  QPushButton* remove;
-  QTreeWidget* mappings;
+  QPushButton* create;
+  QTreeWidget* sessions;
+  QMap<int, TerminalScreen*> screens;
+  QMap<int, QTreeWidgetItem*> rows;
+  int nextId = 1;
+
+  void addSession(int id)
+  {
+    auto* screen = new TerminalScreen(this,
+      [this, id](const QString& data) { send({{"action","terminalInput"},{"id",id},{"data",data}}); },
+      [this, id](int rows, int cols) { send({{"action","terminalResize"},{"id",id},{"rows",rows},{"cols",cols}}); });
+    screens.insert(id, screen);
+    screen->setWindowTitle(QString("session%1").arg(id));
+    auto* row = new QTreeWidgetItem;
+    rows.insert(id, row);
+    sessions->insertTopLevelItem(0, row);
+    const auto date = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm");
+    row->setText(0, screen->windowTitle() + "\n" + date);
+    row->setSizeHint(0, QSize(150, 56));
+    auto* open = new QPushButton("打开终端");
+    sessions->setItemWidget(row, 1, open);
+    connect(open, &QPushButton::clicked, screen, [screen] {
+      screen->showNormal();
+      screen->raise();
+      screen->activateWindow();
+    });
+    auto* more = new QToolButton;
+    more->setText("···");
+    more->setAccessibleName("会话操作");
+    auto* menu = new QMenu(more);
+    more->setMenu(menu);
+    more->setPopupMode(QToolButton::InstantPopup);
+    sessions->setItemWidget(row, 2, more);
+    menu->addAction("重命名", screen, [this, screen, id, date] {
+      auto* dialog = new QInputDialog(this);
+      dialog->setAttribute(Qt::WA_DeleteOnClose);
+      dialog->setWindowTitle("重命名会话");
+      dialog->setLabelText("名称");
+      dialog->setTextValue(screen->windowTitle());
+      connect(dialog, &QDialog::accepted, screen, [this, screen, id, date, dialog] {
+        const auto name = dialog->textValue().trimmed();
+        if (!name.isEmpty()) {
+          screen->setWindowTitle(name);
+          rows.value(id)->setText(0, name + "\n" + date);
+        }
+      });
+      dialog->open();
+    });
+    menu->addAction("终止会话", this, [this, id] { send({{"action","terminalClose"},{"id",id}}); });
+    screen->show();
+  }
 };
 
 } // namespace
@@ -2052,12 +2391,29 @@ runSessionWindow(const QString& mode, const QString& device)
   SessionWindow* window;
   if (mode == "files")
     window = new FileWindow(device);
+  else if (mode == "terminal")
+    window = new TerminalWindow(device);
   else if (mode == "tunnel")
     window = new TunnelWindow(device);
   else if (mode == "control" || mode == "view")
     window = new RemoteWindow(device, mode == "view");
   else
     return 2;
+  if (mode == "files" || mode == "tunnel" || mode == "terminal") {
+    const bool dark = qApp->palette().color(QPalette::Window).lightness() < 128;
+    window->setStyleSheet(QString(R"(
+      QMainWindow { background:%1; }
+      QDialog { background:%2; }
+      QWidget#card { background:%2; border:1px solid %3; border-radius:5px; }
+      QTreeWidget { background:%2; alternate-background-color:%4; border:0; border-radius:0; }
+      QTreeWidget::item { min-height:20px; }
+      QHeaderView::section { background:%2; padding:4px 7px; border-bottom:1px solid %3; }
+      QPushButton, QToolButton { min-height:19px; padding:1px 7px; border-radius:5px; }
+      QComboBox, QLineEdit { min-height:20px; padding:1px 5px; }
+      QSplitter::handle { background:transparent; }
+    )").arg(dark ? "#252525" : "#ededed", dark ? "#303030" : "#ffffff",
+            dark ? "#484848" : "#dfdfdf", dark ? "#363636" : "#f5f5f5"));
+  }
   window->show();
   return qApp->exec();
 }

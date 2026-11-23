@@ -64,6 +64,7 @@ pub enum Mode {
     View,
     Files,
     Tunnel,
+    Terminal,
 }
 
 #[derive(Deserialize, Serialize)]

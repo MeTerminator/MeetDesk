@@ -181,6 +181,7 @@ replace(
                 let mode = match lr.union.as_ref() {
                     None => Mode::Control,
                     Some(login_request::Union::FileTransfer(_)) => Mode::Files,
+                    Some(login_request::Union::Terminal(_)) => Mode::Terminal,
                     Some(login_request::Union::PortForward(pf)) if pf.multiplex => Mode::Tunnel,
                     _ => {
                         self.send_login_error("This session type is unavailable in MeetDesk").await;
@@ -1547,3 +1548,27 @@ replace(io_loop, "                    let mut link = msgbox.link;", """         
                         if let Some(round) = kernel_round.as_mut() { round.invalidate_display(); }
                     }
                     let mut link = msgbox.link;""")
+
+replace("libs/base/protos/message.proto", "message FileEntry {", "message FileEntry {\n  string meetdesk_icon = 100;")
+replace("src/ui_cm_interface.rs",
+        "let result = spawn_blocking(move || fs::read_dir(&path, include_hidden)).await;",
+        """let result = spawn_blocking(move || {
+        let mut listing = fs::read_dir(&path, include_hidden)?;
+        crate::meetdesk_file_locations::attach_entry_icons(&path, &mut listing.entries);
+        Ok::<_, hbb_common::anyhow::Error>(listing)
+    }).await;""")
+
+# Each terminal manager owns the lifetime of its own group of PTYs.
+replace(connection, "                    self.terminal_service_id = terminal.service_id;",
+        """                    if crate::meetdesk_session::active() {
+                        self.terminal_service_id.clear();
+                        self.terminal_persistent = false;
+                    } else {
+                        self.terminal_service_id = terminal.service_id;
+                    }""")
+replace("src/port_forward.rs",
+        '    let listener = tcp::new_listener(format!("127.0.0.1:{}", port), true).await?;',
+        '''    let binding = tcp::new_listener(format!("127.0.0.1:{}", port), true).await;
+    #[cfg(any(target_os = "macos", windows))]
+    crate::meetdesk_qt_session::mapping_listener(port, binding.is_ok());
+    let listener = binding?;''')

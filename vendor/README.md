@@ -27,3 +27,7 @@ MeetDesk 将两个上游源码树及各自使用的 `hbb_common` 版本作为普
 串流源码和构建所需的子模块均以普通文件纳入仓库。MeetDesk 的构建范围包括原生程序和资源，已移除上游 CI、文档站、独立安装流程、示例和上游测试套件。Sunshine 的 FFmpeg 工具链依赖由固定版本的第三方构建包提供。构建从本地源码生成两套程序。每个源码树保留各自的许可证和来源记录。
 
 Moonlight 通过 MeetDesk 提供的本机会话入口和临时证书启动。Sunshine 在回环地址上接受当前 MeetDesk 会话的 HTTPS 请求，采集、编码和串流实现沿用上游。两端的独立配对入口由 MeetDesk 会话授权替代。[内置组件构建入口](../tools/build-streaming.sh)
+
+## 终端模拟器
+
+Qt 远程终端静态链接 libvterm 0.3.3，用于解析 PTY 输出及编码键盘输入。源码和 MIT 许可证随项目提供。[上游发布包](https://www.leonerd.org.uk/code/libvterm/libvterm-0.3.3.tar.gz) · [许可证](libvterm-0.3.3/LICENSE)

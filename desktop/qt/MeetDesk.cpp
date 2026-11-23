@@ -40,9 +40,9 @@ struct Mode {
     const char *title;
 };
 
-constexpr std::array<Mode, 4> modes{{
+constexpr std::array<Mode, 5> modes{{
     {"control", "进入桌面"}, {"files", "文件传输"},
-    {"view", "观看模式"}, {"tunnel", "端口映射"},
+    {"view", "观看模式"}, {"tunnel", "端口映射"}, {"terminal", "远程终端"},
 }};
 
 const QStringList groups{"电脑", "手机和平板", "电视", "其他设备"};

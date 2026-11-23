@@ -24,11 +24,13 @@ const ONLINE: Color32 = Color32::from_rgb(9, 133, 94);
 const DANGER: Color32 = Color32::from_rgb(160, 42, 56);
 const REFRESH: Duration = Duration::from_secs(8);
 
-const TOOLS: [(Mode, &str); 4] = [
+const TOOLS: &[(Mode, &str)] = &[
     (Mode::Control, "进入桌面"),
     (Mode::Files, "文件传输"),
     (Mode::View, "观看模式"),
     (Mode::Tunnel, "端口映射"),
+    #[cfg(any(target_os = "macos", windows))]
+    (Mode::Terminal, "远程终端"),
 ];
 
 pub(super) fn run(panel: Arc<Panel>, runtime: Handle, data: PathBuf) -> Result<()> {
@@ -511,7 +513,7 @@ impl Desktop {
         ui.add_space(9.0);
         card().show(ui, |ui| {
             ui.horizontal(|ui| {
-                for (mode, label) in TOOLS.into_iter().skip(1) {
+                for (mode, label) in TOOLS.iter().copied().skip(1) {
                     if ui
                         .add_enabled(
                             ready && !self.pending,
@@ -551,7 +553,11 @@ impl Desktop {
                 return;
             }
             ui.horizontal_wrapped(|ui| {
-                for (mode, label) in TOOLS.into_iter().filter(|(mode, _)| pinned.contains(mode)) {
+                for (mode, label) in TOOLS
+                    .iter()
+                    .copied()
+                    .filter(|(mode, _)| pinned.contains(mode))
+                {
                     if ui
                         .add_enabled(
                             ready && !self.pending,
@@ -611,7 +617,7 @@ impl Desktop {
                         if let Some(device) = device {
                             ui.heading("更多工具");
                             ui.add_space(10.0);
-                            for (mode, label) in TOOLS.into_iter().skip(1) {
+                            for (mode, label) in TOOLS.iter().copied().skip(1) {
                                 let button = egui::Button::new(label)
                                     .min_size(egui::vec2(ui.available_width(), 46.0));
                                 if ui
@@ -629,7 +635,7 @@ impl Desktop {
                     Dialog::Shortcuts { device, modes } => {
                         ui.heading("编辑快捷入口");
                         ui.add_space(10.0);
-                        for (mode, label) in TOOLS {
+                        for &(mode, label) in TOOLS {
                             let mut selected = modes.contains(&mode);
                             if ui.checkbox(&mut selected, label).changed() {
                                 if selected {

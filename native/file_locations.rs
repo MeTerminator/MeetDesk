@@ -137,3 +137,28 @@ fn volumes() -> Vec<Location> {
 fn volumes() -> Vec<Location> {
     Vec::new()
 }
+
+// A repeated icon references a previous row, keeping large listings compact.
+pub(crate) fn attach_entry_icons(folder: &Path, entries: &mut [base::message_proto::FileEntry]) {
+    let Some(provider) = icons::HostIcons::new() else {
+        return;
+    };
+    let mut known = std::collections::HashMap::new();
+    let mut bytes = 0;
+    for (index, entry) in entries.iter_mut().enumerate() {
+        let path = if entry.entry_type.enum_value() == Ok(base::message_proto::FileType::DirDrive) {
+            std::path::PathBuf::from(format!("{}\\", entry.name))
+        } else {
+            folder.join(&entry.name)
+        };
+        if let Some(icon) = provider.icon(&path, false) {
+            if let Some(previous) = known.get(&icon) {
+                entry.meetdesk_icon = format!("@{previous}");
+            } else if bytes + icon.len() <= 1024 * 1024 {
+                bytes += icon.len();
+                known.insert(icon.clone(), index);
+                entry.meetdesk_icon = icon;
+            }
+        }
+    }
+}

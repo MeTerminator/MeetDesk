@@ -189,7 +189,7 @@ cat >/dev/null
     )
     .await?;
     assert_eq!(sharing["devices"][0]["sharing"], true);
-    for mode in ["control", "view", "files", "tunnel"] {
+    for mode in ["control", "view", "files", "tunnel", "terminal"] {
         let result = exchange(
             &mut input,
             &mut output,
@@ -209,7 +209,7 @@ cat >/dev/null
         .error_for_status()?
         .json()
         .await?;
-    assert_eq!(pulse["grants"].as_array().unwrap().len(), 4);
+    assert_eq!(pulse["grants"].as_array().unwrap().len(), 5);
 
     drop(input);
     assert!(timeout(Duration::from_secs(9), core.wait())

@@ -72,7 +72,8 @@ pub(crate) fn authorize(
 ) -> Option<Grant> {
     find_grant(|grant| {
         let scope_matches = mode == grant.mode
-            || (grant.mode == Mode::Control && matches!(mode, Mode::Files | Mode::Tunnel))
+            || (grant.mode == Mode::Control
+                && matches!(mode, Mode::Files | Mode::Tunnel | Mode::Terminal))
             || (grant.mode == Mode::View && mode == Mode::Control);
         scope_matches && controller == grant.controller && password_matches(&grant.secret)
     })
@@ -254,6 +255,10 @@ pub fn run() -> ResultType<()> {
             );
             Ok(())
         }
+        #[cfg(windows)]
+        Some("--terminal-helper") => crate::server::terminal_helper::run_terminal_helper(
+            &std::env::args().skip(2).collect::<Vec<_>>(),
+        ),
         Some("--cm") => {
             set_identity(
                 &std::env::var("MEETDESK_CM_ID").context("missing connection manager profile")?,
@@ -310,6 +315,7 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
         let option = match tool {
             Mode::Files => "--file-transfer",
             Mode::Tunnel => "--port-forward",
+            Mode::Terminal => bail!("远程终端需要 MeetDesk Qt 客户端"),
             Mode::Control | Mode::View => "--connect",
         };
         let mut arguments = vec![option.to_owned(), target.clone(), String::new()];
