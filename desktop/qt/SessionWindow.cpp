@@ -817,7 +817,13 @@ protected:
     } else if (type == "nativeDisplays") {
       displayProtocolKnown = true;
       nativeDisplays = flag(event, "supported");
-      if (superScreen) superScreen->setEnabled(nativeDisplays);
+      if (superScreen) {
+        superEnabled = flag(event, "exclusive");
+        superScreen->setChecked(superEnabled);
+        superScreen->setEnabled(nativeDisplays);
+        removeVirtual->setEnabled(nativeDisplays && flag(event, "extended"));
+      }
+      refreshDisplay();
       updateVirtualDisplay();
     } else if (type == "message" && superScreen && (text(event, "kind").startsWith("meetdesk-super-") ||
                text(event, "kind").startsWith("meetdesk-display") || text(event, "kind") == "meetdesk-virtual-display-error")) {
@@ -1226,14 +1232,15 @@ private:
     const auto* current = choices.value(currentDisplay);
     const auto name = current ? current->text() : QStringLiteral("显示屏");
     displayMenu->setTitle(name);
-    displayMenu->setEnabled(!choices.isEmpty());
+    const bool available = !choices.isEmpty() || (nativeDisplays && !viewOnly);
+    displayMenu->setEnabled(available);
     refreshResolution();
     refreshScale();
 #ifdef Q_OS_MACOS
-    toolbar->setDisplay(name, !choices.isEmpty());
+    toolbar->setDisplay(name, available);
 #else
     displayButton->setText(name);
-    displayButton->setEnabled(!choices.isEmpty());
+    displayButton->setEnabled(available);
 #endif
   }
 

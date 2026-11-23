@@ -18,7 +18,7 @@ use hbb_common::{
         self,
         io::{AsyncRead, AsyncWrite, ReadBuf},
         net::{TcpListener, TcpStream},
-        sync::{oneshot, watch},
+        sync::watch,
         time::{self, timeout},
     },
     ResultType, Stream,
@@ -35,7 +35,7 @@ use crate::{
 
 static HOST: OnceLock<(Option<u16>, ServerPtr)> = OnceLock::new();
 const LAN_TIMEOUT: Duration = Duration::from_millis(1150);
-const P2P_TIMEOUT: Duration = Duration::from_secs(5);
+const P2P_TIMEOUT: Duration = Duration::from_secs(15);
 const MAPPING_LEASE: u32 = 120;
 
 pub(crate) async fn listen(server: ServerPtr) -> ResultType<()> {
@@ -241,7 +241,7 @@ impl<'a> Exchange<'a> {
     }
 }
 
-pub(crate) async fn lan(viewer: &NativeViewer) -> Option<(Stream, Option<Vec<u8>>)> {
+pub(crate) async fn advertised(viewer: &NativeViewer) -> Option<(Stream, Option<Vec<u8>>, &'static str)> {
     let exchange = Exchange::new(viewer)?;
     let offer = timeout(LAN_TIMEOUT, exchange.offer(None))
         .await
@@ -252,14 +252,32 @@ pub(crate) async fn lan(viewer: &NativeViewer) -> Option<(Stream, Option<Vec<u8>
         .lan
         .iter()
         .copied()
-        .filter(|address| same_subnet(*address, &networks));
+        .filter_map(|address| {
+            let transport = if same_subnet(address, &networks) {
+                "LAN"
+            } else if viewer.profile.network.enable_ipv6
+                && matches!(address.ip(), IpAddr::V6(ip) if (0x2000..=0x3fff).contains(&ip.segments()[0]))
+            {
+                "P2P/IPv6"
+            } else if viewer.profile.network.enable_tcp.unwrap_or(true) && public_candidate(address) {
+                "P2P/TCP"
+            } else {
+                return None;
+            };
+            Some((address, transport))
+        });
     let attempts = candidates
-        .map(|address| Box::pin(exchange.dial(address, &offer)))
+        .map(|(address, transport)| {
+            let dial = exchange.dial(address, &offer);
+            Box::pin(async move {
+                dial.await.map(|(stream, pk)| (stream, pk, transport))
+            })
+        })
         .collect::<Vec<_>>();
     if attempts.is_empty() {
         return None;
     }
-    let (connection, _) = timeout(LAN_TIMEOUT, select_ok(attempts)).await.ok()?.ok()?;
+    let (connection, _) = timeout(Duration::from_secs(5), select_ok(attempts)).await.ok()?.ok()?;
     Some(connection)
 }
 
@@ -277,19 +295,15 @@ pub(crate) async fn mapped(viewer: &NativeViewer) -> Option<(Stream, Option<Vec<
     timeout(P2P_TIMEOUT, async {
         tokio::select! {
             result = async {
-                let mut mapped = None;
                 loop {
                     let local = mapping.as_deref().and_then(Mapping::address);
                     let request = DirectRequest { p2p: true, mapped: local };
                     if let Some(offer) = exchange.offer(Some(request)).await? {
                         if let Some(endpoint) = offer.mapped.filter(|addr| public_candidate(*addr)) {
-                            if mapped != Some(endpoint) {
-                                mapped = Some(endpoint);
-                                if let Ok(Ok((stream, pk))) =
-                                    timeout(LAN_TIMEOUT, exchange.dial(endpoint, &offer)).await
-                                {
-                                    return Ok::<_, hbb_common::anyhow::Error>((stream, pk));
-                                }
+                            if let Ok(Ok(path)) =
+                                timeout(Duration::from_secs(3), exchange.dial(endpoint, &offer)).await
+                            {
+                                return Ok::<_, hbb_common::anyhow::Error>(path);
                             }
                         }
                     }
@@ -348,22 +362,23 @@ impl AsyncWrite for MappedSocket {
 
 struct Mapping {
     address: watch::Receiver<Option<SocketAddr>>,
-    _stop: oneshot::Sender<()>,
 }
 
 impl Mapping {
     fn start(port: u16) -> Self {
         let (tx, address) = watch::channel(None);
-        let (stop_tx, stop_rx) = oneshot::channel();
         tokio::spawn(async move {
-            if let Err(error) = maintain_mapping(port, tx, stop_rx).await {
-                log::debug!("MeetDesk UPnP unavailable: {error}");
+            loop {
+                if let Err(error) = maintain_mapping(port, &tx).await {
+                    log::debug!("MeetDesk UPnP unavailable: {error}");
+                }
+                tokio::select! {
+                    _ = tx.closed() => break,
+                    _ = time::sleep(Duration::from_secs(5)) => {}
+                }
             }
         });
-        Self {
-            address,
-            _stop: stop_tx,
-        }
+        Self { address }
     }
 
     fn address(&self) -> Option<SocketAddr> {
@@ -373,12 +388,11 @@ impl Mapping {
 
 async fn maintain_mapping(
     port: u16,
-    address: watch::Sender<Option<SocketAddr>>,
-    mut stop: oneshot::Receiver<()>,
+    address: &watch::Sender<Option<SocketAddr>>,
 ) -> ResultType<()> {
     const TCP: PortMappingProtocol = PortMappingProtocol::TCP;
     const DESCRIPTION: &str = "MeetDesk";
-    let (gateway, local, external) = timeout(Duration::from_secs(2), async {
+    let (gateway, local, external) = timeout(Duration::from_secs(5), async {
         let interface =
             default_net::get_default_interface().map_err(hbb_common::anyhow::Error::msg)?;
         let ip = interface
@@ -402,7 +416,7 @@ async fn maintain_mapping(
         let refresh = Duration::from_secs(u64::from(MAPPING_LEASE / 3));
         loop {
             tokio::select! {
-                _ = &mut stop => break,
+                _ = address.closed() => break,
                 _ = time::sleep(refresh) => {
                     if !matches!(timeout(Duration::from_secs(2),
                         gateway.add_port(TCP, external.port(), local, MAPPING_LEASE, DESCRIPTION)

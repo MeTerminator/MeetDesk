@@ -31,7 +31,7 @@ use crate::{
 
 const EXTRA_DISPLAY: u8 = 1;
 const SUPER_SCREEN: u8 = 2;
-const DISPLAY_PENDING: u8 = 4;
+use crate::meetdesk_session::DISPLAY_PENDING;
 const MAX_PACKET: usize = 128 * 1024 * 1024;
 static VIDEO: OnceLock<Output> = OnceLock::new();
 
@@ -209,7 +209,14 @@ impl InvokeUiSession for QtUi {
     fn set_platform_additions(&self, data: &str) {
         let object = serde_json::from_str::<Value>(data).unwrap_or_default();
         if let Some(supported) = object["meetdesk_native_displays"].as_bool() {
-            self.event(json!({"event":"nativeDisplays", "supported":supported}));
+            crate::meetdesk_session::DISPLAY_HANDOFF.store(object["meetdesk_display_handoff"] == true, Ordering::Release);
+            let exclusive = object["meetdesk_super_active"] == true;
+            let extended = object["meetdesk_extra_active"] == true;
+            if exclusive || extended {
+                crate::meetdesk_session::DISPLAY_LEASES.fetch_or(
+                    u8::from(exclusive) * SUPER_SCREEN | u8::from(extended) * EXTRA_DISPLAY, Ordering::AcqRel);
+            }
+            self.event(json!({"event":"nativeDisplays", "supported":supported, "exclusive":exclusive, "extended":extended}));
         }
         let additions = &object["rustdesk_virtual_displays"];
         let next_virtual = if object["idd_impl"] == "rustdesk_idd" {
@@ -261,6 +268,7 @@ impl InvokeUiSession for QtUi {
     }
     fn set_connection_type(&self, secured: bool, direct: bool, stream_type: &str) {
         crate::meetdesk_session::DISPLAY_LEASES.store(0, Ordering::Release);
+        crate::meetdesk_session::DISPLAY_HANDOFF.store(false, Ordering::Release);
         self.event(json!({"event":"connection", "secured":secured, "direct":direct, "transport":stream_type}));
     }
     fn set_fingerprint(&self, fingerprint: String) {
@@ -610,6 +618,14 @@ fn mapping_state(session: &Session<QtUi>) {
     session.event(json!({"event":"mappings", "items":mappings, "names":names}));
 }
 
+fn sync_file_clipboard(session: &Session<QtUi>) -> bool {
+    let enabled = !session.get_toggle_option("disable-clipboard".into());
+    if session.get_toggle_option("enable-file-copy-paste".into()) != enabled {
+        session.toggle_option("enable-file-copy-paste".into());
+    }
+    enabled
+}
+
 fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
     match command {
         Request::Close => return false,
@@ -716,8 +732,7 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             let is_clipboard = option == "disable-clipboard";
             session.toggle_option(option);
             if is_clipboard {
-                session.event(json!({"event":"clipboard", "enabled":
-                    !session.get_toggle_option("disable-clipboard".into())}));
+                session.event(json!({"event":"clipboard", "enabled":sync_file_clipboard(session)}));
             }
         }
         Request::Toggle { option } if tool == Mode::View && option == "disable-audio" => {
@@ -869,6 +884,9 @@ pub(crate) fn run(target: String, name: String, tool: Mode, force_relay: bool) -
         .write()
         .unwrap()
         .initialize(target, conn, None, force_relay, None, None, None, "");
+    if tool == Mode::Control {
+        sync_file_clipboard(&session);
+    }
     let saved_volume = session
         .get_option("meetdesk-audio-volume".into())
         .parse::<u32>()

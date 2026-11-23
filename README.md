@@ -87,6 +87,8 @@ Windows 默认用普通权限启动。登录页和设备主界面的「以管理
 
 被控端与控制端都升级后，在远控窗口点击显示器旁的 `+` 添加扩展屏，或从显示器菜单启用「超级屏」。超级屏独占一个虚拟屏，关闭它或结束会话时会恢复原有显示器。macOS 使用运行时检测的系统虚拟显示器接口。
 
-Windows 10 2004 及更新版本使用随客户端分发的 MeetDeskDisplay 间接显示驱动。构建人员在安装 WDK 的 Visual Studio Developer PowerShell 中运行 `tools/build-display-windows.ps1`，完成 Windows 硬件驱动签名后，将相应架构的 INF、DLL 和 CAT 放入 `bin/display-driver/` 再打包。驱动代码基于 Microsoft Windows-driver-samples 的 IndirectDisplay 示例（d49bb7d72f3651952b2b6e4ad28d14fe2247eb69）。被控端需有创建设备的权限，可从客户端选择「以管理员身份重启」。
+Windows x64 便携包在 `display-driver/` 中附带签名的 Virtual Display Driver。首次创建显示器时可在被控端选择「以管理员身份重启」，并确认 Windows 的驱动安装提示。控制端与被控端均更新后，P2P 连接会先使用同一会话授权登录，再接管当前显示器。交接期间窗口保留最后一帧。
+
+默认驱动来自 [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23)。如需使用自建的 MeetDeskDisplay，可在安装 WDK 的 Visual Studio Developer PowerShell 中运行 `tools/build-display-windows.ps1`，完成硬件驱动签名后，将 INF、DLL、CAT 放入 `bin/display-driver/` 再打包。
 
 完整链路见 [技术报告](docs/technical-report.md)。

@@ -1,9 +1,26 @@
 import argparse
+from hashlib import sha256
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 
 ROOT = Path(__file__).resolve().parent.parent
+
+
+def package_display_driver(archive, directory):
+    native = [directory / f"MeetDeskDisplay.{suffix}" for suffix in ("inf", "dll", "cat")]
+    if any(path.exists() for path in native):
+        for path in native:
+            archive.write(path, f"MeetDesk/display-driver/{path.name}")
+        return
+    vendor = ROOT / "vendor/virtual-display-driver"
+    bundle = vendor / "VirtualDisplayDriver-x64-25.7.23.zip"
+    if sha256(bundle.read_bytes()).hexdigest() != "e24210692b442b39af763536330ce78b423f19342b7a7792c26de3944e418b3a":
+        raise ValueError("Unexpected x64 display driver package")
+    with ZipFile(bundle) as driver:
+        for name in ("MttVDD.inf", "MttVDD.dll", "mttvdd.cat"):
+            archive.writestr(f"MeetDesk/display-driver/{name}", driver.read(f"VirtualDisplayDriver/{name}"))
+    archive.write(vendor / "LICENSE", "MeetDesk/licenses/VirtualDisplayDriver.txt")
 
 
 def main():
@@ -43,8 +60,6 @@ def main():
             if path.is_file():
                 files[f"streaming/{component}/{relative.as_posix()}"] = path
     driver = args.bin / "display-driver"
-    for name in ("MeetDeskDisplay.inf", "MeetDeskDisplay.dll", "MeetDeskDisplay.cat"):
-        files[f"display-driver/{name}"] = driver / name
     files.update({
         "licenses/MeetDeskDisplay.txt": ROOT / "native/windows/MeetDeskDisplay/LICENSE",
         "README.md": ROOT / "README.md",
@@ -59,6 +74,7 @@ def main():
             parser.error(f"missing {path}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(args.output, "x", compression=ZIP_DEFLATED) as archive:
+        package_display_driver(archive, driver)
         archive.writestr("MeetDesk/portable.dat", "")
         for name, path in sorted(files.items()):
             archive.write(path, f"MeetDesk/{name}")

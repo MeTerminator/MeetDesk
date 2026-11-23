@@ -573,11 +573,17 @@ replace(
                         if let Some(viewer) = crate::meetdesk_session::viewer() {
                             let id = upgrade_handler.get_id();
                             loop {
-                                if let Ok(Ok(path)) = hbb_common::timeout(8000,
+                                if let Ok(Ok(path)) = hbb_common::timeout(30000,
                                     Client::meetdesk_direct(viewer, &id, key, token, conn_type, upgrade_handler.clone())
                                 ).await {
-                                    if crate::meetdesk_session::DISPLAY_LEASES.load(Ordering::Acquire) == 0 {
-                                        return path;
+                                    if crate::meetdesk_session::can_upgrade_display() {
+                                        if let Ok(Some(upgrade)) = hbb_common::timeout(10000,
+                                            meetdesk_upgrade::Upgrade::login(&upgrade_handler, path)
+                                        ).await {
+                                            if crate::meetdesk_session::can_upgrade_display() {
+                                                return upgrade;
+                                            }
+                                        }
                                     }
                                 }
                                 time::sleep(Duration::from_secs(10)).await;
@@ -600,7 +606,7 @@ replace(
     io_loop,
     "                        _ = status_timer.tick() => {",
     '''                        path = &mut background_direct, if self.is_connected => {
-                            log::info!("MeetDesk promoting relay to {}", path.0.4);
+                            log::info!("MeetDesk promoting relay to {}", path.path.0.4);
                             self.meetdesk_upgrade = Some(path);
                             self.send_close_reason(&mut peer, "").await;
                             break;
@@ -939,8 +945,8 @@ replace(
         peer: &str, key: &str, token: &str, conn_type: ConnType, interface: impl Interface,
     ) -> ResultType<((Stream, bool, Option<Vec<u8>>, Option<KcpStream>, &'static str), (i32, String))> {
         let lan = async {
-            let (stream, pk) = crate::meetdesk_paths::lan(viewer).await.context("LAN unavailable")?;
-            Ok(((stream, true, pk, None, "LAN"), (0, String::new())))
+            let (stream, pk, transport) = crate::meetdesk_paths::advertised(viewer).await.context("No reachable advertised address")?;
+            Ok(((stream, true, pk, None, transport), (0, String::new())))
         };
         let mapped = async {
             let (stream, pk) = crate::meetdesk_paths::mapped(viewer).await
@@ -1525,10 +1531,22 @@ replace(
 )
 
 
-replace(io_loop, "    handler: Session<T>,\n    audio_sender:", "    meetdesk_upgrade: Option<super::MeetDeskPath>,\n    handler: Session<T>,\n    audio_sender:")
+replace(io_loop, "pub struct Remote<T: InvokeUiSession> {", "mod meetdesk_upgrade;\n\npub struct Remote<T: InvokeUiSession> {")
+replace(io_loop, "    handler: Session<T>,\n    audio_sender:", "    meetdesk_upgrade: Option<meetdesk_upgrade::Upgrade>,\n    handler: Session<T>,\n    audio_sender:")
 replace(io_loop, "            audio_sender: crate::client::start_audio_thread(),", "            meetdesk_upgrade: None,\n            audio_sender: crate::client::start_audio_thread(),")
 replace(client, "impl Client {\n    const CLIENT_CLIPBOARD_NAME", "pub(super) type MeetDeskPath = ((Stream, bool, Option<Vec<u8>>, Option<KcpStream>, &'static str), (i32, String));\n\nimpl Client {\n    const CLIENT_CLIPBOARD_NAME")
-replace(io_loop, "        match Client::start(", "        let path = if let Some(path) = self.meetdesk_upgrade.take() { Ok(path) } else { Client::start(")
+replace(io_loop, "        match Client::start(", """        let mut startup = std::collections::VecDeque::new();
+        let mut upgrade_trust = None;
+        let path = if let Some(upgrade) = self.meetdesk_upgrade.take() {
+            startup = upgrade.startup;
+            upgrade_trust = Some(upgrade.trust);
+            Ok(upgrade.path)
+        } else { Client::start(""")
+replace(io_loop, "                match trust {", "                let trust = upgrade_trust.map(Ok).unwrap_or(trust);\n                match trust {")
+replace(io_loop, "                        res = peer.next() => {", """                        res = async {
+                            if let Some(bytes) = startup.pop_front() { Some(Ok(bytes)) }
+                            else { peer.next().await }
+                        } => {""")
 replace(io_loop, "        .await\n        {\n            Ok(((mut peer", "        .await };\n        match path {\n            Ok(((mut peer")
 replace(io_loop, "        self.handle_disconnected(round);\n        #[cfg(target_os", "        if self.meetdesk_upgrade.is_some() { return; }\n        self.handle_disconnected(round);\n        #[cfg(target_os")
 replace(io_loop, "    fn handle_disconnected(&self, round: u32) {", """    pub(crate) fn prepare_direct_upgrade(&mut self) -> bool {

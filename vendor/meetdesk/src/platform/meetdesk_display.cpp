@@ -47,7 +47,16 @@ std::filesystem::path driverInf() {
     wchar_t file[32768];
     DWORD size = GetModuleFileNameW(nullptr, file, ARRAYSIZE(file));
     if (!size || size == ARRAYSIZE(file)) return {};
-    return std::filesystem::path(file).parent_path() / L"display-driver" / L"MeetDeskDisplay.inf";
+    auto directory = std::filesystem::path(file).parent_path() / L"display-driver";
+    for (auto stem : {L"MeetDeskDisplay", L"MttVDD"}) {
+        auto base = directory / stem;
+        auto inf = base.wstring() + L".inf";
+        if (GetFileAttributesW(inf.c_str()) != INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW((base.wstring() + L".dll").c_str()) != INVALID_FILE_ATTRIBUTES &&
+            GetFileAttributesW((base.wstring() + L".cat").c_str()) != INVALID_FILE_ATTRIBUTES)
+            return inf;
+    }
+    return {};
 }
 
 bool isAdapter(const DISPLAYCONFIG_PATH_INFO& path, const std::wstring& instance) {
@@ -62,8 +71,7 @@ void CALLBACK created(HSWDEVICE, HRESULT, PVOID, PCWSTR) {}
 }
 
 extern "C" bool meetdesk_display_supported() {
-    auto inf = driverInf();
-    return !inf.empty() && GetFileAttributesW(inf.c_str()) != INVALID_FILE_ATTRIBUTES;
+    return !driverInf().empty();
 }
 
 extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
@@ -95,7 +103,7 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     SW_DEVICE_CREATE_INFO info{};
     info.cbSize = sizeof(info);
     info.pszInstanceId = instance.c_str();
-    info.pszzHardwareIds = L"MeetDeskDisplay\0";
+    info.pszzHardwareIds = inf.stem() == L"MttVDD" ? L"MttVDD\0" : L"MeetDeskDisplay\0";
     info.pszDeviceDescription = L"MeetDesk Virtual Display";
     info.CapabilityFlags = SWDeviceCapabilitiesDriverRequired | SWDeviceCapabilitiesRemovable |
                            SWDeviceCapabilitiesSilentInstall;

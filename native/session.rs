@@ -551,5 +551,12 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
     }
 }
 
-// Display leases belong to the current host connection.
+pub(crate) const DISPLAY_PENDING: u8 = 4;
+pub(crate) static DISPLAY_HANDOFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 pub(crate) static DISPLAY_LEASES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+pub(crate) fn can_upgrade_display() -> bool {
+    use std::sync::atomic::Ordering::Acquire;
+    let flags = DISPLAY_LEASES.load(Acquire);
+    flags == 0 || (flags & DISPLAY_PENDING == 0 && DISPLAY_HANDOFF.load(Acquire))
+}

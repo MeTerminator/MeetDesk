@@ -1835,6 +1835,10 @@ impl<T: InvokeUiSession> Interface for Session<T> {
             if pi.displays.is_empty() {
                 self.lc.write().unwrap().handle_peer_info(&pi);
                 self.update_privacy_mode();
+                if crate::meetdesk_session::active() && self.is_default() {
+                    self.set_peer_info(&pi);
+                    return;
+                }
                 let msg = if self.is_view_camera() {
                     "No cameras"
                 } else {

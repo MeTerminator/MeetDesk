@@ -27,6 +27,11 @@ fn build_c_impl() {
     }
 
     println!("cargo:rerun-if-changed=src/windows/wf_cliprdr.c");
+    cc::Build::new()
+        .cpp(true)
+        .file("src/windows/copy_progress.cpp")
+        .compile("cliprdr_progress");
+    println!("cargo:rerun-if-changed=src/windows/copy_progress.cpp");
 }
 
 fn main() {

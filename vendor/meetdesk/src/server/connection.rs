@@ -76,6 +76,8 @@ use crate::virtual_display_manager;
 pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 
 mod trusted_devices;
+#[cfg(any(windows, target_os = "macos"))]
+mod display_lease;
 
 const FAILURE_IDX_ID_WHITELIST: usize = 2;
 // How long a rejection counts, so also how long a blocked address stays blocked. Longer
@@ -356,6 +358,8 @@ impl TerminalUserToken {
     }
 }
 pub struct Connection {
+    #[cfg(any(windows, target_os = "macos"))]
+    display_lease: Option<Arc<display_lease::DisplayLease>>,
     inner: ConnInner,
     display_idx: usize,
     stream: super::Stream,
@@ -622,6 +626,8 @@ impl Connection {
             enable_file_transfer: false,
             disable_clipboard: false,
             disable_keyboard: false,
+            #[cfg(any(windows, target_os = "macos"))]
+            display_lease: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             show_my_cursor: false,
             tx_input,
@@ -1940,6 +1946,10 @@ impl Connection {
         }
         self.lr.trusted_device_v2_token.clear();
         self.authorized = true;
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(grant) = self.meetdesk_grant.as_ref().filter(|g| g.mode == crate::meetdesk_protocol::Mode::Control) {
+            self.display_lease = Some(display_lease::DisplayLease::acquire(&grant.id, self.inner.id()));
+        }
         self.unauthorized_id = None;
         // One-time means gone once it has let a peer in, not once that peer
         // leaves. This session's later logins come in on the password the
@@ -2011,6 +2021,12 @@ impl Connection {
         if crate::meetdesk_session::active() {
             let supported = unsafe { meetdesk_display_supported() };
             platform_additions.insert("meetdesk_native_displays".into(), supported.into());
+            platform_additions.insert("meetdesk_display_handoff".into(), true.into());
+            if let Some(lease) = &self.display_lease {
+                use std::sync::atomic::Ordering::Acquire;
+                platform_additions.insert("meetdesk_super_active".into(), lease.exclusive.load(Acquire).into());
+                platform_additions.insert("meetdesk_extra_active".into(), lease.extended.load(Acquire).into());
+            }
         }
         #[cfg(target_os = "linux")]
         {
@@ -2193,10 +2209,13 @@ impl Connection {
                 && self.meetdesk_grant.as_ref().is_some_and(|grant| grant.mode == crate::meetdesk_protocol::Mode::Control)
                 && unsafe { meetdesk_display_supported() }
             {
-                let owner = self.inner.id();
+                let owner = self.display_lease.as_ref().map_or(self.inner.id(), |lease| lease.owner);
                 if tokio::task::spawn_blocking(move || unsafe { meetdesk_display_change(owner, false, true) })
                     .await.unwrap_or(false)
                 {
+                    if let Some(lease) = &self.display_lease {
+                        lease.extended.store(true, std::sync::atomic::Ordering::Release);
+                    }
                     super::display_service::update_get_sync_displays_on_login().await
                 } else {
                     displays
@@ -2217,6 +2236,14 @@ impl Connection {
                     }
                     // A separate primary lookup here could race with display hot-plug.
                     self.display_idx = primary_display_idx;
+                    #[cfg(any(windows, target_os = "macos"))]
+                    if let Some(lease) = &self.display_lease {
+                        let previous = lease.selected.load(std::sync::atomic::Ordering::Acquire);
+                        if previous < displays.len() {
+                            self.display_idx = previous;
+                        }
+                        lease.selected.store(self.display_idx, std::sync::atomic::Ordering::Release);
+                    }
                     pi.displays = displays;
                     pi.current_display = self.display_idx as _;
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -3982,15 +4009,23 @@ impl Connection {
                     Some(misc::Union::ToggleVirtualDisplay(t)) if crate::meetdesk_session::active() => {
                         if self.authorized && self.stream.is_secured() && self.meetdesk_grant.as_ref().is_some_and(|g|
                             g.mode == crate::meetdesk_protocol::Mode::Control && crate::meetdesk_session::grant_live(&g.id)) {
-                            let owner = self.inner.id();
+                            let owner = self.display_lease.as_ref().map_or(self.inner.id(), |lease| lease.owner);
                             let exclusive = t.display == -2;
                             let on = t.on;
                             let ok = tokio::task::spawn_blocking(move || unsafe {
                                 meetdesk_display_change(owner, exclusive, on)
                             }).await.unwrap_or(false);
+                            if ok {
+                                if let Some(lease) = &self.display_lease {
+                                    let active = if exclusive { &lease.exclusive } else { &lease.extended };
+                                    active.store(on, std::sync::atomic::Ordering::Release);
+                                }
+                            }
                             let mut reply = Message::new();
                             let (kind, text) = if !ok {
-                                ("meetdesk-virtual-display-error", "无法更改显示器配置。请检查被控端显示服务及驱动安装权限。")
+                                ("meetdesk-virtual-display-error", if cfg!(windows) {
+                                    "无法创建或更改虚拟显示器。请在被控端以管理员身份启动 MeetDesk，确认驱动安装提示后重试。"
+                                } else { "无法更改被控端的显示器配置。" })
                             } else if exclusive && on {
                                 ("meetdesk-super-on", "超级屏已启用")
                             } else if exclusive {
@@ -4797,6 +4832,10 @@ impl Connection {
         }
         lock.subscribe(&new_service_name, self.inner.clone(), true);
         self.display_idx = display_idx;
+        #[cfg(any(windows, target_os = "macos"))]
+        if let Some(lease) = &self.display_lease {
+            lease.selected.store(display_idx, std::sync::atomic::Ordering::Release);
+        }
         true
     }
 
@@ -5525,10 +5564,16 @@ impl Connection {
         // But it's not necessary now and we have to consider two audio services(client, server).
         crate::audio_service::set_voice_call_input_device(None, true);
         log::info!("#{} Connection closed: {}", self.inner.id(), reason);
+        #[cfg(any(windows, target_os = "macos"))]
+        let display_session_ended = self.display_lease.take().map(|lease| Arc::into_inner(lease).is_some());
+        #[cfg(not(any(windows, target_os = "macos")))]
+        let display_session_ended: Option<bool> = None;
         if lock
             && self.lock_after_session_end
             && self.keyboard
-            && !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
+            && display_session_ended.unwrap_or_else(|| {
+                !raii::AuthedConnID::session_reconnected(self.inner.id(), &self.session_key())
+            })
         {
             #[cfg(target_os = "macos")]
             privacy_mode::macos::turn_off_before_lock(self.inner.id());
@@ -6980,10 +7025,6 @@ extern "C" {
 
 impl Drop for Connection {
     fn drop(&mut self) {
-        #[cfg(any(windows, target_os = "macos"))]
-        if self.meetdesk_grant.is_some() {
-            unsafe { meetdesk_display_release(self.inner.id()) };
-        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
 

@@ -375,6 +375,7 @@ struct _CliprdrStream
 	ULONG m_lIndex;
 	ULARGE_INTEGER m_lSize;
 	ULARGE_INTEGER m_lOffset;
+	IProgressDialog *progress;
 	FILEDESCRIPTORW m_Dsc;
 	void *m_pData;
 	UINT32 m_connID;
@@ -556,6 +557,19 @@ static ULONG STDMETHODCALLTYPE CliprdrStream_AddRef(IStream *This)
 	return InterlockedIncrement(&instance->m_lRefCount);
 }
 
+IProgressDialog *cliprdr_open_progress(const wchar_t *filename, ULONGLONG total);
+void cliprdr_update_progress(IProgressDialog *dialog, ULONGLONG bytes, ULONGLONG total);
+void cliprdr_finish_progress(IProgressDialog *dialog);
+
+static void cliprdr_close_progress(CliprdrStream *stream)
+{
+	if (stream->progress)
+	{
+		cliprdr_finish_progress(stream->progress);
+		stream->progress = NULL;
+	}
+}
+
 static ULONG STDMETHODCALLTYPE CliprdrStream_Release(IStream *This)
 {
 	LONG count;
@@ -568,6 +582,7 @@ static ULONG STDMETHODCALLTYPE CliprdrStream_Release(IStream *This)
 
 	if (count == 0)
 	{
+		cliprdr_close_progress(instance);
 		CliprdrStream_Delete(instance);
 		return 0;
 	}
@@ -599,6 +614,8 @@ static HRESULT STDMETHODCALLTYPE CliprdrStream_Read(IStream *This, void *pv, ULO
 	if (cb > WF_CLIPRDR_MAX_RANGE_READ)
 		return wf_cliprdr_stream_read_split(This, (BYTE *)pv, cb, pcbRead);
 
+	if (cb && !instance->progress)
+		instance->progress = cliprdr_open_progress(instance->m_Dsc.cFileName, instance->m_lSize.QuadPart);
 	ret = cliprdr_send_request_filecontents(clipboard, instance->m_connID, instance->m_streamId,
 											instance->m_clipDataId, instance->m_lIndex,
 											FILECONTENTS_RANGE, instance->m_lOffset.HighPart,
@@ -606,6 +623,7 @@ static HRESULT STDMETHODCALLTYPE CliprdrStream_Read(IStream *This, void *pv, ULO
 
 	if (ret != CHANNEL_RC_OK)
 	{
+		cliprdr_close_progress(instance);
 		free(clipboard->req_fdata);
 		clipboard->req_fdata = NULL;
 		return E_FAIL;
@@ -613,6 +631,7 @@ static HRESULT STDMETHODCALLTYPE CliprdrStream_Read(IStream *This, void *pv, ULO
 
 	if (clipboard->req_fsize > cb)
 	{
+		cliprdr_close_progress(instance);
 		free(clipboard->req_fdata);
 		clipboard->req_fdata = NULL;
 		return STG_E_READFAULT;
@@ -628,12 +647,20 @@ static HRESULT STDMETHODCALLTYPE CliprdrStream_Read(IStream *This, void *pv, ULO
 	*pcbRead = clipboard->req_fsize;
 	// Check overflow, can not be a real case
 	if ((instance->m_lOffset.QuadPart + clipboard->req_fsize) < instance->m_lOffset.QuadPart) {
+		cliprdr_close_progress(instance);
 		// It's better to crash to release the explorer.exe
 		// This is a critical error, because the explorer is waiting for the data
 		// and the m_lOffset is wrong(overflowed)
 		return S_FALSE;
 	}
 	instance->m_lOffset.QuadPart += clipboard->req_fsize;
+	if (instance->progress)
+	{
+		cliprdr_update_progress(instance->progress, instance->m_lOffset.QuadPart,
+		                        instance->m_lSize.QuadPart);
+		if (instance->m_lOffset.QuadPart >= instance->m_lSize.QuadPart || clipboard->req_fsize < cb)
+			cliprdr_close_progress(instance);
+	}
 
 	if (clipboard->req_fsize < cb)
 		return S_FALSE;
@@ -1151,8 +1178,17 @@ static HRESULT STDMETHODCALLTYPE CliprdrDataObject_GetData(IDataObject *This, FO
 	{
 		if ((pFormatEtc->lindex >= 0) && ((ULONG)pFormatEtc->lindex < instance->m_nStreams))
 		{
-			pMedium->pstm = instance->m_pStream[pFormatEtc->lindex];
-			IDataObject_AddRef(instance->m_pStream[pFormatEtc->lindex]);
+			/* Each paste owns its read offset and progress dialog, including when
+			 * the consumer releases the stream halfway through the file. */
+			CliprdrStream *source = (CliprdrStream *)instance->m_pStream[pFormatEtc->lindex];
+			FILEDESCRIPTORW descriptor = source->m_Dsc;
+			descriptor.dwFlags |= FD_FILESIZE;
+			descriptor.nFileSizeHigh = source->m_lSize.HighPart;
+			descriptor.nFileSizeLow = source->m_lSize.LowPart;
+			pMedium->pstm = (IStream *)CliprdrStream_New(source->m_connID, source->m_lIndex,
+			                                           clipboard, &descriptor, source->m_clipDataId);
+			if (!pMedium->pstm)
+				return E_OUTOFMEMORY;
 		}
 		else
 			return E_INVALIDARG;
