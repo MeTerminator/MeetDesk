@@ -4,7 +4,7 @@ use std::{
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base::message_proto::{message, misc, Message, Misc};
@@ -53,7 +53,35 @@ fn valid_batch(mut batch: &[u8]) -> bool {
     false
 }
 
-pub(super) type Sender = mpsc::Sender<Message>;
+const VIDEO_QUEUE_BUDGET: Duration = Duration::from_millis(100);
+
+pub(super) struct Queued {
+    message: Message,
+    video_since: Option<Instant>,
+}
+
+impl Queued {
+    pub(super) fn into_live_message(self) -> Option<Message> {
+        if self
+            .video_since
+            .is_some_and(|t| t.elapsed() >= VIDEO_QUEUE_BUDGET)
+        {
+            return None;
+        }
+        Some(self.message)
+    }
+}
+
+impl From<Message> for Queued {
+    fn from(message: Message) -> Self {
+        Self {
+            message,
+            video_since: None,
+        }
+    }
+}
+
+pub(super) type Sender = mpsc::Sender<Queued>;
 
 struct Frame<'a> {
     kind: u8,
@@ -119,12 +147,30 @@ impl Output {
     fn try_send(&self, kind: u8, id: u32, offset: i16, body: &[u8]) {
         let _ = self
             .sender
-            .try_send(packet(self.id, kind, id, offset, body));
+            .try_send(packet(self.id, kind, id, offset, body).into());
+    }
+
+    fn video(&self, kind: u8, body: &[u8]) -> io::Result<()> {
+        // Leave a slot for control traffic during a burst of video.
+        if self.sender.capacity() <= 1 && !self.sender.is_closed() {
+            return Ok(());
+        }
+        match self.sender.try_reserve() {
+            Ok(slot) => {
+                slot.send(Queued {
+                    message: packet(self.id, kind, 0, UDP[0], body),
+                    video_since: Some(Instant::now()),
+                });
+                Ok(())
+            }
+            Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::error::TrySendError::Closed(_)) => Err(io::ErrorKind::BrokenPipe.into()),
+        }
     }
 
     async fn send(&self, kind: u8, id: u32, offset: i16, body: &[u8]) -> io::Result<()> {
         self.sender
-            .send(packet(self.id, kind, id, offset, body))
+            .send(packet(self.id, kind, id, offset, body).into())
             .await
             .map_err(|_| io::ErrorKind::BrokenPipe.into())
     }
@@ -240,7 +286,9 @@ impl Relay {
                 return;
             }
             if let Some(send) = self.datagrams.get(&frame.offset) {
-                let _ = send.try_send((frame.kind, frame.body.to_vec()));
+                if let Ok(slot) = send.try_reserve() {
+                    slot.send((frame.kind, frame.body.to_vec()));
+                }
             }
             return;
         }
@@ -397,7 +445,9 @@ async fn forward_udp(
                             _ => break,
                         }
                     }
-                    if output.send(VIDEO_BATCH, 0, offset, &batch).await.is_err() { break; }
+                    if output.video(VIDEO_BATCH, &batch).is_err() { break; }
+                } else if host_target.is_some() && offset == UDP[0] {
+                    if output.video(DATAGRAM, &buffer[..len]).is_err() { break; }
                 } else if output.send(DATAGRAM, 0, offset, &buffer[..len]).await.is_err() {
                     break;
                 }
@@ -422,6 +472,35 @@ async fn forward_udp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn congestion_sheds_video_and_preserves_control() {
+        let (sender, mut queue) = mpsc::channel(2);
+        let output = Output { id: 1, sender };
+        output.video(DATAGRAM, b"first").unwrap();
+        for _ in 0..256 {
+            output.video(VIDEO_BATCH, &[0, 1, 42]).unwrap();
+        }
+        output.try_send(RESET, 3, 0, &[]);
+        let mut video = queue.try_recv().unwrap();
+        assert_eq!(
+            Frame::decode(&payload(&video.message).unwrap()[4..])
+                .unwrap()
+                .body,
+            b"first"
+        );
+        video.video_since = Some(Instant::now() - VIDEO_QUEUE_BUDGET);
+        assert!(video.into_live_message().is_none());
+        let reset = queue.try_recv().unwrap().into_live_message().unwrap();
+        assert_eq!(
+            Frame::decode(&payload(&reset).unwrap()[4..]).unwrap().kind,
+            RESET
+        );
+        output.video(VIDEO_BATCH, &[0, 1, 42]).unwrap();
+        assert!(queue.try_recv().unwrap().into_live_message().is_some());
+        drop(queue);
+        assert!(output.video(DATAGRAM, b"closed").is_err());
+    }
 
     #[test]
     fn relay_frames_only_open_gamestream_ports_and_bound_packets() {
@@ -462,8 +541,8 @@ mod tests {
             let pump = tokio::spawn(async move {
                 loop {
                     tokio::select! {
-                        Some(msg) = from_viewer.recv() => host.receive(payload(&msg).unwrap()),
-                        Some(msg) = from_host.recv() => viewer.receive(payload(&msg).unwrap()),
+                        Some(msg) = from_viewer.recv() => host.receive(payload(&msg.message).unwrap()),
+                        Some(msg) = from_host.recv() => viewer.receive(payload(&msg.message).unwrap()),
                     }
                 }
             });
@@ -491,7 +570,7 @@ mod tests {
 
             let udp = UdpSocket::bind(endpoint(target, UDP[0])).await.unwrap();
             let stale = packet(2, DATAGRAM, 0, UDP[0], b"previous display");
-            viewer_tx.send(stale).await.unwrap();
+            viewer_tx.send(stale.into()).await.unwrap();
             socket
                 .send_to(b"video", endpoint(local, UDP[0]))
                 .await

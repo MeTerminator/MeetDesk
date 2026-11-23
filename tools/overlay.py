@@ -371,7 +371,7 @@ replace(
 replace(
     connection,
     "        let (tx_input, _rx_input) = std_mpsc::channel();",
-    """        let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<Message>(128);
+    """        let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<crate::meetdesk_moonlight_relay::Queued>(128);
         let mut stream_start = hbb_common::tokio::task::JoinSet::new();
         let mut stream_host: Option<crate::meetdesk_sunshine::Host> = None;
         let mut stream_request_id = 0;
@@ -519,6 +519,7 @@ replace(
                     if !conn.meetdesk_grant.as_ref().is_some_and(|grant| crate::meetdesk_session::grant_live(&grant.id)) {
                         break;
                     }
+                    let Some(msg) = msg.into_live_message() else { continue };
                     if let Err(err) = conn.stream.send(&msg).await {
                         conn.on_close(&err.to_string(), false).await;
                         break;
@@ -565,7 +566,7 @@ replace(
                 } else {
                     None
                 };
-                let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<Message>(128);
+                let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<crate::meetdesk_moonlight_relay::Queued>(128);
                 let upgrade_handler = self.handler.clone();
                 let background_direct = async move {
                     if !direct && conn_type == ConnType::DEFAULT_CONN && !upgrade_handler.is_policy_relay() {
@@ -605,6 +606,7 @@ replace(
                             break;
                         }
                         Some(msg) = moonlight_rx.recv(), if kernel_round.is_some() => {
+                            let Some(msg) = msg.into_live_message() else { continue };
                             if peer.send(&msg).await.is_err() {
                                 break;
                             }
