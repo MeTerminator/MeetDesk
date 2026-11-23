@@ -60,13 +60,18 @@
 @property(nonatomic, copy) void (^commit)(int);
 @property(nonatomic, strong) NSTextField* valueLabel;
 @property(nonatomic, copy) NSString* unit;
+- (NSString*)textForValue:(int)value;
 - (void)slide:(NSSlider*)sender;
 @end
 
 @implementation MeetDeskMenuSlider
+- (NSString*)textForValue:(int)value
+{
+  return [NSString stringWithFormat:@"%d%@", value, self.unit];
+}
 - (void)slide:(NSSlider*)sender
 {
-  self.valueLabel.stringValue = [NSString stringWithFormat:@"%d%@", sender.intValue, self.unit];
+  self.valueLabel.stringValue = [self textForValue:sender.intValue];
   if (self.commit)
     self.commit(sender.intValue);
 }
@@ -78,7 +83,9 @@ NSImage*
 symbol(NSString* name)
 {
   if (name.length)
-    return [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+    return [[NSImage imageWithSystemSymbolName:name accessibilityDescription:nil]
+      imageWithSymbolConfiguration:[NSImageSymbolConfiguration configurationWithPointSize:13
+        weight:NSFontWeightRegular]];
   return nil;
 }
 
@@ -96,8 +103,10 @@ trigger(QPointer<QAction> action)
 NSView*
 menuSlider(QAction& action, QSlider& source)
 {
-  auto* view = [[MeetDeskMenuSlider alloc] initWithFrame:NSMakeRect(0, 0, 264, 32)];
+  auto* view = [[MeetDeskMenuSlider alloc] initWithFrame:NSMakeRect(0, 0, 281, 32)];
   view.unit = source.property("unit").toString().toNSString();
+  if (source.property("showMaximum").toBool())
+    view.unit = [NSString stringWithFormat:@"/%d%@", source.maximum(), view.unit];
   auto* caption = [NSTextField labelWithString:action.text().toNSString()];
   caption.frame = NSMakeRect(12, 7, 54, 18);
   [view addSubview:caption];
@@ -110,9 +119,8 @@ menuSlider(QAction& action, QSlider& source)
   [slider setAccessibilityLabel:caption.stringValue];
   [view addSubview:slider];
 
-  view.valueLabel = [NSTextField labelWithString:
-    [NSString stringWithFormat:@"%d%@", slider.intValue, view.unit]];
-  view.valueLabel.frame = NSMakeRect(194, 7, 62, 18);
+  view.valueLabel = [NSTextField labelWithString:[view textForValue:slider.intValue]];
+  view.valueLabel.frame = NSMakeRect(194, 7, 79, 18);
   view.valueLabel.alignment = NSTextAlignmentRight;
   view.valueLabel.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
   view.valueLabel.textColor = NSColor.secondaryLabelColor;
@@ -140,13 +148,15 @@ nativeMenu(const QMenu& source)
     }
 
     auto* item = [[MeetDeskMenuItem alloc] initWithTitle:action->text().toNSString()
-                                                action:@selector(performAction:) keyEquivalent:@""];
-    const QPointer<QAction> guarded(action);
-    item.target = item;
-    item.invoke = ^{ trigger(guarded); };
+                                                action:nullptr keyEquivalent:@""];
     item.enabled = action->isEnabled();
     item.state = action->isChecked() ? NSControlStateValueOn : NSControlStateValueOff;
     item.image = symbol(action->property("symbol").toString().toNSString());
+    if (@available(macOS 14.4, *)) {
+      const auto subtitle = action->property("subtitle").toString();
+      if (!subtitle.isEmpty())
+        item.subtitle = subtitle.toNSString();
+    }
     if (action->property("destructive").toBool()) {
       item.attributedTitle = [[NSAttributedString alloc] initWithString:item.title
         attributes:@{NSForegroundColorAttributeName: NSColor.systemRedColor}];
@@ -156,6 +166,11 @@ nativeMenu(const QMenu& source)
     } else if (auto* widget = qobject_cast<QWidgetAction*>(action)) {
       if (auto* slider = qobject_cast<QSlider*>(widget->defaultWidget()))
         item.view = menuSlider(*action, *slider);
+    } else {
+      const QPointer<QAction> guarded(action);
+      item.target = item;
+      item.action = @selector(performAction:);
+      item.invoke = ^{ trigger(guarded); };
     }
     [menu addItem:item];
   }
@@ -211,7 +226,10 @@ struct MacSessionToolbar::Impl
   MeetDeskToolbarDelegate* delegate;
   MeetDeskToolbarButton* display;
   NSImageView* security;
-  NSImageView* connection;
+  MeetDeskToolbarButton* connection;
+  NSPopover* network;
+  NSTextField* networkHeadline;
+  NSMutableArray<NSTextField*>* networkValues;
   NSTextField* elapsed;
   QMetaObject::Connection addDisplayConnection;
   QMetaObject::Connection voiceConnection;
@@ -268,11 +286,19 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
     impl->add(@"addDisplay", add.toolTip, add);
   }
 
-  impl->connection = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, 21, 20)];
-  impl->connection.image = symbol(@"cellularbars");
-  [impl->connection setAccessibilityElement:YES];
-  [impl->connection setAccessibilityRole:NSAccessibilityImageRole];
-  impl->add(@"connection", @"连接状态", impl->connection, NSToolbarItemVisibilityPriorityLow);
+  impl->connection = button(@"", @"cellularbars", 28, false);
+  impl->network = [NSPopover new];
+  impl->network.behavior = NSPopoverBehaviorTransient;
+  impl->network.contentViewController = [NSViewController new];
+  auto* popover = impl->network;
+  impl->connection.invoke = ^(MeetDeskToolbarButton* sender) {
+    if (popover.isShown)
+      [popover performClose:sender];
+    else if (popover.contentViewController.isViewLoaded)
+      [popover showRelativeToRect:sender.bounds ofView:sender preferredEdge:NSRectEdgeMinY];
+  };
+  [impl->connection setAccessibilityLabel:@"网络状态"];
+  impl->add(@"connection", @"网络状态", impl->connection, NSToolbarItemVisibilityPriorityHigh);
   setConnection(QStringLiteral("连接中"), false);
 
   impl->elapsed = [NSTextField labelWithString:@"00:00:00"];
@@ -311,6 +337,7 @@ MacSessionToolbar::~MacSessionToolbar()
 {
   QObject::disconnect(impl->addDisplayConnection);
   QObject::disconnect(impl->voiceConnection);
+  [impl->network close];
   impl->window.toolbar = nil;
 }
 
@@ -334,7 +361,6 @@ MacSessionToolbar::setConnection(const QString& path, bool secured)
   [impl->security setAccessibilityLabel:impl->security.toolTip];
   impl->connection.contentTintColor = connected ? NSColor.systemGreenColor : NSColor.secondaryLabelColor;
   impl->connection.toolTip = path.toNSString();
-  [impl->connection setAccessibilityLabel:impl->connection.toolTip];
 }
 
 void
@@ -343,4 +369,57 @@ MacSessionToolbar::setElapsed(const QString& elapsed)
   auto* value = elapsed.toNSString();
   if (![impl->elapsed.stringValue isEqualToString:value])
     impl->elapsed.stringValue = value;
+}
+
+
+void
+MacSessionToolbar::setNetworkDetails(const QString& headline, const NetworkRows& rows)
+{
+  if (!impl->networkValues) {
+    constexpr CGFloat width = 304;
+    constexpr CGFloat margin = 14;
+    const CGFloat height = 54 + 20 * rows.size();
+    auto* view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+    auto* signal = [[NSImageView alloc] initWithFrame:NSMakeRect(margin, height - 33, 20, 20)];
+    signal.image = symbol(@"cellularbars");
+    signal.contentTintColor = NSColor.systemGreenColor;
+    [view addSubview:signal];
+    impl->networkHeadline = [NSTextField labelWithString:@""];
+    impl->networkHeadline.font = [NSFont systemFontOfSize:14 weight:NSFontWeightSemibold];
+    impl->networkHeadline.frame = NSMakeRect(42, height - 33, width - 56, 20);
+    [view addSubview:impl->networkHeadline];
+
+    impl->networkValues = [NSMutableArray array];
+    CGFloat y = height - 48;
+    for (const auto& [caption, value] : rows) {
+      if (caption.isEmpty()) {
+        auto* separator = [[NSBox alloc] initWithFrame:NSMakeRect(margin, y + 9, width - 2 * margin, 1)];
+        separator.boxType = NSBoxSeparator;
+        [view addSubview:separator];
+      } else {
+        auto* label = [NSTextField labelWithString:caption.toNSString()];
+        label.textColor = NSColor.secondaryLabelColor;
+        label.frame = NSMakeRect(margin, y, 110, 18);
+        [view addSubview:label];
+
+        auto* field = [NSTextField labelWithString:value.toNSString()];
+        field.lineBreakMode = NSLineBreakByTruncatingTail;
+        field.frame = NSMakeRect(125, y, width - 125 - margin, 18);
+        [view addSubview:field];
+        [impl->networkValues addObject:field];
+      }
+      y -= 20;
+    }
+    impl->network.contentViewController.view = view;
+    impl->network.contentSize = view.frame.size;
+  }
+  impl->networkHeadline.stringValue = headline.toNSString();
+  NSUInteger index = 0;
+  for (const auto& [caption, value] : rows) {
+    if (!caption.isEmpty()) {
+      auto* field = impl->networkValues[index++];
+      field.stringValue = value.toNSString();
+      field.toolTip = field.stringValue;
+    }
+  }
 }

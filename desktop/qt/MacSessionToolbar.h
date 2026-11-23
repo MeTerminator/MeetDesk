@@ -1,10 +1,11 @@
 #pragma once
 
+#include "SessionWindow.h"
+
 #include <memory>
 
 class QAction;
 class QMenu;
-class QString;
 class QWidget;
 
 class MacSessionToolbar
@@ -17,6 +18,7 @@ public:
   void setDisplay(const QString& name, bool available);
   void setConnection(const QString& path, bool secured);
   void setElapsed(const QString& elapsed);
+  void setNetworkDetails(const QString& headline, const NetworkRows& rows);
 
 private:
   struct Impl;

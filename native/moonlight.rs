@@ -15,6 +15,8 @@ use base::message_proto::{
 };
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
+const MAX_FRAME_EDGE: u32 = 4096;
+const MAX_FRAME_PIXELS: u32 = 3840 * 2160;
 const WAITING: u8 = 0;
 const STREAMING: u8 = 1;
 const ENDED: u8 = 2;
@@ -174,7 +176,7 @@ fn read_output(
             }
         } else if let Some(sample) = header.strip_prefix("MEETDESK_MOONLIGHT_STATS ") {
             let fields: Vec<_> = sample.split_ascii_whitespace().collect();
-            if fields.len() == 5
+            if matches!(fields.len(), 5 | 8)
                 && fields
                     .iter()
                     .all(|field| field.parse::<f64>().is_ok_and(f64::is_finite))
@@ -193,7 +195,9 @@ fn frame_size(size: &str) -> Option<(u32, u32, usize)> {
     let (width, height) = size.split_once(' ')?;
     let width: u32 = width.parse().ok()?;
     let height: u32 = height.parse().ok()?;
-    if !(1..=4096).contains(&width) || !(1..=4096).contains(&height) || width * height > 3840 * 2160
+    if !(1..=MAX_FRAME_EDGE).contains(&width)
+        || !(1..=MAX_FRAME_EDGE).contains(&height)
+        || width * height > MAX_FRAME_PIXELS
     {
         return None;
     }
@@ -237,6 +241,9 @@ pub(crate) struct VideoProfile {
     auto_percent: u32,
 }
 
+pub(crate) const MAX_VIDEO_FPS: u32 = 240;
+pub(crate) const MAX_VIDEO_MBPS: u32 = 500;
+
 impl VideoProfile {
     pub(crate) fn from_options(quality: &str, option: impl Fn(&str) -> String) -> Self {
         let preset = option("meetdesk-bitrate-preset");
@@ -251,13 +258,13 @@ impl VideoProfile {
             _ => 100,
         };
         Self {
-            mbps: mbps.min(100),
+            mbps: mbps.min(MAX_VIDEO_MBPS),
             hdr: option("meetdesk-hdr") == "Y",
             true_color: option("i444") == "Y",
             fps: option("custom-fps")
                 .parse::<u32>()
                 .unwrap_or(60)
-                .clamp(5, 144),
+                .clamp(5, MAX_VIDEO_FPS),
             auto_percent,
         }
     }
@@ -267,7 +274,7 @@ impl VideoProfile {
             self.mbps * 1000
         } else {
             ((width * height / 160).clamp(4000, 30000) * self.auto_percent / 100)
-                .clamp(1000, 100000)
+                .clamp(1000, MAX_VIDEO_MBPS * 1000)
         }
     }
 
@@ -281,9 +288,10 @@ impl VideoProfile {
 impl Display {
     fn stream_size(self) -> (u32, u32) {
         // Preserve the monitor's aspect ratio and bound the cost of transferring BGRA frames.
+        let pixels = f64::from(self.width) * f64::from(self.height);
         let scale = 1.0_f64
-            .min(1920.0 / self.width.max(self.height) as f64)
-            .min(1080.0 / self.width.min(self.height) as f64);
+            .min(f64::from(MAX_FRAME_EDGE) / f64::from(self.width.max(self.height)))
+            .min((f64::from(MAX_FRAME_PIXELS) / pixels).sqrt());
         let even = |dimension: i32| ((dimension as f64 * scale) as u32 & !1).max(2);
         (even(self.width), even(self.height))
     }
@@ -617,6 +625,14 @@ pub(crate) fn status() -> &'static str {
 }
 
 pub(crate) fn stats() -> String {
+    detailed_stats()
+        .split_ascii_whitespace()
+        .take(5)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub(crate) fn detailed_stats() -> String {
     STATE
         .lock()
         .ok()
@@ -676,6 +692,7 @@ mod tests {
             b"MEETDESK_VIDEO_MODE 3\n".as_slice(),
             header.as_slice(),
             &[1, 2, 3, 255],
+            b"MEETDESK_MOONLIGHT_STATS 240.0 499.75 20 1.5 3.0 4.1 8.2 265\n",
         ]
         .concat();
         read_output(
@@ -698,16 +715,20 @@ mod tests {
         );
         assert_eq!(event.load(Ordering::Acquire), STREAMING);
         assert_eq!(video_mode.load(Ordering::Acquire), 3);
+        assert_eq!(
+            *stats.lock().unwrap(),
+            "240.0 499.75 20 1.5 3.0 4.1 8.2 265"
+        );
     }
 
     #[test]
-    fn embedded_frames_preserve_landscape_and_portrait_aspect_ratios() {
+    fn embedded_frames_preserve_landscape_portrait_and_ultrawide_aspect_ratios() {
         let display = Display {
             index: 1,
             width: 3840,
             height: 2160,
         };
-        assert_eq!(display.stream_size(), (1920, 1080));
+        assert_eq!(display.stream_size(), (3840, 2160));
         assert_eq!(
             Display {
                 width: display.height,
@@ -715,8 +736,18 @@ mod tests {
                 ..display
             }
             .stream_size(),
-            (1080, 1920)
+            (2160, 3840)
         );
+        assert_eq!(
+            Display {
+                width: 5120,
+                height: 1440,
+                ..display
+            }
+            .stream_size(),
+            (4096, 1152),
+        );
+        assert!(frame_size("4096 2160").is_none());
     }
 
     #[test]
@@ -730,6 +761,13 @@ mod tests {
         assert_eq!(profile.fps, 144);
         assert_eq!(profile.bitrate_kbps((1280, 720)), 14_000);
         assert_eq!(profile.bitrate_kbps((1920, 1080)), 14_000);
+        let maximum = VideoProfile::from_options("custom", |key| match key {
+            "meetdesk-bitrate-preset" => "900".into(),
+            "custom-fps" => "300".into(),
+            _ => String::new(),
+        });
+        assert_eq!(maximum.fps, 240);
+        assert_eq!(maximum.bitrate_kbps((3840, 2160)), 500_000);
         let auto = VideoProfile::from_options("balanced", |_| String::new());
         assert_eq!(auto.bitrate_kbps((640, 360)), 4000);
         let low = VideoProfile::from_options("low", |_| String::new());

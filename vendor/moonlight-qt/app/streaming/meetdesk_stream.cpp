@@ -124,10 +124,16 @@ public:
             return DR_NEED_IDR;
         }
         bytes += unit.fullLength;
-        if (frames != 0 && unit.frameNumber > lastFrame) {
+        if (lastFrame > 0 && unit.frameNumber > lastFrame) {
             lost += unit.frameNumber - lastFrame - 1;
         }
         lastFrame = unit.frameNumber;
+        assemblyTime += (unit.enqueueTimeUs - std::min(unit.enqueueTimeUs, unit.receiveTimeUs)) / 1000.0;
+        ++assembled;
+        if (unit.frameHostProcessingLatency) {
+            hostTime += unit.frameHostProcessingLatency / 10.0;
+            ++hostSamples;
+        }
 
         int result;
         while ((result = avcodec_receive_frame(decoder, frame)) == 0) {
@@ -145,9 +151,11 @@ public:
         if (seconds >= 1.0 && frames > 0) {
             uint32_t rtt = 0, variance = 0;
             LiGetEstimatedRttInfo(&rtt, &variance);
-            if (std::fprintf(stdout, "MEETDESK_MOONLIGHT_STATS %.1f %.2f %u %.2f %.1f\n",
+            if (std::fprintf(stdout, "MEETDESK_MOONLIGHT_STATS %.1f %.2f %u %.2f %.1f %.1f %.1f %d\n",
                              frames / seconds, bytes * 8.0 / seconds / 1000000, rtt,
-                             lost * 100.0 / (frames + lost), decodeTime / frames) < 0 ||
+                             lost * 100.0 / (assembled + lost), decodeTime / frames,
+                             assemblyTime / assembled, hostSamples ? hostTime / hostSamples : -1.0,
+                             decoder->codec_id == AV_CODEC_ID_HEVC ? 265 : 264) < 0 ||
                 std::fflush(stdout) != 0) {
                 finish();
             }
@@ -156,6 +164,10 @@ public:
             frames = 0;
             lost = 0;
             decodeTime = 0;
+            assemblyTime = 0;
+            hostTime = 0;
+            assembled = 0;
+            hostSamples = 0;
         }
         return result == AVERROR(EAGAIN) ? DR_OK : DR_NEED_IDR;
     }
@@ -239,6 +251,10 @@ private:
     int lost = 0;
     int lastFrame = 0;
     double decodeTime = 0;
+    double assemblyTime = 0;
+    double hostTime = 0;
+    int assembled = 0;
+    int hostSamples = 0;
     std::mutex mutex;
     std::condition_variable done;
     bool finished = false;
@@ -295,8 +311,8 @@ int runMeetDeskStream(int argc, char* argv[])
         bool customBitrate = false;
         const int fps = qEnvironmentVariableIntValue("MEETDESK_VIDEO_FPS", &customFps);
         const int bitrate = qEnvironmentVariableIntValue("MEETDESK_VIDEO_BITRATE_KBPS", &customBitrate);
-        config.fps = customFps ? qBound(5, fps, 144) : 60;
-        config.bitrate = customBitrate ? qBound(1000, bitrate, 100000) : qBound(4000, width * height / 160, 30000);
+        config.fps = customFps ? qBound(5, fps, 240) : 60;
+        config.bitrate = customBitrate ? qBound(1000, bitrate, 500000) : qBound(4000, width * height / 160, 30000);
         config.packetSize = 1024;
         config.streamingRemotely = STREAM_CFG_LOCAL;
         config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;

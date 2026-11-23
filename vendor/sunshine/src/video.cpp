@@ -1463,8 +1463,13 @@ namespace video {
 
   static std::atomic<uint32_t> meetdesk_profile {};  ///< Latest FPS and bitrate budget, published together.
 
+  /**
+   * @brief Update the encoder budget for the managed MeetDesk session.
+   * @param fps Target capture rate in frames per second.
+   * @param bitrate_kbps Target stream budget in kilobits per second.
+   */
   void set_meetdesk_profile(int fps, int bitrate_kbps) {
-    if (fps < 5 || fps > 144 || bitrate_kbps < 1000 || bitrate_kbps > 100000) {
+    if (fps < 5 || fps > 240 || bitrate_kbps < 1000 || bitrate_kbps > 500000) {
       return;
     }
     const auto profile = (static_cast<uint32_t>(bitrate_kbps) << 8) | fps;

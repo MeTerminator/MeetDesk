@@ -181,7 +181,7 @@ impl InvokeUiSession for QtUi {
         self.displays(&peer.displays);
         self.resolutions(&peer.resolutions.resolutions);
         self.set_platform_additions(&peer.platform_additions);
-        self.event(json!({"event":"peer", "platform":peer.platform}));
+        self.event(json!({"event":"peer", "platform":peer.platform, "version":peer.version}));
     }
     fn set_displays(&self, displays: &Vec<DisplayInfo>) {
         self.displays(displays);
@@ -218,11 +218,23 @@ impl InvokeUiSession for QtUi {
         self.event(json!({"event":"closed"}));
     }
     fn update_quality_status(&self, qs: QualityStatus) {
-        let (hdr, true_color) =
-            moonlight::video_mode().unwrap_or((false, qs.chroma.as_deref() == Some("4:4:4")));
-        self.event(json!({"event":"quality", "fps":qs.fps.values().next(), "speed":qs.speed,
+        let (hdr, true_color) = match moonlight::video_mode() {
+            Some((hdr, true_color)) => (hdr, Some(true_color)),
+            None => (
+                false,
+                qs.chroma.as_deref().and_then(|chroma| match chroma {
+                    "4:4:4" => Some(true),
+                    "4:2:0" => Some(false),
+                    _ => None,
+                }),
+            ),
+        };
+        let fps = usize::try_from(self.selected.load(Ordering::Relaxed))
+            .ok()
+            .and_then(|display| qs.fps.get(&display));
+        self.event(json!({"event":"quality", "fps":fps, "speed":qs.speed,
             "delay":qs.delay, "bitrate":qs.target_bitrate, "codec":qs.codec_format.map(|v| v.to_string()),
-            "kernel":moonlight::status(), "stream":moonlight::stats(), "hdr":hdr, "trueColor":true_color}));
+            "kernel":moonlight::status(), "stream":moonlight::detailed_stats(), "hdr":hdr, "trueColor":true_color}));
     }
     fn set_connection_type(&self, secured: bool, direct: bool, stream_type: &str) {
         self.event(json!({"event":"connection", "secured":secured, "direct":direct, "transport":stream_type}));
@@ -405,6 +417,8 @@ enum Request {
     },
     Bitrate {
         mbps: u32,
+        #[serde(default)]
+        custom: bool,
     },
     FrameRate {
         fps: u32,
@@ -427,6 +441,7 @@ enum Request {
         id: String,
     },
     Retry,
+    UseRelay,
     Close,
     List {
         remote: bool,
@@ -498,6 +513,13 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
     match command {
         Request::Close => return false,
         Request::Retry if tool != Mode::Tunnel => session.reconnect(false),
+        Request::UseRelay if matches!(tool, Mode::Control | Mode::View) => {
+            if let Ok(mut lc) = session.lc.write() {
+                lc.force_relay = true;
+                lc.policy_relay = true;
+            }
+            session.reconnect(false);
+        }
         Request::Display { index } if matches!(tool, Mode::Control | Mode::View) && index >= 0 => {
             session.switch_display(index)
         }
@@ -550,9 +572,14 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             session.set_option("meetdesk-bitrate-preset".into(), "auto".into());
             session.save_image_quality(quality)
         }
-        Request::Bitrate { mbps } if matches!(tool, Mode::Control | Mode::View) => {
-            let mbps = mbps.min(100);
-            session.set_option("meetdesk-bitrate-preset".into(), mbps.to_string());
+        Request::Bitrate { mbps, custom } if matches!(tool, Mode::Control | Mode::View) => {
+            let mbps = mbps.min(moonlight::MAX_VIDEO_MBPS);
+            if custom && mbps > 0 {
+                session.set_option("meetdesk-bitrate-mbps".into(), mbps.to_string());
+                session.set_option("meetdesk-bitrate-preset".into(), "custom".into());
+            } else {
+                session.set_option("meetdesk-bitrate-preset".into(), mbps.to_string());
+            }
             if mbps == 0 {
                 session.save_image_quality("balanced".into());
             } else {
@@ -574,7 +601,7 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             }
         }
         Request::FrameRate { fps } if matches!(tool, Mode::Control | Mode::View) => {
-            session.set_custom_fps(fps.clamp(5, 144) as i32);
+            session.set_custom_fps(fps.clamp(5, moonlight::MAX_VIDEO_FPS) as i32);
         }
         Request::Toggle { option }
             if tool == Mode::Control
@@ -732,9 +759,23 @@ pub(crate) fn run(target: String, name: String, tool: Mode, force_relay: bool) -
     let profile = moonlight::VideoProfile::from_options(&session.get_image_quality(), |key| {
         session.get_option(key.into())
     });
+    let preset = session.get_option("meetdesk-bitrate-preset".into());
+    let custom_bitrate = preset == "custom" || !matches!(profile.mbps, 0 | 8 | 14 | 30);
+    let saved_custom_mbps = session
+        .get_option("meetdesk-bitrate-mbps".into())
+        .parse::<u32>()
+        .ok()
+        .filter(|&mbps| mbps > 0)
+        .unwrap_or(if custom_bitrate && profile.mbps > 0 {
+            profile.mbps
+        } else {
+            20
+        })
+        .min(moonlight::MAX_VIDEO_MBPS);
     session.event(
         json!({"event":"options", "volume":saved_volume, "quality":session.get_image_quality(),
-        "targetMbps":profile.mbps, "targetFps":profile.fps,
+        "targetMbps":profile.mbps, "targetFps":profile.fps, "version":crate::VERSION,
+        "customBitrate":custom_bitrate, "customMbps":saved_custom_mbps,
         "hdrRequested":session.get_option("meetdesk-hdr".into()) == "Y",
         "trueColorRequested":session.get_option("i444".into()) == "Y",
         "clipboard":!session.get_toggle_option("disable-clipboard".into()),

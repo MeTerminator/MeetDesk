@@ -14,6 +14,7 @@
 #include <QFileInfo>
 #include <QFileIconProvider>
 #include <QFormLayout>
+#include <QFontDatabase>
 #include <QHeaderView>
 #include <QInputDialog>
 #include <QInputMethodEvent>
@@ -34,6 +35,7 @@
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStyle>
+#include <QSysInfo>
 #include <QTimer>
 #include <QToolButton>
 #include <QTreeWidget>
@@ -199,9 +201,9 @@ public:
     status->setContentsMargins(12, 5, 12, 5);
     std::thread(readPackets, inbox).detach();
     std::thread(writeCommands, outbox).detach();
-    auto* timer = new QTimer(this);
-    timer->setTimerType(Qt::PreciseTimer);
-    connect(timer, &QTimer::timeout, this, [this] {
+    packetTimer = new QTimer(this);
+    packetTimer->setTimerType(Qt::PreciseTimer);
+    connect(packetTimer, &QTimer::timeout, this, [this] {
       std::deque<QJsonObject> events;
       QImage frame;
       bool closed;
@@ -218,7 +220,7 @@ public:
       if (closed)
         close();
     });
-    timer->start(16);
+    packetTimer->start(16);
   }
 
   ~SessionWindow() override
@@ -231,6 +233,7 @@ public:
 protected:
   const QString device;
   QLabel* status;
+  QTimer* packetTimer;
   bool ready = false;
 
   void send(const QJsonObject& command)
@@ -408,6 +411,7 @@ protected:
       painter.drawImage(area(), frame);
     }
     if (!stats.isEmpty()) {
+      painter.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
       const auto bounds = painter.fontMetrics().boundingRect(rect(), Qt::AlignLeft, stats);
       const QRect box(width() - bounds.width() - 32,
                       height() - bounds.height() - 30,
@@ -580,7 +584,7 @@ public:
     layout->setSpacing(0);
     auto* controls = new QMenu("控制中心", this);
     displayMenu = controls->addMenu("显示屏");
-    displayMenu->menuAction()->setProperty("symbol", "display");
+    withSymbol(displayMenu->menuAction(), "display", QStyle::SP_ComputerIcon);
     displayMenu->setEnabled(false);
     displayChoices = new QActionGroup(this);
     if (!viewOnly) {
@@ -608,10 +612,12 @@ public:
     nextDisplay = controls->addAction("切换下一个屏幕", this, [this] {
       selectDisplay((currentDisplay + 1) % displayChoices->actions().size());
     });
-    nextDisplay->setProperty("symbol", "rectangle.on.rectangle");
+    withSymbol(nextDisplay, "rectangle.on.rectangle", QStyle::SP_ArrowForward);
     nextDisplay->setEnabled(false);
     controls->addSeparator();
-    buildQualityMenu(controls);
+    auto* more = new QMenu("更多", controls);
+    withSymbol(more->menuAction(), "command", QStyle::SP_FileDialogDetailedView);
+    buildQualityMenu(controls, more);
     buildWindowMenu(controls);
     buildSoundMenu(controls);
 
@@ -625,7 +631,9 @@ public:
         QTimer::singleShot(30000, this, [this] { updateVirtualDisplay(); });
       });
     }
-    auto* stats = section(controls, "更多", "command")->addAction("显示网络状态");
+    controls->addMenu(more);
+    more->addSeparator();
+    auto* stats = withSymbol(more->addAction("显示网络状态"), "cellularbars");
     stats->setCheckable(true);
     connect(stats, &QAction::toggled, this, [this](bool enabled) {
       showStats = enabled;
@@ -635,10 +643,10 @@ public:
     fullscreen = controls->addAction("进入全屏幕", this, [this] {
       isFullScreen() ? showNormal() : showFullScreen();
     });
-    fullscreen->setProperty("symbol", "arrow.up.left.and.arrow.down.right");
+    withSymbol(fullscreen, "arrow.up.left.and.arrow.down.right", QStyle::SP_TitleBarMaxButton);
     controls->addSeparator();
     auto* disconnect = controls->addAction("退出远控", this, &QWidget::close);
-    disconnect->setProperty("symbol", "rectangle.portrait.and.arrow.right");
+    withSymbol(disconnect, "rectangle.portrait.and.arrow.right", QStyle::SP_DialogCloseButton);
     disconnect->setProperty("destructive", true);
 
 #ifndef Q_OS_MACOS
@@ -655,6 +663,7 @@ public:
     auto* timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, [this] { refreshStats(); });
     timer->start(1000);
+    refreshStats();
   }
 
 protected:
@@ -727,19 +736,28 @@ protected:
       refreshResolution();
     } else if (type == "connection") {
       const bool secured = flag(event, "secured");
+      quality = {};
+      transport = text(event, "transport");
+      relay->setEnabled(flag(event, "direct"));
       path = flag(event, "direct") ? "直连" : "中继";
       path += secured ? " · 加密" : "";
 #ifdef Q_OS_MACOS
       toolbar->setConnection(path, secured);
 #else
-      connection->setText(path);
+      connection->setToolTip(path);
 #endif
+      refreshStats();
     } else if (type == "quality") {
-      quality = event;
+      for (auto field = event.constBegin(); field != event.constEnd(); ++field) {
+        if (!field.value().isNull())
+          quality.insert(field.key(), field.value());
+      }
       refreshVideoMode();
       refreshStats();
     } else if (type == "peer") {
-      isWindows = text(event, "platform") == "Windows";
+      remotePlatform = text(event, "platform");
+      remoteVersion = text(event, "version");
+      isWindows = remotePlatform == "Windows";
       refreshScale();
       updateVirtualDisplay();
     } else if (type == "virtualDisplay") {
@@ -747,11 +765,15 @@ protected:
       updateVirtualDisplay();
     } else if (type == "options") {
       volume = number(event, "volume");
+      localVersion = text(event, "version");
 #ifdef Q_OS_MACOS
       const QSignalBlocker guard(volumeSlider);
       volumeSlider->setValue(volume);
 #endif
-      setBitrateLabel(number(event, "targetMbps"));
+      const int mbps = number(event, "targetMbps");
+      const bool custom = event["customBitrate"].toBool(mbps > 0 && mbps != 8 && mbps != 14 && mbps != 30);
+      lastCustomBitrate = qBound(1, event["customMbps"].toInt(custom ? mbps : 20), maxBitrate);
+      setBitrateLabel(mbps, custom);
       setFrameRateLabel(number(event, "targetFps"));
       setEncoding(text(event, "quality"));
       hdrRequested = flag(event, "hdrRequested");
@@ -801,10 +823,12 @@ private:
   QAction* clipboard = nullptr;
   QAction* fullscreen = nullptr;
   QAction* scaleSeparator = nullptr;
-  QAction* customBitrate = nullptr;
+  QAction* customBitrate;
+  QAction* enableCustomBitrate;
+  QAction* relay = nullptr;
+  QList<QAction*> bitratePresets;
+  QList<QAction*> frameRates;
   QMenu* resolution = nullptr;
-  QMenu* bitrateMenu;
-  QMenu* frameRateMenu;
   QMenu* encodingMenu;
   QAction* moonlightKernel = nullptr;
   QAction* rustdeskKernel = nullptr;
@@ -819,13 +843,18 @@ private:
   QSlider* volumeSlider;
 #else
   QToolButton* displayButton;
-  QLabel* connection;
+  QToolButton* connection;
+  QLabel* networkDetails;
   QLabel* elapsed;
 #endif
   QElapsedTimer clock;
   QHash<QString, QCursor> cursors;
   QJsonObject quality;
   QString path;
+  QString transport;
+  QString remotePlatform;
+  QString remoteVersion;
+  QString localVersion;
   bool embeddedCursor = false;
   bool isWindows = false;
   int nextVirtual = -1;
@@ -834,53 +863,118 @@ private:
   bool trueColorRequested = false;
   int volume = 100;
   int currentDisplay = 0;
+  static constexpr int maxBitrate = 500;
   int targetBitrate = 0;
+  int targetFps = 60;
+  int lastCustomBitrate = 20;
 
-  static QMenu* section(QMenu* parent, const QString& name, const char* symbol)
+  static QAction* withSymbol(QAction* action, const char* symbol,
+                              QStyle::StandardPixmap fallback = QStyle::SP_FileDialogContentsView)
+  {
+    action->setProperty("symbol", symbol);
+#ifndef Q_OS_MACOS
+    action->setIcon(qApp->style()->standardIcon(fallback));
+#else
+    Q_UNUSED(fallback);
+#endif
+    return action;
+  }
+
+  static QMenu* section(QMenu* parent, const QString& name, const char* symbol,
+                        QStyle::StandardPixmap fallback = QStyle::SP_FileDialogContentsView)
   {
     auto* menu = parent->addMenu(name);
-    menu->menuAction()->setProperty("symbol", symbol);
+    withSymbol(menu->menuAction(), symbol, fallback);
     return menu;
   }
 
-  void buildQualityMenu(QMenu* controls)
+  void buildQualityMenu(QMenu* controls, QMenu* more)
   {
     auto* quality = section(controls, "画质", "photo");
-    bitrateMenu = quality->addMenu("码率");
-    bitrateMenu->addAction("自动", this, [this] { setBitrate(0); })->setData(0);
-    for (int mbps : { 30, 14, 8 }) {
-      auto* preset = bitrateMenu->addAction(QString("%1 Mbps").arg(mbps), this, [this, mbps] {
-        setBitrate(mbps);
+    const std::array<std::pair<const char*, int>, 4> presets{
+      { { "自动", 0 }, { "原画 30M", 30 }, { "超清 14M", 14 }, { "高清 8M", 8 } }
+    };
+    for (const auto& [name, mbps] : presets) {
+      auto* preset = quality->addAction(QString::fromUtf8(name), this, [this, value = mbps] {
+        setBitrate(value);
       });
       preset->setData(mbps);
-    }
-    for (auto* preset : bitrateMenu->actions())
       preset->setCheckable(true);
-    bitrateMenu->addSeparator();
-#ifdef Q_OS_MACOS
-    auto* custom = bitrateMenu->addMenu("自定义");
+      bitratePresets.append(preset);
+    }
+    auto* custom = quality->addMenu("自定义");
     customBitrate = custom->menuAction();
-    bitrateSlider = addSlider(custom, "码率", " Mbps", 1, 100, 20);
-    custom->addAction("应用自定义码率", this, [this] { setBitrate(bitrateSlider->value()); });
-    connect(bitrateSlider, &QSlider::valueChanged, this, [this](int mbps) { setBitrate(mbps); });
+    customBitrate->setCheckable(true);
+    enableCustomBitrate = custom->addAction("启用自定义码率", this, [this](bool enabled) {
+      setBitrate(enabled ? lastCustomBitrate : 0, enabled);
+    });
+    enableCustomBitrate->setCheckable(true);
+    custom->addSeparator();
+#ifdef Q_OS_MACOS
+    bitrateSlider = addSlider(custom, "码率", " Mbps", 1, maxBitrate, lastCustomBitrate);
+    bitrateSlider->setProperty("showMaximum", true);
+    connect(bitrateSlider, &QSlider::valueChanged, this, [this](int mbps) { setBitrate(mbps, true); });
 #else
-    customBitrate = bitrateMenu->addAction("自定义…", this, [this] {
+    custom->addAction("码率…", this, [this] {
       bool accepted = false;
       const int mbps = QInputDialog::getInt(this, "串流码率", "目标码率 (Mbps)",
-                                           targetBitrate > 0 ? targetBitrate : 20, 1, 100, 1, &accepted);
+                                          lastCustomBitrate, 1, maxBitrate, 1, &accepted);
       if (accepted)
-        setBitrate(mbps);
+        setBitrate(mbps, true);
     });
 #endif
-    customBitrate->setCheckable(true);
-    encodingMenu = quality->addMenu("编码预设");
+
+    quality->addSeparator();
+    for (int fps : { 240, 144, 120, 90, 60, 30 }) {
+      auto* rate = quality->addAction(QString("%1 帧").arg(fps), this, [this, fps] {
+        send({ { "action", "frameRate" }, { "fps", fps } });
+        setFrameRateLabel(fps);
+      });
+      rate->setCheckable(true);
+      rate->setData(fps);
+      frameRates.append(rate);
+    }
+
+    quality->addSeparator();
+    const auto selectColor = [this](bool enabled) {
+      trueColorRequested = enabled;
+      send({ { "action", "color" }, { "trueColor", enabled } });
+      refreshVideoMode();
+    };
+    trueColor = quality->addAction("真彩", this, [selectColor] { selectColor(true); });
+    regularColor = quality->addAction("常规色彩", this, [selectColor] { selectColor(false); });
+    trueColor->setCheckable(true);
+    regularColor->setCheckable(true);
+    if (!viewOnly) {
+      quality->addSeparator();
+      hdr = quality->addAction("HDR", this, [this] {
+        hdrRequested = !hdrRequested;
+        send({ { "action", "hdr" }, { "enabled", hdrRequested } });
+        refreshVideoMode();
+      });
+      hdr->setCheckable(true);
+      auto* kernel = section(more, "远控内核", "cpu", QStyle::SP_ComputerIcon);
+      moonlightKernel = kernel->addAction("Moonlight", this, [this] { selectKernel(true); });
+      rustdeskKernel = kernel->addAction("RustDesk", this, [this] { selectKernel(false); });
+      moonlightKernel->setCheckable(true);
+      rustdeskKernel->setCheckable(true);
+    }
+    quality->addSeparator();
+    relay = quality->addAction("使用安全中转连接", this, [this] {
+      relay->setEnabled(false);
+      send({ { "action", "useRelay" } });
+    });
+    relay->setProperty("subtitle", "画面卡顿时可尝试，仅本次会话生效。");
+    relay->setEnabled(false);
+
+    encodingMenu = section(more, "编码预设", "slider.horizontal.3");
     const std::array<std::pair<const char*, const char*>, 3> levels{
       { { "均衡", "balanced" }, { "清晰优先", "best" }, { "流畅优先", "low" } }
     };
     for (const auto& level : levels) {
       auto* item = encodingMenu->addAction(QString::fromUtf8(level.first), this, [this, mode = level.second] {
         send({ { "action", "quality" }, { "quality", QLatin1String(mode) } });
-        setBitrateLabel(0);
+        setBitrateLabel(0, false);
         setEncoding(QLatin1String(mode));
       });
       item->setCheckable(true);
@@ -891,45 +985,14 @@ private:
     customEncoding->setCheckable(true);
     customEncoding->setEnabled(false);
     customEncoding->setVisible(false);
-    frameRateMenu = quality->addMenu("帧率");
-    for (int fps : { 144, 120, 90, 60, 30 }) {
-      auto* rate = frameRateMenu->addAction(QString("%1 帧").arg(fps), this, [this, fps] {
-        send({ { "action", "frameRate" }, { "fps", fps } });
-        setFrameRateLabel(fps);
-      });
-      rate->setCheckable(true);
-      rate->setData(fps);
-    }
-    quality->addSeparator();
-    auto* colors = quality->addMenu("色彩");
-    const auto selectColor = [this](bool enabled) {
-      trueColorRequested = enabled;
-      send({ { "action", "color" }, { "trueColor", enabled } });
-      refreshVideoMode();
-    };
-    trueColor = colors->addAction("真彩（4:4:4）", this, [selectColor] { selectColor(true); });
-    regularColor = colors->addAction("常规色彩（4:2:0）", this, [selectColor] { selectColor(false); });
-    trueColor->setCheckable(true);
-    regularColor->setCheckable(true);
-    if (!viewOnly) {
-      hdr = quality->addAction("HDR", this, [this] {
-        hdrRequested = !hdrRequested;
-        send({ { "action", "hdr" }, { "enabled", hdrRequested } });
-        refreshVideoMode();
-      });
-      hdr->setCheckable(true);
-      auto* kernel = quality->addMenu("远控内核");
-      moonlightKernel = kernel->addAction("Moonlight", this, [this] { selectKernel(true); });
-      rustdeskKernel = kernel->addAction("RustDesk", this, [this] { selectKernel(false); });
-      moonlightKernel->setCheckable(true);
-      rustdeskKernel->setCheckable(true);
-    }
+    setBitrateLabel(0, false);
+    setFrameRateLabel(60);
     refreshVideoMode();
   }
 
   void buildWindowMenu(QMenu* controls)
   {
-    auto* menu = section(controls, "窗口", "macwindow");
+    auto* menu = section(controls, "窗口", "macwindow", QStyle::SP_TitleBarNormalButton);
     auto* sizing = new QActionGroup(menu);
     const auto addMode = [this, menu, sizing](const QString& name, Screen::Sizing mode) {
       auto* action = menu->addAction(name, this, [this, mode] {
@@ -954,7 +1017,7 @@ private:
 
   void buildSoundMenu(QMenu* controls)
   {
-    auto* sound = section(controls, "声音", "speaker.wave.2");
+    auto* sound = section(controls, "声音", "speaker.wave.2", QStyle::SP_MediaVolume);
 #ifdef Q_OS_MACOS
     volumeSlider = addSlider(sound, "音量", "%", 0, 100, volume);
     connect(volumeSlider, &QSlider::valueChanged, this, [this](int percent) { setVolume(percent); });
@@ -976,22 +1039,26 @@ private:
 
   void buildControlMenus(QMenu* controls)
   {
-    auto* security = section(controls, "安全", "lock.shield");
-    security->addAction("锁定远程桌面", this, [this] { send({ { "action", "lock" } }); });
+    auto* security = section(controls, "安全", "lock.shield", QStyle::SP_VistaShield);
+    withSymbol(security->addAction("锁定远程桌面", this, [this] { send({ { "action", "lock" } }); }),
+               "lock", QStyle::SP_VistaShield);
     security->addAction("发送 Ctrl+Alt+Del", this, [this] { send({ { "action", "ctrlAltDel" } }); });
     security->addAction("切换远端输入阻止", this, [this] { toggle("block-input"); });
 
     auto* devices = section(controls, "外设", "cable.connector");
-    clipboard = devices->addAction("共享剪贴板", this, [this] { toggle("disable-clipboard"); });
+    clipboard = withSymbol(devices->addAction("共享剪贴板", this, [this] { toggle("disable-clipboard"); }),
+                           "clipboard");
     clipboard->setCheckable(true);
-    voice = devices->addAction("语音通话");
+    voice = withSymbol(devices->addAction("语音通话"), "mic", QStyle::SP_MediaVolume);
     voice->setCheckable(true);
     connect(voice, &QAction::triggered, this, [this](bool enabled) {
       send({ { "action", "voice" }, { "enabled", enabled } });
     });
 
     auto* tools = section(controls, "工具", "shippingbox");
-    tools->addAction("文件传输", this, [this] { send({ { "action", "openTool" }, { "tool", "files" } }); });
+    withSymbol(tools->addAction("文件传输", this, [this] {
+      send({ { "action", "openTool" }, { "tool", "files" } });
+    }), "folder", QStyle::SP_DirIcon);
     tools->addAction(
       "端口映射", this, [this] { send({ { "action", "openTool" }, { "tool", "tunnel" } }); });
   }
@@ -1034,7 +1101,19 @@ private:
       });
       bar->addWidget(add);
     }
-    connection = label("连接中");
+    connection = new QToolButton;
+    connection->setAccessibleName("网络状态");
+    connection->setToolTip("网络状态");
+    connection->setIcon(QIcon::fromTheme("network-transmit-receive", style()->standardIcon(QStyle::SP_ComputerIcon)));
+    auto* network = new QMenu(connection);
+    auto* details = new QWidgetAction(network);
+    networkDetails = new QLabel;
+    networkDetails->setTextFormat(Qt::RichText);
+    networkDetails->setContentsMargins(12, 8, 12, 8);
+    details->setDefaultWidget(networkDetails);
+    network->addAction(details);
+    connection->setMenu(network);
+    connection->setPopupMode(QToolButton::InstantPopup);
     bar->addWidget(connection);
     elapsed = label("00:00:00");
     bar->addWidget(elapsed);
@@ -1117,7 +1196,7 @@ private:
     const bool usingTrueColor = flag(quality, "trueColor");
     trueColor->setChecked(usingTrueColor);
     regularColor->setChecked(!usingTrueColor);
-    trueColor->setText(trueColorRequested && !usingTrueColor ? "真彩（已请求）" : "真彩（4:4:4）");
+    trueColor->setText(trueColorRequested && !usingTrueColor ? "真彩（已请求）" : "真彩");
     if (hdr) {
       const bool usingHdr = flag(quality, "hdr");
       hdr->setChecked(usingHdr);
@@ -1141,34 +1220,33 @@ private:
     send({ { "action", "volume" }, { "percent", percent } });
   }
 
-  void setBitrateLabel(int mbps)
+  void setBitrateLabel(int mbps, bool custom)
   {
     targetBitrate = mbps;
-    bitrateMenu->setTitle(mbps == 0 ? QStringLiteral("码率 · 自动") : QString("码率 · %1 Mbps").arg(mbps));
-    for (auto* preset : bitrateMenu->actions()) {
-      if (preset->isCheckable() && preset != customBitrate)
-        preset->setChecked(preset->data().toInt() == mbps);
-    }
-    customBitrate->setChecked(mbps > 0 && mbps != 8 && mbps != 14 && mbps != 30);
+    if (custom && mbps > 0)
+      lastCustomBitrate = mbps;
+    for (auto* preset : bitratePresets)
+      preset->setChecked(!custom && preset->data().toInt() == mbps);
+    customBitrate->setChecked(custom);
+    enableCustomBitrate->setChecked(custom);
 #ifdef Q_OS_MACOS
-    if (mbps > 0) {
-      const QSignalBlocker guard(bitrateSlider);
-      bitrateSlider->setValue(mbps);
-    }
+    const QSignalBlocker guard(bitrateSlider);
+    bitrateSlider->setValue(lastCustomBitrate);
 #endif
   }
 
   void setFrameRateLabel(int fps)
   {
-    frameRateMenu->setTitle(QString("帧率 · %1 fps").arg(fps));
-    for (auto* rate : frameRateMenu->actions())
+    targetFps = fps;
+    packetTimer->setInterval(1000 / qBound(60, fps, 240));
+    for (auto* rate : frameRates)
       rate->setChecked(rate->data().toInt() == fps);
   }
 
-  void setBitrate(int mbps)
+  void setBitrate(int mbps, bool custom = false)
   {
-    send({ { "action", "bitrate" }, { "mbps", mbps } });
-    setBitrateLabel(mbps);
+    send({ { "action", "bitrate" }, { "mbps", mbps }, { "custom", custom } });
+    setBitrateLabel(mbps, custom);
     setEncoding(mbps == 0 ? QStringLiteral("balanced") : QStringLiteral("custom"));
   }
 
@@ -1184,19 +1262,89 @@ private:
 #else
     elapsed->setText(time);
 #endif
-    screen->stats.clear();
-    if (showStats) {
-      const auto kernel = text(quality, "kernel") == "moonlight" ? "Moonlight" : "RustDesk";
-      screen->stats = QString("%1  %2\n%3 fps · %4 ms\n%5")
-                        .arg(kernel, path)
-                        .arg(number(quality, "fps"))
-                        .arg(number(quality, "delay"))
-                        .arg(text(quality, "speed"));
-      const auto stream = text(quality, "stream").split(' ', Qt::SkipEmptyParts);
-      if (stream.size() == 5 && text(quality, "kernel") == "moonlight")
-        screen->stats += QString("\n串流 %1 fps · %2 Mbps · %3 ms").arg(stream[0], stream[1], stream[2]);
+    const auto valueOrDash = [](const QString& value) {
+      return value.isEmpty() ? QStringLiteral("—") : value;
+    };
+    const auto timed = [](const QJsonValue& value) {
+      return value.isDouble() ? QString("%1 ms").arg(value.toDouble()) : QStringLiteral("—");
+    };
+    const bool moonlight = text(quality, "kernel") == "moonlight";
+    const auto kernel = moonlight ? QStringLiteral("Moonlight / Sunshine")
+      : clock.isValid() ? QStringLiteral("RustDesk") : QStringLiteral("等待画面");
+    const auto stream = moonlight ? text(quality, "stream").split(' ', Qt::SkipEmptyParts) : QStringList{};
+    const auto sample = [&stream](qsizetype field, const char* unit) {
+      bool valid = false;
+      const auto number = stream.value(field).toDouble(&valid);
+      return valid && number >= 0 ? stream.at(field) + QLatin1String(unit) : QStringLiteral("—");
+    };
+    const auto delay = timed(quality.value("delay"));
+    const auto streamDelay = stream.value(2).toInt() > 0 ? sample(2, " ms") : QStringLiteral("—");
+    const auto observedDelay = delay == "—" ? streamDelay : delay;
+    const auto headline = observedDelay == "—" ? QStringLiteral("网络延迟：—")
+      : QString("网络延迟：%1").arg(observedDelay);
+    const auto fps = moonlight ? sample(0, " fps")
+      : quality.value("fps").isDouble() ? QString("%1 fps").arg(number(quality, "fps")) : QStringLiteral("—");
+    QString speed = moonlight ? sample(1, " Mbps") : text(quality, "speed");
+    if (!moonlight && speed.endsWith("kB/s")) {
+      bool valid = false;
+      const auto kibibytes = speed.chopped(4).toDouble(&valid);
+      if (valid)
+        speed = QString("%1 Mbps").arg(kibibytes * 8192.0 / 1000000.0, 0, 'f', 2);
     }
-    screen->update();
+    const auto codec = moonlight
+      ? stream.value(7) == "265" ? QStringLiteral("H.265")
+        : stream.value(7) == "264" ? QStringLiteral("H.264") : QString()
+      : text(quality, "codec");
+    const auto channel = transport.isEmpty() ? path : QString("%1 · %2").arg(transport, path);
+    const auto size = screen->frame.size();
+    const auto resolutionText = size.isEmpty() ? QStringLiteral("—")
+      : QString("%1 × %2").arg(size.width()).arg(size.height());
+    const auto bitrate = targetBitrate > 0 ? QString("%1 Mbps").arg(targetBitrate) : QStringLiteral("自动");
+    auto color = quality.contains("trueColor")
+      ? flag(quality, "trueColor") ? QStringLiteral("4:4:4") : QStringLiteral("4:2:0")
+      : QStringLiteral("—");
+    if (flag(quality, "hdr"))
+      color += " · HDR";
+    const NetworkRows rows{
+      { "当前引擎", kernel },
+      { "帧率", fps },
+      { "带宽占用", valueOrDash(speed) },
+      { "视频丢帧率", sample(3, "%") },
+      { "组帧 / 解码", QString("%1 / %2").arg(sample(5, " ms"), sample(4, " ms")) },
+      { "被控端处理", sample(6, " ms") },
+      {},
+      { "传输通道", valueOrDash(channel) },
+      { "串流 RTT", streamDelay },
+      { "被控端系统", valueOrDash(remotePlatform) },
+      { "被控端引擎版本", valueOrDash(remoteVersion) },
+      { "本机系统", QSysInfo::prettyProductName() },
+      { "本机引擎版本", valueOrDash(localVersion) },
+      {},
+      { "实际分辨率", resolutionText },
+      { "视频编码", valueOrDash(codec) },
+      { "色彩模式", color },
+      { "解码方式", moonlight ? QStringLiteral("软件解码") : QStringLiteral("—") },
+      { "目标帧率 / 码率", QString("%1 fps / %2").arg(targetFps).arg(bitrate) },
+    };
+#ifdef Q_OS_MACOS
+    toolbar->setNetworkDetails(headline, rows);
+#else
+    QString html = QString("<b>%1</b><hr><table cellpadding='2'>").arg(headline.toHtmlEscaped());
+    for (const auto& [caption, value] : rows) {
+      if (caption.isEmpty())
+        html += "<tr><td colspan='2'><hr></td></tr>";
+      else
+        html += QString("<tr><td>%1</td><td>%2</td></tr>").arg(caption.toHtmlEscaped(), value.toHtmlEscaped());
+    }
+    networkDetails->setText(html + "</table>");
+#endif
+    const auto overlay = showStats ? QString("%1  %2\n%3\n%4  ·  %5\n%6  ·  %7\n目标 %8")
+        .arg(time, kernel, valueOrDash(channel), fps, valueOrDash(speed), observedDelay, resolutionText, bitrate)
+      : QString();
+    if (screen->stats != overlay) {
+      screen->stats = overlay;
+      screen->update();
+    }
   }
 };
 

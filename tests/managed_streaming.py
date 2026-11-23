@@ -82,7 +82,10 @@ def test_sunshine(executable):
                             assert client.connect_ex(("127.0.0.1", port)) != 0, port
                     # Profile commands use the existing process's control pipe.
                     # The server should still accept requests after valid and invalid updates.
-                    process.stdin.write(b"profile 24 8000\nprofile 0 100001\nprofile 60 12000\n")
+                    process.stdin.write(
+                        b"profile 24 8000\nprofile 240 500000\n"
+                        b"profile 240 500001\nprofile 241 12000\nprofile 60 12000\n"
+                    )
                     process.stdin.flush()
                     # Wait for Sunshine to consume the commands before closing the pipe.
                     changed = "MeetDesk profile requested: 60 FPS, 12000 Kbps"
@@ -91,7 +94,9 @@ def test_sunshine(executable):
                         messages = (data / "test.log").read_text(encoding="utf-8", errors="replace")
                         if changed in messages:
                             assert "MeetDesk profile requested: 24 FPS, 8000 Kbps" in messages
-                            assert "MeetDesk profile requested: 0 FPS" not in messages
+                            assert "MeetDesk profile requested: 240 FPS, 500000 Kbps" in messages
+                            assert "MeetDesk profile requested: 240 FPS, 500001 Kbps" not in messages
+                            assert "MeetDesk profile requested: 241 FPS" not in messages
                             break
                         assert process.poll() is None, "profile update stopped Sunshine"
                         time.sleep(0.05)

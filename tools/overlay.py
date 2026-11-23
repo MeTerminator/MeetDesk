@@ -283,8 +283,14 @@ for method, mode in [("transfer_file", "Files"), ("tunnel", "Tunnel")]:
 replace(
     "src/client/io_loop.rs",
     "        if custom_fps < 5 || custom_fps > 120 {",
-    """        let max_fps = if crate::meetdesk_session::active() { 144 } else { 120 };
+    """        let max_fps = if crate::meetdesk_session::active() { crate::meetdesk_moonlight::MAX_VIDEO_FPS as usize } else { 120 };
         if custom_fps < 5 || custom_fps > max_fps {""",
+)
+
+replace(
+    "src/server/video_qos.rs",
+    "pub const MAX_FPS: u32 = 144;",
+    "pub const MAX_FPS: u32 = crate::meetdesk_moonlight::MAX_VIDEO_FPS;",
 )
 
 message_proto = "libs/base/protos/message.proto"

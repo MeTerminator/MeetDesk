@@ -100,7 +100,10 @@ impl Host {
         &mut self,
         profile: &MeetdeskStreamProfile,
     ) -> io::Result<()> {
-        if !(5..=144).contains(&profile.fps) || !(1000..=100_000).contains(&profile.bitrate_kbps) {
+        if !(5..=crate::meetdesk_moonlight::MAX_VIDEO_FPS).contains(&profile.fps)
+            || !(1000..=crate::meetdesk_moonlight::MAX_VIDEO_MBPS * 1000)
+                .contains(&profile.bitrate_kbps)
+        {
             return Ok(());
         }
         let stdin = self
