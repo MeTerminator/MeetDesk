@@ -11,11 +11,13 @@
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixdesc.h>
+#include <libavutil/hwcontext.h>
 #include <libswscale/swscale.h>
 }
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -23,6 +25,8 @@ extern "C" {
 #include <cstring>
 #include <mutex>
 #include <vector>
+#include <thread>
+#include <string>
 
 #ifdef Q_OS_WIN
 #include <fcntl.h>
@@ -65,8 +69,8 @@ void toneMapHdr(const std::vector<uint16_t>& input, std::vector<uint8_t>& output
         const float green = -0.1246f * r + 1.1329f * g - 0.0083f * b;
         const float blue = -0.0182f * r - 0.1006f * g + 1.1187f * b;
         const float peak = std::max({red, green, blue});
-        const float excess = peak - 0.75f;
-        const float scale = excess > 0.0f ? (0.75f + 0.25f * excess / (excess + 0.10f)) / peak : 1.0f;
+        const float excess = peak - 0.40f;
+        const float scale = excess > 0.0f ? (0.40f + 0.60f * excess / (excess + 0.60f)) / peak : 1.0f;
         output[i] = encode(blue * scale);
         output[i + 1] = encode(green * scale);
         output[i + 2] = encode(red * scale);
@@ -79,6 +83,16 @@ class FrameOutput {
 public:
     ~FrameOutput()
     {
+        {
+            std::lock_guard<std::mutex> lock(queueMutex);
+            stopping = true;
+        }
+        available.notify_one();
+        if (writer.joinable()) {
+            writer.join();
+        }
+        av_frame_free(&pending);
+        av_frame_free(&download);
         sws_freeContext(converter);
         av_frame_free(&frame);
         av_packet_free(&packet);
@@ -93,13 +107,45 @@ public:
             return -1;
         }
         decoder = avcodec_alloc_context3(codec);
-        if (!decoder || !frame || !packet) {
+        if (!decoder || !frame || !packet || !download) {
             return -1;
         }
-        decoder->thread_count = 2;
+        decoder->thread_count = std::clamp(std::thread::hardware_concurrency(), 2u, 8u);
         decoder->thread_type = FF_THREAD_SLICE;
         decoder->flags |= AV_CODEC_FLAG_LOW_DELAY;
-        return avcodec_open2(decoder, codec, nullptr);
+        // Keep 4:4:4 on the software decoder; desktop GPUs commonly expose
+        // hardware profiles only for 4:2:0. FFmpeg negotiates the actual format.
+#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
+#ifdef Q_OS_MACOS
+        const auto device = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
+#else
+        const auto device = AV_HWDEVICE_TYPE_D3D11VA;
+#endif
+        if (!(format & VIDEO_FORMAT_MASK_YUV444)) {
+            for (int i = 0; const auto* config = avcodec_get_hw_config(codec, i); ++i) {
+                if (config->device_type != device || !(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
+                    continue;
+                if (av_hwdevice_ctx_create(&decoder->hw_device_ctx, device, nullptr, nullptr, 0) == 0) {
+                    hwFormat = config->pix_fmt;
+                    decoder->opaque = this;
+                    decoder->get_format = [](AVCodecContext* ctx, const AVPixelFormat* formats) {
+                        auto wanted = static_cast<FrameOutput*>(ctx->opaque)->hwFormat;
+                        for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f)
+                            if (*f == wanted) return wanted;
+                        for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f)
+                            if (!(av_pix_fmt_desc_get(*f)->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *f;
+                        return AV_PIX_FMT_NONE;
+                    };
+                }
+                break;
+            }
+        }
+#endif
+        const int result = avcodec_open2(decoder, codec, nullptr);
+        if (result == 0) {
+            writer = std::thread([this] { writeLatest(); });
+        }
+        return result;
     }
 
     int submit(const DECODE_UNIT& unit)
@@ -138,10 +184,18 @@ public:
         int result;
         while ((result = avcodec_receive_frame(decoder, frame)) == 0) {
             decodeTime += std::chrono::duration<double, std::milli>(Clock::now() - begin).count();
-            if (!writeFrame(unit)) {
-                finish();
-                return DR_OK;
+            AVFrame* next = av_frame_clone(frame);
+            if (!next) {
+                av_frame_unref(frame);
+                return DR_NEED_IDR;
             }
+            {
+                std::lock_guard<std::mutex> lock(queueMutex);
+                av_frame_free(&pending);
+                pending = next;
+                pendingHdr = unit.hdrActive;
+            }
+            available.notify_one();
             av_frame_unref(frame);
             ++frames;
         }
@@ -151,13 +205,16 @@ public:
         if (seconds >= 1.0 && frames > 0) {
             uint32_t rtt = 0, variance = 0;
             LiGetEstimatedRttInfo(&rtt, &variance);
-            if (std::fprintf(stdout, "MEETDESK_MOONLIGHT_STATS %.1f %.2f %u %.2f %.1f %.1f %.1f %d\n",
-                             frames / seconds, bytes * 8.0 / seconds / 1000000, rtt,
+            char sample[256];
+            const int length = std::snprintf(sample, sizeof(sample), "MEETDESK_MOONLIGHT_STATS %.1f %.2f %u %.2f %.1f %.1f %.1f %d\n",
+                             presented.exchange(0) / seconds, bytes * 8.0 / seconds / 1000000, rtt,
                              lost * 100.0 / (assembled + lost), decodeTime / frames,
                              assemblyTime / assembled, hostSamples ? hostTime / hostSamples : -1.0,
-                             decoder->codec_id == AV_CODEC_ID_HEVC ? 265 : 264) < 0 ||
-                std::fflush(stdout) != 0) {
-                finish();
+                             decoder->codec_id == AV_CODEC_ID_HEVC ? 265 : 264);
+            if (length > 0 && static_cast<size_t>(length) < sizeof(sample)) {
+                std::lock_guard<std::mutex> lock(queueMutex);
+                pendingStats.assign(sample, length);
+                available.notify_one();
             }
             sampleStarted = now;
             bytes = 0;
@@ -186,7 +243,42 @@ public:
     }
 
 private:
-    bool writeFrame(const DECODE_UNIT& unit)
+    void writeLatest()
+    {
+        for (;;) {
+            std::unique_lock<std::mutex> lock(queueMutex);
+            available.wait(lock, [this] { return stopping || pending || !pendingStats.empty(); });
+            if (stopping && !pending && pendingStats.empty()) return;
+            AVFrame* next = pending;
+            pending = nullptr;
+            const bool hdrActive = pendingHdr;
+            std::string stats;
+            stats.swap(pendingStats);
+            lock.unlock();
+            if (!stats.empty() && (std::fputs(stats.c_str(), stdout) < 0 || std::fflush(stdout) != 0)) {
+                av_frame_free(&next);
+                finish();
+                return;
+            }
+            if (!next) continue;
+            const AVFrame* image = next;
+            if (next->hw_frames_ctx) {
+                av_frame_unref(download);
+                if (av_hwframe_transfer_data(download, next, 0) < 0 ||
+                    av_frame_copy_props(download, next) < 0) image = nullptr;
+                else image = download;
+            }
+            const bool ok = image && writeFrame(image, hdrActive);
+            av_frame_free(&next);
+            if (ok) ++presented;
+            if (!ok) {
+                finish();
+                return;
+            }
+        }
+    }
+
+    bool writeFrame(const AVFrame* frame, bool hdrActive)
     {
         const int w = frame->width;
         const int h = frame->height;
@@ -196,7 +288,7 @@ private:
         const auto format = static_cast<AVPixelFormat>(frame->format);
         const auto* descriptor = av_pix_fmt_desc_get(format);
         const bool hdr = frame->color_trc == AVCOL_TRC_SMPTE2084 ||
-                         (frame->color_trc == AVCOL_TRC_UNSPECIFIED && unit.hdrActive &&
+                         (frame->color_trc == AVCOL_TRC_UNSPECIFIED && hdrActive &&
                           descriptor && descriptor->comp[0].depth >= 10);
         converter = sws_getCachedContext(converter, w, h, format,
                                          w, h, hdr ? AV_PIX_FMT_RGBA64 : AV_PIX_FMT_BGRA,
@@ -241,9 +333,18 @@ private:
     AVCodecContext* decoder = nullptr;
     AVPacket* packet = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
+    AVFrame* download = av_frame_alloc();
+    AVPixelFormat hwFormat = AV_PIX_FMT_NONE;
+    std::atomic<unsigned> presented{0};
     SwsContext* converter = nullptr;
     std::vector<uint8_t> pixels;
     std::vector<uint16_t> hdrPixels;
+    std::mutex queueMutex;
+    std::string pendingStats;
+    std::condition_variable available;
+    std::thread writer;
+    AVFrame* pending = nullptr;
+    bool pendingHdr = false, stopping = false;
     int lastMode = -1;
     Clock::time_point sampleStarted = Clock::now();
     uint64_t bytes = 0;

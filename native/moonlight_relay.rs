@@ -27,6 +27,31 @@ const DATA: u8 = 1;
 const FIN: u8 = 2;
 const RESET: u8 = 3;
 const DATAGRAM: u8 = 4;
+const VIDEO_BATCH: u8 = 5;
+const BATCH_LIMIT: usize = 8;
+
+// Batches contain only datagrams already available at the loopback socket.
+fn split_datagram(batch: &[u8]) -> Option<(&[u8], &[u8])> {
+    let (length, tail) = batch.split_at_checked(2)?;
+    let size = u16::from_be_bytes([length[0], length[1]]) as usize;
+    if size > MAX_PACKET {
+        return None;
+    }
+    tail.split_at_checked(size)
+}
+
+fn valid_batch(mut batch: &[u8]) -> bool {
+    for _ in 0..BATCH_LIMIT {
+        let Some((_, rest)) = split_datagram(batch) else {
+            return false;
+        };
+        if rest.is_empty() {
+            return true;
+        }
+        batch = rest;
+    }
+    false
+}
 
 pub(super) type Sender = mpsc::Sender<Message>;
 
@@ -48,6 +73,7 @@ impl<'a> Frame<'a> {
             OPEN => id != 0 && TCP.contains(&offset) && body.is_empty(),
             DATA => id != 0 && offset == 0 && !body.is_empty() && body.len() <= MAX_PACKET,
             FIN | RESET => id != 0 && offset == 0 && body.is_empty(),
+            VIDEO_BATCH => id == 0 && offset == UDP[0] && valid_batch(body),
             DATAGRAM => id == 0 && UDP.contains(&offset) && body.len() <= MAX_PACKET,
             _ => false,
         };
@@ -120,7 +146,7 @@ type Channels = Arc<Mutex<Option<HashMap<u32, Channel>>>>;
 pub(super) struct Relay {
     channels: Channels,
     sockets: Vec<JoinHandle<()>>,
-    datagrams: HashMap<i16, mpsc::Sender<Vec<u8>>>,
+    datagrams: HashMap<i16, mpsc::Sender<(u8, Vec<u8>)>>,
     output: Output,
     host: Option<SocketAddr>,
 }
@@ -130,16 +156,27 @@ impl Relay {
         Self::open(
             SocketAddr::new(LOOPBACK, port),
             false,
+            false,
             Output { id, sender },
         )
         .await
     }
 
-    pub(super) async fn host(address: SocketAddr, id: u32, sender: Sender) -> io::Result<Self> {
-        Self::open(address, true, Output { id, sender }).await
+    pub(super) async fn host(
+        address: SocketAddr,
+        id: u32,
+        sender: Sender,
+        batch_video: bool,
+    ) -> io::Result<Self> {
+        Self::open(address, true, batch_video, Output { id, sender }).await
     }
 
-    async fn open(address: SocketAddr, host: bool, output: Output) -> io::Result<Self> {
+    async fn open(
+        address: SocketAddr,
+        host: bool,
+        batch_video: bool,
+        output: Output,
+    ) -> io::Result<Self> {
         let port = address.port();
         if port <= 5 || port > u16::MAX - 21 {
             return Err(io::Error::new(
@@ -184,6 +221,7 @@ impl Relay {
                 host.then(|| endpoint(address, offset)),
                 offset,
                 receive,
+                batch_video && offset == UDP[0],
                 relay.output.clone(),
             )));
         }
@@ -197,9 +235,12 @@ impl Relay {
         else {
             return;
         };
-        if frame.kind == DATAGRAM {
+        if frame.kind == DATAGRAM || frame.kind == VIDEO_BATCH {
+            if frame.kind == VIDEO_BATCH && self.host.is_some() {
+                return;
+            }
             if let Some(send) = self.datagrams.get(&frame.offset) {
-                let _ = send.try_send(frame.body.to_vec());
+                let _ = send.try_send((frame.kind, frame.body.to_vec()));
             }
             return;
         }
@@ -321,11 +362,13 @@ async fn forward_udp(
     socket: UdpSocket,
     host_target: Option<SocketAddr>,
     offset: i16,
-    mut input: mpsc::Receiver<Vec<u8>>,
+    mut input: mpsc::Receiver<(u8, Vec<u8>)>,
+    batch_video: bool,
     output: Output,
 ) {
     let mut buffer = vec![0; MAX_PACKET + 1];
     let mut local_client = None;
+    let mut batch = Vec::new();
     loop {
         tokio::select! {
             received = socket.recv_from(&mut buffer) => {
@@ -342,11 +385,33 @@ async fn forward_udp(
                 if host_target.is_none() {
                     local_client = Some(from);
                 }
-                output.try_send(DATAGRAM, 0, offset, &buffer[..len]);
+                if batch_video {
+                    batch.clear();
+                    let mut size = len;
+                    for index in 0..BATCH_LIMIT {
+                        batch.extend_from_slice(&(size as u16).to_be_bytes());
+                        batch.extend_from_slice(&buffer[..size]);
+                        if index + 1 == BATCH_LIMIT { break; }
+                        match socket.try_recv_from(&mut buffer) {
+                            Ok((n, peer)) if n <= MAX_PACKET && Some(peer) == host_target => size = n,
+                            _ => break,
+                        }
+                    }
+                    if output.send(VIDEO_BATCH, 0, offset, &batch).await.is_err() { break; }
+                } else if output.send(DATAGRAM, 0, offset, &buffer[..len]).await.is_err() {
+                    break;
+                }
             }
             received = input.recv() => {
-                let Some(data) = received else { break };
-                if let Some(address) = host_target.or(local_client) {
+                let Some((kind, data)) = received else { break };
+                let Some(address) = host_target.or(local_client) else { continue };
+                if kind == VIDEO_BATCH {
+                    let mut batch = data.as_slice();
+                    while let Some((packet, rest)) = split_datagram(batch) {
+                        let _ = socket.send_to(packet, address).await;
+                        batch = rest;
+                    }
+                } else {
                     let _ = socket.send_to(&data, address).await;
                 }
             }
@@ -373,6 +438,9 @@ mod tests {
                 .body,
             b"media"
         );
+        assert!(valid_batch(&[0, 2, 1, 2, 0, 1, 3]));
+        assert!(!valid_batch(&[0, 3, 1, 2]));
+        assert!(!valid_batch(&[0; (BATCH_LIMIT + 1) * 2]));
         let too_large = packet(1, DATAGRAM, 0, 9, &vec![0; MAX_PACKET + 1]);
         assert!(Frame::decode(payload(&too_large).unwrap().get(4..).unwrap()).is_none());
     }
@@ -390,7 +458,7 @@ mod tests {
             let viewer = Relay::viewer(target.port(), 1, viewer_tx.clone())
                 .await
                 .unwrap();
-            let host = Relay::host(target, 1, host_tx).await.unwrap();
+            let host = Relay::host(target, 1, host_tx, true).await.unwrap();
             let pump = tokio::spawn(async move {
                 loop {
                     tokio::select! {

@@ -12,6 +12,7 @@
 #include "display.h"
 #include "misc.h"
 #include "src/logging.h"
+#include "src_assets/windows/assets/shaders/directx/include/meetdesk_highlights.hlsl"
 
 namespace platf {
   using namespace std::literals;
@@ -449,8 +450,7 @@ namespace platf::dxgi {
         const float g = linear(rgba[1]);
         const float b = linear(rgba[2]);
         const float peak = std::max({r, g, b});
-        const float excess = std::max(0.0f, peak - 0.75f);
-        const float scale = excess > 0.0f ? (0.75f + 0.25f * excess / (excess + 0.10f)) / peak : 1.0f;
+        const float scale = MeetDeskHighlightScale(peak);
         bgra[0] = to_srgb(b * scale);
         bgra[1] = to_srgb(g * scale);
         bgra[2] = to_srgb(r * scale);
@@ -459,8 +459,12 @@ namespace platf::dxgi {
     }
   }
 
+  bool display_ram_t::is_hdr() {
+    return !std::getenv("MEETDESK_SUNSHINE_SESSION") && display_base_t::is_hdr();
+  }
+
   std::vector<DXGI_FORMAT> display_ram_t::get_supported_capture_formats() {
-    if (std::getenv("MEETDESK_SUNSHINE_SESSION") && is_hdr()) {
+    if (std::getenv("MEETDESK_SUNSHINE_SESSION") && display_base_t::is_hdr()) {
       return {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM};
     }
     return {DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM};

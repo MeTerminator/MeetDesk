@@ -44,7 +44,7 @@ tools/build-meetdesk.sh client build
 
 如使用 WSS，把反向代理的 TLS 地址填到 `transport.rendezvous` 与 `transport.relay`，分别转发到 OSS 的 `21118` 和 `21119`。开启 `transport.websocket`，并在 `transport.registration` 填写原生注册地址。可选 `forceRelay`、`enableTcp`、`enableUdp`、`enableIpv6` 和 `enableWebrtc` 对应原版连接入口。需要跨 NAT 的 ICE 服务器时可填写自托管 `iceServers`。
 
-默认按局域网直连、P2P 直连、中继的顺序尝试。局域网直连需要被控端防火墙允许 `meetdesk-native` 接收 TCP 连接。跨网时，两端会尝试 UPnP 端口映射，任意一端的映射可达即可直连，同时也会尝试已启用的原生打洞方式。设置 `transport.forceRelay` 为 `true` 可直接使用中继。部署这套路径选择时请一起更新两端客户端、MeetDesk 账号服务和 `hbbs`。
+默认并行尝试局域网和跨网直连。直连共享 1 秒预算，超时即开始建立中继。桌面会话会在后台重试直连，成功后在原窗口通过新连接重新认证。使用会话虚拟屏期间保留当前连接。局域网直连需要被控端防火墙允许 `meetdesk-native` 接收 TCP 连接。跨网时，两端会尝试 UPnP 端口映射，任意一端的映射可达即可直连，同时也会尝试已启用的原生打洞方式。设置 `transport.forceRelay` 为 `true` 可直接使用中继。部署这套路径选择时请一起更新两端客户端、MeetDesk 账号服务和 `hbbs`。
 
 账号服务保留设备登记。重启账号服务后需重新登录。使用此前版本的设备文件和原安装密钥可继续使用原有设备记录。
 
@@ -81,8 +81,10 @@ macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。�
 
 Windows 默认用普通权限启动。登录页和设备主界面的「以管理员身份重启」会发起系统 UAC 确认。确认后旧实例结束会话，新实例接着启动，需要重新登录。取消 UAC 会回到原窗口。防火墙放行与驱动安装属于 Windows 系统配置。
 
-### Windows 虚拟屏
+### 虚拟显示器和超级屏
 
-被控端需要 Windows 10 2004 或更新版本。首次使用时，从 [Amyuni 下载虚拟显示驱动](https://www.amyuni.com/downloads/usbmmidd_v2.zip)，将完整的 `usbmmidd_v2` 文件夹放在被控端的 `meetdesk-native.exe` 同级目录。用管理员权限启动被控端 MeetDesk，再从远控窗口点击顶部 `+`，让引擎安装驱动并创建显示屏。驱动安装成功后可用普通权限启动 MeetDesk，再用 `+` 添加显示屏。
+被控端与控制端都升级后，在远控窗口点击显示器旁的 `+` 添加扩展屏，或从显示器菜单启用「超级屏」。超级屏独占一个虚拟屏，关闭它或结束会话时会恢复原有显示器。macOS 使用运行时检测的系统虚拟显示器接口。
+
+Windows 10 2004 及更新版本使用随客户端分发的 MeetDeskDisplay 间接显示驱动。构建人员在安装 WDK 的 Visual Studio Developer PowerShell 中运行 `tools/build-display-windows.ps1`，完成 Windows 硬件驱动签名后，将相应架构的 INF、DLL 和 CAT 放入 `bin/display-driver/` 再打包。驱动代码基于 Microsoft Windows-driver-samples 的 IndirectDisplay 示例（d49bb7d72f3651952b2b6e4ad28d14fe2247eb69）。被控端需有创建设备的权限，可从客户端选择「以管理员身份重启」。
 
 完整链路见 [技术报告](docs/technical-report.md)。

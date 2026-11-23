@@ -516,3 +516,6 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
         paths.update(available.as_ref());
     }
 }
+
+// Display leases belong to the current host connection.
+pub(crate) static DISPLAY_LEASES: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);

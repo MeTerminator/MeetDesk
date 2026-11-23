@@ -29,6 +29,9 @@ use crate::{
     ui_session_interface::{InvokeUiSession, Session},
 };
 
+const EXTRA_DISPLAY: u8 = 1;
+const SUPER_SCREEN: u8 = 2;
+const DISPLAY_PENDING: u8 = 4;
 const MAX_PACKET: usize = 128 * 1024 * 1024;
 static VIDEO: OnceLock<Output> = OnceLock::new();
 
@@ -43,10 +46,16 @@ enum Packet {
     Frame,
 }
 
+#[derive(Default)]
+struct FrameQueue {
+    pending: Option<Frame>,
+    spare: Vec<u8>,
+}
+
 #[derive(Clone)]
 struct Output {
     sender: mpsc::Sender<Packet>,
-    frame: Arc<Mutex<Option<Frame>>>,
+    frame: Arc<Mutex<FrameQueue>>,
 }
 
 impl Output {
@@ -59,7 +68,7 @@ impl Output {
     }
 }
 
-pub(crate) fn present_frame(width: usize, height: usize, pixels: &[u8]) -> bool {
+pub(crate) fn present_frame(width: usize, height: usize, pixels: &mut Vec<u8>) -> bool {
     let Some(output) = VIDEO.get() else {
         return false;
     };
@@ -75,19 +84,22 @@ pub(crate) fn present_frame(width: usize, height: usize, pixels: &[u8]) -> bool 
     let Ok(mut latest) = output.frame.lock() else {
         return false;
     };
-    let queued = latest.is_some();
-    *latest = Some(Frame {
+    let previous = latest.pending.replace(Frame {
         width: width as u32,
         height: height as u32,
-        pixels: pixels.to_vec(),
+        pixels: std::mem::take(pixels),
     });
+    let queued = previous.is_some();
+    *pixels = previous
+        .map(|frame| frame.pixels)
+        .unwrap_or_else(|| std::mem::take(&mut latest.spare));
     queued || output.sender.send(Packet::Frame).is_ok()
 }
 
 fn write_packets(
     stream: impl Write,
     receiver: mpsc::Receiver<Packet>,
-    latest: Arc<Mutex<Option<Frame>>>,
+    latest: Arc<Mutex<FrameQueue>>,
 ) -> io::Result<()> {
     let mut stream = BufWriter::new(stream);
     while let Ok(packet) = receiver.recv() {
@@ -98,7 +110,11 @@ fn write_packets(
                 stream.write_all(&bytes)?;
             }
             Packet::Frame => {
-                let Some(frame) = latest.lock().ok().and_then(|mut frame| frame.take()) else {
+                let Some(frame) = latest
+                    .lock()
+                    .ok()
+                    .and_then(|mut queue| queue.pending.take())
+                else {
                     continue;
                 };
                 stream.write_all(&((frame.pixels.len() + 9) as u32).to_le_bytes())?;
@@ -106,6 +122,9 @@ fn write_packets(
                 stream.write_all(&frame.width.to_le_bytes())?;
                 stream.write_all(&frame.height.to_le_bytes())?;
                 stream.write_all(&frame.pixels)?;
+                if let Ok(mut queue) = latest.lock() {
+                    queue.spare = frame.pixels;
+                }
             }
         }
         stream.flush()?;
@@ -188,6 +207,9 @@ impl InvokeUiSession for QtUi {
     }
     fn set_platform_additions(&self, data: &str) {
         let object = serde_json::from_str::<Value>(data).unwrap_or_default();
+        if let Some(supported) = object["meetdesk_native_displays"].as_bool() {
+            self.event(json!({"event":"nativeDisplays", "supported":supported}));
+        }
         let additions = &object["rustdesk_virtual_displays"];
         let next_virtual = if object["idd_impl"] == "rustdesk_idd" {
             (1..=64).find(|index| {
@@ -237,6 +259,7 @@ impl InvokeUiSession for QtUi {
             "kernel":moonlight::status(), "stream":moonlight::detailed_stats(), "hdr":hdr, "trueColor":true_color}));
     }
     fn set_connection_type(&self, secured: bool, direct: bool, stream_type: &str) {
+        crate::meetdesk_session::DISPLAY_LEASES.store(0, Ordering::Release);
         self.event(json!({"event":"connection", "secured":secured, "direct":direct, "transport":stream_type}));
     }
     fn set_fingerprint(&self, fingerprint: String) {
@@ -315,10 +338,32 @@ impl InvokeUiSession for QtUi {
     fn on_rgba(&self, display: usize, image: &mut scrap::ImageRgb) {
         let active = self.selected.load(Ordering::Acquire);
         if (active < 0 || active as usize == display) && !moonlight::presenting_video() {
-            present_frame(image.w, image.h, &image.raw);
+            present_frame(image.w, image.h, &mut image.raw);
         }
     }
     fn msgbox(&self, kind: &str, title: &str, text: &str, _link: &str, retry: bool) {
+        let leases = &crate::meetdesk_session::DISPLAY_LEASES;
+        match kind {
+            "meetdesk-super-on" | "meetdesk-display-updated" => {
+                let bit = if kind == "meetdesk-super-on" {
+                    SUPER_SCREEN
+                } else {
+                    EXTRA_DISPLAY
+                };
+                leases.fetch_or(bit, Ordering::AcqRel);
+                leases.fetch_and(!DISPLAY_PENDING, Ordering::Release);
+            }
+            "meetdesk-super-off" => {
+                leases.fetch_and(!(SUPER_SCREEN | DISPLAY_PENDING), Ordering::Release);
+            }
+            "meetdesk-displays-removed" => {
+                leases.fetch_and(!(EXTRA_DISPLAY | DISPLAY_PENDING), Ordering::Release);
+            }
+            "meetdesk-virtual-display-error" => {
+                leases.fetch_and(!DISPLAY_PENDING, Ordering::Release);
+            }
+            _ => {}
+        }
         self.event(
             json!({"event":"message", "kind":kind, "title":title, "text":text, "retry":retry}),
         );
@@ -534,6 +579,7 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             session.change_display_scale(index, percent)
         }
         Request::VirtualDisplay { index, enabled } if tool == Mode::Control => {
+            crate::meetdesk_session::DISPLAY_LEASES.fetch_or(DISPLAY_PENDING, Ordering::AcqRel);
             session.toggle_virtual_display(index, enabled)
         }
         Request::Mouse { mask, x, y, mods } if tool == Mode::Control => {

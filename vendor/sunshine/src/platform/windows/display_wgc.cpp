@@ -134,8 +134,12 @@ namespace platf::dxgi {
       return -1;
     }
 
-    const bool managed_hdr_to_sdr = std::getenv("MEETDESK_SUNSHINE_SESSION") && display->is_hdr();
-    if (config.dynamicRange || managed_hdr_to_sdr) {
+    // Managed capture follows the compositor's range, including when the
+    // software encoder receives a tone-mapped SDR image from an HDR monitor.
+    const bool use_fp16 = std::getenv("MEETDESK_SUNSHINE_SESSION")
+                            ? display->display_base_t::is_hdr()
+                            : config.dynamicRange;
+    if (use_fp16) {
       display->capture_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     } else {
       display->capture_format = DXGI_FORMAT_B8G8R8A8_UNORM;

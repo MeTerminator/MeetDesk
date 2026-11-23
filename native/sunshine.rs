@@ -24,6 +24,7 @@ impl Host {
         id: u32,
         display: String,
         hdr: bool,
+        batch_video: bool,
         output: Sender,
     ) -> io::Result<Self> {
         let executable = crate::meetdesk_streaming_paths::sunshine().ok_or_else(|| {
@@ -78,7 +79,7 @@ impl Host {
             }
         })
         .await??;
-        let relay = Relay::host(address, id, output).await?;
+        let relay = Relay::host(address, id, output, batch_video).await?;
         Ok(Self {
             offer: MeetdeskStreamOffer {
                 id,

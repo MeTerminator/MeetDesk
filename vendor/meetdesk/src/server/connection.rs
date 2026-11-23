@@ -2007,6 +2007,11 @@ impl Connection {
             all(target_os = "macos", feature = "unix-file-copy-paste")
         ))]
         let mut platform_additions = serde_json::Map::new();
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::meetdesk_session::active() {
+            let supported = unsafe { meetdesk_display_supported() };
+            platform_additions.insert("meetdesk_native_displays".into(), supported.into());
+        }
         #[cfg(target_os = "linux")]
         {
             if crate::platform::current_is_wayland() {
@@ -2182,7 +2187,24 @@ impl Connection {
 
             try_activate_screen();
 
-            match super::display_service::update_get_sync_displays_on_login().await {
+            let displays = super::display_service::update_get_sync_displays_on_login().await;
+            #[cfg(windows)]
+            let displays = if displays.as_ref().is_ok_and(|(items, _)| items.is_empty())
+                && self.meetdesk_grant.as_ref().is_some_and(|grant| grant.mode == crate::meetdesk_protocol::Mode::Control)
+                && unsafe { meetdesk_display_supported() }
+            {
+                let owner = self.inner.id();
+                if tokio::task::spawn_blocking(move || unsafe { meetdesk_display_change(owner, false, true) })
+                    .await.unwrap_or(false)
+                {
+                    super::display_service::update_get_sync_displays_on_login().await
+                } else {
+                    displays
+                }
+            } else {
+                displays
+            };
+            match displays {
                 Err(err) => {
                     res.set_error(format!("{}", err));
                 }
@@ -3956,6 +3978,45 @@ impl Connection {
                         let set = displays.set.iter().map(|d| *d as usize).collect::<Vec<_>>();
                         self.capture_displays(&add, &sub, &set).await;
                     }
+                    #[cfg(any(windows, target_os = "macos"))]
+                    Some(misc::Union::ToggleVirtualDisplay(t)) if crate::meetdesk_session::active() => {
+                        if self.authorized && self.stream.is_secured() && self.meetdesk_grant.as_ref().is_some_and(|g|
+                            g.mode == crate::meetdesk_protocol::Mode::Control && crate::meetdesk_session::grant_live(&g.id)) {
+                            let owner = self.inner.id();
+                            let exclusive = t.display == -2;
+                            let on = t.on;
+                            let ok = tokio::task::spawn_blocking(move || unsafe {
+                                meetdesk_display_change(owner, exclusive, on)
+                            }).await.unwrap_or(false);
+                            let mut reply = Message::new();
+                            let (kind, text) = if !ok {
+                                ("meetdesk-virtual-display-error", "无法更改显示器配置。请检查被控端显示服务及驱动安装权限。")
+                            } else if exclusive && on {
+                                ("meetdesk-super-on", "超级屏已启用")
+                            } else if exclusive {
+                                ("meetdesk-super-off", "原有显示器已恢复")
+                            } else if !on {
+                                ("meetdesk-displays-removed", "本会话的扩展屏已移除")
+                            } else {
+                                ("meetdesk-display-updated", "虚拟显示器已更新")
+                            };
+                            reply.set_message_box(MessageBox {
+                                msgtype: kind.into(), text: text.into(), ..Default::default()
+                            });
+                            self.send(reply).await;
+                            if ok && exclusive {
+                                if let Ok((_, primary)) = display_service::update_get_sync_displays_on_login().await {
+                                    if let Some(server) = self.server.upgrade() {
+                                        self.switch_display_to(primary, server);
+                                    }
+                                    self.refresh_video_display(Some(primary));
+                                    if let Some(changed) = video_service::make_display_changed_msg(primary, None, self.video_source()) {
+                                        self.send(changed).await;
+                                    }
+                                }
+                            }
+                        }
+                    }
                     #[cfg(windows)]
                     Some(misc::Union::ToggleVirtualDisplay(t)) => {
                         if !self.view_camera {
@@ -4833,31 +4894,6 @@ impl Connection {
 
     #[cfg(windows)]
     async fn toggle_virtual_display(&mut self, t: ToggleVirtualDisplay) {
-        if crate::meetdesk_session::active() {
-            let result = tokio::task::spawn_blocking(move || {
-                if t.on {
-                    virtual_display_manager::plug_in_meetdesk_monitor(t.display)
-                } else {
-                    virtual_display_manager::plug_out_monitor(t.display, false, true)
-                }
-            })
-            .await
-            .map_err(hbb_common::anyhow::Error::from)
-            .and_then(|result| result);
-            if let Err(error) = result {
-                log::warn!("MeetDesk virtual display request failed: {error}");
-                let mut msg = Message::new();
-                msg.set_message_box(MessageBox {
-                    msgtype: "meetdesk-virtual-display-error".to_owned(),
-                    title: "虚拟屏".to_owned(),
-                    text: error.to_string(),
-                    ..Default::default()
-                });
-                self.send(msg).await;
-            }
-            return;
-        }
-
         let make_msg = |text: String| {
             let mut msg_out = Message::new();
             let res = MessageBox {
@@ -6935,8 +6971,19 @@ impl Default for PortableState {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+extern "C" {
+    fn meetdesk_display_supported() -> bool;
+    fn meetdesk_display_change(owner: i32, exclusive: bool, on: bool) -> bool;
+    fn meetdesk_display_release(owner: i32);
+}
+
 impl Drop for Connection {
     fn drop(&mut self) {
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.meetdesk_grant.is_some() {
+            unsafe { meetdesk_display_release(self.inner.id()) };
+        }
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
         self.release_pressed_modifiers();
 

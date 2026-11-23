@@ -313,6 +313,7 @@ message MeetdeskStreamRequest {
   uint32 id = 1;
   uint32 display = 2;
   bool hdr = 3;
+  bool batch_video = 4;
 }
 
 message MeetdeskStreamProfile {
@@ -432,9 +433,10 @@ replace(
                                                         .map(|display| display.name);
                                                     let id = request.id;
                                                     let hdr = request.hdr;
+                                                    let batch_video = request.batch_video;
                                                     stream_start.spawn(async move {
                                                         let result = match display {
-                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, hdr, output).await,
+                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, hdr, batch_video, output).await,
                                                             None => Err(std::io::Error::other("selected display is unavailable")),
                                                         };
                                                         (id, result)
@@ -563,6 +565,26 @@ replace(
                     None
                 };
                 let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<Message>(128);
+                let upgrade_handler = self.handler.clone();
+                let background_direct = async move {
+                    if !direct && conn_type == ConnType::DEFAULT_CONN && !upgrade_handler.is_policy_relay() {
+                        if let Some(viewer) = crate::meetdesk_session::viewer() {
+                            let id = upgrade_handler.get_id();
+                            loop {
+                                if let Ok(Ok(path)) = hbb_common::timeout(8000,
+                                    Client::meetdesk_direct(viewer, &id, key, token, conn_type, upgrade_handler.clone())
+                                ).await {
+                                    if crate::meetdesk_session::DISPLAY_LEASES.load(Ordering::Acquire) == 0 {
+                                        return path;
+                                    }
+                                }
+                                time::sleep(Duration::from_secs(10)).await;
+                            }
+                        }
+                    }
+                    std::future::pending().await
+                };
+                tokio::pin!(background_direct);
                 let mut moonlight_active = 0;
                 let mut kernel_timer = time::interval(Duration::from_millis(200));
                 kernel_timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);''',
@@ -575,7 +597,13 @@ replace(
 replace(
     io_loop,
     "                        _ = status_timer.tick() => {",
-    '''                        Some(msg) = moonlight_rx.recv(), if kernel_round.is_some() => {
+    '''                        path = &mut background_direct, if self.is_connected => {
+                            log::info!("MeetDesk promoting relay to {}", path.0.4);
+                            self.meetdesk_upgrade = Some(path);
+                            self.send_close_reason(&mut peer, "").await;
+                            break;
+                        }
+                        Some(msg) = moonlight_rx.recv(), if kernel_round.is_some() => {
                             if peer.send(&msg).await.is_err() {
                                 break;
                             }
@@ -882,45 +910,11 @@ replace(
     "        match Self::_start(peer, key, token, conn_type, interface.clone()).await {",
     '''        let attempt = if let Some(viewer) = crate::meetdesk_session::wait_for_viewer().await? {
             if !interface.is_policy_relay() {
-                interface.msgbox("meetdesk-connection-stage", "优化连接路径", "正在尝试局域网连接", "");
-                if let Some((stream, pk)) = crate::meetdesk_paths::lan(viewer).await {
-                    log::info!("MeetDesk selected LAN");
-                    return Ok(((stream, true, pk, None, "LAN"), (0, String::new())));
-                }
-                interface.msgbox("meetdesk-connection-stage", "优化连接路径", "正在尝试 P2P 直连", "");
-                let mapped = async {
-                    let (stream, pk) = crate::meetdesk_paths::mapped(viewer).await
-                        .context("No reachable UPnP port mapping")?;
-                    Ok(((stream, true, pk, None, "P2P/UPnP"), (0, String::new())))
-                };
-                let punch = MEETDESK_DIRECT_ONLY.scope(
-                    (),
-                    Box::pin(Self::_start(peer, key, token, conn_type, interface.clone())),
-                );
-                let punch = async move {
-                    let (connection, feedback, _) = punch.await?;
-                    if connection.0.is_secured() && connection.1 {
-                        Ok((connection, feedback))
-                    } else {
-                        connection.0.close_webrtc();
-                        bail!("No secured direct transport available");
-                    }
-                };
-                let direct = async {
-                    tokio::pin!(mapped, punch);
-                    tokio::select! {
-                        result = &mut mapped => match result {
-                            Ok(path) => Ok(path),
-                            Err(_) => punch.await,
-                        },
-                        result = &mut punch => match result {
-                            Ok(path) => Ok(path),
-                            Err(_) => mapped.await,
-                        },
-                    }
-                };
-                if let Ok(Ok(result)) = timeout(6500, direct).await {
-                    log::info!("MeetDesk selected P2P ({})", result.0.4);
+                interface.msgbox("meetdesk-connection-stage", "优化连接路径", "正在尝试直连", "");
+                if let Ok(Ok(result)) = timeout(1000, Self::meetdesk_direct(
+                    viewer, peer, key, token, conn_type, interface.clone(),
+                )).await {
+                    log::info!("MeetDesk selected {}", result.0.4);
                     return Ok(result);
                 }
             }
@@ -933,6 +927,57 @@ replace(
             Box::pin(Self::_start(peer, key, token, conn_type, interface.clone())).await
         };
         match attempt {''',
+)
+replace(
+    client,
+    "    async fn _start(",
+    '''    pub(super) async fn meetdesk_direct(
+        viewer: &crate::meetdesk_protocol::NativeViewer,
+        peer: &str, key: &str, token: &str, conn_type: ConnType, interface: impl Interface,
+    ) -> ResultType<((Stream, bool, Option<Vec<u8>>, Option<KcpStream>, &'static str), (i32, String))> {
+        let lan = async {
+            let (stream, pk) = crate::meetdesk_paths::lan(viewer).await.context("LAN unavailable")?;
+            Ok(((stream, true, pk, None, "LAN"), (0, String::new())))
+        };
+        let mapped = async {
+            let (stream, pk) = crate::meetdesk_paths::mapped(viewer).await
+                .context("No reachable UPnP port mapping")?;
+            Ok(((stream, true, pk, None, "P2P/UPnP"), (0, String::new())))
+        };
+        let punch = MEETDESK_DIRECT_ONLY.scope(
+            (),
+            Box::pin(Self::_start(peer, key, token, conn_type, interface.clone())),
+        );
+        let punch = async move {
+            let (connection, feedback, _) = punch.await?;
+            if connection.0.is_secured() && connection.1 {
+                Ok((connection, feedback))
+            } else {
+                connection.0.close_webrtc();
+                bail!("No secured direct transport available");
+            }
+        };
+        let p2p = async {
+            tokio::pin!(mapped, punch);
+            tokio::select! {
+                result = &mut mapped => match result {
+                    Ok(path) => Ok(path),
+                    Err(_) => punch.await,
+                },
+                result = &mut punch => match result {
+                    Ok(path) => Ok(path),
+                    Err(_) => mapped.await,
+                },
+            }
+        };
+        tokio::pin!(lan, p2p);
+        tokio::select! {
+            result = &mut lan => match result { Ok(_) => result, Err(_) => p2p.await },
+            result = &mut p2p => match result { Ok(_) => result, Err(_) => lan.await },
+        }
+    }
+
+    async fn _start(''',
 )
 replace(
     client,
@@ -1475,3 +1520,30 @@ replace(
                     }
                     serde_json::Value::String(s) => {''',
 )
+
+
+replace(io_loop, "    handler: Session<T>,\n    audio_sender:", "    meetdesk_upgrade: Option<super::MeetDeskPath>,\n    handler: Session<T>,\n    audio_sender:")
+replace(io_loop, "            audio_sender: crate::client::start_audio_thread(),", "            meetdesk_upgrade: None,\n            audio_sender: crate::client::start_audio_thread(),")
+replace(client, "impl Client {\n    const CLIENT_CLIPBOARD_NAME", "pub(super) type MeetDeskPath = ((Stream, bool, Option<Vec<u8>>, Option<KcpStream>, &'static str), (i32, String));\n\nimpl Client {\n    const CLIENT_CLIPBOARD_NAME")
+replace(io_loop, "        match Client::start(", "        let path = if let Some(path) = self.meetdesk_upgrade.take() { Ok(path) } else { Client::start(")
+replace(io_loop, "        .await\n        {\n            Ok(((mut peer", "        .await };\n        match path {\n            Ok(((mut peer")
+replace(io_loop, "        self.handle_disconnected(round);\n        #[cfg(target_os", "        if self.meetdesk_upgrade.is_some() { return; }\n        self.handle_disconnected(round);\n        #[cfg(target_os")
+replace(io_loop, "    fn handle_disconnected(&self, round: u32) {", """    pub(crate) fn prepare_direct_upgrade(&mut self) -> bool {
+        let Some(path) = self.meetdesk_upgrade.take() else { return false };
+        let (_, empty) = mpsc::unbounded_channel();
+        let receiver = std::mem::replace(&mut self.receiver, empty);
+        *self = Self::new(self.handler.clone(), receiver, self.sender.clone());
+        self.meetdesk_upgrade = Some(path);
+        true
+    }
+
+    fn handle_disconnected(&self, round: u32) {""")
+replace("src/ui_session_interface.rs", "    remote.io_loop(&key, &token, round).await;", """    loop {
+        remote.io_loop(&key, &token, round).await;
+        if !remote.prepare_direct_upgrade() { break; }
+    }""")
+
+replace(io_loop, "                    let mut link = msgbox.link;", """                    if matches!(msgbox.msgtype.as_str(), "meetdesk-super-on" | "meetdesk-super-off") {
+                        if let Some(round) = kernel_round.as_mut() { round.invalidate_display(); }
+                    }
+                    let mut link = msgbox.link;""")

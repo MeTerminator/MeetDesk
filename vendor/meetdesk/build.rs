@@ -7,7 +7,11 @@ fn build_windows() {
         build.cpp(true).std("c++17").define("RUSTDESK_SCITER", None);
         println!("cargo:rerun-if-changed=flutter/windows/runner/service_control.h");
     }
-    build.file(file).file(file2).compile("windows");
+    let display = "src/platform/meetdesk_display.cpp";
+    build.cpp(true).std("c++17").file(display).file(file).file(file2).compile("windows");
+    println!("cargo:rerun-if-changed={display}");
+    println!("cargo:rustc-link-lib=Swdevice");
+    println!("cargo:rustc-link-lib=Newdev");
     println!("cargo:rustc-link-lib=WtsApi32");
     println!("cargo:rerun-if-changed={}", file);
     println!("cargo:rerun-if-changed={}", file2);
@@ -24,6 +28,9 @@ fn build_mac() {
         }
     }
     b.flag("-std=c++17").file(file).compile("macos");
+    let display = "src/platform/meetdesk_display.mm";
+    cc::Build::new().flag("-std=c++17").flag("-fobjc-arc").file(display).compile("meetdesk_display");
+    println!("cargo:rerun-if-changed={display}");
     println!("cargo:rerun-if-changed={}", file);
 }
 

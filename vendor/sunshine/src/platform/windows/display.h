@@ -492,6 +492,12 @@ namespace platf::dxgi {
   class display_ram_t: public display_base_t {
   public:
     /**
+     * @brief Report the dynamic range of images delivered to the software encoder.
+     * @return False for MeetDesk's tone-mapped BGRA output.
+     */
+    bool is_hdr() override;
+
+    /**
      * @brief Allocate an image buffer compatible with this display backend.
      *
      * @return Allocated img object, or null when unavailable.

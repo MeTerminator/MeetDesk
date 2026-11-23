@@ -623,6 +623,17 @@ public:
 
     if (!viewOnly) {
       buildControlMenus(controls);
+      superScreen = displayMenu->addAction("超级屏", this, [this] {
+        superScreen->setChecked(superEnabled);
+        superScreen->setEnabled(false);
+        send({ { "action", "virtualDisplay" }, { "index", -2 }, { "enabled", !superEnabled } });
+      });
+      removeVirtual = displayMenu->addAction("移除本会话的扩展屏", this, [this] {
+        send({ { "action", "virtualDisplay" }, { "index", 0 }, { "enabled", false } });
+      });
+      removeVirtual->setEnabled(false);
+      superScreen->setCheckable(true);
+      superScreen->setEnabled(false);
       virtualDisplay = new QAction("添加虚拟显示屏", this);
       virtualDisplay->setEnabled(false);
       connect(virtualDisplay, &QAction::triggered, this, [this] {
@@ -654,6 +665,13 @@ public:
 #endif
     layout->addWidget(status);
     screen = new Screen(viewOnly, [this](QJsonObject action) { send(action); });
+    colorToast = new QLabel(screen);
+    colorToast->setAttribute(Qt::WA_TransparentForMouseEvents);
+    colorToast->setStyleSheet("background:#18222e;color:white;padding:7px 16px;border-radius:8px;");
+    colorToast->hide();
+    toastTimer = new QTimer(this);
+    toastTimer->setSingleShot(true);
+    connect(toastTimer, &QTimer::timeout, colorToast, &QWidget::hide);
     layout->addWidget(screen, 1);
     setCentralWidget(content);
 #ifdef Q_OS_MACOS
@@ -736,6 +754,15 @@ protected:
       refreshResolution();
     } else if (type == "connection") {
       const bool secured = flag(event, "secured");
+      pendingColor = -1;
+      superEnabled = false;
+      displayProtocolKnown = false;
+      nativeDisplays = false;
+      if (superScreen) {
+        removeVirtual->setEnabled(false);
+        superScreen->setChecked(false);
+        superScreen->setEnabled(false);
+      }
       quality = {};
       transport = text(event, "transport");
       relay->setEnabled(flag(event, "direct"));
@@ -748,6 +775,17 @@ protected:
 #endif
       refreshStats();
     } else if (type == "quality") {
+      const auto actual = event["trueColor"];
+      if (actual.isBool() && pendingColor == int(actual.toBool()) &&
+          (!pendingMoonlight || text(event, "kernel") == "moonlight")) {
+        pendingColor = -1;
+        colorToast->setText(actual.toBool() ? "已切换到真彩" : "已切换到常规色彩");
+        colorToast->adjustSize();
+        colorToast->move((screen->width() - colorToast->width()) / 2, 24);
+        colorToast->raise();
+        colorToast->show();
+        toastTimer->start(2000);
+      }
       for (auto field = event.constBegin(); field != event.constEnd(); ++field) {
         if (!field.value().isNull())
           quality.insert(field.key(), field.value());
@@ -760,6 +798,24 @@ protected:
       isWindows = remotePlatform == "Windows";
       refreshScale();
       updateVirtualDisplay();
+    } else if (type == "nativeDisplays") {
+      displayProtocolKnown = true;
+      nativeDisplays = flag(event, "supported");
+      if (superScreen) superScreen->setEnabled(nativeDisplays);
+      updateVirtualDisplay();
+    } else if (type == "message" && superScreen && (text(event, "kind").startsWith("meetdesk-super-") ||
+               text(event, "kind").startsWith("meetdesk-display") || text(event, "kind") == "meetdesk-virtual-display-error")) {
+      const auto kind = text(event, "kind");
+      if (kind == "meetdesk-display-updated") removeVirtual->setEnabled(nativeDisplays);
+      if (kind == "meetdesk-displays-removed") removeVirtual->setEnabled(false);
+      if (kind == "meetdesk-super-on" || kind == "meetdesk-super-off")
+        superEnabled = kind == "meetdesk-super-on";
+      if (kind.startsWith("meetdesk-super-") || kind == "meetdesk-virtual-display-error") {
+        superScreen->setChecked(superEnabled);
+        superScreen->setEnabled(nativeDisplays);
+      }
+      if (kind == "meetdesk-display-updated" || kind == "meetdesk-virtual-display-error")
+        updateVirtualDisplay();
     } else if (type == "virtualDisplay") {
       nextVirtual = event["index"].toInt(-1);
       updateVirtualDisplay();
@@ -819,6 +875,11 @@ private:
   QAction* displaySeparator = nullptr;
   QAction* nextDisplay;
   QAction* virtualDisplay = nullptr;
+  QAction* superScreen = nullptr;
+  QAction* removeVirtual = nullptr;
+  bool displayProtocolKnown = false;
+  bool nativeDisplays = false;
+  bool superEnabled = false;
   QAction* voice = nullptr;
   QAction* clipboard = nullptr;
   QAction* fullscreen = nullptr;
@@ -861,6 +922,10 @@ private:
   bool showStats = false;
   bool hdrRequested = false;
   bool trueColorRequested = false;
+  int pendingColor = -1;
+  bool pendingMoonlight = false;
+  QLabel* colorToast;
+  QTimer* toastTimer;
   int volume = 100;
   int currentDisplay = 0;
   static constexpr int maxBitrate = 500;
@@ -937,6 +1002,8 @@ private:
 
     quality->addSeparator();
     const auto selectColor = [this](bool enabled) {
+      pendingMoonlight = text(this->quality, "kernel") == "moonlight";
+      pendingColor = this->quality["trueColor"].isBool() && this->quality["trueColor"].toBool() == enabled ? -1 : int(enabled);
       trueColorRequested = enabled;
       send({ { "action", "color" }, { "trueColor", enabled } });
       refreshVideoMode();
@@ -1195,7 +1262,8 @@ private:
     const bool usingMoonlight = text(quality, "kernel") == "moonlight";
     const bool usingTrueColor = flag(quality, "trueColor");
     trueColor->setChecked(usingTrueColor);
-    regularColor->setChecked(!usingTrueColor);
+    regularColor->setChecked(quality["trueColor"].isBool() && !usingTrueColor);
+    regularColor->setText(pendingColor == 0 ? "常规色彩（已请求）" : "常规色彩");
     trueColor->setText(trueColorRequested && !usingTrueColor ? "真彩（已请求）" : "真彩");
     if (hdr) {
       const bool usingHdr = flag(quality, "hdr");
@@ -1209,7 +1277,7 @@ private:
   void updateVirtualDisplay()
   {
     if (virtualDisplay)
-      virtualDisplay->setEnabled(isWindows && nextVirtual >= 0);
+      virtualDisplay->setEnabled(nativeDisplays || (!displayProtocolKnown && isWindows && nextVirtual >= 0));
   }
 
   void toggle(const QString& option) { send({ { "action", "toggle" }, { "option", option } }); }

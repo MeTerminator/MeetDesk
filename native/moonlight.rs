@@ -140,7 +140,7 @@ fn read_output(
     event: &AtomicU8,
     stats: &Mutex<String>,
     video_mode: &AtomicU8,
-    mut present: impl FnMut(u32, u32, &[u8]) -> bool,
+    mut present: impl FnMut(u32, u32, &mut Vec<u8>) -> bool,
 ) {
     let mut input = BufReader::new(stdout);
     let mut header = String::new();
@@ -166,7 +166,7 @@ fn read_output(
             if input.read_exact(&mut pixels).is_err() {
                 return;
             }
-            if event.load(Ordering::Acquire) != ENDED && present(width, height, &pixels) {
+            if event.load(Ordering::Acquire) != ENDED && present(width, height, &mut pixels) {
                 let _ =
                     event.compare_exchange(WAITING, STREAMING, Ordering::AcqRel, Ordering::Acquire);
             }
@@ -205,7 +205,7 @@ fn frame_size(size: &str) -> Option<(u32, u32, usize)> {
 }
 
 #[cfg(all(any(target_os = "macos", windows), not(feature = "flutter")))]
-fn present_frame(width: u32, height: u32, pixels: &[u8]) -> bool {
+fn present_frame(width: u32, height: u32, pixels: &mut Vec<u8>) -> bool {
     crate::meetdesk_qt_session::present_frame(width as usize, height as usize, pixels)
 }
 
@@ -216,12 +216,12 @@ fn present_frame(width: u32, height: u32, pixels: &[u8]) -> bool {
     target_os = "ios",
     feature = "flutter"
 )))]
-fn present_frame(width: u32, height: u32, pixels: &[u8]) -> bool {
+fn present_frame(width: u32, height: u32, pixels: &mut Vec<u8>) -> bool {
     crate::ui::remote::render_meetdesk_video(width as i32, height as i32, pixels)
 }
 
 #[cfg(any(target_os = "android", target_os = "ios", feature = "flutter"))]
-fn present_frame(_: u32, _: u32, _: &[u8]) -> bool {
+fn present_frame(_: u32, _: u32, _: &mut Vec<u8>) -> bool {
     false
 }
 
@@ -273,7 +273,13 @@ impl VideoProfile {
         if self.mbps > 0 {
             self.mbps * 1000
         } else {
-            ((width * height / 160).clamp(4000, 30000) * self.auto_percent / 100)
+            let pixels = u64::from(width) * u64::from(height);
+            let base = (pixels / 160).clamp(4000, 65_000);
+            // Sublinear FPS scaling accounts for temporal prediction between frames.
+            let fps_factor = (f64::from(self.fps) / 60.0).sqrt();
+            let color_factor = if self.true_color { 1.5 } else { 1.0 };
+            ((base as f64 * fps_factor * color_factor * f64::from(self.auto_percent) / 100.0)
+                .round() as u32)
                 .clamp(1000, MAX_VIDEO_MBPS * 1000)
         }
     }
@@ -344,6 +350,10 @@ impl Round {
     ) -> Option<Message> {
         self.supported = supported;
         self.switch_display(index, width, height)
+    }
+
+    pub(crate) fn invalidate_display(&mut self) {
+        self.display = None;
     }
 
     pub(crate) fn switch_display(
@@ -434,6 +444,7 @@ impl Round {
             id: self.request_id,
             display: display.index as u32,
             hdr: self.profile.hdr,
+            batch_video: true,
             ..Default::default()
         });
         let mut message = Message::new();
@@ -709,7 +720,10 @@ mod tests {
             &stats,
             &video_mode,
             |width, height, pixels| {
-                assert_eq!((width, height, pixels), (1, 1, &[1, 2, 3, 255][..]));
+                assert_eq!(
+                    (width, height, pixels.as_slice()),
+                    (1, 1, &[1, 2, 3, 255][..])
+                );
                 true
             },
         );
@@ -770,6 +784,8 @@ mod tests {
         assert_eq!(maximum.bitrate_kbps((3840, 2160)), 500_000);
         let auto = VideoProfile::from_options("balanced", |_| String::new());
         assert_eq!(auto.bitrate_kbps((640, 360)), 4000);
+        assert_eq!(auto.bitrate_kbps((3840, 2160)), 51_840);
+        assert!(VideoProfile { fps: 120, ..auto }.bitrate_kbps((3840, 2160)) > 51_840);
         let low = VideoProfile::from_options("low", |_| String::new());
         assert_eq!(low.bitrate_kbps((640, 360)), 2600);
     }

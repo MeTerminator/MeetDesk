@@ -42,7 +42,11 @@ def main():
                 continue
             if path.is_file():
                 files[f"streaming/{component}/{relative.as_posix()}"] = path
+    driver = args.bin / "display-driver"
+    for name in ("MeetDeskDisplay.inf", "MeetDeskDisplay.dll", "MeetDeskDisplay.cat"):
+        files[f"display-driver/{name}"] = driver / name
     files.update({
+        "licenses/MeetDeskDisplay.txt": ROOT / "native/windows/MeetDeskDisplay/LICENSE",
         "README.md": ROOT / "README.md",
         "licenses/MeetDesk.txt": ROOT / "LICENSE",
         "licenses/Moonlight.txt": ROOT / "vendor/moonlight-qt/LICENSE",
