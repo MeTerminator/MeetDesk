@@ -16,6 +16,13 @@ qt_standard_project_setup()
 qt_add_executable(meetdesk WIN32 MACOSX_BUNDLE MeetDesk.cpp SessionWindow.cpp Style.cpp)
 target_link_libraries(meetdesk PRIVATE Qt6::Widgets Qt6::Svg)
 target_compile_features(meetdesk PRIVATE cxx_std_17)
+if(APPLE)
+    enable_language(OBJCXX)
+    target_sources(meetdesk PRIVATE MacSessionToolbar.mm)
+    set_source_files_properties(MacSessionToolbar.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    set_target_properties(meetdesk PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
+    target_link_libraries(meetdesk PRIVATE "-framework AppKit")
+endif()
 set_target_properties(meetdesk PROPERTIES
     MACOSX_BUNDLE_BUNDLE_NAME MeetDesk
     MACOSX_BUNDLE_GUI_IDENTIFIER com.meetdesk.client

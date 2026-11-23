@@ -1,5 +1,10 @@
 #include "SessionWindow.h"
 
+#ifdef Q_OS_MACOS
+#include "MacSessionToolbar.h"
+#endif
+
+#include <QActionGroup>
 #include <QApplication>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -25,6 +30,7 @@
 #include <QPainter>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QSlider>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStyle>
@@ -32,6 +38,7 @@
 #include <QToolButton>
 #include <QTreeWidget>
 #include <QVBoxLayout>
+#include <QWidgetAction>
 #include <QtEndian>
 #include <array>
 #include <condition_variable>
@@ -375,7 +382,8 @@ public:
 
   QImage frame;
   QRect remote;
-  bool stretch = false;
+  enum class Sizing { Fit, Actual, Stretch };
+  Sizing sizing = Sizing::Fit;
   QString stats;
 
 protected:
@@ -466,9 +474,11 @@ private:
 
   QRect area() const
   {
-    if (stretch || frame.isNull())
+    if (sizing == Sizing::Stretch || frame.isNull())
       return rect();
-    const auto size = frame.size().scaled(this->size(), Qt::KeepAspectRatio);
+    const auto size = sizing == Sizing::Actual
+      ? (QSizeF(frame.size()) / devicePixelRatioF()).toSize().expandedTo(QSize(1, 1))
+      : frame.size().scaled(this->size(), Qt::KeepAspectRatio);
     return QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size);
   }
 
@@ -558,140 +568,63 @@ public:
     auto* layout = new QVBoxLayout(content);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
-    auto* header = new QWidget;
-    header->setObjectName("sessionBar");
-    auto* bar = new QHBoxLayout(header);
-    bar->setContentsMargins(14, 8, 14, 8);
-    bar->addWidget(title(device));
-    displays = new QComboBox;
-    displays->setAccessibleName("显示屏");
-    displays->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-    displays->setMinimumContentsLength(12);
-    bar->addWidget(displays);
-    virtualDisplay = new QPushButton("＋");
-    virtualDisplay->setToolTip("添加虚拟显示屏");
-    virtualDisplay->setEnabled(false);
-    virtualDisplay->setVisible(!viewOnly);
-    bar->addWidget(virtualDisplay);
-    connection = label("连接中");
-    bar->addWidget(connection);
-    elapsed = label("00:00:00");
-    bar->addWidget(elapsed);
-    bar->addStretch();
-
-    auto* control = new QToolButton;
-    control->setText("控制中心");
-    control->setPopupMode(QToolButton::InstantPopup);
-    bar->addWidget(control);
-    auto* menu = new QMenu(control);
-    control->setMenu(menu);
-    auto* quality = menu->addMenu("画质");
-    const std::array<std::pair<const char*, const char*>, 3> levels{
-      { { "均衡", "balanced" }, { "清晰优先", "best" }, { "流畅优先", "low" } }
-    };
-    for (const auto& level : levels) {
-      quality->addAction(QString::fromUtf8(level.first), this, [this, mode = level.second] {
-        send({ { "action", "quality" }, { "quality", QLatin1String(mode) } });
-        setBitrateLabel(0);
-      });
-    }
-    bitrateMenu = quality->addMenu("码率");
-    bitrateMenu->addAction("自动", this, [this] { setBitrate(0); });
-    for (int mbps : { 8, 14, 30 }) {
-      bitrateMenu->addAction(QString("%1 Mbps").arg(mbps), this, [this, mbps] { setBitrate(mbps); });
-    }
-    bitrateMenu->addAction("自定义…", this, [this] {
-      bool accepted = false;
-      const int mbps = QInputDialog::getInt(this, "串流码率", "目标码率 (Mbps)",
-                                           targetBitrate > 0 ? targetBitrate : 20, 1, 100, 1, &accepted);
-      if (accepted)
-        setBitrate(mbps);
-    });
-    frameRateMenu = quality->addMenu("帧率");
-    for (int fps : { 30, 60, 90, 120, 144 }) {
-      frameRateMenu->addAction(QString("%1 fps").arg(fps), this, [this, fps] {
-        send({ { "action", "frameRate" }, { "fps", fps } });
-        frameRateMenu->setTitle(QString("帧率 · %1 fps").arg(fps));
-      });
-    }
+    auto* controls = new QMenu("控制中心", this);
+    displayMenu = controls->addMenu("显示屏");
+    displayMenu->menuAction()->setProperty("symbol", "display");
+    displayMenu->setEnabled(false);
+    displayChoices = new QActionGroup(this);
     if (!viewOnly) {
-      auto* kernel = quality->addMenu("远控内核");
-      kernel->addAction(
-        "Moonlight", this, [this] { send({ { "action", "kernel" }, { "moonlight", true } }); });
-      kernel->addAction(
-        "RustDesk", this, [this] { send({ { "action", "kernel" }, { "moonlight", false } }); });
-      resolution = quality->addMenu("屏幕分辨率");
+      displaySeparator = displayMenu->addSeparator();
+      resolution = displayMenu->addMenu("远端分辨率");
       resolution->setEnabled(false);
     }
-    auto* window = menu->addMenu("窗口");
-    auto* stretch = window->addAction("铺满画面");
-    stretch->setCheckable(true);
-    connect(stretch, &QAction::toggled, this, [this](bool on) {
-      screen->stretch = on;
-      screen->update();
+    nextDisplay = controls->addAction("切换下一个屏幕", this, [this] {
+      selectDisplay((currentDisplay + 1) % displayChoices->actions().size());
     });
-
-    auto* sound = menu->addMenu("声音");
-    sound->addAction("切换远程静音", this, [this] { toggle("disable-audio"); });
-    sound->addAction("调节音量…", this, [this] {
-      auto* dialog = new QInputDialog(this);
-      dialog->setAttribute(Qt::WA_DeleteOnClose);
-      dialog->setWindowTitle("远程音量");
-      dialog->setLabelText("音量 (%)");
-      dialog->setInputMode(QInputDialog::IntInput);
-      dialog->setIntRange(0, 100);
-      dialog->setIntValue(volume);
-      connect(dialog, &QDialog::accepted, this, [this, dialog] {
-        volume = dialog->intValue();
-        send({ { "action", "volume" }, { "percent", volume } });
-      });
-      dialog->open();
-    });
+    nextDisplay->setProperty("symbol", "rectangle.on.rectangle");
+    nextDisplay->setEnabled(false);
+    controls->addSeparator();
+    buildQualityMenu(controls);
+    buildWindowMenu(controls);
+    buildSoundMenu(controls);
 
     if (!viewOnly) {
-      voice = sound->addAction("语音通话");
-      voice->setCheckable(true);
-      connect(voice, &QAction::triggered, this, [this](bool enabled) {
-        send({ { "action", "voice" }, { "enabled", enabled } });
+      buildControlMenus(controls);
+      virtualDisplay = new QAction("添加虚拟显示屏", this);
+      virtualDisplay->setEnabled(false);
+      connect(virtualDisplay, &QAction::triggered, this, [this] {
+        virtualDisplay->setEnabled(false);
+        send({ { "action", "virtualDisplay" }, { "index", nextVirtual }, { "enabled", true } });
+        QTimer::singleShot(30000, this, [this] { updateVirtualDisplay(); });
       });
-      auto* security = menu->addMenu("安全");
-      security->addAction("锁定远程桌面", this, [this] { send({ { "action", "lock" } }); });
-      security->addAction("发送 Ctrl+Alt+Del", this, [this] { send({ { "action", "ctrlAltDel" } }); });
-      security->addAction("切换远端输入阻止", this, [this] { toggle("block-input"); });
-      auto* tools = menu->addMenu("工具");
-      tools->addAction("文件传输", this, [this] { send({ { "action", "openTool" }, { "tool", "files" } }); });
-      tools->addAction(
-        "端口映射", this, [this] { send({ { "action", "openTool" }, { "tool", "tunnel" } }); });
-      auto* devices = menu->addMenu("外设");
-      devices->addAction("切换剪贴板同步", this, [this] { toggle("disable-clipboard"); });
     }
-    auto* stats = menu->addAction("显示网络状态");
+    auto* stats = section(controls, "更多", "command")->addAction("显示网络状态");
     stats->setCheckable(true);
     connect(stats, &QAction::toggled, this, [this](bool enabled) {
       showStats = enabled;
       refreshStats();
     });
-    menu->addSeparator();
-    menu->addAction("切换全屏", this, [this] { isFullScreen() ? showNormal() : showFullScreen(); });
-    menu->addAction("断开会话", this, &QWidget::close);
+    controls->addSeparator();
+    fullscreen = controls->addAction("进入全屏幕", this, [this] {
+      isFullScreen() ? showNormal() : showFullScreen();
+    });
+    fullscreen->setProperty("symbol", "arrow.up.left.and.arrow.down.right");
+    controls->addSeparator();
+    auto* disconnect = controls->addAction("退出远控", this, &QWidget::close);
+    disconnect->setProperty("symbol", "rectangle.portrait.and.arrow.right");
+    disconnect->setProperty("destructive", true);
 
-    layout->addWidget(header);
+#ifndef Q_OS_MACOS
+    layout->addWidget(buildQtHeader(controls));
+#endif
     layout->addWidget(status);
     screen = new Screen(viewOnly, [this](QJsonObject action) { send(action); });
     layout->addWidget(screen, 1);
     setCentralWidget(content);
+#ifdef Q_OS_MACOS
+    toolbar = std::make_unique<MacSessionToolbar>(*this, device, *displayMenu, *controls, virtualDisplay, voice);
+#endif
 
-    connect(displays, &QComboBox::activated, this, [this](int index) {
-      send({ { "action", "display" }, { "index", index } });
-    });
-    connect(virtualDisplay, &QPushButton::clicked, this, [this] {
-      if (isWindows && nextVirtual >= 0) {
-        virtualDisplay->setEnabled(false);
-        send({ { "action", "virtualDisplay" }, { "index", nextVirtual }, { "enabled", true } });
-        QTimer::singleShot(
-          30000, this, [this] { virtualDisplay->setEnabled(isWindows && nextVirtual >= 0); });
-      }
-    });
     auto* timer = new QTimer(this);
     connect(timer, &QTimer::timeout, this, [this] { refreshStats(); });
     timer->start(1000);
@@ -714,51 +647,74 @@ protected:
     if (type == "geometry") {
       screen->remote =
         QRect(number(event, "x"), number(event, "y"), number(event, "width"), number(event, "height"));
+      refreshResolution();
       embeddedCursor = flag(event, "embedded");
       if (embeddedCursor && !viewOnly)
         screen->setCursor(Qt::BlankCursor);
     } else if (type == "displays") {
-      displays->clear();
+      for (auto* choice : displayChoices->actions())
+        delete choice;
       const auto items = event["items"].toArray();
       for (int i = 0; i < items.size(); ++i) {
         const auto name = text(items.at(i).toObject(), "name").trimmed();
-        displays->addItem(name.isEmpty() ? QString("显示屏 %1").arg(i + 1) : name);
+        auto caption = QString("显示屏 %1").arg(i + 1);
+        if (!name.isEmpty() && name != caption)
+          caption += " (" + name + ')';
+        auto* choice = new QAction(caption, displayChoices);
+        choice->setCheckable(true);
+        displayMenu->insertAction(displaySeparator, choice);
+        connect(choice, &QAction::triggered, this, [this, i] {
+          selectDisplay(i);
+        });
       }
-      displays->setCurrentIndex(currentDisplay);
+      nextDisplay->setEnabled(items.size() > 1);
+      refreshDisplay();
     } else if (type == "display") {
       currentDisplay = number(event, "index");
-      displays->setCurrentIndex(currentDisplay);
+      refreshDisplay();
     } else if (type == "resolutions" && resolution) {
       resolution->clear();
       for (const auto value : event["items"].toArray()) {
         const auto size = value.toObject();
         const int width = number(size, "width");
         const int height = number(size, "height");
-        resolution->addAction(QString("%1 × %2").arg(width).arg(height), this, [this, width, height] {
+        auto* choice = resolution->addAction(QString("%1 × %2").arg(width).arg(height), this, [this, width, height] {
+          refreshResolution();
           send({ { "action", "resolution" },
                  { "index", currentDisplay },
                  { "width", width },
                  { "height", height } });
         });
+        choice->setCheckable(true);
+        choice->setData(QSize(width, height));
       }
-      resolution->setEnabled(!resolution->isEmpty());
+      refreshResolution();
     } else if (type == "connection") {
+      const bool secured = flag(event, "secured");
       path = flag(event, "direct") ? "直连" : "中继";
-      path += flag(event, "secured") ? " · 加密" : "";
+      path += secured ? " · 加密" : "";
+#ifdef Q_OS_MACOS
+      toolbar->setConnection(path, secured);
+#else
       connection->setText(path);
+#endif
     } else if (type == "quality") {
       quality = event;
       refreshStats();
     } else if (type == "peer") {
       isWindows = text(event, "platform") == "Windows";
-      virtualDisplay->setEnabled(!viewOnly && isWindows && nextVirtual >= 0);
+      updateVirtualDisplay();
     } else if (type == "virtualDisplay") {
       nextVirtual = event["index"].toInt(-1);
-      virtualDisplay->setEnabled(!viewOnly && isWindows && nextVirtual >= 0);
+      updateVirtualDisplay();
     } else if (type == "options") {
       volume = number(event, "volume");
+#ifdef Q_OS_MACOS
+      const QSignalBlocker guard(volumeSlider);
+      volumeSlider->setValue(volume);
+#endif
       setBitrateLabel(number(event, "targetMbps"));
-      frameRateMenu->setTitle(QString("帧率 · %1 fps").arg(number(event, "targetFps")));
+      setFrameRateLabel(number(event, "targetFps"));
     } else if (type == "cursor" && !viewOnly) {
       QPixmap pixmap;
       if (pixmap.loadFromData(QByteArray::fromBase64(text(event, "png").toLatin1()), "PNG")) {
@@ -778,17 +734,35 @@ protected:
     }
   }
 
+  void changeEvent(QEvent* event) override
+  {
+    SessionWindow::changeEvent(event);
+    if (event->type() == QEvent::WindowStateChange && fullscreen)
+      fullscreen->setText(isFullScreen() ? "退出全屏幕" : "进入全屏幕");
+  }
+
 private:
   const bool viewOnly;
   Screen* screen;
-  QComboBox* displays;
-  QPushButton* virtualDisplay;
-  QLabel* connection;
-  QLabel* elapsed;
+  QMenu* displayMenu;
+  QActionGroup* displayChoices;
+  QAction* displaySeparator = nullptr;
+  QAction* nextDisplay;
+  QAction* virtualDisplay = nullptr;
   QAction* voice = nullptr;
+  QAction* fullscreen = nullptr;
   QMenu* resolution = nullptr;
   QMenu* bitrateMenu;
   QMenu* frameRateMenu;
+#ifdef Q_OS_MACOS
+  std::unique_ptr<MacSessionToolbar> toolbar;
+  QSlider* bitrateSlider;
+  QSlider* volumeSlider;
+#else
+  QToolButton* displayButton;
+  QLabel* connection;
+  QLabel* elapsed;
+#endif
   QElapsedTimer clock;
   QHash<QString, QCursor> cursors;
   QJsonObject quality;
@@ -801,12 +775,259 @@ private:
   int currentDisplay = 0;
   int targetBitrate = 0;
 
+  static QMenu* section(QMenu* parent, const QString& name, const char* symbol)
+  {
+    auto* menu = parent->addMenu(name);
+    menu->menuAction()->setProperty("symbol", symbol);
+    return menu;
+  }
+
+  void buildQualityMenu(QMenu* controls)
+  {
+    auto* quality = section(controls, "画质", "photo");
+    bitrateMenu = quality->addMenu("码率");
+    bitrateMenu->addAction("自动", this, [this] { setBitrate(0); })->setData(0);
+    for (int mbps : { 30, 14, 8 }) {
+      auto* preset = bitrateMenu->addAction(QString("%1 Mbps").arg(mbps), this, [this, mbps] {
+        setBitrate(mbps);
+      });
+      preset->setData(mbps);
+    }
+    for (auto* preset : bitrateMenu->actions())
+      preset->setCheckable(true);
+    bitrateMenu->addSeparator();
+#ifdef Q_OS_MACOS
+    auto* custom = bitrateMenu->addMenu("自定义");
+    bitrateSlider = addSlider(custom, "码率", " Mbps", 1, 100, 20);
+    custom->addAction("应用自定义码率", this, [this] { setBitrate(bitrateSlider->value()); });
+    connect(bitrateSlider, &QSlider::valueChanged, this, [this](int mbps) { setBitrate(mbps); });
+#else
+    bitrateMenu->addAction("自定义…", this, [this] {
+      bool accepted = false;
+      const int mbps = QInputDialog::getInt(this, "串流码率", "目标码率 (Mbps)",
+                                           targetBitrate > 0 ? targetBitrate : 20, 1, 100, 1, &accepted);
+      if (accepted)
+        setBitrate(mbps);
+    });
+#endif
+    auto* encoding = quality->addMenu("编码预设");
+    const std::array<std::pair<const char*, const char*>, 3> levels{
+      { { "均衡", "balanced" }, { "清晰优先", "best" }, { "流畅优先", "low" } }
+    };
+    for (const auto& level : levels) {
+      encoding->addAction(QString::fromUtf8(level.first), this, [this, mode = level.second] {
+        send({ { "action", "quality" }, { "quality", QLatin1String(mode) } });
+        setBitrateLabel(0);
+      });
+    }
+    frameRateMenu = quality->addMenu("帧率");
+    for (int fps : { 144, 120, 90, 60, 30 }) {
+      auto* rate = frameRateMenu->addAction(QString("%1 帧").arg(fps), this, [this, fps] {
+        send({ { "action", "frameRate" }, { "fps", fps } });
+        setFrameRateLabel(fps);
+      });
+      rate->setCheckable(true);
+      rate->setData(fps);
+    }
+    if (!viewOnly) {
+      quality->addSeparator();
+      auto* kernel = quality->addMenu("远控内核");
+      kernel->addAction(
+        "Moonlight", this, [this] { send({ { "action", "kernel" }, { "moonlight", true } }); });
+      kernel->addAction(
+        "RustDesk", this, [this] { send({ { "action", "kernel" }, { "moonlight", false } }); });
+    }
+  }
+
+  void buildWindowMenu(QMenu* controls)
+  {
+    auto* menu = section(controls, "窗口", "macwindow");
+    auto* sizing = new QActionGroup(menu);
+    const auto addMode = [this, menu, sizing](const QString& name, Screen::Sizing mode) {
+      auto* action = menu->addAction(name, this, [this, mode] {
+        screen->sizing = mode;
+        screen->update();
+      });
+      action->setCheckable(true);
+      action->setChecked(mode == Screen::Sizing::Fit);
+      sizing->addAction(action);
+    };
+    addMode("自适应", Screen::Sizing::Fit);
+    addMode("实际大小 1:1", Screen::Sizing::Actual);
+    addMode("铺满画面", Screen::Sizing::Stretch);
+#ifdef Q_OS_MACOS
+    menu->addSeparator();
+    auto* opacity = addSlider(menu->addMenu("不透明度"), "不透明度", "%", 30, 100, 100);
+    connect(opacity, &QSlider::valueChanged, this, [this](int percent) {
+      setWindowOpacity(percent / 100.0);
+    });
+#endif
+  }
+
+  void buildSoundMenu(QMenu* controls)
+  {
+    auto* sound = section(controls, "声音", "speaker.wave.2");
+#ifdef Q_OS_MACOS
+    volumeSlider = addSlider(sound, "音量", "%", 0, 100, volume);
+    connect(volumeSlider, &QSlider::valueChanged, this, [this](int percent) { setVolume(percent); });
+#else
+    sound->addAction("调节音量…", this, [this] {
+      auto* dialog = new QInputDialog(this);
+      dialog->setAttribute(Qt::WA_DeleteOnClose);
+      dialog->setWindowTitle("远程音量");
+      dialog->setLabelText("音量 (%)");
+      dialog->setInputMode(QInputDialog::IntInput);
+      dialog->setIntRange(0, 100);
+      dialog->setIntValue(volume);
+      connect(dialog, &QDialog::accepted, this, [this, dialog] { setVolume(dialog->intValue()); });
+      dialog->open();
+    });
+#endif
+    sound->addAction("切换远程静音", this, [this] { toggle("disable-audio"); });
+  }
+
+  void buildControlMenus(QMenu* controls)
+  {
+    auto* security = section(controls, "安全", "lock.shield");
+    security->addAction("锁定远程桌面", this, [this] { send({ { "action", "lock" } }); });
+    security->addAction("发送 Ctrl+Alt+Del", this, [this] { send({ { "action", "ctrlAltDel" } }); });
+    security->addAction("切换远端输入阻止", this, [this] { toggle("block-input"); });
+
+    auto* devices = section(controls, "外设", "cable.connector");
+    devices->addAction("切换剪贴板同步", this, [this] { toggle("disable-clipboard"); });
+    voice = devices->addAction("语音通话");
+    voice->setCheckable(true);
+    connect(voice, &QAction::triggered, this, [this](bool enabled) {
+      send({ { "action", "voice" }, { "enabled", enabled } });
+    });
+
+    auto* tools = section(controls, "工具", "shippingbox");
+    tools->addAction("文件传输", this, [this] { send({ { "action", "openTool" }, { "tool", "files" } }); });
+    tools->addAction(
+      "端口映射", this, [this] { send({ { "action", "openTool" }, { "tool", "tunnel" } }); });
+  }
+
+#ifdef Q_OS_MACOS
+  static QSlider* addSlider(QMenu* menu, const QString& caption, const QString& unit,
+                            int minimum, int maximum, int value)
+  {
+    auto* action = new QWidgetAction(menu);
+    action->setText(caption);
+    auto* slider = new QSlider(Qt::Horizontal);
+    slider->setRange(minimum, maximum);
+    slider->setValue(value);
+    slider->setProperty("unit", unit);
+    action->setDefaultWidget(slider);
+    menu->addAction(action);
+    return slider;
+  }
+#else
+  QWidget* buildQtHeader(QMenu* controls)
+  {
+    auto* header = new QWidget;
+    header->setObjectName("sessionBar");
+    auto* bar = new QHBoxLayout(header);
+    bar->setContentsMargins(14, 8, 14, 8);
+    bar->addWidget(title(device));
+    displayButton = new QToolButton;
+    displayButton->setText(displayMenu->title());
+    displayButton->setMenu(displayMenu);
+    displayButton->setPopupMode(QToolButton::InstantPopup);
+    displayButton->setEnabled(false);
+    bar->addWidget(displayButton);
+    if (virtualDisplay) {
+      auto* add = new QPushButton("＋");
+      add->setToolTip(virtualDisplay->text());
+      add->setEnabled(virtualDisplay->isEnabled());
+      connect(add, &QPushButton::clicked, virtualDisplay, &QAction::trigger);
+      connect(virtualDisplay, &QAction::changed, add, [this, add] {
+        add->setEnabled(virtualDisplay->isEnabled());
+      });
+      bar->addWidget(add);
+    }
+    connection = label("连接中");
+    bar->addWidget(connection);
+    elapsed = label("00:00:00");
+    bar->addWidget(elapsed);
+    bar->addStretch();
+    auto* control = new QToolButton;
+    control->setText(controls->title());
+    control->setMenu(controls);
+    control->setPopupMode(QToolButton::InstantPopup);
+    bar->addWidget(control);
+    return header;
+  }
+#endif
+
+  void selectDisplay(int index)
+  {
+    refreshDisplay();
+    send({ { "action", "display" }, { "index", index } });
+  }
+
+  void refreshDisplay()
+  {
+    const auto choices = displayChoices->actions();
+    int index = 0;
+    for (auto* choice : choices)
+      choice->setChecked(index++ == currentDisplay);
+    const auto* current = choices.value(currentDisplay);
+    const auto name = current ? current->text() : QStringLiteral("显示屏");
+    displayMenu->setTitle(name);
+    displayMenu->setEnabled(!choices.isEmpty());
+    refreshResolution();
+#ifdef Q_OS_MACOS
+    toolbar->setDisplay(name, !choices.isEmpty());
+#else
+    displayButton->setText(name);
+    displayButton->setEnabled(!choices.isEmpty());
+#endif
+  }
+
+  void refreshResolution()
+  {
+    if (!resolution)
+      return;
+    resolution->setEnabled(!resolution->isEmpty() && currentDisplay >= 0);
+    for (auto* choice : resolution->actions())
+      choice->setChecked(choice->data().toSize() == screen->remote.size());
+  }
+
+  void updateVirtualDisplay()
+  {
+    if (virtualDisplay)
+      virtualDisplay->setEnabled(isWindows && nextVirtual >= 0);
+  }
+
   void toggle(const QString& option) { send({ { "action", "toggle" }, { "option", option } }); }
+
+  void setVolume(int percent)
+  {
+    volume = percent;
+    send({ { "action", "volume" }, { "percent", percent } });
+  }
 
   void setBitrateLabel(int mbps)
   {
     targetBitrate = mbps;
     bitrateMenu->setTitle(mbps == 0 ? QStringLiteral("码率 · 自动") : QString("码率 · %1 Mbps").arg(mbps));
+    for (auto* preset : bitrateMenu->actions()) {
+      if (preset->isCheckable())
+        preset->setChecked(preset->data().toInt() == mbps);
+    }
+#ifdef Q_OS_MACOS
+    if (mbps > 0) {
+      const QSignalBlocker guard(bitrateSlider);
+      bitrateSlider->setValue(mbps);
+    }
+#endif
+  }
+
+  void setFrameRateLabel(int fps)
+  {
+    frameRateMenu->setTitle(QString("帧率 · %1 fps").arg(fps));
+    for (auto* rate : frameRateMenu->actions())
+      rate->setChecked(rate->data().toInt() == fps);
   }
 
   void setBitrate(int mbps)
@@ -822,7 +1043,11 @@ private:
                         .arg(seconds / 3600, 2, 10, QChar('0'))
                         .arg((seconds / 60) % 60, 2, 10, QChar('0'))
                         .arg(seconds % 60, 2, 10, QChar('0'));
+#ifdef Q_OS_MACOS
+    toolbar->setElapsed(time);
+#else
     elapsed->setText(time);
+#endif
     screen->stats.clear();
     if (showStats) {
       const auto kernel = text(quality, "kernel") == "moonlight" ? "Moonlight" : "RustDesk";
