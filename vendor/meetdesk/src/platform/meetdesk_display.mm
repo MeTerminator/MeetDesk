@@ -3,6 +3,8 @@
 #import <CoreGraphics/CoreGraphics.h>
 #include <dlfcn.h>
 #include <map>
+#include <set>
+#import <CoreAudio/CoreAudio.h>
 #include <vector>
 #include <mutex>
 
@@ -30,7 +32,7 @@ using Configure = CGError (*)(CGDisplayConfigRef, CGDirectDisplayID, bool);
 Configure configure = reinterpret_cast<Configure>(dlsym(RTLD_DEFAULT, "CGSConfigureDisplayEnabled"));
 std::mutex mutex;
 struct SessionDisplays {
-    std::vector<MDVirtualDisplay *> extra;
+    std::map<int, MDVirtualDisplay *> extra;
     MDVirtualDisplay *exclusive = nil;
     std::vector<CGDirectDisplayID> disabled;
 };
@@ -44,20 +46,28 @@ MDVirtualDisplay *createDisplay() {
     desc.productID = 1;
     desc.serialNum = ++serial;
     desc.sizeInMillimeters = CGSizeMake(600, 338);
-    desc.maxPixelsWide = 3840;
-    desc.maxPixelsHigh = 2160;
+    auto primary = CGDisplayCopyDisplayMode(CGMainDisplayID());
+    if (!primary) return nil;
+    unsigned width = CGDisplayModeGetPixelWidth(primary);
+    unsigned height = CGDisplayModeGetPixelHeight(primary);
+    double rate = CGDisplayModeGetRefreshRate(primary);
+    CGDisplayModeRelease(primary);
+    if (rate <= 0) {
+        for (NSScreen *screen in NSScreen.screens)
+            if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == CGMainDisplayID())
+                if (@available(macOS 12.0, *)) rate = screen.maximumFramesPerSecond;
+    }
+    desc.maxPixelsWide = width;
+    desc.maxPixelsHigh = height;
     desc.queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
     MDVirtualDisplay *display = [[NSClassFromString(@"CGVirtualDisplay") alloc] initWithDescriptor:desc];
     MDDisplaySettings *settings = [NSClassFromString(@"CGVirtualDisplaySettings") new];
-    settings.hiDPI = 1;
-    NSMutableArray *modes = [NSMutableArray array];
-    for (auto size : {CGSizeMake(1920,1080), CGSizeMake(1280,720)}) {
-        MDDisplayMode *mode = [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
-            initWithWidth:size.width height:size.height refreshRate:60];
-        if (mode) [modes addObject:mode];
-    }
-    settings.modes = modes;
-    if (!modes.count || ![display applySettings:settings]) return nil;
+    settings.hiDPI = 0;
+    MDDisplayMode *mode = [[NSClassFromString(@"CGVirtualDisplayMode") alloc]
+        initWithWidth:width height:height refreshRate:rate > 0 ? rate : 60];
+    if (!mode) return nil;
+    settings.modes = @[mode];
+    if (![display applySettings:settings]) return nil;
     return display;
 }
 
@@ -72,6 +82,53 @@ bool setEnabled(const std::vector<CGDirectDisplayID>& displays, bool enabled) {
     }
     return CGCompleteDisplayConfiguration(txn, kCGConfigureForAppOnly) == kCGErrorSuccess;
 }
+}
+
+namespace {
+std::set<int> muteOwners;
+AudioDeviceID mutedDevice = kAudioObjectUnknown;
+UInt32 originalMute = 0;
+bool setSpeakerMute(bool enable) {
+    AudioObjectPropertyAddress property{kAudioHardwarePropertyDefaultOutputDevice,
+        kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 length = sizeof(mutedDevice);
+    if (enable && AudioObjectGetPropertyData(kAudioObjectSystemObject, &property, 0, nullptr,
+                                              &length, &mutedDevice) != noErr) return false;
+    property.mSelector = kAudioDevicePropertyMute;
+    property.mScope = kAudioDevicePropertyScopeOutput;
+    if (enable && AudioObjectGetPropertyData(mutedDevice, &property, 0, nullptr, &length,
+                                              &originalMute) != noErr) return false;
+    UInt32 value = enable ? 1 : originalMute;
+    return AudioObjectSetPropertyData(mutedDevice, &property, 0, nullptr, sizeof(value), &value) == noErr;
+}
+bool releaseMute(int owner) {
+    if (!muteOwners.count(owner)) return true;
+    if (muteOwners.size() == 1 && !setSpeakerMute(false)) return false;
+    muteOwners.erase(owner);
+    return true;
+}
+}
+
+extern "C" bool meetdesk_host_mute(int owner, bool enable) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!enable) return releaseMute(owner);
+    if (muteOwners.empty() && !setSpeakerMute(true)) return false;
+    muteOwners.insert(owner);
+    return true;
+}
+
+extern "C" unsigned meetdesk_display_rate(const char *name) {
+    auto id = static_cast<CGDirectDisplayID>(strtoul(name, nullptr, 10));
+    auto mode = CGDisplayCopyDisplayMode(id);
+    if (!mode) return 0;
+    double rate = CGDisplayModeGetRefreshRate(mode);
+    CGDisplayModeRelease(mode);
+    if (rate <= 0) {
+        for (NSScreen *screen in NSScreen.screens)
+            if ([screen.deviceDescription[@"NSScreenNumber"] unsignedIntValue] == id)
+                if (@available(macOS 12.0, *)) rate = screen.maximumFramesPerSecond;
+    }
+    return static_cast<unsigned>(rate + 0.5);
 }
 
 extern "C" bool meetdesk_display_supported() {
@@ -99,7 +156,7 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
         if (CGGetActiveDisplayList(64, active, &count) != kCGErrorSuccess || count == 64) return false;
         MDVirtualDisplay *display = createDisplay();
         if (!display) return false;
-        if (!exclusive) { state.extra.push_back(display); return true; }
+        if (!exclusive) { state.extra.emplace(serial, display); return true; }
         for (int i = 0; i < 40 && !CGDisplayIsActive(display.displayID); ++i)
             [NSThread sleepForTimeInterval:0.05];
         if (!CGDisplayIsActive(display.displayID)) return false;
@@ -124,9 +181,35 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
 
 extern "C" void meetdesk_display_release(int owner) {
     std::lock_guard<std::mutex> lock(mutex);
+    releaseMute(owner);
     auto it = sessions.find(owner);
     if (it == sessions.end()) return;
     if (it->second.exclusive && !setEnabled(it->second.disabled, true))
         CGRestorePermanentDisplayConfiguration();
     sessions.erase(it);
+}
+
+extern "C" int meetdesk_extra_name(int owner, unsigned slot, char *out, unsigned capacity) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto session = sessions.find(owner);
+    if (session == sessions.end() || slot >= session->second.extra.size()) return 0;
+    auto it = std::next(session->second.extra.begin(), slot);
+    auto name = std::to_string(it->second.displayID);
+    if (name.size() >= capacity) return 0;
+    memcpy(out, name.c_str(), name.size() + 1);
+    return it->first;
+}
+
+extern "C" bool meetdesk_extra_remove(int owner, int key) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto session = sessions.find(owner);
+    if (session == sessions.end() || session->second.exclusive) return false;
+    auto& extra = session->second.extra;
+    auto it = extra.find(key);
+    if (it == extra.end()) return false;
+    auto id = it->second.displayID;
+    extra.erase(it);
+    for (int attempt = 0; attempt < 60 && CGDisplayIsActive(id); ++attempt)
+        [NSThread sleepForTimeInterval:0.05];
+    return true;
 }

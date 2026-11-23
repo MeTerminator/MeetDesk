@@ -2,7 +2,12 @@
 // handle closes, including when the host process exits unexpectedly.
 #include <windows.h>
 #include <swdevice.h>
+#include "meetdesk_display_mode.h"
+#include <mmdeviceapi.h>
+#include <endpointvolume.h>
+#include <set>
 #include <newdev.h>
+#include <algorithm>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -35,7 +40,8 @@ struct Topology {
 };
 
 struct SessionDisplays {
-    std::vector<HSWDEVICE> extra;
+    struct Extra { HSWDEVICE handle; std::wstring instance; };
+    std::map<int, Extra> extra;
     HSWDEVICE exclusive = nullptr;
     Topology previous;
 };
@@ -70,6 +76,56 @@ bool isAdapter(const DISPLAYCONFIG_PATH_INFO& path, const std::wstring& instance
 void CALLBACK created(HSWDEVICE, HRESULT, PVOID, PCWSTR) {}
 }
 
+namespace {
+std::set<int> muteOwners;
+std::wstring mutedDevice;
+BOOL originalMute = FALSE;
+bool setSpeakerMute(bool enable) {
+    const auto init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+    if (FAILED(init) && init != RPC_E_CHANGED_MODE) return false;
+    IMMDeviceEnumerator *enumerator = nullptr;
+    IMMDevice *device = nullptr;
+    IAudioEndpointVolume *volume = nullptr;
+    LPWSTR id = nullptr;
+    HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+        __uuidof(IMMDeviceEnumerator), reinterpret_cast<void**>(&enumerator));
+    if (SUCCEEDED(hr)) hr = enable ? enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device)
+                                   : enumerator->GetDevice(mutedDevice.c_str(), &device);
+    if (SUCCEEDED(hr)) hr = device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, nullptr,
+                                             reinterpret_cast<void**>(&volume));
+    if (SUCCEEDED(hr) && enable) hr = device->GetId(&id);
+    if (SUCCEEDED(hr) && enable) hr = volume->GetMute(&originalMute);
+    if (SUCCEEDED(hr)) hr = volume->SetMute(enable ? TRUE : originalMute, nullptr);
+    if (SUCCEEDED(hr) && enable) mutedDevice = id;
+    CoTaskMemFree(id);
+    if (volume) volume->Release();
+    if (device) device->Release();
+    if (enumerator) enumerator->Release();
+    if (SUCCEEDED(init)) CoUninitialize();
+    return SUCCEEDED(hr);
+}
+bool releaseMute(int owner) {
+    if (!muteOwners.count(owner)) return true;
+    if (muteOwners.size() == 1 && !setSpeakerMute(false)) return false;
+    muteOwners.erase(owner);
+    return true;
+}
+}
+
+extern "C" bool meetdesk_host_mute(int owner, bool enable) {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (!enable) return releaseMute(owner);
+    if (muteOwners.empty() && !setSpeakerMute(true)) return false;
+    muteOwners.insert(owner);
+    return true;
+}
+
+extern "C" unsigned meetdesk_display_rate(const char *name) {
+    DEVMODEA mode{};
+    mode.dmSize = sizeof(mode);
+    return EnumDisplaySettingsA(name, ENUM_CURRENT_SETTINGS, &mode) ? mode.dmDisplayFrequency : 0;
+}
+
 extern "C" bool meetdesk_display_supported() {
     return !driverInf().empty();
 }
@@ -84,7 +140,7 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
             SwDeviceClose(state.exclusive);
             state.exclusive = nullptr;
         } else if (!exclusive) {
-            for (auto handle : state.extra) SwDeviceClose(handle);
+            for (auto handle : state.extra) SwDeviceClose(handle.second.handle);
             state.extra.clear();
         }
         return true;
@@ -92,8 +148,11 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     if (exclusive && state.exclusive) return true;
     for (auto& entry : sessions) if (entry.second.exclusive) return false;
     if (state.extra.size() >= 8) return false;
+    DEVMODEW primary{};
+    primary.dmSize = sizeof(primary);
+    bool haveMode = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &primary);
     Topology previous;
-    if (exclusive && !previous.read()) return false;
+    if (!previous.read() && exclusive) return false;
     auto inf = driverInf();
     if (inf.empty()) return false;
     BOOL reboot = FALSE;
@@ -108,14 +167,63 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     info.CapabilityFlags = SWDeviceCapabilitiesDriverRequired | SWDeviceCapabilitiesRemovable |
                            SWDeviceCapabilitiesSilentInstall;
     HSWDEVICE handle = nullptr;
-    if (FAILED(SwDeviceCreate(L"MeetDesk", L"HTREE\\ROOT\\0", &info, 0, nullptr, created, nullptr, &handle)))
+    MeetDeskDisplayMode preferred{primary.dmPelsWidth, primary.dmPelsHeight, primary.dmDisplayFrequency};
+    for (const auto& path : previous.paths) {
+        if (!haveMode || path.sourceInfo.modeInfoIdx >= previous.modes.size()) continue;
+        const auto& source = previous.modes[path.sourceInfo.modeInfoIdx].sourceMode;
+        if (source.position.x || source.position.y || source.width != preferred.Width || source.height != preferred.Height) continue;
+        auto rate = path.targetInfo.refreshRate;
+        if (rate.Numerator && rate.Denominator) {
+            preferred.VSync = rate.Numerator;
+            preferred.Denominator = rate.Denominator;
+            break;
+        }
+    }
+    DEVPROPERTY property{};
+    property.CompKey.Key = MeetDeskPreferredModeKey;
+    property.CompKey.Store = DEVPROP_STORE_SYSTEM;
+    property.Type = DEVPROP_TYPE_BINARY;
+    property.BufferSize = sizeof(preferred);
+    property.Buffer = &preferred;
+    if (FAILED(SwDeviceCreate(L"MeetDesk", L"HTREE\\ROOT\\0", &info, haveMode ? 1 : 0,
+                              haveMode ? &property : nullptr, created, nullptr, &handle)))
         return false;
     for (int i = 0; i < 60; ++i) {
         Topology current;
         if (current.read()) {
             for (auto path : current.paths) {
                 if (!isAdapter(path, instance)) continue;
-                if (!exclusive) { state.extra.push_back(handle); return true; }
+                DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+                source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(source), path.sourceInfo.adapterId, path.sourceInfo.id};
+                if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS) continue;
+                const auto rate = path.targetInfo.refreshRate;
+                bool matchesPrimary = false;
+                if (haveMode && path.sourceInfo.modeInfoIdx < current.modes.size() && rate.Denominator) {
+                    const auto& mode = current.modes[path.sourceInfo.modeInfoIdx].sourceMode;
+                    matchesPrimary = mode.width == preferred.Width && mode.height == preferred.Height &&
+                        UINT64(rate.Numerator) * preferred.Denominator == UINT64(preferred.VSync) * rate.Denominator;
+                }
+                if (haveMode && !matchesPrimary) {
+                    DEVMODEW mode{};
+                    mode.dmSize = sizeof(mode);
+                    mode.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+                    mode.dmPelsWidth = primary.dmPelsWidth;
+                    mode.dmPelsHeight = primary.dmPelsHeight;
+                    mode.dmDisplayFrequency = primary.dmDisplayFrequency;
+                    if (ChangeDisplaySettingsExW(source.viewGdiDeviceName, &mode, nullptr, 0, nullptr) != DISP_CHANGE_SUCCESSFUL) {
+                        SwDeviceClose(handle);
+                        return false;
+                    }
+                    if (exclusive && !current.read()) { SwDeviceClose(handle); return false; }
+                    if (exclusive) {
+                        for (const auto& updated : current.paths)
+                            if (isAdapter(updated, instance)) { path = updated; break; }
+                    }
+                }
+                if (!exclusive) {
+                    state.extra.emplace(serial, SessionDisplays::Extra{handle, instance});
+                    return true;
+                }
                 Topology only;
                 if (path.sourceInfo.modeInfoIdx < current.modes.size()) {
                     only.modes.push_back(current.modes[path.sourceInfo.modeInfoIdx]);
@@ -152,6 +260,7 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
 
 extern "C" void meetdesk_display_release(int owner) {
     std::lock_guard<std::mutex> lock(mutex);
+    releaseMute(owner);
     auto it = sessions.find(owner);
     if (it == sessions.end()) return;
     if (it->second.exclusive) {
@@ -159,6 +268,48 @@ extern "C" void meetdesk_display_release(int owner) {
         SwDeviceClose(it->second.exclusive);
         if (!restored) SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
     }
-    for (auto handle : it->second.extra) SwDeviceClose(handle);
+    for (auto handle : it->second.extra) SwDeviceClose(handle.second.handle);
     sessions.erase(it);
+}
+
+extern "C" int meetdesk_extra_name(int owner, unsigned slot, char *out, unsigned capacity) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto session = sessions.find(owner);
+    if (session == sessions.end() || slot >= session->second.extra.size()) return 0;
+    auto it = std::next(session->second.extra.begin(), slot);
+    Topology current;
+    if (!current.read()) return 0;
+    std::wstring sourceName;
+    for (const auto& path : current.paths) {
+        if (!isAdapter(path, it->second.instance)) continue;
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+        source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(source), path.sourceInfo.adapterId, path.sourceInfo.id};
+        if (DisplayConfigGetDeviceInfo(&source.header) == ERROR_SUCCESS) sourceName = source.viewGdiDeviceName;
+        break;
+    }
+    if (sourceName.empty()) return -1; // Disconnected or hidden by privacy mode.
+    auto name = std::string(sourceName.begin(), sourceName.end());
+    if (name.size() >= capacity) return 0;
+    memcpy(out, name.c_str(), name.size() + 1);
+    return it->first;
+}
+
+extern "C" bool meetdesk_extra_remove(int owner, int key) {
+    std::lock_guard<std::mutex> lock(mutex);
+    auto session = sessions.find(owner);
+    if (session == sessions.end() || session->second.exclusive) return false;
+    auto& extra = session->second.extra;
+    auto it = extra.find(key);
+    if (it == extra.end()) return false;
+    const auto instance = it->second.instance;
+    SwDeviceClose(it->second.handle);
+    extra.erase(it);
+    // SwDeviceClose starts asynchronous PnP removal. Wait for the topology that the reply describes.
+    for (int attempt = 0; attempt < 60; ++attempt) {
+        Topology current;
+        if (current.read() && std::none_of(current.paths.begin(), current.paths.end(),
+            [&](const auto& path) { return isAdapter(path, instance); })) break;
+        Sleep(50);
+    }
+    return true;
 }

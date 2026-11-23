@@ -426,6 +426,9 @@ int runMeetDeskStream(int argc, char* argv[])
             config.supportedVideoFormats = VIDEO_FORMAT_H265_REXT10_444;
         } else if (hdr && (codecs & SCM_HEVC_MAIN10)) {
             config.supportedVideoFormats = VIDEO_FORMAT_H265_MAIN10;
+        } else if (avcodec_find_decoder(AV_CODEC_ID_HEVC) && (codecs & SCM_HEVC_MAIN10)) {
+            config.supportedVideoFormats = trueColor && (codecs & SCM_HEVC_REXT8_444)
+                ? VIDEO_FORMAT_H265_REXT8_444 : VIDEO_FORMAT_H265;
         } else if (trueColor && (codecs & SCM_H264_HIGH8_444)) {
             config.supportedVideoFormats = VIDEO_FORMAT_H264_HIGH8_444;
         }

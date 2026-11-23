@@ -243,8 +243,11 @@ struct MacSessionToolbar::Impl
   __weak NSWindow* window;
   NSToolbar* toolbar;
   MeetDeskToolbarDelegate* delegate;
-  MeetDeskToolbarButton* display;
-  NSImageView* security;
+  NSStackView* displays;
+  NSScrollView* tabStrip;
+  NSLayoutConstraint* tabWidth;
+  id resizeObserver;
+  MeetDeskToolbarButton* security;
   MeetDeskToolbarButton* connection;
   NSPopover* network;
   NSTextField* networkHeadline;
@@ -266,7 +269,7 @@ struct MacSessionToolbar::Impl
   }
 };
 
-MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMenu& displays,
+MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMenu* securityMenu,
                                      QMenu& controls, QAction* addDisplay, QAction* voice)
   : impl(std::make_unique<Impl>())
 {
@@ -284,22 +287,42 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
   [name setFrameSize:NSMakeSize(qBound<CGFloat>(48, NSWidth(name.frame), 154), NSHeight(name.frame))];
   impl->add(@"device", @"设备", name);
 
-  impl->security = [[NSImageView alloc] initWithFrame:NSMakeRect(0, 0, 20, 20)];
-  [impl->security setAccessibilityElement:YES];
-  [impl->security setAccessibilityRole:NSAccessibilityImageRole];
-  impl->add(@"security", @"连接安全", impl->security, NSToolbarItemVisibilityPriorityLow);
+  impl->security = button(@"", @"shield", 24, false);
+  if (securityMenu) attachMenu(impl->security, *securityMenu, false);
+  impl->security.enabled = securityMenu != nullptr;
+  impl->add(@"security", @"安全状态", impl->security);
 
-  impl->display = button(@"显示屏", @"display", 158, true);
-  impl->display.enabled = displays.isEnabled();
-  attachMenu(impl->display, displays, false);
-  impl->add(@"display", @"显示屏", impl->display, NSToolbarItemVisibilityPriorityHigh);
+  impl->displays = [NSStackView stackViewWithViews:@[]];
+  impl->displays.spacing = 2;
+  impl->tabStrip = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 32, 28)];
+  impl->tabStrip.drawsBackground = NO;
+  impl->tabStrip.documentView = impl->displays;
+  impl->tabStrip.hasHorizontalScroller = YES;
+  impl->tabStrip.scrollerStyle = NSScrollerStyleOverlay;
+  impl->tabStrip.autohidesScrollers = YES;
+  [impl->tabStrip.heightAnchor constraintEqualToConstant:28].active = YES;
+  impl->tabWidth = [impl->tabStrip.widthAnchor constraintEqualToConstant:32];
+  impl->tabWidth.active = YES;
+  impl->resizeObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResizeNotification
+      object:impl->window queue:nil usingBlock:^(NSNotification*) {
+    impl->tabWidth.constant = MAX(32, MIN(impl->displays.frame.size.width, impl->window.frame.size.width - 480));
+  }];
+  impl->add(@"display", @"显示屏", impl->tabStrip, NSToolbarItemVisibilityPriorityHigh);
   if (addDisplay) {
     auto* add = button(@"", @"plus", 28, false);
     add.toolTip = addDisplay->text().toNSString();
     [add setAccessibilityLabel:add.toolTip];
     attachAction(add, addDisplay);
     add.enabled = addDisplay->isEnabled();
-    impl->addDisplayConnection = QObject::connect(addDisplay, &QAction::changed, &widget, [add, addDisplay] {
+    auto* spinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(6, 6, 16, 16)];
+    spinner.style = NSProgressIndicatorStyleSpinning;
+    spinner.controlSize = NSControlSizeSmall;
+    spinner.displayedWhenStopped = NO;
+    [add addSubview:spinner];
+    impl->addDisplayConnection = QObject::connect(addDisplay, &QAction::changed, &widget, [add, addDisplay, spinner] {
+      bool busy = addDisplay->property("busy").toBool();
+      add.image = busy ? nil : symbol(@"plus");
+      if (busy) [spinner startAnimation:nil]; else [spinner stopAnimation:nil];
       add.enabled = addDisplay->isEnabled();
     });
     impl->add(@"addDisplay", add.toolTip, add);
@@ -354,6 +377,7 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
 
 MacSessionToolbar::~MacSessionToolbar()
 {
+  [NSNotificationCenter.defaultCenter removeObserver:impl->resizeObserver];
   QObject::disconnect(impl->addDisplayConnection);
   QObject::disconnect(impl->voiceConnection);
   [impl->network close];
@@ -361,13 +385,36 @@ MacSessionToolbar::~MacSessionToolbar()
 }
 
 void
-MacSessionToolbar::setDisplay(const QString& name, bool available)
+MacSessionToolbar::setDisplays(const QList<QAction*>& choices, const QJsonObject& owned, int current,
+                               std::function<void(int)> remove, bool removable)
 {
-  impl->display.title = name.toNSString();
-  impl->display.enabled = available;
-  impl->display.toolTip = impl->display.title;
-  impl->delegate.items[@"display"].label = impl->display.title;
-  [impl->display setAccessibilityLabel:impl->display.title];
+  for (NSView* view in impl->displays.arrangedSubviews) {
+    [impl->displays removeArrangedSubview:view];
+    [view removeFromSuperview];
+  }
+  NSView* selected = nil;
+  int index = 0;
+  for (auto* choice : choices) {
+    auto* tab = button(choice->text().toNSString(), @"display", 120, index++ == current);
+    tab.toolTip = tab.title;
+    [tab setAccessibilityLabel:tab.title];
+    if (index - 1 == current) selected = tab;
+    attachAction(tab, choice);
+    [impl->displays addArrangedSubview:tab];
+    const int key = owned.value(choice->data().toString()).toInt();
+    if (removable && key > 0) {
+      auto* close = button(@"", @"xmark", 20, false);
+      close.toolTip = @"关闭虚拟显示器";
+      [close setAccessibilityLabel:close.toolTip];
+      close.invoke = ^(MeetDeskToolbarButton*) { remove(key); };
+      [impl->displays addArrangedSubview:close];
+    }
+  }
+  const CGFloat width = MAX(1, impl->displays.fittingSize.width);
+  [impl->displays setFrameSize:NSMakeSize(width, 28)];
+  impl->tabWidth.constant = MAX(32, MIN(width, impl->window.frame.size.width - 480));
+  [impl->displays layoutSubtreeIfNeeded];
+  if (selected) [impl->displays scrollRectToVisible:selected.frame];
 }
 
 void

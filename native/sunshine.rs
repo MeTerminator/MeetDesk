@@ -84,6 +84,7 @@ impl Host {
             offer: MeetdeskStreamOffer {
                 id,
                 port: address.port().into(),
+                live_display: true,
                 certificate,
                 token,
                 ..Default::default()
@@ -100,6 +101,7 @@ impl Host {
     pub(super) async fn update_profile(
         &mut self,
         profile: &MeetdeskStreamProfile,
+        display: Option<&str>,
     ) -> io::Result<()> {
         if !(5..=crate::meetdesk_moonlight::MAX_VIDEO_FPS).contains(&profile.fps)
             || !(1000..=crate::meetdesk_moonlight::MAX_VIDEO_MBPS * 1000)
@@ -112,7 +114,18 @@ impl Host {
             .as_mut()
             .and_then(|(process, _)| process.stdin.as_mut())
             .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
-        let command = format!("profile {} {}\n", profile.fps, profile.bitrate_kbps);
+        if let Some(name) = display.filter(|s| !s.is_empty() && !s.contains(['\r', '\n'])) {
+            stdin.write_all(format!("display {name}\n").as_bytes()).await?;
+        }
+        let command = if profile.width >= 2 && profile.height >= 2
+            && profile.width <= 4096 && profile.height <= 4096
+            && profile.width * profile.height <= 3840 * 2160
+        {
+            format!("video {} {} {} {} {} {}\n", profile.fps, profile.bitrate_kbps,
+                profile.width, profile.height, u8::from(profile.hdr), u8::from(profile.true_color))
+        } else {
+            format!("profile {} {}\n", profile.fps, profile.bitrate_kbps)
+        };
         stdin.write_all(command.as_bytes()).await
     }
 

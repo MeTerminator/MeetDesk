@@ -16,6 +16,7 @@ pub(super) struct DisplayLease {
     pub owner: i32,
     pub selected: AtomicUsize,
     pub exclusive: AtomicBool,
+    pub muted: AtomicBool,
     pub extended: AtomicBool,
 }
 
@@ -30,6 +31,7 @@ impl DisplayLease {
             owner,
             selected: AtomicUsize::new(usize::MAX),
             exclusive: AtomicBool::new(false),
+            muted: AtomicBool::new(false),
             extended: AtomicBool::new(false),
         });
         leases.insert(grant.to_owned(), Arc::downgrade(&lease));

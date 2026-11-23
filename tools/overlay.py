@@ -298,8 +298,11 @@ message_proto = "libs/base/protos/message.proto"
 replace(
     message_proto,
     "  WindowsSessions windows_sessions = 13;",
-    "  WindowsSessions windows_sessions = 13;\n  reserved 50001, 50002, 50003;\n  bool meetdesk_embedded_stream = 50004;",
+    "  WindowsSessions windows_sessions = 13;\n  reserved 50001, 50002, 50003;\n  bool meetdesk_embedded_stream = 50004;\n  bool meetdesk_live_display = 50005;",
 )
+replace(message_proto, "message DisplayInfo {", "message DisplayInfo {\n  uint32 meetdesk_refresh_rate = 101;")
+replace("libs/hbb_common/src/config.rs", "mp.insert(key.to_owned(), UserDefaultConfig::read(key));",
+        'mp.insert(key.to_owned(), if key == keys::OPTION_CUSTOM_FPS { "host".into() } else { UserDefaultConfig::read(key) });')
 replace(
     message_proto,
     "message Misc {",
@@ -308,6 +311,7 @@ replace(
   string certificate = 2;
   string token = 3;
   uint32 id = 4;
+  bool live_display = 5;
 }
 
 message MeetdeskStreamRequest {
@@ -321,6 +325,11 @@ message MeetdeskStreamProfile {
   uint32 id = 1;
   uint32 fps = 2;
   uint32 bitrate_kbps = 3;
+  uint32 selected_display = 4;
+  uint32 width = 5;
+  uint32 height = 6;
+  bool hdr = 7;
+  bool true_color = 8;
 }
 
 message Misc {""",
@@ -328,7 +337,7 @@ message Misc {""",
 replace(
     message_proto,
     "    DisplayScale change_display_scale = 40;",
-    "    DisplayScale change_display_scale = 40;\n    uint32 meetdesk_embedded_active = 50007;\n    bytes meetdesk_moonlight_relay = 50002;\n    MeetdeskStreamRequest meetdesk_embedded_request = 50005;\n    MeetdeskStreamOffer meetdesk_stream_offer = 50006;\n    MeetdeskStreamProfile meetdesk_stream_profile = 50008;\n    bool meetdesk_secure_desktop = 50009;",
+    "    DisplayScale change_display_scale = 40;\n    uint32 meetdesk_embedded_active = 50007;\n    bytes meetdesk_moonlight_relay = 50002;\n    MeetdeskStreamRequest meetdesk_embedded_request = 50005;\n    MeetdeskStreamOffer meetdesk_stream_offer = 50006;\n    MeetdeskStreamProfile meetdesk_stream_profile = 50008;\n    bool meetdesk_secure_desktop = 50009;\n    bool meetdesk_host_mute = 50010;",
 )
 replace(
     connection,
@@ -350,6 +359,7 @@ replace(
             })
             && crate::meetdesk_streaming_paths::sunshine().is_some();
         pi.meetdesk_embedded_stream = self.meetdesk_stream_supported;
+        pi.meetdesk_live_display = self.meetdesk_stream_supported;
 
         #[cfg(not(target_os = "android"))]
         {
@@ -448,7 +458,10 @@ replace(
                                             Some(misc::Union::MeetdeskStreamProfile(profile)) => {
                                                 if profile.id == stream_request_id && stream_authorized() {
                                                     if let Some(host) = stream_host.as_mut() {
-                                                        if let Err(error) = host.update_profile(profile).await {
+                                                        let display = profile.selected_display.checked_sub(1)
+                                                            .filter(|index| *index as usize == conn.display_idx)
+                                                            .and_then(|_| super::display_service::get_display_info(conn.display_idx));
+                                                        if let Err(error) = host.update_profile(profile, display.as_ref().map(|d| d.name.as_str())).await {
                                                             log::warn!("Could not update managed Sunshine: {error}");
                                                         }
                                                     }
@@ -472,15 +485,6 @@ replace(
                                                     }
                                                 }
                                                 continue;
-                                            }
-                                            Some(misc::Union::SwitchDisplay(display))
-                                                if conn.meetdesk_moonlight_active
-                                                    && display.display as usize != conn.display_idx
-                                                    && super::display_service::get_display_info(display.display as usize).is_some() =>
-                                            {
-                                                // The new RustDesk display can produce frames before the new
-                                                // Sunshine capture is ready.
-                                                conn.meetdesk_moonlight_active = false;
                                             }
                                             _ => {}
                                         }
@@ -560,7 +564,7 @@ replace(
     '''                let mut peer_gone = false;
                 let mut kernel_round = if self.handler.is_default() && is_secured {
                     let profile = self.handler.lc.read().ok().map(|lc| {
-                        crate::meetdesk_moonlight::VideoProfile::from_options(&lc.image_quality, |key| lc.get_option(key))
+                        crate::meetdesk_moonlight::VideoProfile::for_peer(&lc)
                     });
                     profile.and_then(|profile| crate::meetdesk_moonlight::Round::begin(round, profile))
                 } else {
@@ -619,7 +623,7 @@ replace(
                         }
                         _ = kernel_timer.tick(), if kernel_round.is_some() => {
                             let profile = self.handler.lc.read().ok().map(|lc| {
-                                crate::meetdesk_moonlight::VideoProfile::from_options(&lc.image_quality, |key| lc.get_option(key))
+                                crate::meetdesk_moonlight::VideoProfile::for_peer(&lc)
                             });
                             if let Some(request) = kernel_round.as_mut().and_then(|round| {
                                 profile.and_then(|profile| round.update_profile(profile))
@@ -681,6 +685,9 @@ replace(
                 if let Some(misc::Union::MeetdeskStreamOffer(offer)) = misc.union.as_ref() {
                     if let Some(round) = kernel_round.as_mut() {
                         round.negotiate(offer.clone(), moonlight_tx.clone()).await;
+                        if let Some(request) = round.pending_display_message() {
+                            if peer.send(&request).await.is_err() { return false; }
+                        }
                     }
                     return true;
                 }
@@ -693,7 +700,7 @@ replace(
     """                        if let Some(round) = kernel_round.as_mut() {
                             if let Some(display) = pi.displays.get(pi.current_display as usize) {
                                 if let Some(request) = round.request(
-                                    pi.meetdesk_embedded_stream, pi.current_display, display.width, display.height,
+                                    pi.meetdesk_embedded_stream, pi.meetdesk_live_display, pi.current_display, display.width, display.height,
                                 ) {
                                     if peer.send(&request).await.is_err() {
                                         return false;
@@ -701,7 +708,16 @@ replace(
                                 }
                             }
                         }
-                        self.handler.handle_peer_info(pi);""",
+                        self.handler.handle_peer_info(pi);
+                        if crate::meetdesk_session::active() && self.handler.is_default() {
+                            let fps_message = {
+                                let mut lc = self.handler.lc.write().unwrap();
+                                crate::meetdesk_moonlight::VideoProfile::host_fps_message(&mut lc)
+                            };
+                            if let Some(msg) = fps_message {
+                                if peer.send(&msg).await.is_err() { return false; }
+                            }
+                        }""",
 )
 replace(
     io_loop,
@@ -715,8 +731,17 @@ replace(
                             }
                         }
                         self.handler.handle_peer_switch_display(&s);
+                        if crate::meetdesk_session::active() && self.handler.is_default() {
+                            let fps_message = {
+                                let mut lc = self.handler.lc.write().unwrap();
+                                crate::meetdesk_moonlight::VideoProfile::host_fps_message(&mut lc)
+                            };
+                            if let Some(msg) = fps_message {
+                                if peer.send(&msg).await.is_err() { return false; }
+                            }
+                        }
                         let profile = self.handler.lc.read().ok().map(|lc| {
-                            crate::meetdesk_moonlight::VideoProfile::from_options(&lc.image_quality, |key| lc.get_option(key))
+                            crate::meetdesk_moonlight::VideoProfile::for_peer(&lc)
                         });
                         if let Some(profile) = profile.filter(|profile| profile.mbps != 0 && s.width > 0 && s.height > 0) {
                             self.handler.save_custom_image_quality(
@@ -1564,7 +1589,7 @@ replace("src/ui_session_interface.rs", "    remote.io_loop(&key, &token, round).
         if !remote.prepare_direct_upgrade() { break; }
     }""")
 
-replace(io_loop, "                    let mut link = msgbox.link;", """                    if matches!(msgbox.msgtype.as_str(), "meetdesk-super-on" | "meetdesk-super-off") {
+replace(io_loop, "                    let mut link = msgbox.link;", """                    if matches!(msgbox.msgtype.as_str(), "meetdesk-super-on" | "meetdesk-super-off" | "meetdesk-displays-removed" | "meetdesk-display-updated") {
                         if let Some(round) = kernel_round.as_mut() { round.invalidate_display(); }
                     }
                     let mut link = msgbox.link;""")

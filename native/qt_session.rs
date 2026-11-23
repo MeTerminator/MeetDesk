@@ -172,7 +172,7 @@ impl QtUi {
 
     fn displays(&self, displays: &[DisplayInfo]) {
         let displays: Vec<_> = displays.iter().map(|display| json!({
-            "name": if display.friendly_name.is_empty() { &display.name } else { &display.friendly_name },
+            "rate":display.meetdesk_refresh_rate, "device":display.name, "name": if display.friendly_name.is_empty() { &display.name } else { &display.friendly_name },
             "x":display.x, "y":display.y, "width":display.width, "height":display.height,
             "scale":display.scale,
             "dpiScale":display.dpi_scale,
@@ -222,7 +222,7 @@ impl InvokeUiSession for QtUi {
                 crate::meetdesk_session::DISPLAY_LEASES.fetch_or(
                     u8::from(exclusive) * SUPER_SCREEN | u8::from(extended) * EXTRA_DISPLAY, Ordering::AcqRel);
             }
-            self.event(json!({"event":"nativeDisplays", "supported":supported, "exclusive":exclusive, "extended":extended}));
+            self.event(json!({"event":"nativeDisplays", "supported":supported, "exclusive":exclusive, "extended":extended, "owned":object["meetdesk_owned_displays"], "muted":object["meetdesk_host_mute"]}));
         }
         let additions = &object["rustdesk_virtual_displays"];
         let next_virtual = if object["idd_impl"] == "rustdesk_idd" {
@@ -379,6 +379,11 @@ impl InvokeUiSession for QtUi {
             }
             _ => {}
         }
+        if kind.starts_with("meetdesk-") {
+            if let Ok(Value::Object(owned)) = serde_json::from_str(title) {
+                self.event(json!({"event":"ownedDisplays", "owned":owned}));
+            }
+        }
         self.event(
             json!({"event":"message", "kind":kind, "title":title, "text":text, "retry":retry}),
         );
@@ -472,6 +477,7 @@ enum Request {
     Display {
         index: i32,
     },
+    HostMute { enabled: bool },
     VirtualDisplay {
         index: i32,
         enabled: bool,
@@ -656,6 +662,14 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
         {
             session.change_display_scale(index, percent)
         }
+        Request::HostMute { enabled } if tool == Mode::Control => {
+            use crate::client::{Data, Interface};
+            let mut misc = Misc::new();
+            misc.set_meetdesk_host_mute(enabled);
+            let mut message = Message::new();
+            message.set_misc(misc);
+            session.send(Data::Message(message));
+        }
         Request::VirtualDisplay { index, enabled } if tool == Mode::Control => {
             crate::meetdesk_session::DISPLAY_LEASES.fetch_or(DISPLAY_PENDING, Ordering::AcqRel);
             session.toggle_virtual_display(index, enabled)
@@ -682,7 +696,7 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             session.set_option("meetdesk-hdr".into(), if enabled { "Y" } else { "" }.into());
         }
         Request::Color { true_color } if matches!(tool, Mode::Control | Mode::View) => {
-            session.set_option("i444".into(), if true_color { "Y" } else { "" }.into());
+            session.set_option("i444".into(), if true_color { "Y" } else { "N" }.into());
             session.update_supported_decodings();
         }
         Request::Voice { enabled } if tool == Mode::Control => {
@@ -726,13 +740,23 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             }
         }
         Request::FrameRate { fps } if matches!(tool, Mode::Control | Mode::View) => {
-            session.set_custom_fps(fps.clamp(5, moonlight::MAX_VIDEO_FPS) as i32);
+            if fps == 0 {
+                use crate::client::{Data, Interface};
+                session.set_option("custom-fps".into(), "host".into());
+                let mut lc = session.lc.write().unwrap();
+                let rate = moonlight::VideoProfile::for_peer(&lc).fps;
+                let msg = lc.set_custom_fps(rate as i32, false);
+                drop(lc);
+                session.send(Data::Message(msg));
+            } else {
+                session.set_custom_fps(fps.clamp(5, moonlight::MAX_VIDEO_FPS) as i32);
+            }
         }
         Request::Toggle { option }
             if tool == Mode::Control
                 && matches!(
                     option.as_str(),
-                    "disable-audio" | "disable-clipboard" | "block-input" | "show-remote-cursor"
+                    "lock-after-session-end" | "disable-audio" | "disable-clipboard" | "block-input" | "show-remote-cursor"
                 ) =>
         {
             let is_clipboard = option == "disable-clipboard";
@@ -904,6 +928,9 @@ pub(crate) fn run(
     if tool == Mode::Control {
         sync_file_clipboard(&session);
     }
+    if matches!(tool, Mode::Control | Mode::View) && session.get_option("i444".into()).is_empty() {
+        session.set_option("i444".into(), "Y".into());
+    }
     let saved_volume = session
         .get_option("meetdesk-audio-volume".into())
         .parse::<u32>()
@@ -928,7 +955,7 @@ pub(crate) fn run(
         .min(moonlight::MAX_VIDEO_MBPS);
     session.event(
         json!({"event":"options", "volume":saved_volume, "quality":session.get_image_quality(),
-        "targetMbps":profile.mbps, "targetFps":profile.fps, "version":crate::VERSION,
+        "autoLock":session.get_toggle_option("lock-after-session-end".into()), "targetMbps":profile.mbps, "targetFps":session.get_option("custom-fps".into()).parse::<u32>().unwrap_or(0), "version":crate::VERSION,
         "customBitrate":custom_bitrate, "customMbps":saved_custom_mbps,
         "hdrRequested":session.get_option("meetdesk-hdr".into()) == "Y",
         "trueColorRequested":session.get_option("i444".into()) == "Y",

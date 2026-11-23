@@ -14,6 +14,7 @@ Environment:
 --*/
 
 #include "Driver.h"
+#include "../../../vendor/meetdesk/src/platform/meetdesk_display_mode.h"
 #include "Driver.tmh"
 
 using namespace std;
@@ -21,7 +22,7 @@ using namespace Microsoft::IndirectDisp;
 using namespace Microsoft::WRL;
 
 // One software adapter per MeetDesk screen. No physical monitor EDID is advertised.
-static constexpr struct { DWORD Width, Height, VSync; } s_SampleDefaultModes[] = {
+static constexpr MeetDeskDisplayMode s_SampleDefaultModes[] = {
     {1920, 1080, 60}, {1920, 1080, 120}, {2560, 1440, 60}, {2560, 1440, 120},
     {3840, 2160, 60}, {1280, 720, 60}
 };
@@ -30,8 +31,9 @@ static constexpr struct { DWORD Width, Height, VSync; } s_SampleDefaultModes[] =
 
 #pragma region helpers
 
-static inline void FillSignalInfo(DISPLAYCONFIG_VIDEO_SIGNAL_INFO& Mode, DWORD Width, DWORD Height, DWORD VSync, bool bMonitorMode)
+static inline void FillSignalInfo(DISPLAYCONFIG_VIDEO_SIGNAL_INFO& Mode, const MeetDeskDisplayMode& display, bool bMonitorMode)
 {
+    const auto Width = display.Width, Height = display.Height, VSync = display.VSync;
     Mode.totalSize.cx = Mode.activeSize.cx = Width;
     Mode.totalSize.cy = Mode.activeSize.cy = Height;
 
@@ -40,32 +42,32 @@ static inline void FillSignalInfo(DISPLAYCONFIG_VIDEO_SIGNAL_INFO& Mode, DWORD W
     Mode.AdditionalSignalInfo.videoStandard = 255;
 
     Mode.vSyncFreq.Numerator = VSync;
-    Mode.vSyncFreq.Denominator = 1;
+    Mode.vSyncFreq.Denominator = display.Denominator;
     Mode.hSyncFreq.Numerator = VSync * Height;
-    Mode.hSyncFreq.Denominator = 1;
+    Mode.hSyncFreq.Denominator = display.Denominator;
 
     Mode.scanLineOrdering = DISPLAYCONFIG_SCANLINE_ORDERING_PROGRESSIVE;
 
-    Mode.pixelRate = ((UINT64) VSync) * ((UINT64) Width) * ((UINT64) Height);
+    Mode.pixelRate = ((UINT64) VSync) * ((UINT64) Width) * ((UINT64) Height) / display.Denominator;
 }
 
-static IDDCX_MONITOR_MODE CreateIddCxMonitorMode(DWORD Width, DWORD Height, DWORD VSync, IDDCX_MONITOR_MODE_ORIGIN Origin = IDDCX_MONITOR_MODE_ORIGIN_DRIVER)
+static IDDCX_MONITOR_MODE CreateIddCxMonitorMode(const MeetDeskDisplayMode& display)
 {
     IDDCX_MONITOR_MODE Mode = {};
 
     Mode.Size = sizeof(Mode);
-    Mode.Origin = Origin;
-    FillSignalInfo(Mode.MonitorVideoSignalInfo, Width, Height, VSync, true);
+    Mode.Origin = IDDCX_MONITOR_MODE_ORIGIN_DRIVER;
+    FillSignalInfo(Mode.MonitorVideoSignalInfo, display, true);
 
     return Mode;
 }
 
-static IDDCX_TARGET_MODE CreateIddCxTargetMode(DWORD Width, DWORD Height, DWORD VSync)
+static IDDCX_TARGET_MODE CreateIddCxTargetMode(const MeetDeskDisplayMode& display)
 {
     IDDCX_TARGET_MODE Mode = {};
 
     Mode.Size = sizeof(Mode);
-    FillSignalInfo(Mode.TargetVideoSignalInfo.targetVideoSignalInfo, Width, Height, VSync, false);
+    FillSignalInfo(Mode.TargetVideoSignalInfo.targetVideoSignalInfo, display, false);
 
     return Mode;
 }
@@ -100,6 +102,7 @@ struct IndirectDeviceContextWrapper
 
 struct IndirectMonitorContextWrapper
 {
+    MeetDeskDisplayMode preferred;
     IndirectMonitorContext* pContext;
 
     void Cleanup()
@@ -524,6 +527,20 @@ void IndirectDeviceContext::FinishInit(UINT ConnectorIndex)
         auto* pMonitorContextWrapper = WdfObjectGet_IndirectMonitorContextWrapper(MonitorCreateOut.MonitorObject);
         pMonitorContextWrapper->pContext = new IndirectMonitorContext(MonitorCreateOut.MonitorObject);
 
+        WDF_DEVICE_PROPERTY_DATA property;
+        WDF_DEVICE_PROPERTY_DATA_INIT(&property, &MeetDeskPreferredModeKey);
+        ULONG required = 0;
+        DEVPROPTYPE type = DEVPROP_TYPE_EMPTY;
+        MeetDeskDisplayMode mode{};
+        auto result = WdfDeviceQueryPropertyEx(m_WdfDevice, &property, sizeof(mode), &mode, &required, &type);
+        if (NT_SUCCESS(result) && type == DEVPROP_TYPE_BINARY && required == sizeof(mode) &&
+            mode.Width >= 1 && mode.Width <= 16384 && mode.Height >= 1 && mode.Height <= 16384 &&
+            mode.Denominator && mode.VSync >= mode.Denominator &&
+            UINT64(mode.VSync) <= 1000ULL * mode.Denominator &&
+            UINT64(mode.VSync) * mode.Height <= MAXDWORD) {
+            pMonitorContextWrapper->preferred = mode;
+        }
+
         // Tell the OS that the monitor has been plugged in
         IDARG_OUT_MONITORARRIVAL ArrivalOut;
         Status = IddCxMonitorArrival(MonitorCreateOut.MonitorObject, &ArrivalOut);
@@ -608,36 +625,36 @@ NTSTATUS IddSampleParseMonitorDescription(const IDARG_IN_PARSEMONITORDESCRIPTION
     return STATUS_NOT_SUPPORTED;
 }
 
+static vector<MeetDeskDisplayMode> MonitorModes(IDDCX_MONITOR monitor)
+{
+    vector<MeetDeskDisplayMode> modes;
+    const auto preferred = WdfObjectGet_IndirectMonitorContextWrapper(monitor)->preferred;
+    if (preferred.Width) modes.push_back(preferred);
+    for (const auto& mode : s_SampleDefaultModes) {
+        if (mode.Width != preferred.Width || mode.Height != preferred.Height || UINT64(mode.VSync) * preferred.Denominator != UINT64(preferred.VSync) * mode.Denominator)
+            modes.push_back(mode);
+    }
+    return modes;
+}
+
 _Use_decl_annotations_
 NTSTATUS IddSampleMonitorGetDefaultModes(IDDCX_MONITOR MonitorObject, const IDARG_IN_GETDEFAULTDESCRIPTIONMODES* pInArgs, IDARG_OUT_GETDEFAULTDESCRIPTIONMODES* pOutArgs)
 {
-    UNREFERENCED_PARAMETER(MonitorObject);
-
-    // ==============================
-    // TODO: In a real driver, this function would be called to generate monitor modes for a monitor with no EDID.
-    // Drivers should report modes that are guaranteed to be supported by the transport protocol and by nearly all
-    // monitors (such 640x480, 800x600, or 1024x768). If the driver has access to monitor modes from a descriptor other
-    // than an EDID, those modes would also be reported here.
-    // ==============================
-
+    const auto modes = MonitorModes(MonitorObject);
+    const auto count = static_cast<UINT>(modes.size());
     if (pInArgs->DefaultMonitorModeBufferInputCount == 0)
     {
-        pOutArgs->DefaultMonitorModeBufferOutputCount = ARRAYSIZE(s_SampleDefaultModes);
+        pOutArgs->DefaultMonitorModeBufferOutputCount = count;
     }
     else
     {
-        if (pInArgs->DefaultMonitorModeBufferInputCount < ARRAYSIZE(s_SampleDefaultModes)) return STATUS_BUFFER_TOO_SMALL;
-        for (DWORD ModeIndex = 0; ModeIndex < ARRAYSIZE(s_SampleDefaultModes); ModeIndex++)
+        if (pInArgs->DefaultMonitorModeBufferInputCount < count) return STATUS_BUFFER_TOO_SMALL;
+        for (DWORD ModeIndex = 0; ModeIndex < count; ModeIndex++)
         {
-            pInArgs->pDefaultMonitorModes[ModeIndex] = CreateIddCxMonitorMode(
-                s_SampleDefaultModes[ModeIndex].Width,
-                s_SampleDefaultModes[ModeIndex].Height,
-                s_SampleDefaultModes[ModeIndex].VSync,
-                IDDCX_MONITOR_MODE_ORIGIN_DRIVER
-            );
+            pInArgs->pDefaultMonitorModes[ModeIndex] = CreateIddCxMonitorMode(modes[ModeIndex]);
         }
 
-        pOutArgs->DefaultMonitorModeBufferOutputCount = ARRAYSIZE(s_SampleDefaultModes);
+        pOutArgs->DefaultMonitorModeBufferOutputCount = count;
         pOutArgs->PreferredMonitorModeIdx = 0;
     }
 
@@ -647,16 +664,14 @@ NTSTATUS IddSampleMonitorGetDefaultModes(IDDCX_MONITOR MonitorObject, const IDAR
 _Use_decl_annotations_
 NTSTATUS IddSampleMonitorQueryModes(IDDCX_MONITOR MonitorObject, const IDARG_IN_QUERYTARGETMODES* pInArgs, IDARG_OUT_QUERYTARGETMODES* pOutArgs)
 {
-    UNREFERENCED_PARAMETER(MonitorObject);
-
     vector<IDDCX_TARGET_MODE> TargetModes;
 
     // Create a set of modes supported for frame processing and scan-out. These are typically not based on the
     // monitor's descriptor and instead are based on the static processing capability of the device. The OS will
     // report the available set of modes for a given output as the intersection of monitor modes with target modes.
 
-    for (const auto& mode : s_SampleDefaultModes)
-        TargetModes.push_back(CreateIddCxTargetMode(mode.Width, mode.Height, mode.VSync));
+    for (const auto& mode : MonitorModes(MonitorObject))
+        TargetModes.push_back(CreateIddCxTargetMode(mode));
 
     pOutArgs->TargetModeBufferOutputCount = (UINT) TargetModes.size();
 

@@ -3,6 +3,8 @@
 #include "SessionWindow.h"
 
 #include <memory>
+#include <functional>
+#include <QJsonObject>
 
 class QAction;
 class QMenu;
@@ -13,11 +15,12 @@ void activateMeetDeskMacApp();
 class MacSessionToolbar
 {
 public:
-  MacSessionToolbar(QWidget& window, const QString& device, QMenu& displays,
+  MacSessionToolbar(QWidget& window, const QString& device, QMenu* securityMenu,
                     QMenu& controls, QAction* addDisplay, QAction* voice);
   ~MacSessionToolbar();
 
-  void setDisplay(const QString& name, bool available);
+  void setDisplays(const QList<QAction*>& choices, const QJsonObject& owned, int current,
+                   std::function<void(int)> remove, bool removable);
   void setConnection(const QString& path, bool secured);
   void setElapsed(const QString& elapsed);
   void setNetworkDetails(const QString& headline, const NetworkRows& rows);

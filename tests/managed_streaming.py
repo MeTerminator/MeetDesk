@@ -84,7 +84,10 @@ def test_sunshine(executable):
                     # The server should still accept requests after valid and invalid updates.
                     process.stdin.write(
                         b"profile 24 8000\nprofile 240 500000\n"
-                        b"profile 240 500001\nprofile 241 12000\nprofile 60 12000\n"
+                        b"profile 240 500001\nprofile 241 12000\n"
+                        b"display 2\nvideo 44 10000 1280 720 0 1\n"
+                        b"video 45 10000 8192 720 0 1\nvideo 46 10000 721 720 0 1\n"
+                        b"profile 60 12000\n"
                     )
                     process.stdin.flush()
                     # Wait for Sunshine to consume the commands before closing the pipe.
@@ -97,6 +100,9 @@ def test_sunshine(executable):
                             assert "MeetDesk profile requested: 240 FPS, 500000 Kbps" in messages
                             assert "MeetDesk profile requested: 240 FPS, 500001 Kbps" not in messages
                             assert "MeetDesk profile requested: 241 FPS" not in messages
+                            assert "MeetDesk profile requested: 44 FPS, 10000 Kbps" in messages
+                            assert "MeetDesk profile requested: 45 FPS" not in messages
+                            assert "MeetDesk profile requested: 46 FPS" not in messages
                             break
                         assert process.poll() is None, "profile update stopped Sunshine"
                         time.sleep(0.05)

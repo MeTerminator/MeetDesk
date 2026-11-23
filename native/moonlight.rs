@@ -239,12 +239,35 @@ pub(crate) struct VideoProfile {
     hdr: bool,
     true_color: bool,
     auto_percent: u32,
+    low_latency: bool,
 }
 
 pub(crate) const MAX_VIDEO_FPS: u32 = 240;
 pub(crate) const MAX_VIDEO_MBPS: u32 = 500;
 
 impl VideoProfile {
+    pub(crate) fn host_fps_message(lc: &mut crate::client::LoginConfigHandler) -> Option<Message> {
+        if lc.get_option("custom-fps").parse::<u32>().is_ok() {
+            return None;
+        }
+        let fps = Self::for_peer(lc).fps;
+        Some(lc.set_custom_fps(fps as i32, false))
+    }
+
+    pub(crate) fn for_peer(lc: &crate::client::LoginConfigHandler) -> Self {
+        Self::from_options(&lc.image_quality, |key| {
+            let value = lc.get_option(key);
+            if key == "custom-fps" && value.parse::<u32>().is_err() {
+                if let Some(rate) = lc.peer_info.as_ref()
+                    .and_then(|pi| pi.displays.get(pi.current_display as usize))
+                    .map(|d| d.meetdesk_refresh_rate).filter(|r| *r >= 5) {
+                    return rate.to_string();
+                }
+            }
+            value
+        })
+    }
+
     pub(crate) fn from_options(quality: &str, option: impl Fn(&str) -> String) -> Self {
         let preset = option("meetdesk-bitrate-preset");
         let mbps = if preset == "custom" {
@@ -267,7 +290,19 @@ impl VideoProfile {
                 .unwrap_or(60)
                 .clamp(5, MAX_VIDEO_FPS),
             auto_percent,
+            low_latency: quality == "low",
         }
+    }
+
+    fn size(self, display: Display) -> (u32, u32) {
+        let (w, h) = display.stream_size();
+        // Limit pixels per frame on the latency preset to reduce encode, decode and copy time.
+        let scale = if self.low_latency {
+            (1920.0 / f64::from(w.max(h))).min(1.0)
+        } else {
+            1.0
+        };
+        (((f64::from(w) * scale) as u32 & !1).max(2), ((f64::from(h) * scale) as u32 & !1).max(2))
     }
 
     fn bitrate_kbps(self, (width, height): (u32, u32)) -> u32 {
@@ -315,6 +350,8 @@ pub(crate) struct Round {
     request_id: u32,
     awaiting_offer: bool,
     supported: bool,
+    live_display: bool,
+    pending_switch: bool,
     secure_desktop: bool,
     profile: VideoProfile,
 }
@@ -337,6 +374,8 @@ impl Round {
             request_id: 0,
             awaiting_offer: false,
             supported: false,
+            live_display: false,
+            pending_switch: false,
             secure_desktop: false,
             profile,
         })
@@ -345,12 +384,21 @@ impl Round {
     pub(crate) fn request(
         &mut self,
         supported: bool,
+        live_display: bool,
         index: i32,
         width: i32,
         height: i32,
     ) -> Option<Message> {
         self.supported = supported;
+        self.live_display = live_display;
         self.switch_display(index, width, height)
+    }
+
+    pub(crate) fn pending_display_message(&mut self) -> Option<Message> {
+        if !self.awaiting_offer && self.live_display && std::mem::take(&mut self.pending_switch) {
+            return self.profile_message(self.display?, true);
+        }
+        None
     }
 
     pub(crate) fn invalidate_display(&mut self) {
@@ -374,6 +422,15 @@ impl Round {
         if self.display == Some(display) {
             return None;
         }
+        if self.live_display && self.awaiting_offer {
+            self.pending_switch = true;
+            self.display = Some(display);
+            return None;
+        }
+        if self.live_display && self.relay.is_some() && !self.secure_desktop {
+            self.display = Some(display);
+            return self.profile_message(display, true);
+        }
         self.start_display(display)
     }
 
@@ -384,27 +441,36 @@ impl Round {
         let restart =
             self.profile.hdr != profile.hdr || self.profile.true_color != profile.true_color;
         self.profile = profile;
-        if restart {
+        if restart && !self.live_display {
             return self.display.and_then(|display| self.start_display(display));
         }
-        if self.awaiting_offer {
+        if self.awaiting_offer || self.secure_desktop {
             return None;
         }
+        self.profile_message(self.display?, false)
+    }
+
+    fn profile_message(&self, display: Display, switch: bool) -> Option<Message> {
+        let profile = self.profile;
         let mut state = STATE.lock().ok()?;
         if state.round != Some(self.id) {
             return None;
         }
         let offer = state.offer.as_mut()?;
-        let previous = std::mem::replace(&mut offer.profile, profile);
+        offer.size = profile.size(display);
+        offer.profile = profile;
+        let (width, height) = offer.size;
         let bitrate_kbps = profile.bitrate_kbps(offer.size);
-        if previous.fps == profile.fps && previous.bitrate_kbps(offer.size) == bitrate_kbps {
-            return None;
-        }
         let mut misc = Misc::new();
         misc.set_meetdesk_stream_profile(MeetdeskStreamProfile {
             id: self.request_id,
             fps: profile.fps,
             bitrate_kbps,
+            width,
+            height,
+            true_color: profile.true_color,
+            hdr: profile.hdr,
+            selected_display: if switch { display.index as u32 + 1 } else { 0 },
             ..Default::default()
         });
         let mut message = Message::new();
@@ -438,6 +504,7 @@ impl Round {
             "starting"
         };
         self.relay.take();
+        self.pending_switch = false;
         self.request_id = self.request_id.checked_add(1)?;
         self.awaiting_offer = true;
         let mut misc = Misc::new();
@@ -515,6 +582,7 @@ impl Round {
             if state.round != Some(self.id) || state.offer.is_some() {
                 return;
             }
+            self.live_display = offer.live_display;
             self.relay = Some(relay);
             state.unavailable = "";
             state.offer = Some(Offer {
@@ -522,7 +590,7 @@ impl Round {
                 address: SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
                 certificate: offer.certificate,
                 token: offer.token,
-                size: display.stream_size(),
+                size: self.profile.size(display),
                 profile: self.profile,
             });
             if !state.prefer_rustdesk {
@@ -789,6 +857,9 @@ mod tests {
         assert!(VideoProfile { fps: 120, ..auto }.bitrate_kbps((3840, 2160)) > 51_840);
         let low = VideoProfile::from_options("low", |_| String::new());
         assert_eq!(low.bitrate_kbps((640, 360)), 2600);
+        let portrait = Display { index: 1, width: 2160, height: 3840 };
+        assert_eq!(low.size(portrait), (1080, 1920));
+        assert_eq!(auto.size(portrait), (2160, 3840));
     }
 
     #[cfg(unix)]

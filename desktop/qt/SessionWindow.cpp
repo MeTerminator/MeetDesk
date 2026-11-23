@@ -16,6 +16,8 @@
 #include <QCloseEvent>
 #include <QComboBox>
 #include <QCursor>
+#include <QSettings>
+#include <QTabBar>
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QFileInfo>
@@ -336,7 +338,7 @@ protected:
       const auto kind = text(event, "kind");
       const auto detail = text(event, "text");
       status->setText(detail);
-      if (kind == "error" || kind == "meetdesk-virtual-display-error" || flag(event, "retry")) {
+      if (kind == "error" || kind == "meetdesk-virtual-display-error" || kind == "meetdesk-mute-error" || flag(event, "retry")) {
         auto* box = new QMessageBox(QMessageBox::Warning, "会话提示", detail, QMessageBox::Close, this);
         box->setTextFormat(Qt::PlainText);
         box->setAttribute(Qt::WA_DeleteOnClose);
@@ -691,7 +693,7 @@ public:
 
     if (!viewOnly) {
       buildControlMenus(controls);
-      superScreen = displayMenu->addAction("超级屏", this, [this] {
+      superScreen = securityMenu->addAction("防窥模式", this, [this] {
         superScreen->setChecked(superEnabled);
         superScreen->setEnabled(false);
         send({ { "action", "virtualDisplay" }, { "index", -2 }, { "enabled", !superEnabled } });
@@ -700,21 +702,33 @@ public:
         send({ { "action", "virtualDisplay" }, { "index", 0 }, { "enabled", false } });
       });
       removeVirtual->setEnabled(false);
+      superScreen->setProperty("subtitle", "关闭被控端实体显示器，继续远程操作");
       superScreen->setCheckable(true);
       superScreen->setEnabled(false);
+      createTimeout = new QTimer(this);
+      createTimeout->setSingleShot(true);
+      connect(createTimeout, &QTimer::timeout, this, [this] {
+        virtualDisplay->setProperty("busy", false);
+        updateVirtualDisplay();
+      });
       virtualDisplay = new QAction("添加虚拟显示屏", this);
       virtualDisplay->setEnabled(false);
       connect(virtualDisplay, &QAction::triggered, this, [this] {
+        createTimeout->start(30000);
+        virtualDisplay->setProperty("busy", true);
         virtualDisplay->setEnabled(false);
         send({ { "action", "virtualDisplay" }, { "index", nextVirtual }, { "enabled", true } });
-        QTimer::singleShot(30000, this, [this] { updateVirtualDisplay(); });
+
       });
     }
     controls->addMenu(more);
     more->addSeparator();
     auto* stats = withSymbol(more->addAction("显示网络状态"), "cellularbars");
     stats->setCheckable(true);
+    showStats = QSettings("MeetDesk", "MeetDesk").value("session/showNetworkStats", false).toBool();
+    stats->setChecked(showStats);
     connect(stats, &QAction::toggled, this, [this](bool enabled) {
+      QSettings("MeetDesk", "MeetDesk").setValue("session/showNetworkStats", enabled);
       showStats = enabled;
       refreshStats();
     });
@@ -743,7 +757,7 @@ public:
     layout->addWidget(screen, 1);
     setCentralWidget(content);
 #ifdef Q_OS_MACOS
-    toolbar = std::make_unique<MacSessionToolbar>(*this, device, *displayMenu, *controls, virtualDisplay, voice);
+    toolbar = std::make_unique<MacSessionToolbar>(*this, device, securityMenu, *controls, virtualDisplay, voice);
 #endif
 
     auto* timer = new QTimer(this);
@@ -773,12 +787,21 @@ protected:
       if (embeddedCursor && !viewOnly)
         screen->setCursor(Qt::BlankCursor);
     } else if (type == "displays") {
+      if (virtualDisplay && !nativeDisplays && virtualDisplay->property("busy").toBool()
+          && event["items"].toArray().size() > displayChoices->actions().size()) {
+        createTimeout->stop();
+        virtualDisplay->setProperty("busy", false);
+        updateVirtualDisplay();
+      }
       for (auto* choice : displayChoices->actions())
         delete choice;
       const auto items = event["items"].toArray();
       displayDpi.clear();
-      for (const auto value : items)
+      displayRates.clear();
+      for (const auto value : items) {
         displayDpi.append(number(value.toObject(), "dpiScale"));
+        displayRates.append(number(value.toObject(), "rate"));
+      }
       if (currentDisplay >= 0 && currentDisplay < items.size()) {
         const auto geometry = items.at(currentDisplay).toObject();
         if (geometry.contains("scale") && number(geometry, "width") > 0 && number(geometry, "height") > 0) {
@@ -792,6 +815,7 @@ protected:
         if (!name.isEmpty() && name != caption)
           caption += " (" + name + ')';
         auto* choice = new QAction(caption, displayChoices);
+        choice->setData(items.at(i).toObject()["device"].toString());
         choice->setCheckable(true);
         displayMenu->insertAction(displaySeparator, choice);
         connect(choice, &QAction::triggered, this, [this, i] {
@@ -826,6 +850,9 @@ protected:
       modeTimedOut = false;
       pendingColor = -1;
       superEnabled = false;
+      ownedDisplays = {};
+      if (hostMute) hostMute->setEnabled(false);
+      if (virtualDisplay) virtualDisplay->setProperty("busy", false);
       displayProtocolKnown = false;
       nativeDisplays = false;
       if (superScreen) {
@@ -883,7 +910,18 @@ protected:
       isWindows = remotePlatform == "Windows";
       refreshScale();
       updateVirtualDisplay();
+    } else if (type == "ownedDisplays") {
+      ownedDisplays = event["owned"].toObject();
+      refreshDisplay();
+    } else if (type == "message" && hostMute && text(event, "kind").startsWith("meetdesk-mute-")) {
+      hostMute->setEnabled(true);
+      hostMute->setChecked(text(event, "title") == "true");
     } else if (type == "nativeDisplays") {
+      ownedDisplays = event["owned"].toObject();
+      if (hostMute) {
+        hostMute->setEnabled(event["muted"].isBool());
+        hostMute->setChecked(flag(event, "muted"));
+      }
       displayProtocolKnown = true;
       nativeDisplays = flag(event, "supported");
       if (superScreen) {
@@ -905,12 +943,16 @@ protected:
         superScreen->setChecked(superEnabled);
         superScreen->setEnabled(nativeDisplays);
       }
-      if (kind == "meetdesk-display-updated" || kind == "meetdesk-virtual-display-error")
+      if (kind == "meetdesk-display-updated" || kind == "meetdesk-virtual-display-error") {
+        createTimeout->stop();
+        virtualDisplay->setProperty("busy", false);
         updateVirtualDisplay();
+      }
     } else if (type == "virtualDisplay") {
       nextVirtual = event["index"].toInt(-1);
       updateVirtualDisplay();
     } else if (type == "options") {
+      if (autoLock) autoLock->setChecked(flag(event, "autoLock"));
       volume = number(event, "volume");
       localVersion = text(event, "version");
 #ifdef Q_OS_MACOS
@@ -937,7 +979,14 @@ protected:
       if (pixmap.loadFromData(QByteArray::fromBase64(text(event, "png").toLatin1()), "PNG")) {
         if (cursors.size() >= 32)
           cursors.clear();
-        const QCursor cursor(pixmap, number(event, "x"), number(event, "y"));
+#ifdef Q_OS_MACOS
+        // Remote cursor bitmaps and hotspots use pixels. AppKit uses points.
+        const auto ratio = screen->devicePixelRatioF();
+        pixmap.setDevicePixelRatio(ratio);
+#else
+        constexpr qreal ratio = 1;
+#endif
+        const QCursor cursor(pixmap, qRound(number(event, "x") / ratio), qRound(number(event, "y") / ratio));
         cursors.insert(text(event, "id"), cursor);
         if (!embeddedCursor)
           screen->setCursor(cursor);
@@ -961,10 +1010,15 @@ protected:
 private:
   const bool viewOnly;
   Screen* screen;
+  QJsonObject ownedDisplays;
+  QMenu* securityMenu = nullptr;
+  QAction* hostMute = nullptr;
+  QAction* autoLock = nullptr;
   QMenu* displayMenu;
   QActionGroup* displayChoices;
   QAction* displaySeparator = nullptr;
   QAction* nextDisplay;
+  QTimer* createTimeout = nullptr;
   QAction* virtualDisplay = nullptr;
   QAction* superScreen = nullptr;
   QAction* removeVirtual = nullptr;
@@ -988,13 +1042,14 @@ private:
   QAction* trueColor;
   QAction* regularColor;
   QList<QAction*> scaleChoices;
+  QList<int> displayRates;
   QList<int> displayDpi;
 #ifdef Q_OS_MACOS
   std::unique_ptr<MacSessionToolbar> toolbar;
   QSlider* bitrateSlider;
   QSlider* volumeSlider;
 #else
-  QToolButton* displayButton;
+  QTabBar* displayTabs;
   QToolButton* connection;
   QLabel* networkDetails;
   QLabel* elapsed;
@@ -1086,8 +1141,8 @@ private:
 #endif
 
     quality->addSeparator();
-    for (int fps : { 240, 144, 120, 90, 60, 30 }) {
-      auto* rate = quality->addAction(QString("%1 帧").arg(fps), this, [this, fps] {
+    for (int fps : { 0, 240, 144, 120, 90, 60, 30 }) {
+      auto* rate = quality->addAction(fps ? QString("%1 帧").arg(fps) : QStringLiteral("跟随目标显示器"), this, [this, fps] {
         send({ { "action", "frameRate" }, { "fps", fps } });
         setFrameRateLabel(fps);
       });
@@ -1135,7 +1190,7 @@ private:
 
     encodingMenu = section(more, "编码预设", "slider.horizontal.3");
     const std::array<std::pair<const char*, const char*>, 3> levels{
-      { { "均衡", "balanced" }, { "清晰优先", "best" }, { "流畅优先", "low" } }
+      { { "均衡", "balanced" }, { "画质优先", "best" }, { "流畅优先", "low" } }
     };
     for (const auto& level : levels) {
       auto* item = encodingMenu->addAction(QString::fromUtf8(level.first), this, [this, mode = level.second] {
@@ -1152,7 +1207,7 @@ private:
     customEncoding->setEnabled(false);
     customEncoding->setVisible(false);
     setBitrateLabel(0, false);
-    setFrameRateLabel(60);
+    setFrameRateLabel(0);
     refreshVideoMode();
   }
 
@@ -1200,12 +1255,21 @@ private:
       dialog->open();
     });
 #endif
-    sound->addAction("切换远程静音", this, [this] { toggle("disable-audio"); });
+    sound->addAction("切换控制端静音", this, [this] { toggle("disable-audio"); });
   }
 
   void buildControlMenus(QMenu* controls)
   {
-    auto* security = section(controls, "安全", "lock.shield", QStyle::SP_VistaShield);
+    auto* security = securityMenu = section(controls, "安全状态", "lock.shield", QStyle::SP_VistaShield);
+    hostMute = security->addAction("被控静音", this, [this](bool enabled) {
+      hostMute->setChecked(!enabled);
+      hostMute->setEnabled(false);
+      send({ { "action", "hostMute" }, { "enabled", enabled } });
+    });
+    hostMute->setCheckable(true);
+    hostMute->setEnabled(false);
+    autoLock = security->addAction("自动锁屏", this, [this] { toggle("lock-after-session-end"); });
+    autoLock->setCheckable(true);
     withSymbol(security->addAction("锁定远程桌面", this, [this] { send({ { "action", "lock" } }); }),
                "lock", QStyle::SP_VistaShield);
     security->addAction("发送 Ctrl+Alt+Del", this, [this] { send({ { "action", "ctrlAltDel" } }); });
@@ -1252,19 +1316,44 @@ private:
     auto* bar = new QHBoxLayout(header);
     bar->setContentsMargins(14, 8, 14, 8);
     bar->addWidget(title(device));
-    displayButton = new QToolButton;
-    displayButton->setText(displayMenu->title());
-    displayButton->setMenu(displayMenu);
-    displayButton->setPopupMode(QToolButton::InstantPopup);
-    displayButton->setEnabled(false);
-    bar->addWidget(displayButton);
+    if (securityMenu) {
+      auto* security = new QToolButton;
+      security->setIcon(style()->standardIcon(QStyle::SP_VistaShield));
+      security->setToolTip(securityMenu->title());
+      security->setMenu(securityMenu);
+      security->setPopupMode(QToolButton::InstantPopup);
+      bar->addWidget(security);
+    }
+    displayTabs = new QTabBar;
+    displayTabs->setExpanding(false);
+    connect(displayTabs, &QTabBar::tabBarClicked, this, [this](int i) {
+      if (i >= 0 && i != currentDisplay) selectDisplay(i);
+    });
+    bar->addWidget(displayTabs);
     if (virtualDisplay) {
       auto* add = new QPushButton("＋");
       add->setToolTip(virtualDisplay->text());
       add->setEnabled(virtualDisplay->isEnabled());
       connect(add, &QPushButton::clicked, virtualDisplay, &QAction::trigger);
       connect(virtualDisplay, &QAction::changed, add, [this, add] {
+        add->setText(virtualDisplay->property("busy").toBool() ? QString() : QStringLiteral("＋"));
         add->setEnabled(virtualDisplay->isEnabled());
+      });
+      auto* spin = new QTimer(add);
+      connect(spin, &QTimer::timeout, add, [add, angle = 0]() mutable {
+        QPixmap ring(20, 20);
+        ring.fill(Qt::transparent);
+        QPainter painter(&ring);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(add->palette().color(QPalette::ButtonText), 2));
+        painter.drawArc(3, 3, 14, 14, angle * 16, 260 * 16);
+        painter.end();
+        add->setIcon(QIcon(ring));
+        angle = (angle + 30) % 360;
+      });
+      connect(virtualDisplay, &QAction::changed, spin, [this, spin, add] {
+        if (virtualDisplay->property("busy").toBool()) spin->start(65);
+        else { spin->stop(); add->setIcon(QIcon()); }
       });
       bar->addWidget(add);
     }
@@ -1296,8 +1385,12 @@ private:
 
   void selectDisplay(int index)
   {
-    refreshDisplay();
     send({ { "action", "display" }, { "index", index } });
+  }
+
+  void removeDisplay(int key) {
+    if (key > 0 && key < INT_MAX - 3)
+      send({ { "action", "virtualDisplay" }, { "index", -3 - key }, { "enabled", false } });
   }
 
   void refreshDisplay()
@@ -1311,13 +1404,25 @@ private:
     displayMenu->setTitle(name);
     const bool available = !choices.isEmpty() || (nativeDisplays && !viewOnly);
     displayMenu->setEnabled(available);
+    setFrameRateLabel(targetFps);
     refreshResolution();
     refreshScale();
 #ifdef Q_OS_MACOS
-    toolbar->setDisplay(name, available);
+    toolbar->setDisplays(choices, ownedDisplays, currentDisplay, [this](int key) { removeDisplay(key); }, !viewOnly && !superEnabled);
 #else
-    displayButton->setText(name);
-    displayButton->setEnabled(available);
+    while (displayTabs->count()) displayTabs->removeTab(0);
+    for (auto* choice : choices) {
+      const int tab = displayTabs->addTab(choice->text());
+      const int key = ownedDisplays.value(choice->data().toString()).toInt();
+      if (key > 0 && !viewOnly && !superEnabled) {
+        auto* close = new QToolButton;
+        close->setText("×");
+        close->setToolTip("关闭虚拟显示器");
+        connect(close, &QToolButton::clicked, this, [this, key] { removeDisplay(key); });
+        displayTabs->setTabButton(tab, QTabBar::RightSide, close);
+      }
+    }
+    displayTabs->setCurrentIndex(currentDisplay);
 #endif
   }
 
@@ -1409,7 +1514,7 @@ private:
   void updateVirtualDisplay()
   {
     if (virtualDisplay)
-      virtualDisplay->setEnabled(nativeDisplays || (!displayProtocolKnown && isWindows && nextVirtual >= 0));
+      virtualDisplay->setEnabled(!virtualDisplay->property("busy").toBool() && (nativeDisplays || (!displayProtocolKnown && isWindows && nextVirtual >= 0)));
   }
 
   void toggle(const QString& option) { send({ { "action", "toggle" }, { "option", option } }); }
@@ -1438,7 +1543,7 @@ private:
   void setFrameRateLabel(int fps)
   {
     targetFps = fps;
-    packetTimer->setInterval(1000 / qBound(60, fps, 240));
+    packetTimer->setInterval(1000 / qBound(60, fps ? fps : displayRates.value(currentDisplay), 240));
     for (auto* rate : frameRates)
       rate->setChecked(rate->data().toInt() == fps);
   }
@@ -1524,7 +1629,7 @@ private:
       { "视频编码", valueOrDash(codec) },
       { "色彩模式", color },
       { "解码方式", moonlight ? QStringLiteral("软件解码") : QStringLiteral("—") },
-      { "目标帧率 / 码率", QString("%1 fps / %2").arg(targetFps).arg(bitrate) },
+      { "目标帧率 / 码率", QString("%1 / %2").arg(targetFps ? QString("%1 fps").arg(targetFps) : QStringLiteral("跟随目标显示器"), bitrate) },
     };
 #ifdef Q_OS_MACOS
     toolbar->setNetworkDetails(headline, rows);

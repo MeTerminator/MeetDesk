@@ -694,11 +694,21 @@ namespace video {
   config_t resolve_dynamic_range(const encoder_t &encoder, config_t config);
 
   /**
+   * @brief Switch the managed capture output within the current video session.
+   * @param name Host capture device name.
+   */
+  void set_meetdesk_display(const std::string &name);
+
+  /**
    * @brief Publish a new profile for the managed stream without replacing its network session.
    * @param fps Requested frame rate.
    * @param bitrate_kbps Requested bitrate budget in kilobits per second.
+   * @param width Requested coded width, or zero to leave dimensions and color unchanged.
+   * @param height Requested coded height.
+   * @param hdr Request HDR when supported by the negotiated codec and encoder.
+   * @param color Request SDR 4:4:4 when supported by the encoder.
    */
-  void set_meetdesk_profile(int fps, int bitrate_kbps);
+  void set_meetdesk_profile(int fps, int bitrate_kbps, int width = 0, int height = 0, int hdr = 0, int color = 0);
 
   /**
    * @brief Subtract transport and audio overhead from a client bitrate budget.

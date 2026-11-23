@@ -1461,19 +1461,55 @@ namespace video {
     &software
   };
 
-  static std::atomic<uint32_t> meetdesk_profile {};  ///< Latest FPS and bitrate budget, published together.
+  static std::mutex managed_display_mutex;  ///< Protects the requested capture output.
+  static std::string managed_display_name;  ///< Capture output selected by the authorized host.
+
+  void set_meetdesk_display(const std::string &name) {
+    std::lock_guard guard(managed_display_mutex);
+    managed_display_name = name;
+    mail::man->event<int>(mail::switch_display)->raise(0);
+  }
+
+  /** @brief A single snapshot of capture and encoder settings. */
+  struct managed_profile_t {
+    int fps;  ///< Capture frames per second.
+    int bitrate;  ///< Total stream budget in kilobits per second.
+    int width;  ///< Requested coded width, or zero to retain the negotiated dimensions.
+    int height;  ///< Requested coded height.
+    int hdr;  ///< HDR preference for HEVC streams.
+    int color;  ///< SDR 4:4:4 preference.
+    bool operator==(const managed_profile_t &) const = default;
+  };
+  static std::mutex profile_mutex;  ///< Protects all managed encoder overrides.
+  static managed_profile_t managed_profile {};  ///< Encoder overrides shared by capture and encode threads.
+
+  /** @brief Read a consistent snapshot for one capture or encoder iteration. */
+  static managed_profile_t read_managed_profile() {
+    std::lock_guard guard(profile_mutex);
+    return managed_profile;
+  }
 
   /**
    * @brief Update the encoder budget for the managed MeetDesk session.
    * @param fps Target capture rate in frames per second.
    * @param bitrate_kbps Target stream budget in kilobits per second.
+   * @param width Requested coded width, or zero to leave dimensions and color unchanged.
+   * @param height Requested coded height.
+   * @param hdr Request HDR when supported by the negotiated codec and encoder.
+   * @param color Request SDR 4:4:4 when supported by the encoder.
    */
-  void set_meetdesk_profile(int fps, int bitrate_kbps) {
+  void set_meetdesk_profile(int fps, int bitrate_kbps, int width, int height, int hdr, int color) {
     if (fps < 5 || fps > 240 || bitrate_kbps < 1000 || bitrate_kbps > 500000) {
       return;
     }
-    const auto profile = (static_cast<uint32_t>(bitrate_kbps) << 8) | fps;
-    if (meetdesk_profile.exchange(profile) != profile) {
+    if (width < 0 || height < 0 || width > 4096 || height > 4096 || width * height > 3840 * 2160 ||
+        (width == 0) != (height == 0) || (width | height) % 2 || (hdr != 0 && hdr != 1) || (color != 0 && color != 1)) {
+      return;
+    }
+    std::lock_guard guard(profile_mutex);
+    managed_profile_t next {fps, bitrate_kbps, width, height, hdr, color};
+    if (managed_profile != next) {
+      managed_profile = next;
       BOOST_LOG(info) << "MeetDesk profile requested: " << fps << " FPS, " << bitrate_kbps << " Kbps";
     }
   }
@@ -1489,17 +1525,23 @@ namespace video {
   /**
    * @brief Apply a profile snapshot to the capture and encoder settings.
    * @param config Negotiated video configuration.
-   * @param profile Packed FPS and bitrate budget, or zero to keep negotiated settings.
+   * @param profile Capture and encoder overrides. Zero FPS retains the negotiated settings.
    * @return Effective video configuration.
    */
-  config_t with_meetdesk_profile(config_t config, uint32_t profile) {
-    if (profile != 0) {
-      const int fps = profile & 0xff;
+  config_t with_meetdesk_profile(config_t config, managed_profile_t profile) {
+    if (profile.fps) {
+      const int fps = profile.fps;
       if (config.framerate != fps) {
         config.framerate = fps;
         config.framerateX100 = 0;
       }
-      config.bitrate = video_bitrate_from_budget(profile >> 8, config.audio_bitrate_kbps);
+      config.bitrate = video_bitrate_from_budget(profile.bitrate, config.audio_bitrate_kbps);
+      if (profile.width) {
+        config.width = profile.width;
+        config.height = profile.height;
+        config.dynamicRange = profile.hdr && config.videoFormat == 1 && (active_hevc_mode == 3 || active_hevc_mode == 5);
+        config.chromaSamplingType = !config.dynamicRange && profile.color && last_encoder_probe_supported_yuv444_for_codec.at(config.videoFormat);
+      }
     }
     return config;
   }
@@ -1543,7 +1585,8 @@ namespace video {
     // It is possible that the output name may be empty even if it wasn't before (device disconnected) or vice-versa
     const auto output_name {display_device::map_output_name(config::video.output_name)};
     if (!output_name.empty() && std::getenv("MEETDESK_SUNSHINE_DISPLAY")) {
-      display_names = {output_name};
+      std::lock_guard guard(managed_display_mutex);
+      display_names = {managed_display_name.empty() ? output_name : display_device::map_output_name(managed_display_name)};
       current_display_index = 0;
       return;
     }
@@ -1633,7 +1676,7 @@ namespace video {
     std::vector<std::string> display_names;
     int display_p = -1;
     refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
-    auto profile = meetdesk_profile.load();
+    auto profile = read_managed_profile();
     auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], with_meetdesk_profile(capture_ctxs.front().config, profile));
     if (!disp) {
       return;
@@ -1767,7 +1810,7 @@ namespace video {
           capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
         }
 
-        if (switch_display_event->peek() || profile != meetdesk_profile.load()) {
+        if (switch_display_event->peek() || profile != read_managed_profile()) {
           artificial_reinit = true;
           return false;
         }
@@ -1825,10 +1868,13 @@ namespace video {
               // Process any pending display switch with the new list of displays
               if (switch_display_event->peek()) {
                 display_p = std::clamp(*switch_display_event->pop(), 0, static_cast<int>(display_names.size()) - 1);
+                if (std::getenv("MEETDESK_SUNSHINE_DISPLAY")) {
+                  refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
+                }
               }
 
               // reset_display() will sleep between retries
-              profile = meetdesk_profile.load();
+              profile = read_managed_profile();
               if (capture_ctxs.empty()) {
                 return;
               }
@@ -2685,7 +2731,7 @@ namespace video {
 
     encode_session.ctx = &ctx;
 
-    const auto config = with_meetdesk_profile(ctx.config, meetdesk_profile.load());
+    const auto config = with_meetdesk_profile(ctx.config, read_managed_profile());
     auto encode_device = make_encode_device(*disp, encoder, config);
     if (!encode_device) {
       return std::nullopt;
@@ -2739,7 +2785,7 @@ namespace video {
     const auto &encoder = *chosen_encoder;
 
     std::shared_ptr<platf::display_t> disp;
-    const auto profile = meetdesk_profile.load();
+    const auto profile = read_managed_profile();
 
     auto switch_display_event = mail::man->event<int>(mail::switch_display);
 
@@ -2759,6 +2805,9 @@ namespace video {
       // Process any pending display switch with the new list of displays
       if (switch_display_event->peek()) {
         display_p = std::clamp(*switch_display_event->pop(), 0, static_cast<int>(display_names.size()) - 1);
+        if (std::getenv("MEETDESK_SUNSHINE_DISPLAY")) {
+          refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
+        }
       }
 
       // reset_display() will sleep between retries
@@ -2854,7 +2903,7 @@ namespace video {
           ++pos;
         })
 
-        if (switch_display_event->peek() || profile != meetdesk_profile.load()) {
+        if (switch_display_event->peek() || profile != read_managed_profile()) {
           ec = platf::capture_e::reinit;
           return false;
         }
@@ -2972,7 +3021,7 @@ namespace video {
 
       auto &encoder = *chosen_encoder;
 
-      const auto effective_config = with_meetdesk_profile(config, meetdesk_profile.load());
+      const auto effective_config = with_meetdesk_profile(config, read_managed_profile());
       auto encode_device = make_encode_device(*display, encoder, effective_config);
       if (!encode_device) {
         return;

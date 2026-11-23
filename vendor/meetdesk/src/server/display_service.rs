@@ -882,6 +882,12 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
                 y: d.origin().1 as _,
                 width: d.width() as _,
                 height: d.height() as _,
+                #[cfg(any(windows, target_os = "macos"))]
+                meetdesk_refresh_rate: {
+                    extern "C" { fn meetdesk_display_rate(name: *const std::ffi::c_char) -> u32; }
+                    std::ffi::CString::new(display_name.as_bytes()).ok()
+                        .map_or(0, |name| unsafe { meetdesk_display_rate(name.as_ptr()) })
+                },
                 name: display_name,
                 online: d.is_online(),
                 cursor_embedded: false,

@@ -2024,7 +2024,9 @@ impl Connection {
             platform_additions.insert("meetdesk_display_handoff".into(), true.into());
             if let Some(lease) = &self.display_lease {
                 use std::sync::atomic::Ordering::Acquire;
+                platform_additions.insert("meetdesk_host_mute".into(), lease.muted.load(Acquire).into());
                 platform_additions.insert("meetdesk_super_active".into(), lease.exclusive.load(Acquire).into());
+                platform_additions.insert("meetdesk_owned_displays".into(), owned_displays(lease.owner).into());
                 platform_additions.insert("meetdesk_extra_active".into(), lease.extended.load(Acquire).into());
             }
         }
@@ -4006,19 +4008,43 @@ impl Connection {
                         self.capture_displays(&add, &sub, &set).await;
                     }
                     #[cfg(any(windows, target_os = "macos"))]
+                    Some(misc::Union::MeetdeskHostMute(enable)) => {
+                        if self.authorized && self.stream.is_secured() && self.meetdesk_grant.as_ref().is_some_and(|g|
+                            g.mode == crate::meetdesk_protocol::Mode::Control && crate::meetdesk_session::grant_live(&g.id)) {
+                            if let Some(lease) = self.display_lease.as_ref() {
+                                let ok = unsafe { meetdesk_host_mute(lease.owner, enable) };
+                                if ok { lease.muted.store(enable, std::sync::atomic::Ordering::Release); }
+                                let mut reply = Message::new();
+                                reply.set_message_box(MessageBox {
+                                    msgtype: if ok { "meetdesk-mute-updated" } else { "meetdesk-mute-error" }.into(),
+                                    title: lease.muted.load(std::sync::atomic::Ordering::Acquire).to_string(),
+                                    text: if ok { "" } else { "无法更改被控端扬声器静音状态" }.into(),
+                                    ..Default::default()
+                                });
+                                self.send(reply).await;
+                            }
+                        }
+                    }
+                    #[cfg(any(windows, target_os = "macos"))]
                     Some(misc::Union::ToggleVirtualDisplay(t)) if crate::meetdesk_session::active() => {
                         if self.authorized && self.stream.is_secured() && self.meetdesk_grant.as_ref().is_some_and(|g|
                             g.mode == crate::meetdesk_protocol::Mode::Control && crate::meetdesk_session::grant_live(&g.id)) {
                             let owner = self.display_lease.as_ref().map_or(self.inner.id(), |lease| lease.owner);
+                            let previous = display_service::get_display_info(self.display_idx).map(|d| d.name);
                             let exclusive = t.display == -2;
                             let on = t.on;
                             let ok = tokio::task::spawn_blocking(move || unsafe {
-                                meetdesk_display_change(owner, exclusive, on)
+                                if t.display < -2 && !on {
+                                    (-3_i32).checked_sub(t.display).is_some_and(|key| meetdesk_extra_remove(owner, key))
+                                } else {
+                                    meetdesk_display_change(owner, exclusive, on)
+                                }
                             }).await.unwrap_or(false);
+                            let owned = owned_displays(owner);
                             if ok {
                                 if let Some(lease) = &self.display_lease {
                                     let active = if exclusive { &lease.exclusive } else { &lease.extended };
-                                    active.store(on, std::sync::atomic::Ordering::Release);
+                                    active.store(if exclusive { on } else { !owned.is_empty() }, std::sync::atomic::Ordering::Release);
                                 }
                             }
                             let mut reply = Message::new();
@@ -4030,17 +4056,20 @@ impl Connection {
                                 ("meetdesk-super-on", "超级屏已启用")
                             } else if exclusive {
                                 ("meetdesk-super-off", "原有显示器已恢复")
-                            } else if !on {
+                            } else if !on && owned.is_empty() {
                                 ("meetdesk-displays-removed", "本会话的扩展屏已移除")
                             } else {
                                 ("meetdesk-display-updated", "虚拟显示器已更新")
                             };
                             reply.set_message_box(MessageBox {
-                                msgtype: kind.into(), text: text.into(), ..Default::default()
+                                msgtype: kind.into(), title: serde_json::Value::Object(owned).to_string(), text: text.into(), ..Default::default()
                             });
                             self.send(reply).await;
-                            if ok && exclusive {
-                                if let Ok((_, primary)) = display_service::update_get_sync_displays_on_login().await {
+                            if ok {
+                                if let Ok((displays, primary)) = display_service::update_get_sync_displays_on_login().await {
+                                    let selected = previous.as_ref().and_then(|name| displays.iter().position(|d| &d.name == name));
+                                    let primary = if exclusive { primary } else { selected.unwrap_or(primary) };
+                                    if !exclusive && selected == Some(self.display_idx) { return true; }
                                     if let Some(server) = self.server.upgrade() {
                                         self.switch_display_to(primary, server);
                                     }
@@ -7018,9 +7047,26 @@ impl Default for PortableState {
 
 #[cfg(any(windows, target_os = "macos"))]
 extern "C" {
+    fn meetdesk_host_mute(owner: i32, enable: bool) -> bool;
+    fn meetdesk_extra_name(owner: i32, slot: u32, out: *mut std::ffi::c_char, capacity: u32) -> i32;
+    fn meetdesk_extra_remove(owner: i32, key: i32) -> bool;
     fn meetdesk_display_supported() -> bool;
     fn meetdesk_display_change(owner: i32, exclusive: bool, on: bool) -> bool;
     fn meetdesk_display_release(owner: i32);
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn owned_displays(owner: i32) -> serde_json::Map<String, serde_json::Value> {
+    let mut result = serde_json::Map::new();
+    for slot in 0..8 {
+        let mut name = [0; 128];
+        let key = unsafe { meetdesk_extra_name(owner, slot, name.as_mut_ptr(), 128) };
+        if key == 0 { break; }
+        if key < 0 { continue; }
+        let name = unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) };
+        result.insert(name.to_string_lossy().into_owned(), key.into());
+    }
+    result
 }
 
 impl Drop for Connection {

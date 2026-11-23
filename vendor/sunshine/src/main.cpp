@@ -275,9 +275,8 @@ int main(int argc, char *argv[]) {
   const bool meetdesk_display_selected = !config::video.output_name.empty()
     && std::getenv("MEETDESK_SUNSHINE_DISPLAY") != nullptr;
   if (meetdesk_display_selected) {
-    // Probe HEVC for HDR sessions only. SDR sessions use H.264.
-    const auto *hdr = std::getenv("MEETDESK_VIDEO_HDR");
-    config::video.hevc_mode = hdr && std::string_view {hdr} == "1" ? 0 : 1;
+    // Negotiate a codec that can also carry later SDR/HDR changes.
+    config::video.hevc_mode = 0;
     config::video.av1_mode = 1;
     config::input.controller = false;
   }
@@ -519,8 +518,15 @@ int main(int argc, char *argv[]) {
       std::istringstream command {line};
       std::string action;
       int fps, bitrate_kbps;
-      if (command >> action >> fps >> bitrate_kbps && action == "profile" && (command >> std::ws).eof()) {
-        video::set_meetdesk_profile(fps, bitrate_kbps);
+      if (line.rfind("display ", 0) == 0 && line.size() > 8) {
+        video::set_meetdesk_display(line.substr(8));
+      } else if (command >> action >> fps >> bitrate_kbps) {
+        int width, height, hdr, color;
+        if (action == "profile" && (command >> std::ws).eof()) {
+          video::set_meetdesk_profile(fps, bitrate_kbps);
+        } else if (action == "video" && command >> width >> height >> hdr >> color && (command >> std::ws).eof()) {
+          video::set_meetdesk_profile(fps, bitrate_kbps, width, height, hdr, color);
+        }
       }
     }
     shutdown_event->raise(true);
