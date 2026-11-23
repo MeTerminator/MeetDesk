@@ -1547,6 +1547,17 @@ namespace video {
   }
 
   static encoder_t *chosen_encoder;
+
+  const char *selected_encoder_mode() {
+    if (!chosen_encoder) return "unknown";
+#ifdef __APPLE__
+    if (chosen_encoder == &videotoolbox) {
+      if (config::video.vt.vt_require_sw) return "software";
+      if (config::video.vt.vt_allow_sw) return "unknown";
+    }
+#endif
+    return chosen_encoder == &software ? "software" : "hardware";
+  }
   int active_hevc_mode;  ///< HEVC mode selected by the most recent encoder probe.
   int active_av1_mode;  ///< AV1 mode selected by the most recent encoder probe.
   bool last_encoder_probe_supported_ref_frames_invalidation = false;  ///< Whether the last probe found reference-frame invalidation support.
@@ -3301,11 +3312,11 @@ namespace video {
       auto test_yuv444 = [&](auto &flag_map, auto video_format) {
         const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 1, video_format, 0, 1, 0};
 
-        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
-        if (!disp) {
+        if (!flag_map[encoder_t::PASSED]) {
           return;
         }
-        if (!flag_map[encoder_t::PASSED]) {
+        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
+        if (!disp) {
           return;
         }
 
@@ -3321,11 +3332,11 @@ namespace video {
       auto test_yuv420_hdr = [&](auto &flag_map, auto video_format) {
         const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 0, 0};
 
-        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
-        if (!disp) {
+        if (!flag_map[encoder_t::PASSED]) {
           return;
         }
-        if (!flag_map[encoder_t::PASSED]) {
+        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
+        if (!disp) {
           return;
         }
 
@@ -3341,11 +3352,11 @@ namespace video {
       auto test_yuv444_hdr = [&](auto &flag_map, auto video_format) {
         const config_t config = {1920, 1080, 60, 6000, 1000, 1, 0, 3, video_format, 1, 1, 0};
 
-        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
-        if (!disp) {
+        if (!flag_map[encoder_t::PASSED]) {
           return;
         }
-        if (!flag_map[encoder_t::PASSED]) {
+        reset_display(disp, encoder.platform_formats->dev_type, output_name, config);
+        if (!disp) {
           return;
         }
 
@@ -3392,6 +3403,13 @@ namespace video {
     }
 
     auto encoder_list = encoders;
+
+#ifdef _WIN32
+    // Start tracking adapter changes before probing this session's selected display.
+    if (!chosen_encoder && std::getenv("MEETDESK_SUNSHINE_DISPLAY")) {
+      platf::needs_encoder_reenumeration();
+    }
+#endif
 
     // If we already have a good encoder, check to see if another probe is required
     if (chosen_encoder && !(chosen_encoder->flags & ALWAYS_REPROBE) && !platf::needs_encoder_reenumeration()) {

@@ -152,12 +152,25 @@ modifiers(Qt::KeyboardModifiers mods)
            { "shift", mods.testFlag(Qt::ShiftModifier) } };
 }
 
+const auto inboxReadyEvent = static_cast<QEvent::Type>(QEvent::registerEventType());
+
 struct Inbox
 {
   std::mutex mutex;
   std::deque<QJsonObject> events;
   QImage latest;
   bool closed = false;
+  QObject* receiver = nullptr;
+  bool scheduled = false;
+
+  // Called with mutex held. Keep at most one GUI wakeup pending.
+  void notify()
+  {
+    if (receiver && !scheduled) {
+      scheduled = true;
+      QCoreApplication::postEvent(receiver, new QEvent(inboxReadyEvent));
+    }
+  }
 };
 
 struct Outbox
@@ -209,6 +222,7 @@ readPackets(const std::shared_ptr<Inbox>& inbox)
       const auto event = QJsonDocument::fromJson(message).object();
       std::lock_guard lock(inbox->mutex);
       inbox->events.push_back(event);
+      inbox->notify();
     } else if (type == 'V' && size > 9) {
       uchar dimensions[8];
       if (std::fread(dimensions, 1, sizeof(dimensions), stdin) != sizeof(dimensions))
@@ -222,12 +236,14 @@ readPackets(const std::shared_ptr<Inbox>& inbox)
         break;
       std::lock_guard lock(inbox->mutex);
       inbox->latest = std::move(frame);
+      inbox->notify();
     } else {
       break;
     }
   }
   std::lock_guard lock(inbox->mutex);
   inbox->closed = true;
+  inbox->notify();
 }
 
 class SessionWindow : public QMainWindow
@@ -241,32 +257,41 @@ public:
     status->setProperty("type", "status");
     status->setWordWrap(true);
     status->setContentsMargins(12, 5, 12, 5);
+    inbox->receiver = this;
     std::thread(readPackets, inbox).detach();
     std::thread(writeCommands, outbox).detach();
-    packetTimer = new QTimer(this);
-    packetTimer->setTimerType(Qt::PreciseTimer);
-    connect(packetTimer, &QTimer::timeout, this, [this] {
-      std::deque<QJsonObject> events;
-      QImage frame;
-      bool closed;
-      {
-        std::lock_guard lock(inbox->mutex);
-        events.swap(inbox->events);
-        frame.swap(inbox->latest);
-        closed = inbox->closed;
-      }
-      for (const auto& event : events)
-        receive(event);
-      if (!frame.isNull())
-        showFrame(std::move(frame));
-      if (closed)
-        close();
-    });
-    packetTimer->start(16);
+  }
+
+  void customEvent(QEvent* event) override
+  {
+    if (event->type() != inboxReadyEvent) {
+      QMainWindow::customEvent(event);
+      return;
+    }
+    std::deque<QJsonObject> events;
+    QImage frame;
+    bool closed;
+    {
+      std::lock_guard lock(inbox->mutex);
+      inbox->scheduled = false;
+      events.swap(inbox->events);
+      frame.swap(inbox->latest);
+      closed = inbox->closed;
+    }
+    for (const auto& event : events)
+      receive(event);
+    if (!frame.isNull())
+      showFrame(std::move(frame));
+    if (closed)
+      close();
   }
 
   ~SessionWindow() override
   {
+    {
+      std::lock_guard lock(inbox->mutex);
+      inbox->receiver = nullptr;
+    }
     std::lock_guard lock(outbox->mutex);
     outbox->stopped = true;
     outbox->wake.notify_one();
@@ -275,7 +300,6 @@ public:
 protected:
   const QString device;
   QLabel* status;
-  QTimer* packetTimer;
   bool ready = false;
 
   void activateSession()
@@ -800,11 +824,9 @@ protected:
       const auto items = event["items"].toArray();
       displayDpi.clear();
       displayLimits.clear();
-      displayRates.clear();
       for (const auto value : items) {
         displayDpi.append(number(value.toObject(), "dpiScale"));
         displayLimits.append(number(value.toObject(), "fpsLimit"));
-        displayRates.append(number(value.toObject(), "rate"));
       }
       if (currentDisplay >= 0 && currentDisplay < items.size()) {
         const auto geometry = items.at(currentDisplay).toObject();
@@ -1060,7 +1082,6 @@ private:
   QAction* regularColor;
   QList<QAction*> scaleChoices;
   QList<int> displayLimits;
-  QList<int> displayRates;
   QList<int> displayDpi;
 #ifdef Q_OS_MACOS
   std::unique_ptr<MacSessionToolbar> toolbar;
@@ -1567,7 +1588,6 @@ private:
     targetFps = fps;
     const int limit = displayLimits.value(currentDisplay);
     if (limit && fps > limit) fps = limit;
-    packetTimer->setInterval(1000 / qBound(60, fps ? fps : (limit ? limit : displayRates.value(currentDisplay)), 240));
     for (auto* rate : frameRates) {
       const int preset = rate->data().toInt();
       rate->setEnabled(!limit || preset <= limit);
@@ -1658,7 +1678,9 @@ private:
       { "实际分辨率", resolutionText },
       { "视频编码", valueOrDash(codec) },
       { "色彩模式", color },
-      { "解码方式", moonlight ? QStringLiteral("软件解码") : QStringLiteral("—") },
+      { "编解码器", QString("%1 / %2").arg(
+          moonlight && quality["hardwareEncode"].isBool() ? (flag(quality, "hardwareEncode") ? QStringLiteral("硬编") : QStringLiteral("软编")) : QStringLiteral("未知"),
+          moonlight && quality["hardwareDecode"].isBool() ? (flag(quality, "hardwareDecode") ? QStringLiteral("硬解") : QStringLiteral("软解")) : QStringLiteral("未知")) },
       { "目标帧率 / 码率", QString("%1 / %2").arg(targetFps ? QString("%1 fps").arg(displayLimits.value(currentDisplay) ? qMin(targetFps, displayLimits.value(currentDisplay)) : targetFps) : QStringLiteral("跟随目标显示器"), bitrate) },
     };
 #ifdef Q_OS_MACOS

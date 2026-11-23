@@ -171,7 +171,7 @@ fn read_output(
                     event.compare_exchange(WAITING, STREAMING, Ordering::AcqRel, Ordering::Acquire);
             }
         } else if let Some(mode) = header.strip_prefix("MEETDESK_VIDEO_MODE ") {
-            if let Some(mode) = mode.parse::<u8>().ok().filter(|mode| *mode < 4) {
+            if let Some(mode) = mode.parse::<u8>().ok().filter(|mode| *mode < 64 && mode & 12 != 8 && mode & 48 != 32) {
                 video_mode.store(mode, Ordering::Release);
             }
         } else if let Some(sample) = header.strip_prefix("MEETDESK_MOONLIGHT_STATS ") {
@@ -447,7 +447,7 @@ impl Round {
         let restart =
             self.profile.hdr != profile.hdr || self.profile.true_color != profile.true_color;
         self.profile = profile;
-        if restart && !self.live_display {
+        if restart {
             return self.display.and_then(|display| self.start_display(display));
         }
         if self.awaiting_offer || self.secure_desktop {
@@ -734,11 +734,12 @@ pub(crate) fn detailed_stats() -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn video_mode() -> Option<(bool, bool)> {
+pub(crate) fn video_mode() -> Option<(bool, bool, Option<bool>, Option<bool>)> {
     let state = STATE.lock().ok()?;
     let stream = state.stream.as_ref().filter(|stream| stream.ready())?;
     let mode = stream.video_mode.load(Ordering::Acquire);
-    Some((mode & 1 != 0, mode & 2 != 0))
+    Some((mode & 1 != 0, mode & 2 != 0, (mode & 4 != 0).then_some(mode & 8 != 0),
+          (mode & 16 != 0).then_some(mode & 32 != 0)))
 }
 
 pub(crate) fn shutdown() {
@@ -775,7 +776,7 @@ mod tests {
         );
         assert_eq!(event.load(Ordering::Acquire), WAITING);
         let complete = [
-            b"MEETDESK_VIDEO_MODE 3\n".as_slice(),
+            b"MEETDESK_VIDEO_MODE 63\n".as_slice(),
             header.as_slice(),
             &[1, 2, 3, 255],
             b"MEETDESK_MOONLIGHT_STATS 240.0 499.75 20 1.5 3.0 4.1 8.2 265\n",
@@ -803,7 +804,7 @@ mod tests {
             },
         );
         assert_eq!(event.load(Ordering::Acquire), STREAMING);
-        assert_eq!(video_mode.load(Ordering::Acquire), 3);
+        assert_eq!(video_mode.load(Ordering::Acquire), 63);
         assert_eq!(
             *stats.lock().unwrap(),
             "240.0 499.75 20 1.5 3.0 4.1 8.2 265"

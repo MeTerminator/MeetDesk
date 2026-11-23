@@ -278,6 +278,7 @@ int main(int argc, char *argv[]) {
     // Negotiate a codec that can also carry later SDR/HDR changes.
     config::video.hevc_mode = 0;
     config::video.av1_mode = 1;
+    config::video.nv.two_pass = nvenc::nvenc_two_pass::disabled;
     config::input.controller = false;
   }
   config::sunshine.system_tray = false;

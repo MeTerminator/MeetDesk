@@ -205,7 +205,7 @@ NvHTTP::startApp(QString verb,
                  bool localAudio,
                  int gamepadMask,
                  bool persistGameControllersOnDisconnect,
-                 QString& rtspSessionUrl)
+                 QString& rtspSessionUrl, QString* encoderMode)
 {
     int riKeyId;
 
@@ -242,6 +242,7 @@ NvHTTP::startApp(QString verb,
     // Throws if the request failed
     verifyResponseStatus(response);
 
+    if (encoderMode) *encoderMode = getXmlString(response, "meetdeskEncoderMode");
     rtspSessionUrl = getXmlString(response, "sessionUrl0");
 }
 

@@ -254,8 +254,8 @@ impl InvokeUiSession for QtUi {
         self.event(json!({"event":"closed"}));
     }
     fn update_quality_status(&self, qs: QualityStatus) {
-        let (hdr, true_color) = match moonlight::video_mode() {
-            Some((hdr, true_color)) => (hdr, Some(true_color)),
+        let (hdr, true_color, hardware_decode, hardware_encode) = match moonlight::video_mode() {
+            Some((hdr, true_color, decode, encode)) => (hdr, Some(true_color), decode, encode),
             None => (
                 false,
                 qs.chroma.as_deref().and_then(|chroma| match chroma {
@@ -263,6 +263,8 @@ impl InvokeUiSession for QtUi {
                     "4:2:0" => Some(false),
                     _ => None,
                 }),
+                None,
+                None,
             ),
         };
         let fps = usize::try_from(self.selected.load(Ordering::Relaxed))
@@ -270,7 +272,7 @@ impl InvokeUiSession for QtUi {
             .and_then(|display| qs.fps.get(&display));
         self.event(json!({"event":"quality", "fps":fps, "speed":qs.speed,
             "delay":qs.delay, "bitrate":qs.target_bitrate, "codec":qs.codec_format.map(|v| v.to_string()),
-            "kernel":moonlight::status(), "stream":moonlight::detailed_stats(), "hdr":hdr, "trueColor":true_color}));
+            "kernel":moonlight::status(), "stream":moonlight::detailed_stats(), "hdr":hdr, "trueColor":true_color, "hardwareDecode":hardware_decode, "hardwareEncode":hardware_encode}));
     }
     fn set_connection_type(&self, secured: bool, direct: bool, stream_type: &str) {
         crate::meetdesk_session::DISPLAY_LEASES.store(0, Ordering::Release);
@@ -927,9 +929,6 @@ pub(crate) fn run(
         .initialize(target, conn, None, force_relay, None, None, None, "");
     if tool == Mode::Control {
         sync_file_clipboard(&session);
-    }
-    if matches!(tool, Mode::Control | Mode::View) && session.get_option("i444".into()).is_empty() {
-        session.set_option("i444".into(), "Y".into());
     }
     let saved_volume = session
         .get_option("meetdesk-audio-volume".into())

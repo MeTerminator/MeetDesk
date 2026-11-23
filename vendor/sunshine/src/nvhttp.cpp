@@ -1425,6 +1425,7 @@ namespace nvhttp {
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
+    tree.put("root.meetdeskEncoderMode", video::selected_encoder_mode());
     tree.put(
       "root.sessionUrl0",
       std::format(
@@ -1526,6 +1527,7 @@ namespace nvhttp {
     }
 
     tree.put("root.<xmlattr>.status_code", 200);
+    tree.put("root.meetdeskEncoderMode", video::selected_encoder_mode());
     tree.put(
       "root.sessionUrl0",
       std::format(

@@ -81,6 +81,9 @@ void toneMapHdr(const std::vector<uint16_t>& input, std::vector<uint8_t>& output
 // Moonlight-common-c uses one active connection per process.
 class FrameOutput {
 public:
+    explicit FrameOutput(const QString& mode) :
+        encoderModeBits(mode == "hardware" ? 48 : mode == "software" ? 16 : 0) {}
+
     ~FrameOutput()
     {
         {
@@ -113,32 +116,29 @@ public:
         decoder->thread_count = std::clamp(std::thread::hardware_concurrency(), 2u, 8u);
         decoder->thread_type = FF_THREAD_SLICE;
         decoder->flags |= AV_CODEC_FLAG_LOW_DELAY;
-        // Keep 4:4:4 on the software decoder; desktop GPUs commonly expose
-        // hardware profiles only for 4:2:0. FFmpeg negotiates the actual format.
+        // Let FFmpeg negotiate the device format for this stream profile.
 #if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
 #ifdef Q_OS_MACOS
         const auto device = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
 #else
         const auto device = AV_HWDEVICE_TYPE_D3D11VA;
 #endif
-        if (!(format & VIDEO_FORMAT_MASK_YUV444)) {
-            for (int i = 0; const auto* config = avcodec_get_hw_config(codec, i); ++i) {
-                if (config->device_type != device || !(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
-                    continue;
-                if (av_hwdevice_ctx_create(&decoder->hw_device_ctx, device, nullptr, nullptr, 0) == 0) {
-                    hwFormat = config->pix_fmt;
-                    decoder->opaque = this;
-                    decoder->get_format = [](AVCodecContext* ctx, const AVPixelFormat* formats) {
-                        auto wanted = static_cast<FrameOutput*>(ctx->opaque)->hwFormat;
-                        for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f)
-                            if (*f == wanted) return wanted;
-                        for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f)
-                            if (!(av_pix_fmt_desc_get(*f)->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *f;
-                        return AV_PIX_FMT_NONE;
-                    };
-                }
-                break;
+        for (int i = 0; const auto* config = avcodec_get_hw_config(codec, i); ++i) {
+            if (config->device_type != device || !(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
+                continue;
+            if (av_hwdevice_ctx_create(&decoder->hw_device_ctx, device, nullptr, nullptr, 0) == 0) {
+                hwFormat = config->pix_fmt;
+                decoder->opaque = this;
+                decoder->get_format = [](AVCodecContext* ctx, const AVPixelFormat* formats) {
+                    auto wanted = static_cast<FrameOutput*>(ctx->opaque)->hwFormat;
+                    for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f)
+                        if (*f == wanted) return wanted;
+                    for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f)
+                        if (!(av_pix_fmt_desc_get(*f)->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *f;
+                    return AV_PIX_FMT_NONE;
+                };
             }
+            break;
         }
 #endif
         const int result = avcodec_open2(decoder, codec, nullptr);
@@ -264,11 +264,19 @@ private:
             const AVFrame* image = next;
             if (next->hw_frames_ctx) {
                 av_frame_unref(download);
-                if (av_hwframe_transfer_data(download, next, 0) < 0 ||
+                int result = -1;
+#ifdef Q_OS_MACOS
+                result = av_hwframe_map(download, next, AV_HWFRAME_MAP_READ | AV_HWFRAME_MAP_DIRECT);
+#endif
+                if (result < 0) {
+                    av_frame_unref(download);
+                    result = av_hwframe_transfer_data(download, next, 0);
+                }
+                if (result < 0 ||
                     av_frame_copy_props(download, next) < 0) image = nullptr;
                 else image = download;
             }
-            const bool ok = image && writeFrame(image, hdrActive);
+            const bool ok = image && writeFrame(image, hdrActive, next->hw_frames_ctx != nullptr);
             av_frame_free(&next);
             if (ok) ++presented;
             if (!ok) {
@@ -278,7 +286,7 @@ private:
         }
     }
 
-    bool writeFrame(const AVFrame* frame, bool hdrActive)
+    bool writeFrame(const AVFrame* frame, bool hdrActive, bool hardwareDecoded)
     {
         const int w = frame->width;
         const int h = frame->height;
@@ -344,7 +352,7 @@ private:
 
         const bool trueColor = descriptor && descriptor->nb_components >= 3 &&
                                descriptor->log2_chroma_w == 0 && descriptor->log2_chroma_h == 0;
-        const int mode = int(hdr) | (int(trueColor) << 1);
+        const int mode = encoderModeBits | int(hdr) | (int(trueColor) << 1) | 4 | (int(hardwareDecoded) << 3);
         if (mode != lastMode) {
             if (std::fprintf(stdout, "MEETDESK_VIDEO_MODE %d\n", mode) < 0) {
                 return false;
@@ -371,6 +379,7 @@ private:
     std::thread writer;
     AVFrame* pending = nullptr;
     bool pendingHdr = false, stopping = false;
+    const int encoderModeBits; // bit 4: reported, bit 5: hardware
     int lastMode = -1;
     Clock::time_point sampleStarted = Clock::now();
     uint64_t bytes = 0;
@@ -465,9 +474,9 @@ int runMeetDeskStream(int argc, char* argv[])
             RAND_bytes(reinterpret_cast<unsigned char*>(config.remoteInputAesIv), 4) != 1) {
             return 1;
         }
-        QString rtsp;
+        QString rtsp, encoderMode;
         // The shared MeetDesk session handles keyboard, mouse and playback.
-        http.startApp(running ? "resume" : "launch", false, desktop, &config, false, true, 0, false, rtsp);
+        http.startApp(running ? "resume" : "launch", false, desktop, &config, false, true, 0, false, rtsp, &encoderMode);
 
         const auto version = NvHTTP::getXmlString(info, "appversion").toUtf8();
         const auto gfe = NvHTTP::getXmlString(info, "GfeVersion").toUtf8();
@@ -479,7 +488,7 @@ int runMeetDeskStream(int argc, char* argv[])
         host.rtspSessionUrl = url.constData();
         host.serverCodecModeSupport = codecs;
 
-        FrameOutput frames;
+        FrameOutput frames(encoderMode);
         output = &frames;
         CONNECTION_LISTENER_CALLBACKS connection {};
         connection.stageFailed = [](int stage, int error) {
