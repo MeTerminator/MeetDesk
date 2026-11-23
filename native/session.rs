@@ -204,6 +204,12 @@ enum ViewerInput {
 }
 
 pub fn run() -> ResultType<()> {
+    #[cfg(windows)]
+    unsafe {
+        winapi::um::shellscalingapi::SetProcessDpiAwareness(
+            winapi::um::shellscalingapi::PROCESS_PER_MONITOR_DPI_AWARE,
+        );
+    }
     let _ = hbb_common::env_logger::Builder::from_env(
         hbb_common::env_logger::Env::default().default_filter_or("warn"),
     )

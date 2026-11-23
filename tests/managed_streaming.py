@@ -80,6 +80,24 @@ def test_sunshine(executable):
                         with socket.socket() as client:
                             client.settimeout(0.2)
                             assert client.connect_ex(("127.0.0.1", port)) != 0, port
+                    # Profile commands use the existing process's control pipe.
+                    # The server should still accept requests after valid and invalid updates.
+                    process.stdin.write(b"profile 24 8000\nprofile 0 100001\nprofile 60 12000\n")
+                    process.stdin.flush()
+                    # Wait for Sunshine to consume the commands before closing the pipe.
+                    changed = "MeetDesk profile requested: 60 FPS, 12000 Kbps"
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline:
+                        messages = (data / "test.log").read_text(encoding="utf-8", errors="replace")
+                        if changed in messages:
+                            assert "MeetDesk profile requested: 24 FPS, 8000 Kbps" in messages
+                            assert "MeetDesk profile requested: 0 FPS" not in messages
+                            break
+                        assert process.poll() is None, "profile update stopped Sunshine"
+                        time.sleep(0.05)
+                    else:
+                        raise AssertionError("Sunshine did not process the profile update")
+                    assert request("/serverinfo?uniqueid=test", [token])[0] == 200
                     process.stdin.close()
                     assert process.wait(timeout=5) == 0, "Sunshine did not shut down cleanly"
                 except BaseException:
@@ -94,4 +112,4 @@ if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("Usage: python3 tests/managed_streaming.py /path/to/Sunshine")
     test_sunshine(Path(sys.argv[1]).resolve())
-    print("Managed Sunshine authorization and shutdown checks passed.")
+    print("Managed Sunshine authorization, profile updates and shutdown checks passed.")

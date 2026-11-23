@@ -5,10 +5,10 @@ use std::{
     time::Duration,
 };
 
-use base::message_proto::MeetdeskStreamOffer;
+use base::message_proto::{MeetdeskStreamOffer, MeetdeskStreamProfile};
 use hbb_common::{
     sodiumoxide::randombytes::{randombytes_into, randombytes_uniform},
-    tokio::{self, net::TcpStream, process::Command, time},
+    tokio::{self, io::AsyncWriteExt, net::TcpStream, process::Command, time},
 };
 
 use crate::meetdesk_moonlight_relay::{endpoint, Relay, Sender, TCP, UDP};
@@ -41,6 +41,8 @@ impl Host {
         if let Some(directory) = executable.parent() {
             command.current_dir(directory);
         }
+        #[cfg(windows)]
+        command.creation_flags(winapi::um::winbase::CREATE_NO_WINDOW);
         let mut process = command
             .env("MEETDESK_SUNSHINE_DATA", data.path())
             .env("MEETDESK_SUNSHINE_SESSION", &token)
@@ -86,6 +88,19 @@ impl Host {
 
     pub(super) fn offer(&self) -> MeetdeskStreamOffer {
         self.offer.clone()
+    }
+
+    pub(super) async fn update_profile(&mut self, profile: &MeetdeskStreamProfile) -> io::Result<()> {
+        if !(5..=144).contains(&profile.fps) || !(1000..=100_000).contains(&profile.bitrate_kbps) {
+            return Ok(());
+        }
+        let stdin = self
+            .process
+            .as_mut()
+            .and_then(|(process, _)| process.stdin.as_mut())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
+        let command = format!("profile {} {}\n", profile.fps, profile.bitrate_kbps);
+        stdin.write_all(command.as_bytes()).await
     }
 
     pub(super) fn receive(&self, payload: &[u8]) {

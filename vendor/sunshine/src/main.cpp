@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <sstream>
 
 // platform includes
 #ifdef __APPLE__
@@ -513,7 +514,14 @@ int main(int argc, char *argv[]) {
 
   // The native host keeps stdin open for the lifetime of the authorized connection.
   std::thread {[shutdown_event]() {
-    std::cin.get();
+    for (std::string line; std::getline(std::cin, line);) {
+      std::istringstream command {line};
+      std::string action;
+      int fps, bitrate_kbps;
+      if (command >> action >> fps >> bitrate_kbps && action == "profile" && (command >> std::ws).eof()) {
+        video::set_meetdesk_profile(fps, bitrate_kbps);
+      }
+    }
     shutdown_event->raise(true);
   }}.detach();
 

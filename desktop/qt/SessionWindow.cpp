@@ -382,6 +382,15 @@ public:
 
   QImage frame;
   QRect remote;
+  double remoteScale = 1.0;
+
+  void setRemoteGeometry(const QJsonObject& geometry)
+  {
+    remote = QRect(number(geometry, "x"), number(geometry, "y"),
+                   number(geometry, "width"), number(geometry, "height"));
+    const auto scale = geometry["scale"].toDouble(1.0);
+    remoteScale = scale > 0.0 ? scale : 1.0;
+  }
   enum class Sizing { Fit, Actual, Stretch };
   Sizing sizing = Sizing::Fit;
   QString stats;
@@ -458,7 +467,7 @@ protected:
 
   void wheelEvent(QWheelEvent* event) override
   {
-    if (viewOnly || !area().contains(event->position().toPoint()))
+    if (viewOnly || !QRectF(area()).contains(event->position()))
       return;
     const auto pixel = event->pixelDelta();
     const auto angle = event->angleDelta() / 120;
@@ -528,13 +537,14 @@ private:
       default:
         break;
     }
-    if (!canvas.contains(point.toPoint()) && !(action == 2 && buttons.contains(button)))
+    const bool releasing = action == 2 && buttons.contains(button);
+    if (!QRectF(canvas).contains(point) && !releasing)
       return;
+    const int inputWidth = qMax(1, qRound(remote.width() / remoteScale));
+    const int inputHeight = qMax(1, qRound(remote.height() / remoteScale));
     last = QPoint(
-      remote.x() +
-        qBound(0, int((point.x() - canvas.x()) * remote.width() / canvas.width()), remote.width() - 1),
-      remote.y() +
-        qBound(0, int((point.y() - canvas.y()) * remote.height() / canvas.height()), remote.height() - 1));
+      remote.x() + qBound(0, int((point.x() - canvas.x()) * inputWidth / canvas.width()), inputWidth - 1),
+      remote.y() + qBound(0, int((point.y() - canvas.y()) * inputHeight / canvas.height()), inputHeight - 1));
     if (action == 1) {
       buttons.insert(button);
       sendMouse(0, last, event->modifiers());
@@ -645,8 +655,7 @@ protected:
     SessionWindow::receive(event);
     const auto type = text(event, "event");
     if (type == "geometry") {
-      screen->remote =
-        QRect(number(event, "x"), number(event, "y"), number(event, "width"), number(event, "height"));
+      screen->setRemoteGeometry(event);
       refreshResolution();
       embeddedCursor = flag(event, "embedded");
       if (embeddedCursor && !viewOnly)
@@ -655,6 +664,13 @@ protected:
       for (auto* choice : displayChoices->actions())
         delete choice;
       const auto items = event["items"].toArray();
+      if (currentDisplay >= 0 && currentDisplay < items.size()) {
+        const auto geometry = items.at(currentDisplay).toObject();
+        if (geometry.contains("scale") && number(geometry, "width") > 0 && number(geometry, "height") > 0) {
+          screen->setRemoteGeometry(geometry);
+          refreshResolution();
+        }
+      }
       for (int i = 0; i < items.size(); ++i) {
         const auto name = text(items.at(i).toObject(), "name").trimmed();
         auto caption = QString("显示屏 %1").arg(i + 1);

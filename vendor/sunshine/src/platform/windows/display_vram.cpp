@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <cmath>
+#include <cstdlib>
 
 // platform includes
 #include <d3dcompiler.h>
@@ -604,6 +605,16 @@ namespace platf::dxgi {
       return -1; \
     }
 #endif
+
+      if (std::getenv("MEETDESK_SUNSHINE_SESSION") && display->is_hdr()) {
+        const float white_scale_data[4] {display->sdr_white_scale()};
+        auto white_scale = make_buffer(device.get(), white_scale_data);
+        if (!white_scale) {
+          BOOST_LOG(error) << "Failed to create SDR reference white constant buffer";
+          return -1;
+        }
+        device_ctx->PSSetConstantBuffers(1, 1, &white_scale);
+      }
 
       const bool downscaling = display->width > width || display->height > height;
 
@@ -1435,6 +1446,10 @@ namespace platf::dxgi {
         BOOST_LOG(info) << "Capture format changed ["sv << dxgi_format_to_string(capture_format) << " -> "sv << dxgi_format_to_string(desc.Format) << ']';
         return capture_e::reinit;
       }
+    }
+
+    if (capture_format == DXGI_FORMAT_UNKNOWN && std::getenv("MEETDESK_SUNSHINE_SESSION")) {
+      return capture_e::timeout;
     }
 
     enum class lfa {

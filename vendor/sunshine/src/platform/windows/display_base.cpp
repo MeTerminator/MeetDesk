@@ -4,6 +4,7 @@
  */
 // standard includes
 #include <cmath>
+#include <string_view>
 #include <thread>
 
 // platform includes
@@ -770,6 +771,48 @@ namespace platf::dxgi {
     output6->GetDesc1(&desc1);
 
     return desc1.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+  }
+
+  float display_base_t::sdr_white_scale() {
+    DXGI_OUTPUT_DESC output_desc {};
+    if (FAILED(output->GetDesc(&output_desc))) {
+      return 1.0f;
+    }
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+      UINT32 path_count = 0, mode_count = 0;
+      if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &path_count, &mode_count) != ERROR_SUCCESS) {
+        break;
+      }
+      std::vector<DISPLAYCONFIG_PATH_INFO> paths(path_count);
+      std::vector<DISPLAYCONFIG_MODE_INFO> modes(mode_count);
+      const auto status = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &path_count, paths.data(), &mode_count, modes.data(), nullptr);
+      if (status == ERROR_INSUFFICIENT_BUFFER) {
+        continue;
+      }
+      if (status != ERROR_SUCCESS) {
+        break;
+      }
+
+      for (UINT32 index = 0; index < path_count; ++index) {
+        const auto &path = paths[index];
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source {};
+        source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(source), path.sourceInfo.adapterId, path.sourceInfo.id};
+        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS ||
+            std::wstring_view {source.viewGdiDeviceName} != output_desc.DeviceName) {
+          continue;
+        }
+
+        DISPLAYCONFIG_SDR_WHITE_LEVEL white {};
+        white.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL, sizeof(white), path.targetInfo.adapterId, path.targetInfo.id};
+        if (DisplayConfigGetDeviceInfo(&white.header) == ERROR_SUCCESS && white.SDRWhiteLevel > 0) {
+          return white.SDRWhiteLevel / 1000.0f;
+        }
+      }
+      break;
+    }
+
+    return 1.0f;
   }
 
   bool display_base_t::get_hdr_metadata(SS_HDR_METADATA &metadata) {

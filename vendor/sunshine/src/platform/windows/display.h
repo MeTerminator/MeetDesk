@@ -416,6 +416,12 @@ namespace platf::dxgi {
      */
     virtual bool is_hdr() override;
     /**
+     * @brief Get the SDR reference white of this HDR output in scRGB units.
+     * @return SDR white relative to 80 nits, or the nominal value if unavailable.
+     */
+    float sdr_white_scale();
+
+    /**
      * @brief Read HDR metadata for the active display mode.
      *
      * @param metadata Output structure populated with HDR metadata.
@@ -521,6 +527,13 @@ namespace platf::dxgi {
      */
     std::unique_ptr<avcodec_encode_device_t> make_avcodec_encode_device(pix_fmt_e pix_fmt) override;
 
+    /**
+     * @brief Copy the mapped texture into an encoder image, tone mapping scRGB to BGRA for software encoding.
+     * @param img Destination image prepared by complete_img().
+     */
+    void copy_capture_image(img_t &img);
+
+    std::optional<float> sdr_white;  ///< HDR output's SDR reference white in scRGB units.
     D3D11_MAPPED_SUBRESOURCE img_info;  ///< CPU mapping information for the captured texture.
     texture2d_t texture;  ///< D3D11 texture backing the captured frame.
   };

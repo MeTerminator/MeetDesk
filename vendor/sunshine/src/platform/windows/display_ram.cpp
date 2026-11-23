@@ -2,6 +2,12 @@
  * @file src/platform/windows/display_ram.cpp
  * @brief Definitions for handling ram.
  */
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+#include <DirectXPackedVector.h>
+
 // local includes
 #include "display.h"
 #include "misc.h"
@@ -306,6 +312,10 @@ namespace platf::dxgi {
       }
     }
 
+    if (capture_format == DXGI_FORMAT_UNKNOWN && std::getenv("MEETDESK_SUNSHINE_SESSION")) {
+      return capture_e::timeout;
+    }
+
     if (!pull_free_image_cb(img_out)) {
       return capture_e::interrupted;
     }
@@ -334,7 +344,7 @@ namespace platf::dxgi {
         return capture_e::error;
       }
 
-      std::copy_n((std::uint8_t *) img_info.pData, height * img_info.RowPitch, (std::uint8_t *) img->data);
+      copy_capture_image(*img);
 
       // Unmap the staging texture to allow GPU access again
       device_ctx->Unmap(texture.get(), 0);
@@ -373,7 +383,8 @@ namespace platf::dxgi {
       return -1;
     }
 
-    img->pixel_pitch = get_pixel_pitch();
+    const bool tone_map = capture_format == DXGI_FORMAT_R16G16B16A16_FLOAT && std::getenv("MEETDESK_SUNSHINE_SESSION");
+    img->pixel_pitch = tone_map ? 4 : get_pixel_pitch();
 
     if (dummy && !img->row_pitch) {
       // Assume our dummy image will have no padding
@@ -381,10 +392,13 @@ namespace platf::dxgi {
     }
 
     // Reallocate the image buffer if the pitch changes
-    if (!dummy && img->row_pitch != img_info.RowPitch) {
-      img->row_pitch = img_info.RowPitch;
-      delete img->data;
-      img->data = nullptr;
+    if (!dummy) {
+      const int row_pitch = tone_map ? img->width * img->pixel_pitch : img_info.RowPitch;
+      if (img->row_pitch != row_pitch) {
+        img->row_pitch = row_pitch;
+        delete[] img->data;
+        img->data = nullptr;
+      }
     }
 
     if (!img->data) {
@@ -406,7 +420,49 @@ namespace platf::dxgi {
     return 0;
   }
 
+  void display_ram_t::copy_capture_image(platf::img_t &img) {
+    const auto *source = static_cast<const uint8_t *>(img_info.pData);
+    if (capture_format != DXGI_FORMAT_R16G16B16A16_FLOAT || !std::getenv("MEETDESK_SUNSHINE_SESSION")) {
+      std::copy_n(source, height * img_info.RowPitch, img.data);
+      return;
+    }
+
+    if (!sdr_white) {
+      sdr_white = sdr_white_scale();
+    }
+    const float inverse_white = 1.0f / *sdr_white;
+    const auto linear = [inverse_white](uint16_t value) {
+      // Keep the software conversion in step with convert_linear_base.hlsl.
+      const float decoded = DirectX::PackedVector::XMConvertHalfToFloat(value);
+      return std::isfinite(decoded) ? std::max(0.0f, decoded * inverse_white) : 0.0f;
+    };
+    const auto to_srgb = [](float value) -> uint8_t {
+      const float srgb = value < 0.0031308f ? 12.92f * value :
+                       1.13005f * std::sqrt(value - 0.00228f) - 0.13448f * value + 0.005719f;
+      return static_cast<uint8_t>(std::clamp(srgb, 0.0f, 1.0f) * 255.0f + 0.5f);
+    };
+    for (int y = 0; y < height; ++y) {
+      const auto *rgba = reinterpret_cast<const uint16_t *>(source + y * img_info.RowPitch);
+      auto *bgra = img.data + y * img.row_pitch;
+      for (int x = 0; x < width; ++x, rgba += 4, bgra += 4) {
+        const float r = linear(rgba[0]);
+        const float g = linear(rgba[1]);
+        const float b = linear(rgba[2]);
+        const float peak = std::max({r, g, b});
+        const float excess = std::max(0.0f, peak - 0.75f);
+        const float scale = excess > 0.0f ? (0.75f + 0.25f * excess / (excess + 0.10f)) / peak : 1.0f;
+        bgra[0] = to_srgb(b * scale);
+        bgra[1] = to_srgb(g * scale);
+        bgra[2] = to_srgb(r * scale);
+        bgra[3] = 255;
+      }
+    }
+  }
+
   std::vector<DXGI_FORMAT> display_ram_t::get_supported_capture_formats() {
+    if (std::getenv("MEETDESK_SUNSHINE_SESSION") && is_hdr()) {
+      return {DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_FORMAT_B8G8R8A8_UNORM};
+    }
     return {DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_FORMAT_B8G8R8X8_UNORM};
   }
 

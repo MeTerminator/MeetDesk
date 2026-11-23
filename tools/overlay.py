@@ -308,12 +308,18 @@ message MeetdeskStreamRequest {
   uint32 display = 2;
 }
 
+message MeetdeskStreamProfile {
+  uint32 id = 1;
+  uint32 fps = 2;
+  uint32 bitrate_kbps = 3;
+}
+
 message Misc {""",
 )
 replace(
     message_proto,
     "    DisplayScale change_display_scale = 40;",
-    "    DisplayScale change_display_scale = 40;\n    uint32 meetdesk_embedded_active = 50007;\n    bytes meetdesk_moonlight_relay = 50002;\n    MeetdeskStreamRequest meetdesk_embedded_request = 50005;\n    MeetdeskStreamOffer meetdesk_stream_offer = 50006;",
+    "    DisplayScale change_display_scale = 40;\n    uint32 meetdesk_embedded_active = 50007;\n    bytes meetdesk_moonlight_relay = 50002;\n    MeetdeskStreamRequest meetdesk_embedded_request = 50005;\n    MeetdeskStreamOffer meetdesk_stream_offer = 50006;\n    MeetdeskStreamProfile meetdesk_stream_profile = 50008;",
 )
 replace(
     connection,
@@ -393,6 +399,16 @@ replace(
                                                         };
                                                         (id, result)
                                                     });
+                                                }
+                                                continue;
+                                            }
+                                            Some(misc::Union::MeetdeskStreamProfile(profile)) => {
+                                                if profile.id == stream_request_id && stream_authorized() {
+                                                    if let Some(host) = stream_host.as_mut() {
+                                                        if let Err(error) = host.update_profile(profile).await {
+                                                            log::warn!("Could not update managed Sunshine: {error}");
+                                                        }
+                                                    }
                                                 }
                                                 continue;
                                             }
@@ -608,6 +624,11 @@ replace(
     """                        let request = kernel_round.as_mut().and_then(|round| {
                             round.switch_display(s.display, s.width, s.height)
                         });
+                        if kernel_round.is_some() {
+                            if let Some(pi) = self.handler.lc.write().unwrap().peer_info.as_mut() {
+                                pi.current_display = s.display;
+                            }
+                        }
                         self.handler.handle_peer_switch_display(&s);
                         let profile = self.handler.lc.read().ok().map(|lc| {
                             crate::meetdesk_moonlight::VideoProfile::from_options(&lc.image_quality, |key| lc.get_option(key))
@@ -624,6 +645,18 @@ replace(
                                 return false;
                             }
                         }""",
+)
+
+replace(
+    io_loop,
+    "                    self.handler.set_displays(&pi.displays);",
+    """                    if kernel_round.is_some() {
+                        let mut lc = self.handler.lc.write().unwrap();
+                        if let Some(current) = lc.peer_info.as_mut() {
+                            current.displays.clone_from(&pi.displays);
+                        }
+                    }
+                    self.handler.set_displays(&pi.displays);""",
 )
 
 remote_ui = "src/ui/remote.rs"

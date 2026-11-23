@@ -147,7 +147,8 @@ impl QtUi {
     fn displays(&self, displays: &[DisplayInfo]) {
         let displays: Vec<_> = displays.iter().map(|display| json!({
             "name": if display.friendly_name.is_empty() { &display.name } else { &display.friendly_name },
-            "width":display.width, "height":display.height,
+            "x":display.x, "y":display.y, "width":display.width, "height":display.height,
+            "scale":display.scale,
         })).collect();
         self.event(json!({"event":"displays", "items":displays}));
     }
@@ -167,8 +168,8 @@ impl InvokeUiSession for QtUi {
         self.event(json!({"event":"cursorId", "id":id}));
     }
     fn set_cursor_position(&self, _cp: CursorPosition) {}
-    fn set_display(&self, x: i32, y: i32, w: i32, h: i32, cursor_embedded: bool, _scale: f64) {
-        self.event(json!({"event":"geometry", "x":x, "y":y, "width":w, "height":h, "embedded":cursor_embedded}));
+    fn set_display(&self, x: i32, y: i32, w: i32, h: i32, cursor_embedded: bool, scale: f64) {
+        self.event(json!({"event":"geometry", "x":x, "y":y, "width":w, "height":h, "scale":scale, "embedded":cursor_embedded}));
     }
     fn switch_display(&self, display: &SwitchDisplay) {
         self.set_current_display(display.display);

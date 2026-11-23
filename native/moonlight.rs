@@ -10,7 +10,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use base::message_proto::{MeetdeskStreamOffer, MeetdeskStreamRequest, Message, Misc};
+use base::message_proto::{
+    MeetdeskStreamOffer, MeetdeskStreamProfile, MeetdeskStreamRequest, Message, Misc,
+};
 
 const START_TIMEOUT: Duration = Duration::from_secs(15);
 const WAITING: u8 = 0;
@@ -58,6 +60,11 @@ impl Stream {
         let mut command = Command::new(&offer.executable);
         if let Some(directory) = offer.executable.parent() {
             command.current_dir(directory);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            command.creation_flags(winapi::um::winbase::CREATE_NO_WINDOW);
         }
         let mut child = command
             .arg("--meetdesk-embedded")
@@ -338,7 +345,26 @@ impl Round {
         if self.awaiting_offer {
             return None;
         }
-        self.display.and_then(|display| self.start_display(display))
+        let mut state = STATE.lock().ok()?;
+        if state.round != Some(self.id) {
+            return None;
+        }
+        let offer = state.offer.as_mut()?;
+        let previous = std::mem::replace(&mut offer.profile, profile);
+        let bitrate_kbps = profile.bitrate_kbps(offer.size);
+        if previous.fps == profile.fps && previous.bitrate_kbps(offer.size) == bitrate_kbps {
+            return None;
+        }
+        let mut misc = Misc::new();
+        misc.set_meetdesk_stream_profile(MeetdeskStreamProfile {
+            id: self.request_id,
+            fps: profile.fps,
+            bitrate_kbps,
+            ..Default::default()
+        });
+        let mut message = Message::new();
+        message.set_misc(misc);
+        Some(message)
     }
 
     fn start_display(&mut self, display: Display) -> Option<Message> {

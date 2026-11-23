@@ -39,6 +39,7 @@ namespace video {
     int dynamicRange;  ///< Encoding color depth: 0 = 8-bit, 1 = 10-bit.
     int chromaSamplingType;  ///< Chroma sampling type: 0 = 4:2:0, 1 = 4:4:4.
     int enableIntraRefresh;  ///< Intra refresh setting: 0 = disabled, 1 = enabled.
+    int audio_bitrate_kbps = 0;  ///< Audio bandwidth accounted for in the client bitrate budget.
   };
 
   namespace amf {
@@ -510,8 +511,8 @@ namespace video {
      * @brief Packet byte-range replacement descriptor.
      */
     struct replace_t {
-      std::string_view old;  ///< Byte sequence to find in the encoded packet.
-      std::string_view _new;  ///< Byte sequence that replaces `old` before transmission.
+      std::string old;  ///< Byte sequence to find in the encoded packet.
+      std::string _new;  ///< Byte sequence that replaces `old` before transmission.
 
       KITTY_DEFAULT_CONSTR_MOVE(replace_t)
 
@@ -521,13 +522,13 @@ namespace video {
        * @param old Byte sequence to replace in encoded packets.
        * @param _new Replacement byte sequence inserted into encoded packets.
        */
-      replace_t(std::string_view old, std::string_view _new) noexcept:
-          old {std::move(old)},
-          _new {std::move(_new)} {
+      replace_t(std::string_view old, std::string_view _new):
+          old {old},
+          _new {_new} {
       }
     };
 
-    std::vector<replace_t> *replacements = nullptr;  ///< Optional encoded-byte substitutions applied before packetization.
+    std::shared_ptr<const std::vector<replace_t>> replacements;  ///< Optional encoded-byte substitutions applied before packetization.
     void *channel_data = nullptr;  ///< Platform or protocol state carried with this packet.
     bool after_ref_frame_invalidation = false;  ///< Whether the frame follows reference-frame invalidation.
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;  ///< Capture timestamp associated with the frame.
@@ -691,6 +692,21 @@ namespace video {
    * @return Effective stream configuration, downgraded to SDR when HDR is unsupported.
    */
   config_t resolve_dynamic_range(const encoder_t &encoder, config_t config);
+
+  /**
+   * @brief Publish a new profile for the managed stream without replacing its network session.
+   * @param fps Requested frame rate.
+   * @param bitrate_kbps Requested bitrate budget in kilobits per second.
+   */
+  void set_meetdesk_profile(int fps, int bitrate_kbps);
+
+  /**
+   * @brief Subtract transport and audio overhead from a client bitrate budget.
+   * @param bitrate_kbps Client bitrate budget in kilobits per second.
+   * @param audio_kbps Audio bandwidth in kilobits per second.
+   * @return Video encoder bitrate in kilobits per second.
+   */
+  int64_t video_bitrate_from_budget(int64_t bitrate_kbps, int audio_kbps);
 
   /**
    * @brief Capture and encode video for a streaming session.

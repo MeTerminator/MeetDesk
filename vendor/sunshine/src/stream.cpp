@@ -1564,10 +1564,7 @@ namespace stream {
       // part of the payload.
       if (packet->is_idr() && packet->replacements) {
         for (auto &replacement : *packet->replacements) {
-          auto frame_old = replacement.old;
-          auto frame_new = replacement._new;
-
-          payload_with_replacements = replace(payload, frame_old, frame_new);
+          payload_with_replacements = replace(payload, replacement.old, replacement._new);
           payload = {(char *) payload_with_replacements.data(), payload_with_replacements.size()};
         }
       }

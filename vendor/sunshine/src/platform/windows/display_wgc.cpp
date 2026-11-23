@@ -3,6 +3,8 @@
  * @brief Definitions for WinRT Windows.Graphics.Capture API
  */
 // platform includes
+#include <cstdlib>
+
 #include <dxgi1_2.h>
 
 // local includes
@@ -132,7 +134,8 @@ namespace platf::dxgi {
       return -1;
     }
 
-    if (config.dynamicRange) {
+    const bool managed_hdr_to_sdr = std::getenv("MEETDESK_SUNSHINE_SESSION") && display->is_hdr();
+    if (config.dynamicRange || managed_hdr_to_sdr) {
       display->capture_format = DXGI_FORMAT_R16G16B16A16_FLOAT;
     } else {
       display->capture_format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -336,7 +339,7 @@ namespace platf::dxgi {
       return capture_e::error;
     }
 
-    std::copy_n((std::uint8_t *) img_info.pData, height * img_info.RowPitch, (std::uint8_t *) img->data);
+    copy_capture_image(*img);
 
     // Unmap the staging texture to allow GPU access again
     device_ctx->Unmap(texture.get(), 0);

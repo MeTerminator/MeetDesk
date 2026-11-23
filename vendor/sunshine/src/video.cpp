@@ -475,8 +475,6 @@ namespace video {
       device = std::move(other.device);
       avcodec_ctx = std::move(other.avcodec_ctx);
       replacements = std::move(other.replacements);
-      sps = std::move(other.sps);
-      vps = std::move(other.vps);
 
       inject = other.inject;
 
@@ -532,13 +530,8 @@ namespace video {
     avcodec_ctx_t avcodec_ctx;  ///< FFmpeg codec context owned by the encode session.
     std::unique_ptr<platf::avcodec_encode_device_t> device;  ///< Platform device used by the FFmpeg hardware encoder.
 
-    std::vector<packet_raw_t::replace_t> replacements;  ///< NAL-unit byte ranges that must be replaced before packet send.
-
-    cbs::nal_t sps;  ///< Original and rewritten sequence parameter set for IDR injection.
-    cbs::nal_t vps;  ///< Original and rewritten HEVC video parameter set for IDR injection.
-
-    // inject sps/vps data into idr pictures
-    int inject;  ///< Number of upcoming IDR frames that should receive rewritten parameter sets.
+    std::shared_ptr<const std::vector<packet_raw_t::replace_t>> replacements;  ///< Rewrites kept alive by queued IDR packets.
+    int inject;  ///< Parameter set injection mode.
   };
 
   /**
@@ -1468,6 +1461,44 @@ namespace video {
     &software
   };
 
+  static std::atomic<uint32_t> meetdesk_profile {};  ///< Latest FPS and bitrate budget, published together.
+
+  void set_meetdesk_profile(int fps, int bitrate_kbps) {
+    if (fps < 5 || fps > 144 || bitrate_kbps < 1000 || bitrate_kbps > 100000) {
+      return;
+    }
+    const auto profile = (static_cast<uint32_t>(bitrate_kbps) << 8) | fps;
+    if (meetdesk_profile.exchange(profile) != profile) {
+      BOOST_LOG(info) << "MeetDesk profile requested: " << fps << " FPS, " << bitrate_kbps << " Kbps";
+    }
+  }
+
+  int64_t video_bitrate_from_budget(int64_t bitrate_kbps, int audio_kbps) {
+    if (config::stream.fec_percentage <= 80) {
+      bitrate_kbps /= 100.f / (100 - config::stream.fec_percentage);
+    }
+    bitrate_kbps -= std::min<int64_t>(audio_kbps, bitrate_kbps / 5);
+    return bitrate_kbps - std::min<int64_t>(500, bitrate_kbps / 10);
+  }
+
+  /**
+   * @brief Apply a profile snapshot to the capture and encoder settings.
+   * @param config Negotiated video configuration.
+   * @param profile Packed FPS and bitrate budget, or zero to keep negotiated settings.
+   * @return Effective video configuration.
+   */
+  config_t with_meetdesk_profile(config_t config, uint32_t profile) {
+    if (profile != 0) {
+      const int fps = profile & 0xff;
+      if (config.framerate != fps) {
+        config.framerate = fps;
+        config.framerateX100 = 0;
+      }
+      config.bitrate = video_bitrate_from_budget(profile >> 8, config.audio_bitrate_kbps);
+    }
+    return config;
+  }
+
   static encoder_t *chosen_encoder;
   int active_hevc_mode;  ///< HEVC mode selected by the most recent encoder probe.
   int active_av1_mode;  ///< AV1 mode selected by the most recent encoder probe.
@@ -1597,7 +1628,8 @@ namespace video {
     std::vector<std::string> display_names;
     int display_p = -1;
     refresh_displays(encoder.platform_formats->dev_type, display_names, display_p);
-    auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
+    auto profile = meetdesk_profile.load();
+    auto disp = platf::display(encoder.platform_formats->dev_type, display_names[display_p], with_meetdesk_profile(capture_ctxs.front().config, profile));
     if (!disp) {
       return;
     }
@@ -1730,7 +1762,7 @@ namespace video {
           capture_ctxs.emplace_back(std::move(*capture_ctx_queue->pop()));
         }
 
-        if (switch_display_event->peek()) {
+        if (switch_display_event->peek() || profile != meetdesk_profile.load()) {
           artificial_reinit = true;
           return false;
         }
@@ -1742,8 +1774,6 @@ namespace video {
 
       if (artificial_reinit && status != platf::capture_e::error) {
         status = platf::capture_e::reinit;
-
-        artificial_reinit = false;
       }
 
       switch (status) {
@@ -1793,7 +1823,11 @@ namespace video {
               }
 
               // reset_display() will sleep between retries
-              reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], capture_ctxs.front().config);
+              profile = meetdesk_profile.load();
+              if (capture_ctxs.empty()) {
+                return;
+              }
+              reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], with_meetdesk_profile(capture_ctxs.front().config, profile));
               if (disp) {
                 break;
               }
@@ -1835,9 +1869,6 @@ namespace video {
 
     auto &ctx = session.avcodec_ctx;
 
-    auto &sps = session.sps;
-    auto &vps = session.vps;
-
     // send the frame to the encoder
     auto ret = avcodec_send_frame(ctx.get(), frame);
     if (ret < 0) {
@@ -1867,35 +1898,31 @@ namespace video {
       }
 
       if (session.inject) {
+        auto replacements = std::make_shared<std::vector<packet_raw_t::replace_t>>();
+        const auto add = [&replacements](const cbs::nal_t &nal) {
+          replacements->emplace_back(
+            std::string_view(reinterpret_cast<const char *>(std::begin(nal.old)), nal.old.size()),
+            std::string_view(reinterpret_cast<const char *>(std::begin(nal._new)), nal._new.size())
+          );
+        };
         if (session.inject == 1) {
-          auto h264 = cbs::make_sps_h264(ctx.get(), av_packet);
-
-          sps = std::move(h264.sps);
+          add(cbs::make_sps_h264(ctx.get(), av_packet).sps);
         } else {
           auto hevc = cbs::make_sps_hevc(ctx.get(), av_packet);
-
-          sps = std::move(hevc.sps);
-          vps = std::move(hevc.vps);
-
-          session.replacements.emplace_back(
-            std::string_view(reinterpret_cast<const char *>(std::begin(vps.old)), vps.old.size()),
-            std::string_view(reinterpret_cast<const char *>(std::begin(vps._new)), vps._new.size())
-          );
+          add(hevc.vps);
+          add(hevc.sps);
         }
-
         session.inject = 0;
-
-        session.replacements.emplace_back(
-          std::string_view(reinterpret_cast<const char *>(std::begin(sps.old)), sps.old.size()),
-          std::string_view(reinterpret_cast<const char *>(std::begin(sps._new)), sps._new.size())
-        );
+        session.replacements = std::move(replacements);
       }
 
       if (av_packet && av_packet->pts == frame_nr) {
         packet->frame_timestamp = frame_timestamp;
       }
 
-      packet->replacements = &session.replacements;
+      if (packet->is_idr()) {
+        packet->replacements = session.replacements;
+      }
       packet->channel_data = channel_data;
       packets->raise(std::move(packet));
     }
@@ -2437,7 +2464,7 @@ namespace video {
     });
 
     // set max frame time based on client-requested target framerate.
-    double minimum_fps_target = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : (config.framerate / 2);
+    double minimum_fps_target = (config::video.minimum_fps_target > 0.0) ? config::video.minimum_fps_target : (config.framerate / 2.0);
     std::chrono::duration<double, std::milli> max_frametime {1000.0 / minimum_fps_target};
     BOOST_LOG(info) << "Minimum FPS target set to ~"sv << minimum_fps_target << "fps ("sv << max_frametime.count() << "ms)"sv;
 
@@ -2446,7 +2473,9 @@ namespace video {
     auto idr_events = mail->event<bool>(mail::idr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
 
-    {
+    const bool wait_for_capture = frame_nr > 1 && std::getenv("MEETDESK_SUNSHINE_SESSION");
+    bool have_image = !wait_for_capture;
+    if (!wait_for_capture) {
       // Load a dummy image into the AVFrame to ensure we have something to encode
       // even if we timeout waiting on the first frame. This is a relatively large
       // allocation which can be freed immediately after convert(), so we do this
@@ -2478,12 +2507,16 @@ namespace video {
       std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
 
       // Encode at a minimum FPS to avoid image quality issues with static content
-      if (!requested_idr_frame || images->peek()) {
+      if (!have_image || !requested_idr_frame || images->peek()) {
         if (auto img = images->pop(max_frametime)) {
           frame_timestamp = img->frame_timestamp;
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
             return;
+          }
+          if (!have_image) {
+            session->request_idr_frame();
+            have_image = true;
           }
         } else if (!images->running()) {
           break;
@@ -2504,6 +2537,9 @@ namespace video {
         break;
       }
 
+      if (!have_image) {
+        continue;
+      }
       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
         return;
@@ -2644,13 +2680,14 @@ namespace video {
 
     encode_session.ctx = &ctx;
 
-    auto encode_device = make_encode_device(*disp, encoder, ctx.config);
+    const auto config = with_meetdesk_profile(ctx.config, meetdesk_profile.load());
+    auto encode_device = make_encode_device(*disp, encoder, config);
     if (!encode_device) {
       return std::nullopt;
     }
 
     // absolute mouse coordinates require that the dimensions of the screen are known
-    ctx.touch_port_events->raise(make_port(disp, ctx.config));
+    ctx.touch_port_events->raise(make_port(disp, config));
 
     // Update client with our current HDR display state
     hdr_info_t hdr_info = std::make_unique<hdr_info_raw_t>(false);
@@ -2663,7 +2700,7 @@ namespace video {
     }
     ctx.hdr_events->raise(std::move(hdr_info));
 
-    auto session = make_encode_session(disp, encoder, ctx.config, img.width, img.height, std::move(encode_device));
+    auto session = make_encode_session(disp, encoder, config, img.width, img.height, std::move(encode_device));
     if (!session) {
       return std::nullopt;
     }
@@ -2697,6 +2734,7 @@ namespace video {
     const auto &encoder = *chosen_encoder;
 
     std::shared_ptr<platf::display_t> disp;
+    const auto profile = meetdesk_profile.load();
 
     auto switch_display_event = mail::man->event<int>(mail::switch_display);
 
@@ -2719,7 +2757,7 @@ namespace video {
       }
 
       // reset_display() will sleep between retries
-      reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], synced_session_ctxs.front()->config);
+      reset_display(disp, encoder.platform_formats->dev_type, display_names[display_p], with_meetdesk_profile(synced_session_ctxs.front()->config, profile));
       if (disp) {
         break;
       }
@@ -2811,7 +2849,7 @@ namespace video {
           ++pos;
         })
 
-        if (switch_display_event->peek()) {
+        if (switch_display_event->peek() || profile != meetdesk_profile.load()) {
           ec = platf::capture_e::reinit;
           return false;
         }
@@ -2929,13 +2967,14 @@ namespace video {
 
       auto &encoder = *chosen_encoder;
 
-      auto encode_device = make_encode_device(*display, encoder, config);
+      const auto effective_config = with_meetdesk_profile(config, meetdesk_profile.load());
+      auto encode_device = make_encode_device(*display, encoder, effective_config);
       if (!encode_device) {
         return;
       }
 
       // absolute mouse coordinates require that the dimensions of the screen are known
-      touch_port_event->raise(make_port(display.get(), config));
+      touch_port_event->raise(make_port(display.get(), effective_config));
 
       // Update client with our current HDR display state
       hdr_info_t hdr_info = std::make_unique<hdr_info_raw_t>(false);
@@ -2952,7 +2991,7 @@ namespace video {
         frame_nr,
         mail,
         images,
-        config,
+        effective_config,
         display,
         std::move(encode_device),
         ref->reinit_event,
