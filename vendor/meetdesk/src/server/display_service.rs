@@ -888,6 +888,12 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
                     std::ffi::CString::new(display_name.as_bytes()).ok()
                         .map_or(0, |name| unsafe { meetdesk_display_rate(name.as_ptr()) })
                 },
+                #[cfg(windows)]
+                meetdesk_physical_fps_limit: {
+                    extern "C" { fn meetdesk_physical_fps_limit(name: *const std::ffi::c_char) -> u32; }
+                    std::ffi::CString::new(display_name.as_bytes()).ok()
+                        .map_or(0, |name| unsafe { meetdesk_physical_fps_limit(name.as_ptr()) })
+                },
                 name: display_name,
                 online: d.is_online(),
                 cursor_embedded: false,

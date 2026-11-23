@@ -2524,6 +2524,9 @@ namespace video {
     auto idr_events = mail->event<bool>(mail::idr);
     auto invalidate_ref_frames_events = mail->event<std::pair<int64_t, int64_t>>(mail::invalidate_ref_frames);
 
+    const bool report_frames = std::getenv("MEETDESK_SUNSHINE_SESSION") != nullptr;
+    auto sample_start = std::chrono::steady_clock::now();
+    unsigned captured = 0, encoded = 0;
     const bool wait_for_capture = frame_nr > 1 && std::getenv("MEETDESK_SUNSHINE_SESSION");
     bool have_image = !wait_for_capture;
     if (!wait_for_capture) {
@@ -2560,6 +2563,7 @@ namespace video {
       // Encode at a minimum FPS to avoid image quality issues with static content
       if (!have_image || !requested_idr_frame || images->peek()) {
         if (auto img = images->pop(max_frametime)) {
+          ++captured;
           frame_timestamp = img->frame_timestamp;
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
@@ -2596,6 +2600,17 @@ namespace video {
         return;
       }
 
+      if (report_frames) {
+        ++encoded;
+        const auto now = std::chrono::steady_clock::now();
+        const double seconds = std::chrono::duration<double>(now - sample_start).count();
+        if (seconds >= 10.0) {
+          BOOST_LOG(info) << "MeetDesk host frames: target=" << config.framerate
+                          << " capture_fps=" << captured / seconds << " encode_fps=" << encoded / seconds;
+          captured = encoded = 0;
+          sample_start = now;
+        }
+      }
       session->request_normal_frame();
 
       // While streaming check to see if the mouse is present and enable Mouse Keys to force the cursor to appear

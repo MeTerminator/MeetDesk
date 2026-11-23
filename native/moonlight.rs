@@ -255,9 +255,12 @@ impl VideoProfile {
     }
 
     pub(crate) fn for_peer(lc: &crate::client::LoginConfigHandler) -> Self {
-        Self::from_options(&lc.image_quality, |key| {
+        let limit = lc.peer_info.as_ref().and_then(|pi| pi.displays.get(pi.current_display as usize))
+            .map(|display| display.meetdesk_physical_fps_limit).unwrap_or(0);
+        let mut profile = Self::from_options(&lc.image_quality, |key| {
             let value = lc.get_option(key);
             if key == "custom-fps" && value.parse::<u32>().is_err() {
+                if limit >= 5 { return limit.to_string(); }
                 if let Some(rate) = lc.peer_info.as_ref()
                     .and_then(|pi| pi.displays.get(pi.current_display as usize))
                     .map(|d| d.meetdesk_refresh_rate).filter(|r| *r >= 5) {
@@ -265,7 +268,9 @@ impl VideoProfile {
                 }
             }
             value
-        })
+        });
+        if limit >= 5 { profile.fps = profile.fps.min(limit); }
+        profile
     }
 
     pub(crate) fn from_options(quality: &str, option: impl Fn(&str) -> String) -> Self {
@@ -395,8 +400,9 @@ impl Round {
     }
 
     pub(crate) fn pending_display_message(&mut self) -> Option<Message> {
-        if !self.awaiting_offer && self.live_display && std::mem::take(&mut self.pending_switch) {
-            return self.profile_message(self.display?, true);
+        if !self.awaiting_offer && self.live_display {
+            let switch = std::mem::take(&mut self.pending_switch);
+            return self.profile_message(self.display?, switch);
         }
         None
     }

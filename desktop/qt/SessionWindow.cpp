@@ -799,9 +799,11 @@ protected:
         delete choice;
       const auto items = event["items"].toArray();
       displayDpi.clear();
+      displayLimits.clear();
       displayRates.clear();
       for (const auto value : items) {
         displayDpi.append(number(value.toObject(), "dpiScale"));
+        displayLimits.append(number(value.toObject(), "fpsLimit"));
         displayRates.append(number(value.toObject(), "rate"));
       }
       if (currentDisplay >= 0 && currentDisplay < items.size()) {
@@ -1057,6 +1059,7 @@ private:
   QAction* trueColor;
   QAction* regularColor;
   QList<QAction*> scaleChoices;
+  QList<int> displayLimits;
   QList<int> displayRates;
   QList<int> displayDpi;
 #ifdef Q_OS_MACOS
@@ -1562,9 +1565,17 @@ private:
   void setFrameRateLabel(int fps)
   {
     targetFps = fps;
-    packetTimer->setInterval(1000 / qBound(60, fps ? fps : displayRates.value(currentDisplay), 240));
-    for (auto* rate : frameRates)
-      rate->setChecked(rate->data().toInt() == fps);
+    const int limit = displayLimits.value(currentDisplay);
+    if (limit && fps > limit) fps = limit;
+    packetTimer->setInterval(1000 / qBound(60, fps ? fps : (limit ? limit : displayRates.value(currentDisplay)), 240));
+    for (auto* rate : frameRates) {
+      const int preset = rate->data().toInt();
+      rate->setEnabled(!limit || preset <= limit);
+      rate->setChecked(preset == fps || (!preset && fps == limit && targetFps > limit &&
+        std::none_of(frameRates.cbegin(), frameRates.cend(), [limit](auto* item) { return item->data().toInt() == limit; })));
+      if (!preset)
+        rate->setText(limit ? QString("跟随目标显示器（%1 Hz）").arg(limit) : QStringLiteral("跟随目标显示器"));
+    }
   }
 
   void setBitrate(int mbps, bool custom = false)
@@ -1648,7 +1659,7 @@ private:
       { "视频编码", valueOrDash(codec) },
       { "色彩模式", color },
       { "解码方式", moonlight ? QStringLiteral("软件解码") : QStringLiteral("—") },
-      { "目标帧率 / 码率", QString("%1 / %2").arg(targetFps ? QString("%1 fps").arg(targetFps) : QStringLiteral("跟随目标显示器"), bitrate) },
+      { "目标帧率 / 码率", QString("%1 / %2").arg(targetFps ? QString("%1 fps").arg(displayLimits.value(currentDisplay) ? qMin(targetFps, displayLimits.value(currentDisplay)) : targetFps) : QStringLiteral("跟随目标显示器"), bitrate) },
     };
 #ifdef Q_OS_MACOS
     toolbar->setNetworkDetails(headline, rows);

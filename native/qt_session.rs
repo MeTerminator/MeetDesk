@@ -172,7 +172,7 @@ impl QtUi {
 
     fn displays(&self, displays: &[DisplayInfo]) {
         let displays: Vec<_> = displays.iter().map(|display| json!({
-            "rate":display.meetdesk_refresh_rate, "device":display.name, "name": if display.friendly_name.is_empty() { &display.name } else { &display.friendly_name },
+            "rate":display.meetdesk_refresh_rate, "fpsLimit":display.meetdesk_physical_fps_limit, "device":display.name, "name": if display.friendly_name.is_empty() { &display.name } else { &display.friendly_name },
             "x":display.x, "y":display.y, "width":display.width, "height":display.height,
             "scale":display.scale,
             "dpiScale":display.dpi_scale,

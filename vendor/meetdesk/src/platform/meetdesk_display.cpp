@@ -190,6 +190,30 @@ extern "C" bool meetdesk_privacy(int owner, const char *name, bool on) {
     return hwnd != nullptr;
 }
 
+extern "C" unsigned meetdesk_physical_fps_limit(const char *name) {
+    Topology topology;
+    if (!name || !topology.read()) return 0;
+    const std::string device(name);
+    const std::wstring wide(device.begin(), device.end());
+    unsigned limit = 0;
+    for (const auto& path : topology.paths) {
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
+        source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(source), path.sourceInfo.adapterId, path.sourceInfo.id};
+        if (DisplayConfigGetDeviceInfo(&source.header) != ERROR_SUCCESS ||
+            _wcsicmp(source.viewGdiDeviceName, wide.c_str()) != 0) continue;
+        DISPLAYCONFIG_ADAPTER_NAME adapter{};
+        adapter.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME, sizeof(adapter), path.targetInfo.adapterId, 0};
+        if (path.targetInfo.outputTechnology == DISPLAYCONFIG_OUTPUT_TECHNOLOGY_INDIRECT_VIRTUAL ||
+            (DisplayConfigGetDeviceInfo(&adapter.header) == ERROR_SUCCESS &&
+             _wcsnicmp(adapter.adapterDevicePath, L"\\\\?\\SWD#MeetDesk#", wcslen(L"\\\\?\\SWD#MeetDesk#")) == 0)) continue;
+        const auto rate = path.targetInfo.refreshRate;
+        if (!rate.Denominator) continue;
+        const unsigned rounded = unsigned((UINT64(rate.Numerator) + rate.Denominator / 2) / rate.Denominator);
+        if (rounded >= 5 && (!limit || rounded < limit)) limit = rounded;
+    }
+    return limit;
+}
+
 extern "C" unsigned meetdesk_display_rate(const char *name) {
     DEVMODEA mode{};
     mode.dmSize = sizeof(mode);
