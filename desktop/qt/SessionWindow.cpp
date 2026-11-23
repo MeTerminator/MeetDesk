@@ -822,6 +822,8 @@ protected:
       refreshResolution();
     } else if (type == "connection") {
       const bool secured = flag(event, "secured");
+      modeRequest.invalidate();
+      modeTimedOut = false;
       pendingColor = -1;
       superEnabled = false;
       displayProtocolKnown = false;
@@ -832,6 +834,7 @@ protected:
         superScreen->setEnabled(false);
       }
       quality = {};
+      refreshVideoMode();
       transport = text(event, "transport");
       relay->setEnabled(flag(event, "direct"));
       path = flag(event, "direct") ? "直连" : "中继";
@@ -843,6 +846,20 @@ protected:
 #endif
       refreshStats();
     } else if (type == "quality") {
+      const auto state = text(event, "kernel");
+      if (modeRequest.isValid() || modeTimedOut) {
+        const bool onTarget = targetMoonlight ? state == "moonlight" : state != "moonlight" && state != "starting";
+        const bool matches = modeField.isEmpty() ||
+          (event.value(modeField).isBool() && event.value(modeField).toBool() == modeValue);
+        if (onTarget && matches) {
+          modeRequest.invalidate();
+          modeTimedOut = false;
+        } else if (modeRequest.isValid() && modeRequest.elapsed() >= 45000) {
+          modeRequest.invalidate();
+          modeTimedOut = true;
+          pendingColor = -1;
+        }
+      }
       const auto actual = event["trueColor"];
       if (actual.isBool() && pendingColor == int(actual.toBool()) &&
           (!pendingMoonlight || text(event, "kernel") == "moonlight")) {
@@ -998,6 +1015,11 @@ private:
   bool trueColorRequested = false;
   int pendingColor = -1;
   bool pendingMoonlight = false;
+  QElapsedTimer modeRequest;
+  QString modeField;
+  bool modeValue = false;
+  bool targetMoonlight = false;
+  bool modeTimedOut = false;
   QLabel* colorToast;
   QTimer* toastTimer;
   int volume = 100;
@@ -1077,6 +1099,7 @@ private:
     quality->addSeparator();
     const auto selectColor = [this](bool enabled) {
       pendingMoonlight = text(this->quality, "kernel") == "moonlight";
+      trackMode(pendingMoonlight || text(this->quality, "kernel") == "starting", "trueColor", enabled);
       pendingColor = this->quality["trueColor"].isBool() && this->quality["trueColor"].toBool() == enabled ? -1 : int(enabled);
       trueColorRequested = enabled;
       send({ { "action", "color" }, { "trueColor", enabled } });
@@ -1090,6 +1113,8 @@ private:
       quality->addSeparator();
       hdr = quality->addAction("HDR", this, [this] {
         hdrRequested = !hdrRequested;
+        pendingColor = -1;
+        trackMode(true, "hdr", hdrRequested);
         send({ { "action", "hdr" }, { "enabled", hdrRequested } });
         refreshVideoMode();
       });
@@ -1327,8 +1352,19 @@ private:
     }
   }
 
+  void trackMode(bool moonlight, const QString& field = {}, bool value = false)
+  {
+    targetMoonlight = moonlight;
+    modeField = field;
+    modeValue = value;
+    modeTimedOut = false;
+    modeRequest.start();
+  }
+
   void selectKernel(bool moonlight)
   {
+    pendingColor = -1;
+    trackMode(moonlight);
     send({ { "action", "kernel" }, { "moonlight", moonlight } });
     refreshVideoMode();
   }
@@ -1346,7 +1382,27 @@ private:
       hdr->setChecked(usingHdr);
       hdr->setText(hdrRequested && !usingHdr ? "HDR（已请求）" : "HDR");
       moonlightKernel->setChecked(usingMoonlight);
-      rustdeskKernel->setChecked(!usingMoonlight);
+      const auto state = text(quality, "kernel");
+      const bool known = quality.contains("kernel");
+      rustdeskKernel->setChecked(known && !usingMoonlight);
+      QString moon = usingMoonlight ? "使用中" : state == "available" ? "可切换" : "";
+      QString rust = known && !usingMoonlight ? "使用中" : "";
+      if (state == "starting")
+        moon = "启动中";
+      if (modeRequest.isValid() || modeTimedOut) {
+        auto& label = targetMoonlight ? moon : rust;
+        label = modeTimedOut ? "请求未生效" : modeField == "hdr" ? "正在切换 HDR"
+          : modeField == "trueColor" ? "正在切换色彩" : "切换中";
+      }
+      if (state == "failed" || state == "client-missing" || state == "host-unavailable" ||
+          state == "relay-ports-busy" || state == "secure-desktop")
+        moon = state == "failed" ? "连接失败" : "暂不可用";
+      moonlightKernel->setText(moon.isEmpty() ? "Moonlight" : QString("Moonlight（%1）").arg(moon));
+      rustdeskKernel->setText(rust.isEmpty() ? "RustDesk" : QString("RustDesk（%1）").arg(rust));
+      const bool pauseTrueColor = hdrRequested && (usingMoonlight || state == "starting");
+      trueColor->setEnabled(!pauseTrueColor);
+      if (pauseTrueColor)
+        trueColor->setText(trueColorRequested ? "真彩（关闭 HDR 后恢复）" : "真彩（需关闭 HDR）");
     }
   }
 

@@ -35,12 +35,19 @@ void activateMeetDeskMacApp()
 }
 @end
 
-@interface MeetDeskMenuItem : NSMenuItem
+@interface MeetDeskMenuItem : NSMenuItem {
+@public
+  QMetaObject::Connection actionChanged;
+}
 @property(nonatomic, copy) void (^invoke)(void);
 - (void)performAction:(id)sender;
 @end
 
 @implementation MeetDeskMenuItem
+- (void)dealloc
+{
+  QObject::disconnect(actionChanged);
+}
 - (void)performAction:(id)sender
 {
   if (self.invoke)
@@ -156,6 +163,13 @@ nativeMenu(const QMenu& source)
                                                 action:nullptr keyEquivalent:@""];
     item.enabled = action->isEnabled();
     item.state = action->isChecked() ? NSControlStateValueOn : NSControlStateValueOff;
+    __weak MeetDeskMenuItem* weakItem = item;
+    item->actionChanged = QObject::connect(action, &QAction::changed, action, [action, weakItem] {
+      MeetDeskMenuItem* liveItem = weakItem;
+      liveItem.title = action->text().toNSString();
+      liveItem.enabled = action->isEnabled();
+      liveItem.state = action->isChecked() ? NSControlStateValueOn : NSControlStateValueOff;
+    });
     item.image = symbol(action->property("symbol").toString().toNSString());
     if (@available(macOS 14.4, *)) {
       const auto subtitle = action->property("subtitle").toString();

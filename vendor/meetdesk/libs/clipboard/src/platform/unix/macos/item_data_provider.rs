@@ -45,8 +45,8 @@ declare_class!(
                 let path = format!("/tmp/{}{}", TEMP_FILE_PREFIX, uuid::Uuid::new_v4().to_string());
                 match std::fs::File::create(&path) {
                     Ok(_) => {
-                        let url = format!("file:///{}", &path);
-                            item.setString_forType(&NSString::from_str(&url), &NSPasteboardTypeFileURL);
+                        let url = format!("file://{}", &path);
+                        item.setString_forType(&NSString::from_str(&url), &NSPasteboardTypeFileURL);
                         let mut task_info = self.ivars().task_info.clone();
                         task_info.source_path = path;
                         self.ivars().tx.send(Ok(task_info)).ok();

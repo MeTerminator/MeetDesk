@@ -332,7 +332,20 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
         let target = target.clone();
         let name = name.clone();
         std::thread::spawn(move || install_viewer(input));
-        return crate::meetdesk_qt_session::run(controller, target, name, tool, relay);
+        let run_session = move || crate::meetdesk_qt_session::run(controller, target, name, tool, relay);
+        #[cfg(target_os = "macos")]
+        if tool == Mode::Control {
+            use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoopRunInMode};
+            // The Qt window runs in a child process. Finder asks this native
+            // process for the file URL, so keep its main run loop servicing IPC.
+            let worker = std::thread::spawn(run_session);
+            while !worker.is_finished() {
+                unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 0) };
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+            return worker.join().map_err(|_| anyhow!("Qt session worker panicked"))?;
+        }
+        return run_session();
     }
 
     #[cfg(not(any(target_os = "macos", windows)))]

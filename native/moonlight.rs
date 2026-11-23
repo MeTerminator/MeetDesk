@@ -257,10 +257,11 @@ impl VideoProfile {
             (0, "low") => 65,
             _ => 100,
         };
+        let hdr = option("meetdesk-hdr") == "Y";
         Self {
             mbps: mbps.min(MAX_VIDEO_MBPS),
-            hdr: option("meetdesk-hdr") == "Y",
-            true_color: option("i444") == "Y",
+            hdr,
+            true_color: !hdr && option("i444") == "Y",
             fps: option("custom-fps")
                 .parse::<u32>()
                 .unwrap_or(60)

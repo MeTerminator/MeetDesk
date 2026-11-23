@@ -21,7 +21,11 @@ case "$1" in
         targets=(--bin hbbs --bin hbbr)
         ;;
     client)
-        targets=(--features inline --bin meetdesk-native)
+        features=inline
+        if [[ "$(uname -s)" == Darwin ]]; then
+            features+=,unix-file-copy-paste
+        fi
+        targets=(--features "$features" --bin meetdesk-native)
         ;;
     *)
         usage >&2

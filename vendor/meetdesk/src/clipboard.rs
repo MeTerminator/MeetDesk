@@ -125,7 +125,7 @@ pub fn is_file_url_set_by_rustdesk(url: &Vec<String>) -> bool {
     url.iter()
         .next()
         .map(|s| {
-            for prefix in &["file:///tmp/.rustdesk_", "//tmp/.rustdesk_"] {
+            for prefix in &["/tmp/.rustdesk_", "/private/tmp/.rustdesk_", "file:///tmp/.rustdesk_", "//tmp/.rustdesk_"] {
                 if s.starts_with(prefix) {
                     return s[prefix.len()..].parse::<uuid::Uuid>().is_ok();
                 }
@@ -390,6 +390,12 @@ impl ClipboardContext {
     }
 
     pub fn get(&mut self, side: ClipboardSide, force: bool) -> ResultType<Vec<ClipboardData>> {
+        // Explorer can advertise both files and text. Cliprdr owns that copy,
+        // including when this is the initial clipboard sync after connecting.
+        #[cfg(windows)]
+        if unsafe { winapi::um::winuser::IsClipboardFormatAvailable(winapi::um::winuser::CF_HDROP) } != 0 {
+            return Ok(Vec::new());
+        }
         let data = self.get_formats_filter(SUPPORTED_FORMATS, side, force)?;
         // We have a separate service named `file-clipboard` to handle file copy-paste.
         // We need to read the file urls because file copy may set the other clipboard formats such as text.
