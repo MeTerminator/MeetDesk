@@ -109,7 +109,7 @@ fn set_identity(id: &str, viewer: bool) -> ResultType<()> {
         .map_err(|_| anyhow!("profile lock poisoned"))? = format!("MeetDeskTransport-{id}{suffix}");
     #[cfg(windows)]
     if let Some(data) = std::env::var_os("MEETDESK_PORTABLE_DATA") {
-        let path = PathBuf::from(data).join("RustDesk");
+        let path = std::path::PathBuf::from(data).join("RustDesk");
         if !path.is_absolute() {
             bail!("invalid MeetDesk portable path");
         }

@@ -414,6 +414,15 @@ replace(
                                                 }
                                                 continue;
                                             }
+                                            Some(misc::Union::SwitchDisplay(display))
+                                                if conn.meetdesk_moonlight_active
+                                                    && display.display as usize != conn.display_idx
+                                                    && super::display_service::get_display_info(display.display as usize).is_some() =>
+                                            {
+                                                // The new RustDesk display can produce frames before the new
+                                                // Sunshine capture is ready.
+                                                conn.meetdesk_moonlight_active = false;
+                                            }
                                             _ => {}
                                         }
                                     }
@@ -490,7 +499,10 @@ replace(
     "                let mut peer_gone = false;",
     '''                let mut peer_gone = false;
                 let mut kernel_round = if self.handler.is_default() && is_secured {
-                    crate::meetdesk_moonlight::Round::begin(round)
+                    let profile = self.handler.lc.read().ok().map(|lc| {
+                        crate::meetdesk_moonlight::VideoProfile::from_options(&lc.image_quality, |key| lc.get_option(key))
+                    });
+                    profile.and_then(|profile| crate::meetdesk_moonlight::Round::begin(round, profile))
                 } else {
                     None
                 };
@@ -513,6 +525,16 @@ replace(
                             }
                         }
                         _ = kernel_timer.tick(), if kernel_round.is_some() => {
+                            let profile = self.handler.lc.read().ok().map(|lc| {
+                                crate::meetdesk_moonlight::VideoProfile::from_options(&lc.image_quality, |key| lc.get_option(key))
+                            });
+                            if let Some(request) = kernel_round.as_mut().and_then(|round| {
+                                profile.and_then(|profile| round.update_profile(profile))
+                            }) {
+                                if peer.send(&request).await.is_err() {
+                                    break;
+                                }
+                            }
                             let active = kernel_round.as_ref().map(|round| round.poll()).unwrap_or(0);
                             if active != moonlight_active {
                                 moonlight_active = active;
@@ -587,6 +609,16 @@ replace(
                             round.switch_display(s.display, s.width, s.height)
                         });
                         self.handler.handle_peer_switch_display(&s);
+                        let profile = self.handler.lc.read().ok().map(|lc| {
+                            crate::meetdesk_moonlight::VideoProfile::from_options(&lc.image_quality, |key| lc.get_option(key))
+                        });
+                        if let Some(profile) = profile.filter(|profile| profile.mbps != 0 && s.width > 0 && s.height > 0) {
+                            self.handler.save_custom_image_quality(
+                                crate::meetdesk_moonlight::VideoProfile::rustdesk_quality(
+                                    profile.mbps, s.width as u32, s.height as u32,
+                                ),
+                            );
+                        }
                         if let Some(request) = request {
                             if peer.send(&request).await.is_err() {
                                 return false;

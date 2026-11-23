@@ -271,6 +271,14 @@ int main(int argc, char *argv[]) {
     // MeetDesk's shared remote window draws the cursor from the control session.
     display_cursor = false;
   }
+  const bool meetdesk_display_selected = !config::video.output_name.empty()
+    && std::getenv("MEETDESK_SUNSHINE_DISPLAY") != nullptr;
+  if (meetdesk_display_selected) {
+    // The embedded viewer negotiates H.264. Avoid probing codecs it cannot request.
+    config::video.hevc_mode = 1;
+    config::video.av1_mode = 1;
+    config::input.controller = false;
+  }
   config::sunshine.system_tray = false;
   config::stream.lan_encryption_mode = config::ENCRYPTION_MODE_MANDATORY;
   config::stream.wan_encryption_mode = config::ENCRYPTION_MODE_MANDATORY;
@@ -309,14 +317,19 @@ int main(int argc, char *argv[]) {
   }
 
 #ifdef _WIN32
-  config::select_all_gamepad_drivers_if_licensed(lvh::get_license_status().license.licensed());
+  if (config::input.controller) {
+    config::select_all_gamepad_drivers_if_licensed(lvh::get_license_status().license.licensed());
+  }
 #endif
 
   // Adding guard here first as it also performs recovery after crash,
   // otherwise people could theoretically end up without display output.
   // It also should be destroyed before forced shutdown to expedite the cleanup.
-  auto display_device_deinit_guard = display_device::init(platf::appdata() / "display_device.state", config::video);
-  if (!display_device_deinit_guard) {
+  // MeetDesk already owns the display configuration for an explicitly selected output.
+  auto display_device_deinit_guard = meetdesk_display_selected
+    ? nullptr
+    : display_device::init(platf::appdata() / "display_device.state", config::video);
+  if (!meetdesk_display_selected && !display_device_deinit_guard) {
     BOOST_LOG(error) << "Display device session failed to initialize"sv;
   }
 

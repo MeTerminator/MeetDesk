@@ -592,6 +592,26 @@ public:
     for (const auto& level : levels) {
       quality->addAction(QString::fromUtf8(level.first), this, [this, mode = level.second] {
         send({ { "action", "quality" }, { "quality", QLatin1String(mode) } });
+        setBitrateLabel(0);
+      });
+    }
+    bitrateMenu = quality->addMenu("码率");
+    bitrateMenu->addAction("自动", this, [this] { setBitrate(0); });
+    for (int mbps : { 8, 14, 30 }) {
+      bitrateMenu->addAction(QString("%1 Mbps").arg(mbps), this, [this, mbps] { setBitrate(mbps); });
+    }
+    bitrateMenu->addAction("自定义…", this, [this] {
+      bool accepted = false;
+      const int mbps = QInputDialog::getInt(this, "串流码率", "目标码率 (Mbps)",
+                                           targetBitrate > 0 ? targetBitrate : 20, 1, 100, 1, &accepted);
+      if (accepted)
+        setBitrate(mbps);
+    });
+    frameRateMenu = quality->addMenu("帧率");
+    for (int fps : { 30, 60, 90, 120, 144 }) {
+      frameRateMenu->addAction(QString("%1 fps").arg(fps), this, [this, fps] {
+        send({ { "action", "frameRate" }, { "fps", fps } });
+        frameRateMenu->setTitle(QString("帧率 · %1 fps").arg(fps));
       });
     }
     if (!viewOnly) {
@@ -737,6 +757,8 @@ protected:
       virtualDisplay->setEnabled(!viewOnly && isWindows && nextVirtual >= 0);
     } else if (type == "options") {
       volume = number(event, "volume");
+      setBitrateLabel(number(event, "targetMbps"));
+      frameRateMenu->setTitle(QString("帧率 · %1 fps").arg(number(event, "targetFps")));
     } else if (type == "cursor" && !viewOnly) {
       QPixmap pixmap;
       if (pixmap.loadFromData(QByteArray::fromBase64(text(event, "png").toLatin1()), "PNG")) {
@@ -765,6 +787,8 @@ private:
   QLabel* elapsed;
   QAction* voice = nullptr;
   QMenu* resolution = nullptr;
+  QMenu* bitrateMenu;
+  QMenu* frameRateMenu;
   QElapsedTimer clock;
   QHash<QString, QCursor> cursors;
   QJsonObject quality;
@@ -775,8 +799,21 @@ private:
   bool showStats = false;
   int volume = 100;
   int currentDisplay = 0;
+  int targetBitrate = 0;
 
   void toggle(const QString& option) { send({ { "action", "toggle" }, { "option", option } }); }
+
+  void setBitrateLabel(int mbps)
+  {
+    targetBitrate = mbps;
+    bitrateMenu->setTitle(mbps == 0 ? QStringLiteral("码率 · 自动") : QString("码率 · %1 Mbps").arg(mbps));
+  }
+
+  void setBitrate(int mbps)
+  {
+    send({ { "action", "bitrate" }, { "mbps", mbps } });
+    setBitrateLabel(mbps);
+  }
 
   void refreshStats()
   {

@@ -388,6 +388,12 @@ enum Request {
     Quality {
         quality: String,
     },
+    Bitrate {
+        mbps: u32,
+    },
+    FrameRate {
+        fps: u32,
+    },
     Volume {
         percent: u32,
     },
@@ -514,7 +520,34 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
         }
         Request::WindowsSession { id } => session.send_selected_session_id(id),
         Request::Quality { quality } if matches!(tool, Mode::Control | Mode::View) => {
+            session.set_option("meetdesk-bitrate-preset".into(), "auto".into());
             session.save_image_quality(quality)
+        }
+        Request::Bitrate { mbps } if matches!(tool, Mode::Control | Mode::View) => {
+            let mbps = mbps.min(100);
+            session.set_option("meetdesk-bitrate-preset".into(), mbps.to_string());
+            if mbps == 0 {
+                session.save_image_quality("balanced".into());
+            } else {
+                let (width, height) = session
+                    .lc
+                    .read()
+                    .ok()
+                    .and_then(|lc| {
+                        let index =
+                            usize::try_from(session.ui_handler.selected.load(Ordering::Relaxed))
+                                .ok()?;
+                        let display = lc.peer_info.as_ref()?.displays.get(index)?;
+                        Some((display.width.max(1) as u32, display.height.max(1) as u32))
+                    })
+                    .unwrap_or((1920, 1080));
+                session.save_custom_image_quality(moonlight::VideoProfile::rustdesk_quality(
+                    mbps, width, height,
+                ));
+            }
+        }
+        Request::FrameRate { fps } if matches!(tool, Mode::Control | Mode::View) => {
+            session.set_custom_fps(fps.clamp(5, 144) as i32);
         }
         Request::Toggle { option }
             if tool == Mode::Control
@@ -664,8 +697,12 @@ pub(crate) fn run(target: String, name: String, tool: Mode, force_relay: bool) -
         .unwrap_or(100)
         .min(100);
     crate::client::set_audio_volume_percent(saved_volume);
+    let profile = moonlight::VideoProfile::from_options(&session.get_image_quality(), |key| {
+        session.get_option(key.into())
+    });
     session.event(
         json!({"event":"options", "volume":saved_volume, "quality":session.get_image_quality(),
+        "targetMbps":profile.mbps, "targetFps":profile.fps,
         "local":hbb_common::whoami::fallible::devicename().unwrap_or_else(|_| crate::hostname())}),
     );
     session.reconnect(false);

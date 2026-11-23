@@ -218,8 +218,12 @@ int runMeetDeskStream(int argc, char* argv[])
         LiInitializeStreamConfiguration(&config);
         config.width = width;
         config.height = height;
-        config.fps = 60;
-        config.bitrate = qBound(4000, width * height / 160, 30000);
+        bool customFps = false;
+        bool customBitrate = false;
+        const int fps = qEnvironmentVariableIntValue("MEETDESK_VIDEO_FPS", &customFps);
+        const int bitrate = qEnvironmentVariableIntValue("MEETDESK_VIDEO_BITRATE_KBPS", &customBitrate);
+        config.fps = customFps ? qBound(5, fps, 144) : 60;
+        config.bitrate = customBitrate ? qBound(1000, bitrate, 100000) : qBound(4000, width * height / 160, 30000);
         config.packetSize = 1024;
         config.streamingRemotely = STREAM_CFG_LOCAL;
         config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;

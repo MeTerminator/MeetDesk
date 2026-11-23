@@ -49,6 +49,8 @@ tools/build-meetdesk.sh client build
 
 Sunshine、Moonlight Qt 及各自使用的 GameStream 协议源码保存在 `vendor/`。被控端沿用 Sunshine 的平台采集和 FFmpeg 编码链路，控制端沿用 Moonlight 的传输和解码。两种内核共用 MeetDesk 的视频区域、设备名称、显示器标签、虚拟屏、信号、连接时长和控制中心。键鼠和音频由同一 MeetDesk 会话处理。
 
+控制中心中的目标码率、帧率和被控端分辨率对两个内核生效。RustDesk 按屏幕尺寸将目标码率转换为编码质量，且仍会根据链路自适应。Moonlight 将目标传给 Sunshine，解码后的画面交由同一个会话窗口显示。当前 Sunshine 视频仍通过 GameStream 封装，数据经过现有的加密 RustDesk 会话，RustDesk 自身的视频编码路径可随时接续。
+
 ```sh
 bash tools/build-streaming.sh all
 ```
@@ -59,7 +61,7 @@ macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。�
 
 1. 在被控端登录 MeetDesk 并开启「允许同账号设备访问本机」。macOS 还需为内置 Sunshine 授予系统屏幕录制和辅助功能权限。
 2. 在控制端的设备列表选择「进入桌面」。MeetDesk 自动启动两端串流组件，使用本次授权生成的临时凭据建立连接。两端升级客户端及内置组件后即可使用，无需 PIN、手动配对或开放串流防火墙端口。
-3. 可在会话窗口的「控制中心 → 画质 → 远控内核」手动切换。切换内核时保留当前窗口和显示器。切换显示器时，MeetDesk 可先用 RustDesk 显示目标屏幕，收到 Moonlight 的首个可绘制画面后在原窗口接续。组件缺失、启动失败或串流中断时，MeetDesk 使用 RustDesk。当前内核及统计可在「控制中心 → 更多 → 显示网络状态」查看。
+3. 可在会话窗口的「控制中心 → 画质 → 远控内核」手动切换。切换内核时保留当前窗口和显示器。切换显示器时，RustDesk 立即开始发送目标屏幕，Moonlight 首帧就绪后在原窗口接续。组件缺失、启动失败或串流中断时，MeetDesk 使用 RustDesk。当前内核及统计可在「控制中心 → 更多 → 显示网络状态」查看。
 
 注销、关闭被控端访问、移除设备或结束会话会关闭受该会话管理的串流。Sunshine 的串流端口仅绑定本机回环地址，管理页及设备发现已从运行流程移除。
 
