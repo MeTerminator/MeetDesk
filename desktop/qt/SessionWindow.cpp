@@ -1467,6 +1467,13 @@ private:
     elapsed = label("00:00:00");
     bar->addWidget(elapsed);
     bar->addStretch();
+    if (voice) {
+      auto* microphone = new QToolButton;
+      microphone->setDefaultAction(voice);
+      microphone->setAccessibleName(voice->text());
+      microphone->setToolTip(voice->text());
+      bar->addWidget(microphone);
+    }
     auto* control = new QToolButton;
     control->setText(controls->title());
     control->setMenu(controls);
@@ -1783,7 +1790,6 @@ public:
       button->setFixedWidth(30);
       bar->addWidget(button);
     }
-    bar->addStretch();
     outer->addLayout(bar);
 
     locations = new QComboBox;
@@ -1997,21 +2003,10 @@ public:
     auto* layout = new QVBoxLayout(content);
     layout->setContentsMargins(24, 14, 24, 24);
 
-    auto* actions = new QHBoxLayout;
     localName = title(QSysInfo::machineHostName());
-    actions->addWidget(localName);
-    actions->addWidget(badge("本机", false));
-    actions->addStretch();
-    upload = new QPushButton("发送 →");
-    download = new QPushButton("← 发送");
-    actions->addWidget(upload);
-    actions->addSpacing(12);
-    actions->addWidget(download);
-    actions->addStretch();
-    actions->addWidget(badge("远端", true));
     remoteName = title(device);
-    actions->addWidget(remoteName);
-    layout->addLayout(actions);
+    upload = new QPushButton("发送到远端 →");
+    download = new QPushButton("← 发送到本机");
 
     auto* vertical = new QSplitter(Qt::Vertical);
     auto* panes = new QSplitter(Qt::Horizontal);
@@ -2020,9 +2015,22 @@ public:
     local->windows = true;
 #endif
     remote = buildPane("远端 · " + device, true);
-    panes->addWidget(local);
-    panes->addWidget(remote);
-    panes->setHandleWidth(24);
+    auto addSide = [panes](FolderPane* pane, QLabel* name, QPushButton* send, bool remote) {
+      auto* side = new QWidget;
+      auto* column = new QVBoxLayout(side);
+      column->setContentsMargins(0, 0, 0, 0);
+      auto* heading = new QHBoxLayout;
+      heading->addWidget(badge(remote ? "远端" : "本机", remote));
+      name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+      heading->addWidget(name, 1);
+      heading->addWidget(send);
+      column->addLayout(heading);
+      column->addWidget(pane, 1);
+      panes->addWidget(side);
+    };
+    addSide(local, localName, upload, false);
+    addSide(remote, remoteName, download, true);
+    panes->setHandleWidth(10);
     panes->setSizes({ 450, 450 });
     panes->setChildrenCollapsible(false);
     vertical->addWidget(panes);
@@ -2053,8 +2061,8 @@ public:
       queue->header()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
     transferLayout->addWidget(queue, 1);
     vertical->addWidget(transfers);
-    vertical->setHandleWidth(18);
-    vertical->setSizes({ 225, 280 });
+    vertical->setHandleWidth(8);
+    vertical->setSizes({ 340, 165 });
     vertical->setChildrenCollapsible(false);
     layout->addWidget(vertical, 1);
     setCentralWidget(content);

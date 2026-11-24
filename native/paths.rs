@@ -161,7 +161,7 @@ impl HostPaths {
         let mut lan = port
             .iter()
             .flat_map(|port| local_networks().map(move |(ip, _)| SocketAddr::new(ip, *port)))
-            .filter(|addr| lan_candidate(*addr))
+            .filter(|addr| lan_candidate(*addr) && (enable_ipv6 || addr.is_ipv4()))
             .collect::<Vec<_>>();
         lan.sort_unstable();
         lan.dedup();
@@ -185,7 +185,7 @@ impl HostPaths {
         })
     }
 
-    pub(crate) fn update(&mut self, presence: Option<&Presence>) {
+    pub(crate) fn update(&mut self, presence: Option<&Presence>, enable_ipv6: bool) {
         let Some((port, server)) = HOST.get() else {
             return;
         };
@@ -212,7 +212,7 @@ impl HostPaths {
             }
             for endpoint in request
                 .ipv6
-                .filter(|addr| global_ipv6_candidate(*addr))
+                .filter(|addr| enable_ipv6 && global_ipv6_candidate(*addr))
                 .into_iter()
                 .chain(request.mapped.filter(|addr| public_candidate(*addr)))
             {
@@ -220,11 +220,22 @@ impl HostPaths {
                     continue;
                 }
                 let server = server.clone();
+                let id = id.clone();
                 tokio::spawn(async move {
-                    if let Ok(Ok(socket)) =
-                        timeout(Duration::from_secs(2), connect_peer(endpoint)).await
-                    {
-                        serve(socket, server).await;
+                    // The viewer's mapping or IPv6 route can settle after its first pulse.
+                    for delay_ms in [0, 350, 900] {
+                        time::sleep(Duration::from_millis(delay_ms)).await;
+                        if !crate::meetdesk_session::grant_live(&id) {
+                            return;
+                        }
+                        if let Ok(Ok(socket)) =
+                            timeout(Duration::from_secs(2), connect_peer(endpoint)).await
+                        {
+                            if crate::meetdesk_session::grant_live(&id) {
+                                serve(socket, server).await;
+                            }
+                            return;
+                        }
                     }
                 });
             }
@@ -369,16 +380,33 @@ fn local_global_ipv6(port: u16) -> Option<SocketAddr> {
 async fn connect_peer(address: SocketAddr) -> io::Result<TcpStream> {
     #[cfg(windows)]
     if global_ipv6_candidate(address) {
-        if let Some(source) = local_global_ipv6(1) {
-            let socket = tokio::net::TcpSocket::new_v6()?;
-            // On Windows, binding the advertised public source selects its interface
-            // even when a TUN adapter owns the default IPv6 route.
-            if socket.bind(SocketAddr::new(source.ip(), 0)).is_ok() {
-                if let Ok(Ok(stream)) =
-                    timeout(Duration::from_millis(500), socket.connect(address)).await
-                {
-                    return Ok(stream);
-                }
+        // Try one global source per interface within the same time budget. The
+        // first adapter can be a disconnected tunnel even with usable Ethernet.
+        let mut seen = HashSet::new();
+        let attempts: Vec<_> = default_net::get_interfaces()
+            .into_iter()
+            .filter_map(|interface| {
+                interface
+                    .ipv6
+                    .into_iter()
+                    .map(|net| IpAddr::V6(net.addr))
+                    .find(|ip| global_ipv6_candidate(SocketAddr::new(*ip, address.port())))
+            })
+            .filter(|ip| seen.insert(*ip))
+            .take(8)
+            .map(|ip| {
+                Box::pin(async move {
+                    let socket = tokio::net::TcpSocket::new_v6()?;
+                    socket.bind(SocketAddr::new(ip, 0))?;
+                    socket.connect(address).await
+                })
+            })
+            .collect();
+        if !attempts.is_empty() {
+            if let Ok(Ok((stream, _))) =
+                timeout(Duration::from_millis(500), select_ok(attempts)).await
+            {
+                return Ok(stream);
             }
         }
     }
@@ -479,6 +507,9 @@ pub(crate) async fn advertised(
         .ok()??;
     let networks = local_networks().collect::<Vec<_>>();
     let candidates = offer.lan.iter().copied().filter_map(|address| {
+        if address.is_ipv6() && !viewer.profile.network.enable_ipv6 {
+            return None;
+        }
         let transport = if same_subnet(address, &networks) {
             "LAN"
         } else if viewer.profile.network.enable_ipv6 && global_ipv6_candidate(address) {

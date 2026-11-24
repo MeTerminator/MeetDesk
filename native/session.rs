@@ -587,7 +587,8 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
                 (Instant::now(), grants)
             });
         }
-        paths.update(available.as_ref());
+        let network = &settings.profile.network;
+        paths.update(available.as_ref().filter(|_| !network.force_relay), network.enable_ipv6);
         paths.update_ice(&client, &settings, available.as_ref());
     }
 }
