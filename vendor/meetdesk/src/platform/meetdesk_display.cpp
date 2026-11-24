@@ -75,6 +75,28 @@ bool isAdapter(const DISPLAYCONFIG_PATH_INFO& path, const std::wstring& instance
     return _wcsnicmp(adapter.adapterDevicePath, prefix.c_str(), prefix.size()) == 0;
 }
 
+LONG changeMttVddMode(PCWSTR device, const MeetDeskDisplayMode& preferred) {
+    DEVMODEW selected{};
+    DEVMODEW candidate{};
+    candidate.dmSize = sizeof(candidate);
+    for (DWORD index = 0; EnumDisplaySettingsW(device, index, &candidate); ++index) {
+        const DWORD rate = candidate.dmDisplayFrequency;
+        if (candidate.dmPelsWidth != preferred.Width || candidate.dmPelsHeight != preferred.Height ||
+            rate <= 1 || UINT64(rate) * preferred.Denominator < preferred.VSync) continue;
+        if (!selected.dmSize || rate < selected.dmDisplayFrequency) selected = candidate;
+    }
+    if (!selected.dmSize) return DISP_CHANGE_BADMODE;
+
+    DEVMODEW active{};
+    active.dmSize = sizeof(active);
+    if (EnumDisplaySettingsW(device, ENUM_CURRENT_SETTINGS, &active) &&
+        active.dmPelsWidth == selected.dmPelsWidth && active.dmPelsHeight == selected.dmPelsHeight &&
+        active.dmDisplayFrequency == selected.dmDisplayFrequency) return DISP_CHANGE_SUCCESSFUL;
+
+    selected.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT | DM_DISPLAYFREQUENCY;
+    return ChangeDisplaySettingsExW(device, &selected, nullptr, 0, nullptr);
+}
+
 void CALLBACK created(HSWDEVICE, HRESULT, PVOID, PCWSTR) {}
 }
 
@@ -249,6 +271,7 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     if (!previous.read() && exclusive) return false;
     auto inf = driverInf();
     if (inf.empty()) return false;
+    const bool usesMttVdd = inf.stem() == L"MttVDD";
     BOOL reboot = FALSE;
     // On a previously provisioned host PnP can bind even without elevation.
     DiInstallDriverW(nullptr, inf.c_str(), 0, &reboot);
@@ -256,7 +279,7 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     SW_DEVICE_CREATE_INFO info{};
     info.cbSize = sizeof(info);
     info.pszInstanceId = instance.c_str();
-    info.pszzHardwareIds = inf.stem() == L"MttVDD" ? L"MttVDD\0" : L"MeetDeskDisplay\0";
+    info.pszzHardwareIds = usesMttVdd ? L"MttVDD\0" : L"MeetDeskDisplay\0";
     info.pszDeviceDescription = L"MeetDesk Virtual Display";
     info.CapabilityFlags = SWDeviceCapabilitiesDriverRequired | SWDeviceCapabilitiesRemovable |
                            SWDeviceCapabilitiesSilentInstall;
@@ -304,7 +327,10 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
                     mode.dmPelsWidth = primary.dmPelsWidth;
                     mode.dmPelsHeight = primary.dmPelsHeight;
                     mode.dmDisplayFrequency = primary.dmDisplayFrequency;
-                    if (ChangeDisplaySettingsExW(source.viewGdiDeviceName, &mode, nullptr, 0, nullptr) != DISP_CHANGE_SUCCESSFUL) {
+                    const LONG result = usesMttVdd ? changeMttVddMode(source.viewGdiDeviceName, preferred) :
+                        ChangeDisplaySettingsExW(source.viewGdiDeviceName, &mode, nullptr, 0, nullptr);
+                    // Keep MttVDD's active mode when it has no usable match for the primary.
+                    if (result != DISP_CHANGE_SUCCESSFUL && !(usesMttVdd && result == DISP_CHANGE_BADMODE)) {
                         SwDeviceClose(handle);
                         return false;
                     }
