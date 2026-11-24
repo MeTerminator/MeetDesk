@@ -55,7 +55,7 @@ struct Stream {
     started: Instant,
     event: Arc<AtomicU8>,
     video_mode: Arc<AtomicU8>,
-    stats: Arc<Mutex<String>>,
+    stats: Arc<Mutex<(u64, String)>>,
 }
 
 impl Stream {
@@ -95,7 +95,7 @@ impl Stream {
             .spawn()?;
         let event = Arc::new(AtomicU8::new(WAITING));
         let video_mode = Arc::new(AtomicU8::new(0));
-        let stats = Arc::new(Mutex::new(String::new()));
+        let stats = Arc::new(Mutex::new((0, String::new())));
         if let Some(stdout) = child.stdout.take() {
             let event = event.clone();
             let stats = stats.clone();
@@ -138,7 +138,7 @@ impl Drop for Stream {
 fn read_output(
     stdout: impl Read,
     event: &AtomicU8,
-    stats: &Mutex<String>,
+    stats: &Mutex<(u64, String)>,
     video_mode: &AtomicU8,
     mut present: impl FnMut(u32, u32, &mut Vec<u8>) -> bool,
 ) {
@@ -182,7 +182,8 @@ fn read_output(
                     .all(|field| field.parse::<f64>().is_ok_and(f64::is_finite))
             {
                 if let Ok(mut stats) = stats.lock() {
-                    *stats = sample.to_owned();
+                    stats.0 = stats.0.wrapping_add(1);
+                    stats.1 = sample.to_owned();
                 }
             }
         } else {
@@ -238,6 +239,7 @@ pub(crate) struct VideoProfile {
     pub(crate) fps: u32,
     hdr: bool,
     true_color: bool,
+    automatic_fps: bool,
     auto_percent: u32,
     low_latency: bool,
 }
@@ -269,6 +271,7 @@ impl VideoProfile {
             }
             value
         });
+        profile.automatic_fps = lc.get_option("custom-fps").parse::<u32>().is_err();
         if limit >= 5 { profile.fps = profile.fps.min(limit); }
         profile
     }
@@ -294,6 +297,7 @@ impl VideoProfile {
                 .parse::<u32>()
                 .unwrap_or(60)
                 .clamp(5, MAX_VIDEO_FPS),
+            automatic_fps: option("custom-fps").parse::<u32>().is_err(),
             auto_percent,
             low_latency: quality == "low",
         }
@@ -348,7 +352,58 @@ fn valid_token(token: &str) -> bool {
     token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+struct LatencyControl {
+    level: usize,
+    healthy: u8,
+    minimum_rtt: f64,
+    sample: u64,
+}
+
+impl Default for LatencyControl {
+    fn default() -> Self {
+        Self { level: 2, healthy: 0, minimum_rtt: f64::INFINITY, sample: 0 }
+    }
+}
+
+impl LatencyControl {
+    fn observe(&mut self, sequence: u64, stats: &str, fps: u32) {
+        if sequence == self.sample { return; }
+        self.sample = sequence;
+        let mut fields = stats.split_ascii_whitespace().skip(2).map(|v| v.parse::<f64>().ok());
+        let (Some(Some(rtt)), Some(Some(loss)), Some(Some(decode))) =
+            (fields.next(), fields.next(), fields.next()) else { return };
+        if rtt > 0.0 {
+            self.minimum_rtt = self.minimum_rtt.min(rtt);
+        }
+        let frame_ms = 1000.0 / f64::from(fps);
+        let queue_ms = rtt - self.minimum_rtt;
+        if queue_ms > 15.0 || loss >= 1.0 || decode >= frame_ms {
+            self.level = self.level.saturating_sub(1);
+            self.healthy = 0;
+        } else if queue_ms < 6.0 && loss < 0.2 && decode < 0.7 * frame_ms {
+            self.healthy += 1;
+            if self.healthy >= 8 {
+                self.level = (self.level + 1).min(4);
+                self.healthy = 0;
+            }
+        } else {
+            self.healthy = 0;
+        }
+    }
+
+    fn apply(&self, mut profile: VideoProfile) -> VideoProfile {
+        if profile.mbps == 0 {
+            profile.auto_percent = profile.auto_percent * [18, 35, 55, 75, 100][self.level] / 100;
+        }
+        if profile.automatic_fps {
+            profile.fps = profile.fps.min([30, 45, 60, 120, MAX_VIDEO_FPS][self.level]);
+        }
+        profile
+    }
+}
+
 pub(crate) struct Round {
+    latency: LatencyControl,
     id: u32,
     relay: Option<crate::meetdesk_moonlight_relay::Relay>,
     display: Option<Display>,
@@ -382,7 +437,8 @@ impl Round {
             live_display: false,
             pending_switch: false,
             secure_desktop: false,
-            profile,
+            latency: LatencyControl::default(),
+            profile: LatencyControl::default().apply(profile),
         })
     }
 
@@ -441,6 +497,16 @@ impl Round {
     }
 
     pub(crate) fn update_profile(&mut self, profile: VideoProfile) -> Option<Message> {
+        if self.live_display && !self.secure_desktop && !self.awaiting_offer {
+            if let Ok(state) = STATE.lock() {
+                if let Some(stream) = state.stream.as_ref().filter(|s| state.round == Some(self.id) && s.ready()) {
+                    if let Ok(stats) = stream.stats.lock() {
+                        self.latency.observe(stats.0, &stats.1, self.profile.fps);
+                    }
+                }
+            }
+        }
+        let profile = self.latency.apply(profile);
         if profile == self.profile {
             return None;
         }
@@ -729,7 +795,7 @@ pub(crate) fn detailed_stats() -> String {
                 .stats
                 .lock()
                 .ok()
-                .map(|stats| stats.clone())
+                .map(|stats| stats.1.clone())
         })
         .unwrap_or_default()
 }
@@ -764,7 +830,7 @@ mod tests {
     fn moonlight_activates_only_after_the_shared_view_presents_a_complete_frame() {
         let event = AtomicU8::new(WAITING);
         let video_mode = AtomicU8::new(0);
-        let stats = Mutex::new(String::new());
+        let stats = Mutex::new((0, String::new()));
         let header = b"MEETDESK_FRAME 1 1\n";
         let incomplete = [header.as_slice(), &[1, 2]].concat();
         read_output(
@@ -806,7 +872,7 @@ mod tests {
         assert_eq!(event.load(Ordering::Acquire), STREAMING);
         assert_eq!(video_mode.load(Ordering::Acquire), 63);
         assert_eq!(
-            *stats.lock().unwrap(),
+            stats.lock().unwrap().1,
             "240.0 499.75 20 1.5 3.0 4.1 8.2 265"
         );
     }
@@ -883,7 +949,7 @@ mod tests {
                 started: Instant::now(),
                 event: event.clone(),
                 video_mode: Arc::new(AtomicU8::new(0)),
-                stats: Arc::new(Mutex::new(String::new())),
+                stats: Arc::new(Mutex::new((0, String::new()))),
             }),
             failed: false,
             unavailable: "",

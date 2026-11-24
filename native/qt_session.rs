@@ -722,7 +722,7 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
                 session.set_option("meetdesk-bitrate-preset".into(), mbps.to_string());
             }
             if mbps == 0 {
-                session.save_image_quality("balanced".into());
+                session.save_image_quality("low".into());
             } else {
                 let (width, height) = session
                     .lc

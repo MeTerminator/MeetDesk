@@ -51,6 +51,7 @@
 #include <QVBoxLayout>
 #include <QWidgetAction>
 #include <QtEndian>
+#include <algorithm>
 #include <array>
 #include <condition_variable>
 #include <cstdio>
@@ -577,7 +578,7 @@ protected:
 private:
   bool viewOnly;
   std::function<void(QJsonObject)> send;
-  QSet<QString> pressed;
+  QHash<quint32, QString> pressed;
   QSet<int> buttons;
   QPoint last;
 
@@ -595,8 +596,14 @@ private:
   {
     if (viewOnly || frame.isNull())
       return;
-    const auto name = keyName(event->key());
-    if (name.isEmpty()) {
+    const auto scan = event->nativeScanCode();
+    const quint32 physical = scan ? scan : (0x80000000u | quint32(event->key()));
+    const auto name = down ? keyName(event->key()) : pressed.value(physical);
+    const auto typed = event->text();
+    const bool shortcut = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
+    const bool composed = !shortcut && std::any_of(typed.cbegin(), typed.cend(),
+      [](QChar ch) { return ch.unicode() > 127; });
+    if (name.isEmpty() || (down && composed)) {
       if (down && !event->text().isEmpty())
         send({ { "action", "text" }, { "text", event->text() } });
       return;
@@ -604,9 +611,9 @@ private:
     if (!down && event->isAutoRepeat())
       return;
     if (down)
-      pressed.insert(name);
+      pressed.insert(physical, name);
     else
-      pressed.remove(name);
+      pressed.remove(physical);
     send(
       { { "action", "key" }, { "key", name }, { "down", down }, { "mods", modifiers(event->modifiers()) } });
   }
@@ -1241,7 +1248,7 @@ private:
 
     encodingMenu = section(more, "编码预设", "slider.horizontal.3");
     const std::array<std::pair<const char*, const char*>, 3> levels{
-      { { "均衡", "balanced" }, { "画质优先", "best" }, { "流畅优先", "low" } }
+      { { "均衡", "balanced" }, { "画质优先", "best" }, { "延迟优先", "low" } }
     };
     for (const auto& level : levels) {
       auto* item = encodingMenu->addAction(QString::fromUtf8(level.first), this, [this, mode = level.second] {
@@ -1614,7 +1621,7 @@ private:
   {
     send({ { "action", "bitrate" }, { "mbps", mbps }, { "custom", custom } });
     setBitrateLabel(mbps, custom);
-    setEncoding(mbps == 0 ? QStringLiteral("balanced") : QStringLiteral("custom"));
+    setEncoding(mbps == 0 ? QStringLiteral("low") : QStringLiteral("custom"));
   }
 
   void refreshStats()
@@ -1636,7 +1643,7 @@ private:
       return value.isDouble() ? QString("%1 ms").arg(value.toDouble()) : QStringLiteral("—");
     };
     const bool moonlight = text(quality, "kernel") == "moonlight";
-    const auto kernel = moonlight ? QStringLiteral("Moonlight / Sunshine")
+    const auto kernel = moonlight ? QStringLiteral("Moonlight")
       : clock.isValid() ? QStringLiteral("RustDesk") : QStringLiteral("等待画面");
     const auto stream = moonlight ? text(quality, "stream").split(' ', Qt::SkipEmptyParts) : QStringList{};
     const auto sample = [&stream](qsizetype field, const char* unit) {
@@ -1707,8 +1714,8 @@ private:
     }
     networkDetails->setText(html + "</table>");
 #endif
-    const auto overlay = showStats ? QString("%1  %2\n%3\n%4  ·  %5\n%6  ·  %7\n目标 %8")
-        .arg(time, kernel, valueOrDash(channel), fps, valueOrDash(speed), observedDelay, resolutionText, bitrate)
+    const auto overlay = showStats ? QString("%1\n%2\n%3\n%4\n%5\n%6\n%7\n目标 %8")
+        .arg(time, kernel, valueOrDash(channel).replace(" · ", "\n"), fps, valueOrDash(speed), observedDelay, resolutionText, bitrate)
       : QString();
     if (screen->stats != overlay) {
       screen->stats = overlay;

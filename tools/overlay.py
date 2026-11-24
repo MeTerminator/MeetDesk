@@ -301,6 +301,9 @@ replace(
     "  WindowsSessions windows_sessions = 13;\n  reserved 50001, 50002, 50003;\n  bool meetdesk_embedded_stream = 50004;\n  bool meetdesk_live_display = 50005;",
 )
 replace(message_proto, "message DisplayInfo {", "message DisplayInfo {\n  uint32 meetdesk_refresh_rate = 101;\n  uint32 meetdesk_physical_fps_limit = 102;")
+replace("libs/hbb_common/src/config.rs",
+        'self.get_string(key, "balanced", vec!["best", "low", "custom"])',
+        'self.get_string(key, "low", vec!["balanced", "best", "custom"])')
 replace("libs/hbb_common/src/config.rs", "mp.insert(key.to_owned(), UserDefaultConfig::read(key));",
         'mp.insert(key.to_owned(), if key == keys::OPTION_CUSTOM_FPS { "host".into() } else { UserDefaultConfig::read(key) });')
 replace(

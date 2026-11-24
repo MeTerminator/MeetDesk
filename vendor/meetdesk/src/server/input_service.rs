@@ -1849,15 +1849,30 @@ fn need_to_uppercase(en: &mut Enigo) -> bool {
 
 fn process_chr(en: &mut Enigo, chr: u32, down: bool, _hotkey: bool) {
     #[cfg(windows)]
-    if (crate::meetdesk_session::active() || crate::meetdesk_session::desktop_helper()) && chr <= 127 && (chr as u8).is_ascii_alphanumeric() {
-        // Qt sends the base key and its modifiers separately. VK events let the host IME compose it.
-        let key = Key::Raw((chr as u8).to_ascii_uppercase() as u16);
-        if down {
-            let _ = en.key_down(key);
+    if (crate::meetdesk_session::active() || crate::meetdesk_session::desktop_helper())
+        && chr <= 127 && (chr as u8).is_ascii_graphic()
+    {
+        use winapi::um::winuser::{
+            GetForegroundWindow, GetKeyboardLayout, GetWindowThreadProcessId, VkKeyScanExW,
+        };
+        // Deliver a key transition to the foreground IME. Qt sends modifiers separately.
+        let vk = if (chr as u8).is_ascii_alphanumeric() {
+            i16::from((chr as u8).to_ascii_uppercase())
         } else {
-            en.key_up(key);
+            unsafe {
+                let thread = GetWindowThreadProcessId(GetForegroundWindow(), std::ptr::null_mut());
+                VkKeyScanExW(chr as u16, GetKeyboardLayout(thread))
+            }
+        };
+        if vk != -1 {
+            let key = Key::Raw((vk & 0xff) as u16);
+            if down {
+                let _ = en.key_down(key);
+            } else {
+                en.key_up(key);
+            }
+            return;
         }
-        return;
     }
 
     // On Wayland with uinput mode:
