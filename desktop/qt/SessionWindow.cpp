@@ -1715,7 +1715,7 @@ private:
     networkDetails->setText(html + "</table>");
 #endif
     const auto overlay = showStats ? QString("%1\n%2\n%3\n%4\n%5\n%6\n%7\n目标 %8")
-        .arg(time, kernel, valueOrDash(channel).replace(" · ", "\n"), fps, valueOrDash(speed), observedDelay, resolutionText, bitrate)
+        .arg(time, kernel, valueOrDash(channel).replace(" · ", " "), fps, valueOrDash(speed), observedDelay, resolutionText, bitrate)
       : QString();
     if (screen->stats != overlay) {
       screen->stats = overlay;
