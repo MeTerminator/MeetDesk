@@ -345,12 +345,12 @@ replace(
 replace(
     connection,
     "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,",
-    "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,\n    meetdesk_moonlight_active: bool,\n    meetdesk_stream_supported: bool,",
+    "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,\n    meetdesk_stream_supported: bool,",
 )
 replace(
     connection,
     "            meetdesk_grant: None,",
-    "            meetdesk_grant: None,\n            meetdesk_moonlight_active: false,\n            meetdesk_stream_supported: false,",
+    "            meetdesk_grant: None,\n            meetdesk_stream_supported: false,",
 )
 replace(
     connection,
@@ -371,12 +371,12 @@ replace(
 replace(
     connection,
     "                    if !conn.video_ack_required {",
-    "                    if !conn.video_ack_required || conn.meetdesk_moonlight_active {",
+    "                    if !conn.video_ack_required || conn.inner.moonlight_active.load(std::sync::atomic::Ordering::Relaxed) {",
 )
 replace(
     connection,
     "                    if let Err(err) = conn.stream.send(&value as &Message).await {",
-    '''                    if conn.meetdesk_moonlight_active {
+    '''                    if conn.inner.moonlight_active.load(std::sync::atomic::Ordering::Relaxed) {
                         continue;
                     }
                     if let Err(err) = conn.stream.send(&value as &Message).await {''',
@@ -405,7 +405,7 @@ replace(
                             if secure {
                                 stream_start.abort_all();
                                 stream_host.take();
-                                conn.meetdesk_moonlight_active = false;
+                                conn.inner.moonlight_active.store(false, std::sync::atomic::Ordering::Relaxed);
                                 conn.refresh_video_display(None);
                             }
                             let mut misc = Misc::new();
@@ -437,8 +437,8 @@ replace(
                                                     }
                                                     stream_start.abort_all();
                                                     stream_host.take();
-                                                    if conn.meetdesk_moonlight_active {
-                                                        conn.meetdesk_moonlight_active = false;
+                                                    if conn.inner.moonlight_active.load(std::sync::atomic::Ordering::Relaxed) {
+                                                        conn.inner.moonlight_active.store(false, std::sync::atomic::Ordering::Relaxed);
                                                         conn.refresh_video_display(None);
                                                     }
                                                     let output = moonlight_tx.clone();
@@ -481,8 +481,8 @@ replace(
                                                 if (*active == 0 || *active == stream_request_id)
                                                     && stream_host.is_some() && stream_authorized()
                                                 {
-                                                    let resumed = conn.meetdesk_moonlight_active && *active == 0;
-                                                    conn.meetdesk_moonlight_active = *active != 0;
+                                                    let resumed = conn.inner.moonlight_active.load(std::sync::atomic::Ordering::Relaxed) && *active == 0;
+                                                    conn.inner.moonlight_active.store(*active != 0, std::sync::atomic::Ordering::Relaxed);
                                                     if resumed {
                                                         conn.refresh_video_display(None);
                                                     }
@@ -581,7 +581,7 @@ replace(
                             let id = upgrade_handler.get_id();
                             loop {
                                 if let Ok(Ok(path)) = hbb_common::timeout(30000,
-                                    Client::meetdesk_direct(viewer, &id, key, token, conn_type, upgrade_handler.clone())
+                                    Box::pin(Client::meetdesk_direct(viewer, &id, key, token, conn_type, upgrade_handler.clone()))
                                 ).await {
                                     if crate::meetdesk_session::can_upgrade_display() {
                                         if let Ok(Some(upgrade)) = hbb_common::timeout(10000,
@@ -948,9 +948,10 @@ replace(
     '''        let attempt = if let Some(viewer) = crate::meetdesk_session::wait_for_viewer().await? {
             if !interface.is_policy_relay() {
                 interface.msgbox("meetdesk-connection-stage", "优化连接路径", "正在尝试直连", "");
-                if let Ok(Ok(result)) = timeout(1000, Self::meetdesk_direct(
+                let direct_wait = if viewer.profile.network.enable_webrtc { 5000 } else { 1000 };
+                if let Ok(Ok(result)) = timeout(direct_wait, Box::pin(Self::meetdesk_direct(
                     viewer, peer, key, token, conn_type, interface.clone(),
-                )).await {
+                ))).await {
                     log::info!("MeetDesk selected {}", result.0.4);
                     return Ok(result);
                 }
@@ -1005,6 +1006,17 @@ replace(
                     Ok(path) => Ok(path),
                     Err(_) => mapped.await,
                 },
+            }
+        };
+        let ice = async {
+            let (stream, pk, transport) = Box::pin(crate::meetdesk_paths::ice(viewer)).await?;
+            Ok(((stream, true, pk, None, transport), (0, String::new())))
+        };
+        let p2p = async {
+            tokio::pin!(p2p, ice);
+            tokio::select! {
+                result = &mut p2p => match result { Ok(_) => result, Err(_) => ice.await },
+                result = &mut ice => match result { Ok(_) => result, Err(_) => p2p.await },
             }
         };
         tokio::pin!(lan, p2p);

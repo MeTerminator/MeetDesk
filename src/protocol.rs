@@ -17,15 +17,15 @@ pub struct Network {
     pub enable_tcp: Option<bool>,
     #[serde(default)]
     pub enable_udp: bool,
-    #[serde(default = "ipv6_enabled_by_default", alias = "enableIPv6")]
+    #[serde(default = "direct_enabled_by_default", alias = "enableIPv6")]
     pub enable_ipv6: bool,
-    #[serde(default)]
+    #[serde(default = "direct_enabled_by_default")]
     pub enable_webrtc: bool,
     #[serde(default)]
     pub ice_servers: String,
 }
 
-fn ipv6_enabled_by_default() -> bool {
+fn direct_enabled_by_default() -> bool {
     true
 }
 
@@ -99,6 +99,21 @@ pub struct Presence {
     pub grants: Vec<Grant>,
     #[serde(default)]
     pub direct_requests: Vec<(String, DirectRequest)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ice_offers: Vec<(String, IceSignal)>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct IceSignal {
+    pub attempt: String,
+    pub endpoint: String,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct IceAnswer {
+    #[serde(flatten)]
+    pub signal: IceSignal,
+    pub key: String,
 }
 
 #[derive(Clone, Deserialize, Serialize)]

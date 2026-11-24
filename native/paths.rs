@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     io,
     net::{IpAddr, SocketAddr, SocketAddrV4},
     pin::Pin,
@@ -18,9 +18,11 @@ use hbb_common::{
         self,
         io::{AsyncRead, AsyncWrite, ReadBuf},
         net::TcpStream,
-        sync::watch,
+        sync::{watch, Semaphore},
         time::{self, timeout},
     },
+    uuid::Uuid,
+    webrtc::WebRTCStream,
     ResultType, Stream,
 };
 use igd_next::{aio::tokio::search_gateway, PortMappingProtocol, SearchOptions};
@@ -29,7 +31,7 @@ use crate::{
     client::Client,
     meetdesk_protocol::{
         global_ipv6_candidate, lan_candidate, public_candidate, DirectHost, DirectRequest,
-        NativeViewer, Presence,
+        IceAnswer, IceSignal, NativeHost, NativeViewer, Presence,
     },
     server::{create_tcp_connection, ConnectionMeta, ServerPtr},
 };
@@ -38,6 +40,9 @@ static HOST: OnceLock<(Option<u16>, ServerPtr)> = OnceLock::new();
 const LAN_TIMEOUT: Duration = Duration::from_millis(1150);
 const P2P_TIMEOUT: Duration = Duration::from_secs(15);
 const MAPPING_LEASE: u32 = 120;
+const ICE_TIMEOUT_MS: u64 = 10_000;
+const ICE_GATHER_WAIT: Duration = Duration::from_millis(850);
+static ICE_ANSWERS: OnceLock<Arc<Semaphore>> = OnceLock::new();
 
 pub(crate) async fn listen(server: ServerPtr) -> ResultType<()> {
     let listener = hbb_common::tcp::listen_any(0).await;
@@ -81,9 +86,75 @@ async fn serve(socket: TcpStream, server: ServerPtr) {
 pub(crate) struct HostPaths {
     mapping: Option<Mapping>,
     reversed: HashSet<(String, SocketAddr)>,
+    answered: HashMap<(String, String), time::Instant>,
 }
 
 impl HostPaths {
+    pub(crate) fn update_ice(
+        &mut self,
+        client: &reqwest::Client,
+        settings: &NativeHost,
+        presence: Option<&Presence>,
+    ) {
+        if !settings.profile.network.enable_webrtc || settings.profile.network.force_relay {
+            return;
+        }
+        self.answered
+            .retain(|_, started| started.elapsed() < Duration::from_secs(15));
+        let Some((_, server)) = HOST.get() else {
+            return;
+        };
+        let Some(presence) = presence.filter(|p| p.sharing) else {
+            return;
+        };
+        let slots = ICE_ANSWERS.get_or_init(|| Arc::new(Semaphore::new(8)));
+        for (id, offer) in &presence.ice_offers {
+            let attempt = (id.clone(), offer.attempt.clone());
+            if self.answered.contains_key(&attempt) || !crate::meetdesk_session::grant_live(id) {
+                continue;
+            }
+            let Ok(slot) = slots.clone().try_acquire_owned() else {
+                break;
+            };
+            self.answered.insert(attempt, time::Instant::now());
+            let client = client.clone();
+            let token = settings.token.clone();
+            let url = ice_url(&settings.server, id);
+            let server = server.clone();
+            let offer = offer.clone();
+            let id = id.clone();
+            let ipv6 = settings.profile.network.enable_ipv6;
+            tokio::spawn(async move {
+                let connected = timeout(Duration::from_millis(ICE_TIMEOUT_MS), async {
+                    let (stream, address) = answer_ice(client, &url, &token, offer, ipv6).await?;
+                    if !crate::meetdesk_session::grant_live(&id) {
+                        bail!("MeetDesk session grant expired during ICE");
+                    }
+                    Ok::<_, hbb_common::anyhow::Error>((stream, address))
+                })
+                .await;
+                drop(slot);
+                match connected {
+                    Ok(Ok((stream, address))) => {
+                        if let Err(error) = create_tcp_connection(
+                            server,
+                            stream,
+                            address,
+                            true,
+                            ConnectionMeta::default(),
+                        )
+                        .await
+                        {
+                            log::debug!("MeetDesk ICE connection ended: {error}");
+                        }
+                    }
+                    Ok(Err(error)) => log::debug!("MeetDesk ICE answer failed: {error}"),
+                    Err(_) => log::debug!("MeetDesk ICE answer timed out"),
+                }
+            });
+        }
+    }
+
     pub(crate) fn offer(&self, enable_ipv6: bool) -> Option<DirectHost> {
         let (port, _) = HOST.get()?;
         let (_, key) = Config::get_key_pair();
@@ -159,6 +230,117 @@ impl HostPaths {
             }
         }
     }
+}
+
+fn ice_url(server: &str, grant: &str) -> String {
+    format!("{server}/v1/sessions/{grant}/ice")
+}
+
+async fn gathered_ice(stream: &WebRTCStream) -> ResultType<String> {
+    match timeout(ICE_GATHER_WAIT, stream.get_local_endpoint()).await {
+        Ok(endpoint) => endpoint,
+        Err(_) => stream.local_endpoint_with_candidates().await,
+    }
+}
+
+async fn connected_ice(stream: &mut WebRTCStream) -> ResultType<SocketAddr> {
+    stream.wait_connected(ICE_TIMEOUT_MS).await?;
+    if stream.is_relayed().await != Some(false) {
+        bail!("ICE did not select a direct pair");
+    }
+    stream
+        .selected_remote_addr()
+        .await
+        .context("ICE selected no peer address")
+}
+
+async fn answer_ice(
+    client: reqwest::Client,
+    url: &str,
+    token: &str,
+    offer: IceSignal,
+    ipv6: bool,
+) -> ResultType<(Stream, SocketAddr)> {
+    let mut stream =
+        Stream::WebRTC(WebRTCStream::new_direct(&offer.endpoint, ipv6, ICE_TIMEOUT_MS).await?);
+    let Stream::WebRTC(ice) = &mut stream else {
+        unreachable!()
+    };
+    let (_, key) = Config::get_key_pair();
+    let answer = IceAnswer {
+        signal: IceSignal {
+            attempt: offer.attempt,
+            endpoint: gathered_ice(ice).await?,
+        },
+        key: crate::encode64(key),
+    };
+    client
+        .post(url)
+        .bearer_auth(token)
+        .json(&answer)
+        .send()
+        .await?
+        .error_for_status()?;
+    let address = connected_ice(ice).await?;
+    Ok((stream, address))
+}
+
+pub(crate) async fn ice(
+    viewer: &NativeViewer,
+) -> ResultType<(Stream, Option<Vec<u8>>, &'static str)> {
+    let network = &viewer.profile.network;
+    if !network.enable_webrtc || network.force_relay {
+        bail!("MeetDesk ICE is disabled");
+    }
+    let account = viewer
+        .account
+        .as_ref()
+        .context("MeetDesk account unavailable")?;
+    let client = crate::meetdesk_session::account_client(&viewer.profile)?;
+    let url = ice_url(&account.server, &viewer.grant.id);
+    let mut stream =
+        Stream::WebRTC(WebRTCStream::new_direct("", network.enable_ipv6, ICE_TIMEOUT_MS).await?);
+    let Stream::WebRTC(ice) = &mut stream else {
+        unreachable!()
+    };
+    let offer = IceSignal {
+        attempt: Uuid::new_v4().simple().to_string(),
+        endpoint: gathered_ice(ice).await?,
+    };
+    client
+        .put(&url)
+        .bearer_auth(&account.token)
+        .json(&offer)
+        .send()
+        .await?
+        .error_for_status()?;
+    let answer = timeout(Duration::from_millis(ICE_TIMEOUT_MS), async {
+        loop {
+            let answer: Option<IceAnswer> = client
+                .get(&url)
+                .bearer_auth(&account.token)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await?;
+            if let Some(answer) = answer.filter(|answer| answer.signal.attempt == offer.attempt) {
+                return Ok::<_, hbb_common::anyhow::Error>(answer);
+            }
+            time::sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await??;
+    ice.set_remote_endpoint(&answer.signal.endpoint).await?;
+    let address = connected_ice(ice).await?;
+    let pk =
+        Client::secure_direct_connection(&viewer.grant.target, &answer.key, &mut stream).await?;
+    let transport = if address.is_ipv6() {
+        "P2P/ICE IPv6"
+    } else {
+        "P2P/ICE IPv4"
+    };
+    Ok((stream, pk, transport))
 }
 
 fn local_networks() -> impl Iterator<Item = (IpAddr, u8)> {

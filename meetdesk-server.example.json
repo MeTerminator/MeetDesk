@@ -16,7 +16,7 @@
     "enableTcp": true,
     "enableUdp": false,
     "enableIpv6": true,
-    "enableWebrtc": false,
+    "enableWebrtc": true,
     "iceServers": ""
   }
 }

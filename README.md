@@ -42,9 +42,11 @@ tools/build-meetdesk.sh client build
 
 在传输主机的同一个持久目录运行 `hbbs -k _ -r transport.example.com:21117` 与 `hbbr -k _`。客户端需要能访问 `21115/TCP`、`21116/TCP+UDP` 和 `21117/TCP`。`hbbs` 的 `-r` 地址应与账号服务下发的中继地址一致。
 
-如使用 WSS，把反向代理的 TLS 地址填到 `transport.rendezvous` 与 `transport.relay`，分别转发到 OSS 的 `21118` 和 `21119`。开启 `transport.websocket`，并在 `transport.registration` 填写原生注册地址。可选 `forceRelay`、`enableTcp`、`enableUdp`、`enableIpv6` 和 `enableWebrtc` 对应原版连接入口。需要跨 NAT 的 ICE 服务器时可填写自托管 `iceServers`。
+如使用 WSS，把反向代理的 TLS 地址填到 `transport.rendezvous` 与 `transport.relay`，分别转发到 OSS 的 `21118` 和 `21119`。开启 `transport.websocket`，并在 `transport.registration` 填写原生注册地址。
 
-默认并行尝试局域网和跨网直连。默认开启 IPv6。控制端有全局 IPv6 地址时，会尝试连接被控端，也会通过账号服务邀请被控端反向连接。任一路径完成加密握手即可使用 P2P。此时前台直连最多等待 5 秒，其他情况最多等待 1 秒，超时后使用中继。桌面会话会在后台重试直连，成功后在原窗口通过新连接重新认证。使用会话虚拟屏期间保留当前连接。局域网直连需要被控端防火墙允许 `meetdesk-native` 接收 TCP 连接。跨网时，两端会尝试 UPnP 端口映射，任意一端的映射可达即可直连，同时也会尝试已启用的原生打洞方式。设置 `transport.forceRelay` 为 `true` 可直接使用中继。部署这套路径选择时请一起更新两端客户端、MeetDesk 账号服务和 `hbbs`。
+默认并行尝试局域网、IPv6、UPnP、已启用的原生打洞方式和 WebRTC ICE。ICE 通过账号服务在授权会话内交换候选地址，支持原生信令和 WSS 部署。部署自托管 STUN 后，在 `transport.iceServers` 填入客户端可访问的地址，例如 `stun:stun.example.com:3478`，供两端发现 IPv4 NAT 的公网映射。配置为空时，ICE 仍可尝试设备自身的接口地址。设置 `transport.enableWebrtc` 为 `false` 可关闭 ICE。
+
+任一路径完成加密握手即可使用 P2P。ICE 启用时前台直连最多等待 5 秒，关闭时最多等待 1 秒，超时后使用中继。桌面会话会在后台重试直连，成功后在原窗口通过新连接重新认证。使用会话虚拟屏期间保留当前连接。局域网直连需要被控端防火墙允许 `meetdesk-native` 接收 TCP 连接。设置 `transport.forceRelay` 为 `true` 可直接使用中继。启用 ICE 需要更新两端客户端和 MeetDesk 账号服务。
 
 账号服务保留设备登记。重启账号服务后需重新登录。使用此前版本的设备文件和原安装密钥可继续使用原有设备记录。
 

@@ -35,7 +35,7 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
         enable_tcp: None,
         enable_udp: false,
         enable_ipv6: true,
-        enable_webrtc: false,
+        enable_webrtc: true,
         ice_servers: String::new(),
     };
     let users = HashMap::from([
@@ -205,6 +205,89 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
     assert_eq!(for_target.direct_requests[0].1.mapped, reverse.mapped);
     assert!(get_grants(&foreign.token).await?.direct_requests.is_empty());
 
+    let ice_url = format!("{base}/sessions/{}/ice", grant.id);
+    let offer = IceSignal {
+        attempt: "01".repeat(16),
+        endpoint: "webrtc://offer".into(),
+    };
+    assert_eq!(
+        client
+            .put(&ice_url)
+            .bearer_auth(&b.token)
+            .json(&offer)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    client
+        .put(&ice_url)
+        .bearer_auth(&a.token)
+        .json(&offer)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert!(get_grants(&foreign.token).await?.ice_offers.is_empty());
+    assert!(get_grants(&a.token).await?.ice_offers.is_empty());
+    let pending = get_grants(&b.token).await?.ice_offers;
+    assert_eq!(pending[0].0, grant.id);
+    assert_eq!(pending[0].1.endpoint, offer.endpoint);
+    let mut answer = IceAnswer {
+        signal: IceSignal {
+            attempt: "02".repeat(16),
+            endpoint: "webrtc://answer".into(),
+        },
+        key: network.key.clone(),
+    };
+    assert_eq!(
+        client
+            .post(&ice_url)
+            .bearer_auth(&b.token)
+            .json(&answer)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    answer.signal.attempt = offer.attempt;
+    assert_eq!(
+        client
+            .post(&ice_url)
+            .bearer_auth(&a.token)
+            .json(&answer)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    client
+        .post(&ice_url)
+        .bearer_auth(&b.token)
+        .json(&answer)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert!(get_grants(&b.token).await?.ice_offers.is_empty());
+    assert_eq!(
+        client
+            .get(&ice_url)
+            .bearer_auth(&foreign.token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let delivered: IceAnswer = client
+        .get(&ice_url)
+        .bearer_auth(&a.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(delivered.signal.endpoint, answer.signal.endpoint);
+    assert_eq!(delivered.key, network.key);
+
     client
         .put(format!("{base}/sharing"))
         .bearer_auth(&b.token)
@@ -213,6 +296,15 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
         .await?
         .error_for_status()?;
     assert!(get_grants(&b.token).await?.grants.is_empty());
+    assert_eq!(
+        client
+            .get(&ice_url)
+            .bearer_auth(&a.token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     let renewal = client
         .get(format!("{base}/sessions/{}", grant.id))
         .bearer_auth(&a.token)

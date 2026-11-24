@@ -811,6 +811,15 @@ fn run(vs: VideoService) -> ResultType<()> {
             try_broadcast_display_changed(&sp, display_idx, &c, false)?;
         }
 
+        // Keep display monitoring and fallback alive while Sunshine supplies every viewer.
+        if vs.source.is_monitor() && sp.all_using_moonlight()
+            && !client_record && recorder.lock().unwrap().is_none()
+            && !SCREENSHOTS.lock().unwrap().contains_key(&(vs.source, display_idx))
+        {
+            std::thread::sleep(std::time::Duration::from_millis(30));
+            continue;
+        }
+
         frame_controller.reset();
 
         let time = now - start;

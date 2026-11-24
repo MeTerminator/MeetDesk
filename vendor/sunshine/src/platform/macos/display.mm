@@ -286,12 +286,21 @@ namespace platf {
       return display_names;
     }
 
-    const auto devices {display_device::enumerate_devices()};
-    display_names.reserve(devices.size());
-    for (const auto &device : devices) {
-      if (!device.m_display_name.empty()) {
-        display_names.emplace_back(device.m_display_name);
-      }
+    // Capture also runs when MeetDesk owns the display configuration and
+    // Sunshine has no display-device session.
+    uint32_t count {};
+    if (CGGetActiveDisplayList(0, nullptr, &count) != kCGErrorSuccess || count == 0) {
+      return display_names;
+    }
+
+    std::vector<CGDirectDisplayID> displays(count);
+    if (CGGetActiveDisplayList(count, displays.data(), &count) != kCGErrorSuccess) {
+      return display_names;
+    }
+    displays.resize(count);
+    display_names.reserve(count);
+    for (const auto id : displays) {
+      display_names.emplace_back(std::to_string(id));
     }
 
     return display_names;

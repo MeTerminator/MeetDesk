@@ -24,6 +24,7 @@ use crate::{protocol::*, random_key};
 const ONLINE_FOR: Duration = Duration::from_secs(12);
 const TOKEN_FOR: Duration = Duration::from_secs(86_400);
 const GRANT_FOR: Duration = Duration::from_secs(15);
+const ICE_FOR: Duration = Duration::from_secs(12);
 
 pub struct Broker {
     accounts: HashMap<String, [u8; 32]>,
@@ -69,6 +70,13 @@ struct Lease {
     to: String,
     expires: Instant,
     direct: DirectRequest,
+    ice: Option<IceExchange>,
+}
+
+struct IceExchange {
+    expires: Instant,
+    offer: IceSignal,
+    answer: Option<IceAnswer>,
 }
 
 type ApiError = (StatusCode, &'static str);
@@ -143,6 +151,10 @@ impl Broker {
             .route("/v1/sessions", post(start))
             .route("/v1/sessions/{id}", get(renew).merge(delete(stop)))
             .route("/v1/sessions/{id}/direct", get(direct).put(direct))
+            .route(
+                "/v1/sessions/{id}/ice",
+                get(ice_answer).put(ice_offer).post(publish_ice_answer),
+            )
             .layer(DefaultBodyLimit::max(16 * 1024))
             .with_state(self)
     }
@@ -515,10 +527,21 @@ async fn pulse(
         .filter(|l| sharing && !b.network.force_relay && l.to == user.device && l.direct.p2p)
         .map(|l| (l.grant.id.clone(), l.direct.clone()))
         .collect();
+    let ice_offers = state
+        .leases
+        .values()
+        .filter(|l| sharing && l.to == user.device)
+        .filter_map(|l| {
+            let ice = l.ice.as_ref()?;
+            (ice.expires > Instant::now() && ice.answer.is_none())
+                .then(|| (l.grant.id.clone(), ice.offer.clone()))
+        })
+        .collect();
     Ok(Json(Presence {
         sharing,
         grants,
         direct_requests,
+        ice_offers,
     }))
 }
 
@@ -559,6 +582,7 @@ async fn start(
             to: input.target,
             expires: Instant::now() + GRANT_FOR,
             direct: DirectRequest::default(),
+            ice: None,
         },
     );
     Ok(Json(grant))
@@ -603,6 +627,95 @@ async fn direct(
         }
     }
     Ok(Json(offer))
+}
+
+fn valid_ice(signal: &IceSignal) -> bool {
+    signal.attempt.len() == 32
+        && signal.attempt.bytes().all(|c| c.is_ascii_hexdigit())
+        && signal
+            .endpoint
+            .strip_prefix("webrtc://")
+            .is_some_and(|s| !s.is_empty())
+        && signal.endpoint.len() <= 15 * 1024
+}
+
+async fn ice_offer(
+    State(b): State<Arc<Broker>>,
+    headers: HeaderMap,
+    Route(id): Route<String>,
+    Json(offer): Json<IceSignal>,
+) -> Result<StatusCode, ApiError> {
+    let mut state = b.registry()?;
+    let user = state.member(&headers)?;
+    let lease = state
+        .leases
+        .get_mut(&id)
+        .filter(|l| l.from == user.device && b.network.enable_webrtc && !b.network.force_relay)
+        .ok_or(NOT_FOUND)?;
+    if !valid_ice(&offer) {
+        return Err((StatusCode::BAD_REQUEST, "无效的直连信令"));
+    }
+    if lease
+        .ice
+        .as_ref()
+        .is_none_or(|ice| ice.offer.attempt != offer.attempt)
+    {
+        lease.ice = Some(IceExchange {
+            expires: Instant::now() + ICE_FOR,
+            offer,
+            answer: None,
+        });
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn ice_answer(
+    State(b): State<Arc<Broker>>,
+    headers: HeaderMap,
+    Route(id): Route<String>,
+) -> Result<Json<Option<IceAnswer>>, ApiError> {
+    let state = b.registry()?;
+    let user = state.member(&headers)?;
+    let lease = state
+        .leases
+        .get(&id)
+        .filter(|l| l.from == user.device)
+        .ok_or(NOT_FOUND)?;
+    Ok(Json(
+        lease
+            .ice
+            .as_ref()
+            .filter(|ice| ice.expires > Instant::now())
+            .and_then(|ice| ice.answer.clone()),
+    ))
+}
+
+async fn publish_ice_answer(
+    State(b): State<Arc<Broker>>,
+    headers: HeaderMap,
+    Route(id): Route<String>,
+    Json(answer): Json<IceAnswer>,
+) -> Result<StatusCode, ApiError> {
+    use base64::engine::general_purpose::STANDARD;
+    let mut state = b.registry()?;
+    let user = state.member(&headers)?;
+    let ice = state
+        .leases
+        .get_mut(&id)
+        .filter(|l| l.to == user.device)
+        .and_then(|l| l.ice.as_mut())
+        .filter(|ice| ice.expires > Instant::now() && ice.offer.attempt == answer.signal.attempt)
+        .ok_or(NOT_FOUND)?;
+    if !valid_ice(&answer.signal)
+        || answer.key.len() != 44
+        || !STANDARD
+            .decode(&answer.key)
+            .is_ok_and(|key| key.len() == 32)
+    {
+        return Err((StatusCode::BAD_REQUEST, "无效的直连信令"));
+    }
+    ice.answer.get_or_insert(answer);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn renew(

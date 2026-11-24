@@ -588,6 +588,7 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
             });
         }
         paths.update(available.as_ref());
+        paths.update_ice(&client, &settings, available.as_ref());
     }
 }
 

@@ -817,8 +817,7 @@ protected:
       screen->setRemoteGeometry(event);
       refreshResolution();
       embeddedCursor = flag(event, "embedded");
-      if (embeddedCursor && !viewOnly)
-        screen->setCursor(Qt::BlankCursor);
+      applyRemoteCursor();
     } else if (type == "displays") {
       if (virtualDisplay && !nativeDisplays && virtualDisplay->property("busy").toBool()
           && event["items"].toArray().size() > displayChoices->actions().size()) {
@@ -1033,25 +1032,30 @@ protected:
       if (pixmap.loadFromData(QByteArray::fromBase64(text(event, "png").toLatin1()), "PNG")) {
         if (cursors.size() >= 32)
           cursors.clear();
-#ifdef Q_OS_MACOS
-        // Remote cursor bitmaps and hotspots use pixels. AppKit uses points.
-        const auto ratio = screen->devicePixelRatioF();
-        pixmap.setDevicePixelRatio(ratio);
-#else
-        constexpr qreal ratio = 1;
-#endif
-        const QCursor cursor(pixmap, qRound(number(event, "x") / ratio), qRound(number(event, "y") / ratio));
-        cursors.insert(text(event, "id"), cursor);
-        if (!embeddedCursor)
-          screen->setCursor(cursor);
+        currentCursorId = text(event, "id");
+        cursors.insert(currentCursorId, {pixmap, QPoint(number(event, "x"), number(event, "y"))});
+        applyRemoteCursor();
       }
-    } else if (type == "cursorId" && !viewOnly && !embeddedCursor) {
-      screen->setCursor(cursors.value(text(event, "id"), QCursor(Qt::ArrowCursor)));
+    } else if (type == "cursorId" && !viewOnly) {
+      currentCursorId = text(event, "id");
+      applyRemoteCursor();
     } else if (type == "voice" && voice) {
       voice->setChecked(flag(event, "active"));
     } else if (type == "message" && text(event, "kind") != "success") {
       status->show();
     }
+  }
+
+  bool event(QEvent* event) override
+  {
+    const bool handled = SessionWindow::event(event);
+    if (event->type() == QEvent::ScreenChangeInternal
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+        || event->type() == QEvent::DevicePixelRatioChange
+#endif
+    )
+      applyRemoteCursor();
+    return handled;
   }
 
   void changeEvent(QEvent* event) override
@@ -1062,8 +1066,30 @@ protected:
   }
 
 private:
+  void applyRemoteCursor()
+  {
+    if (!screen || viewOnly)
+      return;
+    if (embeddedCursor) {
+      screen->setCursor(Qt::BlankCursor);
+      return;
+    }
+    const auto it = cursors.constFind(currentCursorId);
+    if (it == cursors.cend()) {
+      screen->setCursor(Qt::ArrowCursor);
+      return;
+    }
+    // Cursor images and hotspots arrive in pixels. Tag the original bitmap
+    // for this screen so Qt doesn't enlarge it on every nested connection.
+    auto pixmap = it->pixmap;
+    const auto ratio = screen->devicePixelRatioF();
+    pixmap.setDevicePixelRatio(ratio);
+    screen->setCursor(QCursor(pixmap, qRound(it->hotspot.x() / ratio),
+                              qRound(it->hotspot.y() / ratio)));
+  }
+
   const bool viewOnly;
-  Screen* screen;
+  Screen* screen = nullptr;
   QJsonObject ownedDisplays;
   QMenu* securityMenu = nullptr;
   QAction* secureAttention = nullptr;
@@ -1112,7 +1138,12 @@ private:
   QLabel* elapsed;
 #endif
   QElapsedTimer clock;
-  QHash<QString, QCursor> cursors;
+  struct RemoteCursor {
+    QPixmap pixmap;
+    QPoint hotspot;
+  };
+  QHash<QString, RemoteCursor> cursors;
+  QString currentCursorId;
   QJsonObject quality;
   QString path;
   QString transport;

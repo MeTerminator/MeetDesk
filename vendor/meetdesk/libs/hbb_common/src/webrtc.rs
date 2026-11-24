@@ -574,21 +574,44 @@ impl WebRTCStream {
         force_relay: bool,
         ms_timeout: u64,
     ) -> ResultType<Self> {
+        Self::new_with_policy(remote_endpoint, force_relay, ms_timeout, None).await
+    }
+
+    pub async fn new_direct(
+        remote_endpoint: &str,
+        enable_ipv6: bool,
+        ms_timeout: u64,
+    ) -> ResultType<Self> {
+        Self::new_with_policy(remote_endpoint, false, ms_timeout, Some(enable_ipv6)).await
+    }
+
+    async fn new_with_policy(
+        remote_endpoint: &str,
+        force_relay: bool,
+        ms_timeout: u64,
+        direct_ipv6: Option<bool>,
+    ) -> ResultType<Self> {
         let Some(rt) = WEBRTC_RT.as_ref() else {
             return Err(anyhow::anyhow!("WebRTC I/O runtime unavailable"));
         };
         let remote_endpoint = remote_endpoint.to_owned();
-        rt.spawn(Self::new_inner(remote_endpoint, force_relay, ms_timeout))
-            .await
-            .map_err(|err| anyhow::anyhow!("WebRTC setup task failed: {}", err))??
-            .into_inner()
-            .ok_or_else(|| anyhow::anyhow!("WebRTC setup handoff was empty"))
+        rt.spawn(Self::new_inner(
+            remote_endpoint,
+            force_relay,
+            ms_timeout,
+            direct_ipv6,
+        ))
+        .await
+        .map_err(|err| anyhow::anyhow!("WebRTC setup task failed: {}", err))??
+        .into_inner()
+        .ok_or_else(|| anyhow::anyhow!("WebRTC setup handoff was empty"))
     }
 
     async fn new_inner(
         remote_endpoint: String,
         force_relay: bool,
         ms_timeout: u64,
+        direct_ipv6: Option<bool>,
     ) -> ResultType<NewStreamHandoff> {
         // The endpoint contains a Base64-encoded SDP with host addresses and live ICE
         // credentials. Log only its size so debug logs cannot disclose that information.
@@ -642,8 +665,8 @@ impl WebRTCStream {
         // fe80::/10 can only be bound together with a scope id, which `IpAddr` cannot carry, so
         // gathering one never yields a candidate - only a failed bind and a warning per address.
         // Spelled out because `is_unicast_link_local` is not stable on our MSRV.
-        s.set_ip_filter(Box::new(|ip: IpAddr| match ip {
-            IpAddr::V6(v6) => v6.segments()[0] & 0xffc0 != 0xfe80,
+        s.set_ip_filter(Box::new(move |ip: IpAddr| match ip {
+            IpAddr::V6(v6) => direct_ipv6 != Some(false) && v6.segments()[0] & 0xffc0 != 0xfe80,
             IpAddr::V4(_) => true,
         }));
 
@@ -656,8 +679,15 @@ impl WebRTCStream {
         let api = APIBuilder::new().with_setting_engine(s).build();
 
         // Prepare the configuration, get ICE servers from config
+        let mut ice_servers = Self::get_ice_servers();
+        if direct_ipv6.is_some() {
+            ice_servers.retain_mut(|server| {
+                server.urls.retain(|url| url.starts_with("stun:"));
+                !server.urls.is_empty()
+            });
+        }
         let config = RTCConfiguration {
-            ice_servers: Self::get_ice_servers(),
+            ice_servers,
             ice_transport_policy: if force_relay {
                 RTCIceTransportPolicy::Relay
             } else {
@@ -951,6 +981,10 @@ impl WebRTCStream {
         // gathered host/srflx/relay candidates.
         let mut gather_complete = self.pc.gathering_complete_promise().await;
         let _gathering_channel_closed = gather_complete.recv().await;
+        self.local_endpoint_with_candidates().await
+    }
+
+    pub async fn local_endpoint_with_candidates(&self) -> ResultType<String> {
         let Some(local_desc) = self.pc.local_description().await else {
             return Err(anyhow::anyhow!("Local desc is not set"));
         };
@@ -1100,6 +1134,16 @@ impl WebRTCStream {
         let pair = pair.to_string();
         let remote = pair.split(" <-> ").nth(1)?;
         Some(remote.split_whitespace().nth(3)?.matches(':').count() > 1)
+    }
+
+    pub async fn selected_remote_addr(&self) -> Option<SocketAddr> {
+        let dtls = self.pc.sctp().transport();
+        let pair = dtls.ice_transport().get_selected_candidate_pair().await?;
+        let pair = pair.to_string();
+        let remote = pair.split(" <-> ").nth(1)?;
+        let endpoint = remote.split_whitespace().nth(3)?;
+        let (ip, port) = endpoint.rsplit_once(':')?;
+        Some(SocketAddr::new(ip.parse().ok()?, port.parse().ok()?))
     }
 
     #[inline]
@@ -2539,7 +2583,7 @@ IHR5cCBzcmZseCByYWRkciAwLjAuMC4wIHJwb3J0IDY0MDA4XHJcbmE9ZW5kLW9mLWNhbmRpZGF0ZXNc
         let builder = WEBRTC_RT
             .as_ref()
             .expect("WebRTC I/O runtime")
-            .spawn(WebRTCStream::new_inner(String::new(), false, 20000))
+            .spawn(WebRTCStream::new_inner(String::new(), false, 20000, None))
             .await
             .expect("setup task")
             .expect("offerer builds");
@@ -2579,7 +2623,7 @@ IHR5cCBzcmZseCByYWRkciAwLjAuMC4wIHJwb3J0IDY0MDA4XHJcbmE9ZW5kLW9mLWNhbmRpZGF0ZXNc
         let builder = WEBRTC_RT
             .as_ref()
             .expect("WebRTC I/O runtime")
-            .spawn(WebRTCStream::new_inner(String::new(), false, 20000))
+            .spawn(WebRTCStream::new_inner(String::new(), false, 20000, None))
             .await
             .expect("setup task")
             .expect("offerer builds");

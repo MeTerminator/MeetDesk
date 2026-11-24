@@ -243,6 +243,7 @@ pub static MOUSE_MOVE_TIME: AtomicI64 = AtomicI64::new(0);
 
 #[derive(Clone, Default)]
 pub struct ConnInner {
+    pub(super) moonlight_active: Arc<std::sync::atomic::AtomicBool>,
     id: i32,
     tx: Option<Sender>,
     tx_video: Option<Sender>,
@@ -479,7 +480,7 @@ pub struct Connection {
 
 impl ConnInner {
     pub fn new(id: i32, tx: Option<Sender>, tx_video: Option<Sender>) -> Self {
-        Self { id, tx, tx_video }
+        Self { id, tx, tx_video, ..Default::default() }
     }
 }
 
@@ -579,6 +580,7 @@ impl Connection {
                 id,
                 tx: Some(tx),
                 tx_video: Some(tx_video),
+                moonlight_active: Default::default(),
             },
             require_2fa: crate::auth_2fa::get_2fa(None),
             awaiting_2fa: false,

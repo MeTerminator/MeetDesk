@@ -41,6 +41,14 @@ pub trait Reset {
 pub struct ServiceTmpl<T: Subscriber + From<ConnInner>>(Arc<RwLock<ServiceInner<T>>>);
 pub struct ServiceSwap<T: Subscriber + From<ConnInner>>(ServiceTmpl<T>);
 pub type GenericService = ServiceTmpl<ConnInner>;
+impl ServiceTmpl<ConnInner> {
+    pub fn all_using_moonlight(&self) -> bool {
+        let service = self.0.read().unwrap();
+        service.subscribes.values().chain(service.new_subscribes.values())
+            .all(|conn| conn.moonlight_active.load(std::sync::atomic::Ordering::Relaxed))
+    }
+}
+
 pub const HIBERNATE_TIMEOUT: u64 = 30;
 pub const MAX_ERROR_TIMEOUT: u64 = 1_000;
 pub const SERVICE_OPTION_VALUE_TRUE: &str = "1";
@@ -354,5 +362,29 @@ impl<T: Subscriber + From<ConnInner>> ServiceSwap<T> {
 impl<T: Subscriber + From<ConnInner>> Drop for ServiceSwap<T> {
     fn drop(&mut self) {
         (self.0).0.write().unwrap().swap_new_subscribes();
+    }
+}
+
+#[cfg(test)]
+mod moonlight_tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn fallback_tracks_active_and_pending_viewers() {
+        let service = GenericService::new("monitor".into(), true);
+        let first = ConnInner::new(1, None, None);
+        service.on_subscribe(first.clone());
+        assert!(!service.all_using_moonlight());
+        service.snapshot(|_| Ok(())).unwrap();
+        first.moonlight_active.store(true, Ordering::Relaxed);
+        assert!(service.all_using_moonlight());
+
+        service.on_subscribe(ConnInner::new(2, None, None));
+        assert!(!service.all_using_moonlight());
+        service.on_unsubscribe(2);
+        assert!(service.all_using_moonlight());
+        first.moonlight_active.store(false, Ordering::Relaxed);
+        assert!(!service.all_using_moonlight());
     }
 }
