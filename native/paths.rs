@@ -151,7 +151,7 @@ impl HostPaths {
                 let server = server.clone();
                 tokio::spawn(async move {
                     if let Ok(Ok(socket)) =
-                        timeout(Duration::from_secs(2), TcpStream::connect(endpoint)).await
+                        timeout(Duration::from_secs(2), connect_peer(endpoint)).await
                     {
                         serve(socket, server).await;
                     }
@@ -184,12 +184,23 @@ fn local_global_ipv6(port: u16) -> Option<SocketAddr> {
         .find(|addr| global_ipv6_candidate(*addr))
 }
 
-pub(crate) fn initial_direct_timeout(viewer: &NativeViewer) -> u64 {
-    if viewer.profile.network.enable_ipv6 && local_global_ipv6(1).is_some() {
-        5000
-    } else {
-        1000
+async fn connect_peer(address: SocketAddr) -> io::Result<TcpStream> {
+    #[cfg(windows)]
+    if global_ipv6_candidate(address) {
+        if let Some(source) = local_global_ipv6(1) {
+            let socket = tokio::net::TcpSocket::new_v6()?;
+            // On Windows, binding the advertised public source selects its interface
+            // even when a TUN adapter owns the default IPv6 route.
+            if socket.bind(SocketAddr::new(source.ip(), 0)).is_ok() {
+                if let Ok(Ok(stream)) =
+                    timeout(Duration::from_millis(500), socket.connect(address)).await
+                {
+                    return Ok(stream);
+                }
+            }
+        }
     }
+    TcpStream::connect(address).await
 }
 
 fn same_subnet(address: SocketAddr, networks: &[(IpAddr, u8)]) -> bool {
@@ -271,7 +282,7 @@ impl<'a> Exchange<'a> {
         address: SocketAddr,
         offer: &DirectHost,
     ) -> ResultType<(Stream, Option<Vec<u8>>)> {
-        self.authenticate(TcpStream::connect(address).await?, offer, None)
+        self.authenticate(connect_peer(address).await?, offer, None)
             .await
     }
 }
