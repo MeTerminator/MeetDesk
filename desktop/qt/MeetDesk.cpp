@@ -799,11 +799,10 @@ int main(int argc, char **argv)
 #endif
     app.setApplicationName("MeetDesk");
     const auto arguments = QCoreApplication::arguments().mid(1);
-#ifdef Q_OS_MACOS
-    if (!(session && arguments.value(1) == "files"))
-#endif
+    const bool sessionMode = arguments.value(0) == "--meetdesk-session";
+    if (!(sessionMode && arguments.value(1) == "files"))
         applyMeetDeskStyle();
-    if (!arguments.isEmpty() && arguments[0] == "--meetdesk-session") {
+    if (sessionMode) {
         if (arguments.size() < 3 || arguments.size() > 4 || !arguments[2].startsWith("device:"))
             return 2;
         QString controlWindow;

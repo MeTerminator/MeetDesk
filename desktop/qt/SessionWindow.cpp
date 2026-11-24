@@ -20,6 +20,7 @@
 #include <QSettings>
 #include <QTabBar>
 #include <QDateTime>
+#include <QDir>
 #include <QElapsedTimer>
 #include <QFileInfo>
 #include <QFileIconProvider>
@@ -66,6 +67,7 @@
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#include <shlobj.h>
 #include <fcntl.h>
 #include <io.h>
 #else
@@ -122,17 +124,6 @@ label(const QString& content = {})
   result->setTextFormat(Qt::PlainText);
   return result;
 }
-
-#ifndef Q_OS_MACOS
-QLabel*
-badge(const QString& caption, bool remote)
-{
-  auto* result = label(caption);
-  result->setStyleSheet(remote ? "color:#205c46;background:#b9ebd8;border-radius:3px;padding:2px 5px"
-                               : "color:#555;background:#dedede;border-radius:3px;padding:2px 5px");
-  return result;
-}
-#endif
 
 QLabel*
 title(const QString& content)
@@ -1821,16 +1812,11 @@ public:
     : request(std::move(list)), remoteSide(remote)
   {
     auto* outer = new QVBoxLayout(this);
-#ifdef Q_OS_MACOS
     outer->setContentsMargins(0, 0, 0, 0);
     outer->setSpacing(7);
-#else
-    setObjectName("card");
-    outer->setContentsMargins(6, 6, 6, 4);
-#endif
     auto* bar = new QHBoxLayout;
-#ifdef Q_OS_MACOS
     bar->setSpacing(5);
+#ifdef Q_OS_MACOS
     const std::array macSymbols{"chevron.left", "chevron.up", "arrow.clockwise", "folder.badge.plus"};
 #endif
     back = new QPushButton("后退");
@@ -1848,10 +1834,10 @@ public:
 #ifdef Q_OS_MACOS
       button->setIcon(QIcon::fromTheme(macSymbols[symbol], icon));
       button->setAttribute(Qt::WA_MacSmallSize);
-      button->setIconSize(QSize(14, 14));
 #else
       button->setIcon(icon);
 #endif
+      button->setIconSize(QSize(14, 14));
       button->setFixedWidth(30);
       ++symbol;
       bar->addWidget(button);
@@ -1865,8 +1851,8 @@ public:
     locations->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
 #ifdef Q_OS_MACOS
     locations->setAttribute(Qt::WA_MacSmallSize);
-    locations->setMinimumWidth(100);
 #endif
+    locations->setMinimumWidth(100);
     bar->addWidget(locations, 1);
     tree = new QTreeWidget;
     tree->setHeaderLabels({ "名称", "修改日期", "类型", "大小" });
@@ -1874,7 +1860,6 @@ public:
     tree->setAlternatingRowColors(true);
     tree->setUniformRowHeights(true);
     tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
-#ifdef Q_OS_MACOS
     tree->setAccessibleName(caption + "文件");
     tree->setTextElideMode(Qt::ElideMiddle);
     tree->header()->setStretchLastSection(false);
@@ -1884,11 +1869,6 @@ public:
     tree->header()->resizeSection(1, 135);
     tree->header()->resizeSection(2, 54);
     tree->header()->resizeSection(3, 92);
-#else
-    tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    for (int i = 1; i < 4; ++i)
-      tree->header()->setSectionResizeMode(i, QHeaderView::ResizeToContents);
-#endif
     outer->addWidget(tree, 1);
     setEnabled(false);
 
@@ -1912,9 +1892,7 @@ public:
       dialog->setAttribute(Qt::WA_DeleteOnClose);
       dialog->setWindowTitle("新建文件夹");
       dialog->setLabelText("名称");
-#ifdef Q_OS_MACOS
       dialog->setWindowModality(Qt::WindowModal);
-#endif
       const auto parent = path;
       connect(dialog, &QDialog::accepted, this, [this, create, dialog, parent] {
         const auto name = dialog->textValue().trimmed();
@@ -2011,34 +1989,15 @@ public:
         icon = icons.icon(QFileInfo(flag(entry, "drive") ? name + "\\" : join(path, name)));
       }
       row->setIcon(0, icon.isNull() ? icons.icon(directory ? QFileIconProvider::Folder : QFileIconProvider::File) : icon);
-#ifdef Q_OS_MACOS
       row->setFlags(row->flags() & ~Qt::ItemIsUserCheckable);
       row->setData(3, Qt::UserRole, directory ? 0 : entry["size"].toInteger());
       row->setTextAlignment(3, Qt::AlignRight | Qt::AlignVCenter);
-#else
-      row->setCheckState(0, Qt::Unchecked);
-#endif
       row->setData(0, Qt::UserRole, name);
       row->setData(0, Qt::UserRole + 1, directory);
       row->setData(0, Qt::UserRole + 2, flag(entry, "drive"));
       row->setToolTip(0, name);
     }
     setEnabled(true);
-  }
-
-  QList<QTreeWidgetItem*> transferSelection() const
-  {
-#ifndef Q_OS_MACOS
-    QList<QTreeWidgetItem*> checked;
-    for (int i = 0; i < tree->topLevelItemCount(); ++i) {
-      auto* row = tree->topLevelItem(i);
-      if (row->checkState(0) == Qt::Checked)
-        checked.append(row);
-    }
-    if (!checked.isEmpty())
-      return checked;
-#endif
-    return tree->selectedItems();
   }
 
   void setLocations(const QJsonArray& items)
@@ -2086,7 +2045,6 @@ private:
   }
 };
 
-#ifdef Q_OS_MACOS
 class TransferProgressDelegate : public QStyledItemDelegate
 {
 public:
@@ -2141,6 +2099,39 @@ public:
   }
 };
 
+#ifdef Q_OS_MACOS
+constexpr auto revealFileCaption = "在 Finder 中显示";
+#elif defined(Q_OS_WIN)
+constexpr auto revealFileCaption = "在资源管理器中显示";
+#else
+constexpr auto revealFileCaption = "打开本机文件夹";
+#endif
+
+void revealLocalFile(const QString& path)
+{
+#ifdef Q_OS_MACOS
+  revealMeetDeskFileInFinder(path);
+#else
+  const QFileInfo file(path);
+#ifdef Q_OS_WIN
+  if (file.exists()) {
+    const HRESULT initialized = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+    if (SUCCEEDED(initialized)) {
+      const auto nativePath = QDir::toNativeSeparators(file.absoluteFilePath()).toStdWString();
+      auto* item = ILCreateFromPathW(nativePath.c_str());
+      const bool revealed = item && SUCCEEDED(SHOpenFolderAndSelectItems(item, 0, nullptr, 0));
+      if (item)
+        ILFree(item);
+      CoUninitialize();
+      if (revealed)
+        return;
+    }
+  }
+#endif
+  QDesktopServices::openUrl(QUrl::fromLocalFile(file.absolutePath()));
+#endif
+}
+
 class TransferRowControls : public QWidget
 {
 public:
@@ -2150,7 +2141,9 @@ public:
     layout->setContentsMargins(2, 0, 2, 0);
     layout->setSpacing(4);
     for (auto* button : {primary, secondary}) {
+#ifdef Q_OS_MACOS
       button->setAttribute(Qt::WA_MacSmallSize);
+#endif
       button->setFixedWidth(27);
       button->setIconSize(QSize(13, 13));
       layout->addWidget(button);
@@ -2161,7 +2154,7 @@ public:
   {
     const bool running = state == "正在传输";
     const bool waiting = state == "等待继续";
-    setAction(primary, running ? "暂停传输" : waiting ? "继续传输" : "在 Finder 中显示",
+    setAction(primary, running ? "暂停传输" : waiting ? "继续传输" : revealFileCaption,
               running ? "pause.circle" : waiting ? "play.circle" : "folder",
               running ? "Ⅱ" : waiting ? "▶" : "", QStyle::SP_DirOpenIcon);
     setAction(secondary, running || waiting ? "取消传输" : "移除任务",
@@ -2183,7 +2176,6 @@ private:
     button->setAccessibleName(name);
   }
 };
-#endif
 
 class FileWindow : public SessionWindow
 {
@@ -2196,7 +2188,6 @@ public:
     setMinimumSize(790, 540);
     auto* content = new QWidget;
     auto* layout = new QVBoxLayout(content);
-#ifdef Q_OS_MACOS
     layout->setContentsMargins(16, 14, 16, 16);
     localName = label(QSysInfo::machineHostName());
     remoteName = label(device);
@@ -2211,16 +2202,11 @@ public:
     upload->setAccessibleName("将所选文件发送到远端");
     download->setAccessibleName("将所选文件接收到本机");
     for (auto* button : {upload, download}) {
+#ifdef Q_OS_MACOS
       button->setAttribute(Qt::WA_MacSmallSize);
+#endif
       button->setToolTip(button->accessibleName());
     }
-#else
-    layout->setContentsMargins(24, 14, 24, 24);
-    localName = title(QSysInfo::machineHostName());
-    remoteName = title(device);
-    upload = new QPushButton("发送到远端 →");
-    download = new QPushButton("← 发送到本机");
-#endif
 
     auto* vertical = new QSplitter(Qt::Vertical);
     auto* panes = new QSplitter(Qt::Horizontal);
@@ -2234,7 +2220,6 @@ public:
       auto* column = new QVBoxLayout(side);
       column->setContentsMargins(0, 0, 0, 0);
       auto* heading = new QHBoxLayout;
-#ifdef Q_OS_MACOS
       column->setSpacing(8);
       name->setMinimumWidth(1);
       name->setAlignment(Qt::AlignVCenter | (remote ? Qt::AlignRight : Qt::AlignLeft));
@@ -2249,12 +2234,6 @@ public:
         heading->addStretch();
         heading->addWidget(send);
       }
-#else
-      heading->addWidget(badge(remote ? "远端" : "本机", remote));
-      name->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-      heading->addWidget(name, 1);
-      heading->addWidget(send);
-#endif
       column->addLayout(heading);
       column->addWidget(pane, 1);
       panes->addWidget(side);
@@ -2268,17 +2247,11 @@ public:
 
     auto* transfers = new QWidget;
     auto* transferLayout = new QVBoxLayout(transfers);
-#ifdef Q_OS_MACOS
     transferLayout->setContentsMargins(0, 0, 0, 0);
     status->setContentsMargins(0, 0, 0, 0);
-#else
-    transfers->setObjectName("card");
-#endif
     auto* transferBar = new QHBoxLayout;
     auto* queueTitle = label("传输列表");
-#ifdef Q_OS_MACOS
     queueTitle->setFont(localName->font());
-#endif
     transferBar->addWidget(queueTitle);
     counts = label();
     transferBar->addWidget(counts);
@@ -2288,19 +2261,21 @@ public:
     pause = new QAction("全部暂停", this);
     cancel = new QAction("全部取消", this);
     clear = new QAction("清除已结束任务", this);
-#ifdef Q_OS_MACOS
     const std::array symbols{"play.circle", "pause.circle", "xmark.circle", "trash"};
-    size_t symbolIndex = 0;
-#else
-    resume->setText("全部开始");
-    clear->setText("清除完结任务");
+#ifndef Q_OS_MACOS
+    const std::array fallbackIcons{QStyle::SP_MediaPlay, QStyle::SP_MediaPause,
+                                   QStyle::SP_DialogCancelButton, QStyle::SP_TrashIcon};
 #endif
+    size_t symbolIndex = 0;
     for (auto* action : {resume, pause, cancel, clear}) {
       auto* button = new QPushButton(action->text());
 #ifdef Q_OS_MACOS
       button->setAttribute(Qt::WA_MacSmallSize);
-      button->setIcon(QIcon::fromTheme(symbols[symbolIndex++]));
+      button->setIcon(QIcon::fromTheme(symbols[symbolIndex]));
+#else
+      button->setIcon(QIcon::fromTheme(symbols[symbolIndex], style()->standardIcon(fallbackIcons[symbolIndex])));
 #endif
+      ++symbolIndex;
       connect(button, &QPushButton::clicked, action, &QAction::trigger);
       connect(action, &QAction::changed, button, [button, action] {
         button->setEnabled(action->isEnabled());
@@ -2313,7 +2288,6 @@ public:
     queue->setRootIsDecorated(false);
     queue->setTextElideMode(Qt::ElideMiddle);
     queue->setSelectionMode(QAbstractItemView::ExtendedSelection);
-#ifdef Q_OS_MACOS
     queue->setAccessibleName(queueTitle->text());
     queue->setAlternatingRowColors(true);
     queue->setItemDelegateForColumn(1, new TransferProgressDelegate(queue));
@@ -2327,11 +2301,6 @@ public:
     header->resizeSection(3, 145);
     header->resizeSection(4, 145);
     header->setSectionResizeMode(5, QHeaderView::ResizeToContents);
-#else
-    queue->header()->setSectionResizeMode(QHeaderView::Stretch);
-    for (int col : {2, 5})
-      queue->header()->setSectionResizeMode(col, QHeaderView::ResizeToContents);
-#endif
     transferLayout->addWidget(queue, 1);
     vertical->addWidget(transfers);
     vertical->setHandleWidth(8);
@@ -2342,8 +2311,6 @@ public:
 
     connect(local->tree, &QTreeWidget::itemSelectionChanged, this, [this] { updateActions(); });
     connect(remote->tree, &QTreeWidget::itemSelectionChanged, this, [this] { updateActions(); });
-    for (auto* pane : {local, remote})
-      connect(pane->tree, &QTreeWidget::itemChanged, this, [this] { updateActions(); });
     setupDeletion(local, false);
     setupDeletion(remote, true);
     connect(upload, &QPushButton::clicked, this, [this] { transfer(false); });
@@ -2422,11 +2389,7 @@ protected:
       if (auto* row = jobs.value(number(event, "id"))) {
         row->setData(2, Qt::UserRole, event["size"].toInteger());
         row->setData(2, Qt::UserRole + 1, number(event, "files"));
-#ifdef Q_OS_MACOS
         updateProgress(row);
-#else
-        row->setText(2, QLocale().formattedDataSize(event["size"].toInteger()));
-#endif
       }
     } else if (type == "deleteListing") {
       const int id = number(event, "id");
@@ -2469,9 +2432,7 @@ protected:
                                   this);
       box->setTextFormat(Qt::PlainText);
       box->setAttribute(Qt::WA_DeleteOnClose);
-#ifdef Q_OS_MACOS
       box->setWindowModality(Qt::WindowModal);
-#endif
       auto* replace = box->addButton("覆盖", QMessageBox::AcceptRole);
       box->addButton("跳过", QMessageBox::RejectRole);
       connect(box, &QMessageBox::finished, this, [=] {
@@ -2552,9 +2513,7 @@ private:
                                   this);
       box->setTextFormat(Qt::PlainText);
       box->setAttribute(Qt::WA_DeleteOnClose);
-#ifdef Q_OS_MACOS
       box->setWindowModality(Qt::WindowModal);
-#endif
       auto* confirm = box->addButton("删除", QMessageBox::DestructiveRole);
       box->setDefaultButton(box->addButton("取消", QMessageBox::RejectRole));
       connect(confirm, &QPushButton::clicked, this, [this, targets] {
@@ -2604,27 +2563,23 @@ private:
   {
     const bool usable = ready && !local->path.isEmpty() && !remote->path.isEmpty() &&
                         !local->computerRoot() && !remote->computerRoot();
-    upload->setEnabled(usable && !local->transferSelection().isEmpty());
-    download->setEnabled(usable && !remote->transferSelection().isEmpty());
+    upload->setEnabled(usable && !local->tree->selectedItems().isEmpty());
+    download->setEnabled(usable && !remote->tree->selectedItems().isEmpty());
   }
 
   void transfer(bool incoming)
   {
     auto* from = incoming ? remote : local;
     auto* to = incoming ? local : remote;
-    for (auto* selected : from->transferSelection()) {
+    for (auto* selected : from->tree->selectedItems()) {
       const auto source = from->entryPath(selected);
       const auto target = to->join(to->path, selected->data(0, Qt::UserRole).toString());
       const int id = nextId++;
-#ifdef Q_OS_MACOS
       auto* row = addRow(id, incoming, source, target);
       if (!selected->data(0, Qt::UserRole + 1).toBool()) {
         row->setData(2, Qt::UserRole, selected->data(3, Qt::UserRole));
         updateProgress(row);
       }
-#else
-      addRow(id, incoming, source, target);
-#endif
       send({ { "action", "transfer" },
              { "id", id },
              { "remote", incoming },
@@ -2641,17 +2596,14 @@ private:
     auto* row = new QTreeWidgetItem(queue, { QFileInfo(name).fileName(), "正在传输", {}, source, target });
     row->setData(0, Qt::UserRole, id);
     row->setData(0, Qt::UserRole + 1, incoming);
-#ifdef Q_OS_MACOS
     QFileIconProvider icons;
     row->setIcon(0, icons.icon(QFileInfo(incoming ? target : source)));
     row->setToolTip(0, row->text(0));
     row->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
-#endif
     row->setToolTip(3, source);
     row->setToolTip(4, target);
     row->setText(3, (incoming ? "远端  " : "本机  ") + source);
     row->setText(4, (incoming ? "本机  " : "远端  ") + target);
-#ifdef Q_OS_MACOS
     auto* actions = new TransferRowControls;
     actions->setState(row->text(1));
     connect(actions->primary, &QPushButton::clicked, this, [this, row, incoming, source, target] {
@@ -2661,7 +2613,7 @@ private:
       else if (state == "等待继续")
         resumeJob(row);
       else
-        revealMeetDeskFileInFinder(incoming ? target : source);
+        revealLocalFile(incoming ? target : source);
       updateQueue();
     });
     connect(actions->secondary, &QPushButton::clicked, this, [this, row] {
@@ -2672,29 +2624,6 @@ private:
         delete jobs.take(row->data(0, Qt::UserRole).toInt());
       updateQueue();
     });
-#else
-    auto* actions = new QWidget;
-    auto* buttons = new QHBoxLayout(actions);
-    buttons->setContentsMargins(2, 0, 2, 0);
-    auto* reveal = new QToolButton;
-    reveal->setIcon(style()->standardIcon(QStyle::SP_DirOpenIcon));
-    reveal->setToolTip("打开本机文件夹");
-    buttons->addWidget(reveal);
-    connect(reveal, &QToolButton::clicked, this, [incoming, source, target] {
-      QDesktopServices::openUrl(QUrl::fromLocalFile(QFileInfo(incoming ? target : source).absolutePath()));
-    });
-    auto* remove = new QToolButton;
-    remove->setIcon(style()->standardIcon(QStyle::SP_TrashIcon));
-    remove->setToolTip("移除任务");
-    buttons->addWidget(remove);
-    connect(remove, &QToolButton::clicked, this, [this, row] {
-      const int id = row->data(0, Qt::UserRole).toInt();
-      if (row->text(1) == "正在传输" || row->text(1) == "等待继续")
-        send({{"action","cancel"},{"id",id}});
-      delete jobs.take(id);
-      updateQueue();
-    });
-#endif
     queue->setItemWidget(row, 5, actions);
     jobs.insert(id, row);
     updateQueue();
@@ -2705,13 +2634,9 @@ private:
   {
     if (row->text(1) != state) {
       row->setText(1, state);
-#ifdef Q_OS_MACOS
       static_cast<TransferRowControls*>(queue->itemWidget(row, 5))->setState(state);
-#endif
     }
-#ifdef Q_OS_MACOS
     updateProgress(row);
-#endif
   }
 
   void pauseJob(QTreeWidgetItem* row)
@@ -2746,7 +2671,6 @@ private:
     setJobState(row, "已取消");
   }
 
-#ifdef Q_OS_MACOS
   void updateProgress(QTreeWidgetItem* row)
   {
     const auto size = row->data(2, Qt::UserRole);
@@ -2780,7 +2704,6 @@ private:
       row->setData(1, Qt::AccessibleTextRole, state + " · " + row->toolTip(1));
     }
   }
-#endif
 
   void updateJob(const QJsonObject& event)
   {
@@ -2820,14 +2743,8 @@ private:
         setJobState(row, "失败");
       } else {
         row->setData(1, Qt::UserRole, qMax(0, number(event, "file")));
-#ifdef Q_OS_MACOS
         row->setData(1, TransferProgressDelegate::BytesRole, event["bytes"].toInteger());
         row->setData(1, TransferProgressDelegate::SpeedRole, event["speed"].toVariant().toLongLong());
-#else
-        const auto sent = QLocale().formattedDataSize(event["bytes"].toVariant().toLongLong());
-        const auto size = row->data(2, Qt::UserRole).toLongLong();
-        row->setText(2, size > 0 ? sent + " / " + QLocale().formattedDataSize(size) : sent);
-#endif
         setJobState(row, "正在传输");
       }
     }
@@ -3151,11 +3068,7 @@ runSessionWindow(const QString& mode, const QString& device, const QString& cont
     window = new RemoteWindow(device, mode == "view");
   else
     return 2;
-  if (mode == "tunnel" || mode == "terminal"
-#ifndef Q_OS_MACOS
-      || mode == "files"
-#endif
-  ) {
+  if (mode == "tunnel" || mode == "terminal") {
     const bool dark = qApp->palette().color(QPalette::Window).lightness() < 128;
     window->setStyleSheet(QString(R"(
       QMainWindow { background:%1; }

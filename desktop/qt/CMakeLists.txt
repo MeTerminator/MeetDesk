@@ -27,6 +27,8 @@ if(APPLE)
     set_source_files_properties(MacSessionToolbar.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(meetdesk PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
     target_link_libraries(meetdesk PRIVATE "-framework AppKit")
+elseif(WIN32)
+    target_link_libraries(meetdesk PRIVATE shell32 ole32)
 endif()
 qt_add_resources(meetdesk "control_menu_icons"
     PREFIX "/control-menu-icons"
