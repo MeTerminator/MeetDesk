@@ -247,6 +247,22 @@ enum ViewerInput {
 }
 
 pub fn run() -> ResultType<()> {
+    #[cfg(target_os = "macos")]
+    {
+        use cocoa::{
+            appkit::{
+                NSApplication, NSApplicationActivationPolicy::NSApplicationActivationPolicyAccessory,
+            },
+            base::{nil, NO},
+        };
+        if objc::rc::autoreleasepool(|| unsafe {
+            NSApplication::sharedApplication(nil)
+                .setActivationPolicy_(NSApplicationActivationPolicyAccessory)
+        }) == NO
+        {
+            eprintln!("Could not set the MeetDesk native engine activation policy");
+        }
+    }
     #[cfg(windows)]
     unsafe {
         winapi::um::shellscalingapi::SetProcessDpiAwareness(

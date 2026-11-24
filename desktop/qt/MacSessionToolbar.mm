@@ -1,8 +1,11 @@
 #import <AppKit/AppKit.h>
 
 #include "MacSessionToolbar.h"
+#include "ControlMenuIcons.h"
 
 #include <QAction>
+#include <QFile>
+#include <QFileInfo>
 #include <QMenu>
 #include <QPointer>
 #include <QSlider>
@@ -12,6 +15,12 @@
 void activateMeetDeskMacApp()
 {
   [NSApp activateIgnoringOtherApps:YES];
+}
+
+void setMeetDeskMacSessionActivationPolicy()
+{
+  if (![NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory])
+    qWarning("Could not set the MeetDesk session window activation policy");
 }
 
 @interface MeetDeskToolbarDelegate : NSObject <NSToolbarDelegate>
@@ -101,6 +110,30 @@ symbol(NSString* name)
   return nil;
 }
 
+NSImage*
+controlIcon(const QString& name, CGFloat size = 17, bool useTemplate = true)
+{
+  if (name.isEmpty())
+    return nil;
+  QFile resource(controlMenuIconPath(name));
+  if (resource.open(QIODevice::ReadOnly)) {
+    const auto bytes = resource.readAll();
+    auto* image = [[NSImage alloc] initWithData:[NSData dataWithBytes:bytes.constData() length:bytes.size()]];
+    if (image) {
+      image.size = NSMakeSize(size, size);
+      [image setTemplate:useTemplate];
+      return image;
+    }
+  }
+  return symbol(name.toNSString());
+}
+
+NSImage*
+menuImage(const QAction& action)
+{
+  return controlIcon(action.property("symbol").toString(), 17, !action.property("destructive").toBool());
+}
+
 void
 trigger(QPointer<QAction> action)
 {
@@ -115,24 +148,31 @@ trigger(QPointer<QAction> action)
 NSView*
 menuSlider(QAction& action, QSlider& source)
 {
-  auto* view = [[MeetDeskMenuSlider alloc] initWithFrame:NSMakeRect(0, 0, 281, 32)];
+  auto* image = menuImage(action);
+  const CGFloat inset = image ? 23 : 0;
+  auto* view = [[MeetDeskMenuSlider alloc] initWithFrame:NSMakeRect(0, 0, 281 + inset, 32)];
+  if (image) {
+    auto* icon = [NSImageView imageViewWithImage:image];
+    icon.frame = NSMakeRect(12, 8, 17, 17);
+    [view addSubview:icon];
+  }
   view.unit = source.property("unit").toString().toNSString();
   if (source.property("showMaximum").toBool())
     view.unit = [NSString stringWithFormat:@"/%d%@", source.maximum(), view.unit];
   auto* caption = [NSTextField labelWithString:action.text().toNSString()];
-  caption.frame = NSMakeRect(12, 7, 54, 18);
+  caption.frame = NSMakeRect(12 + inset, 7, 54, 18);
   [view addSubview:caption];
 
   auto* slider = [NSSlider sliderWithValue:source.value() minValue:source.minimum()
                                    maxValue:source.maximum() target:view action:@selector(slide:)];
-  slider.frame = NSMakeRect(65, 5, 123, 22);
+  slider.frame = NSMakeRect(65 + inset, 5, 123, 22);
   slider.continuous = NO;
   slider.enabled = action.isEnabled();
   [slider setAccessibilityLabel:caption.stringValue];
   [view addSubview:slider];
 
   view.valueLabel = [NSTextField labelWithString:[view textForValue:slider.intValue]];
-  view.valueLabel.frame = NSMakeRect(194, 7, 79, 18);
+  view.valueLabel.frame = NSMakeRect(194 + inset, 7, 79, 18);
   view.valueLabel.alignment = NSTextAlignmentRight;
   view.valueLabel.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
   view.valueLabel.textColor = NSColor.secondaryLabelColor;
@@ -163,14 +203,21 @@ nativeMenu(const QMenu& source)
                                                 action:nullptr keyEquivalent:@""];
     item.enabled = action->isEnabled();
     item.state = action->isChecked() ? NSControlStateValueOn : NSControlStateValueOff;
+    item.image = menuImage(*action);
+    const auto initialSymbol = action->property("symbol").toString();
     __weak MeetDeskMenuItem* weakItem = item;
-    item->actionChanged = QObject::connect(action, &QAction::changed, action, [action, weakItem] {
+    item->actionChanged = QObject::connect(action, &QAction::changed, action,
+        [action, weakItem, currentSymbol = initialSymbol]() mutable {
       MeetDeskMenuItem* liveItem = weakItem;
       liveItem.title = action->text().toNSString();
       liveItem.enabled = action->isEnabled();
       liveItem.state = action->isChecked() ? NSControlStateValueOn : NSControlStateValueOff;
+      const auto symbol = action->property("symbol").toString();
+      if (symbol != currentSymbol) {
+        liveItem.image = menuImage(*action);
+        currentSymbol = symbol;
+      }
     });
-    item.image = symbol(action->property("symbol").toString().toNSString());
     if (@available(macOS 14.4, *)) {
       const auto subtitle = action->property("subtitle").toString();
       if (!subtitle.isEmpty())
@@ -237,6 +284,18 @@ attachAction(MeetDeskToolbarButton* button, QAction* action)
 }
 
 } // namespace
+
+void revealMeetDeskFileInFinder(const QString& path)
+{
+  const QFileInfo file(path);
+  if (file.exists()) {
+    [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:
+      @[[NSURL fileURLWithPath:file.absoluteFilePath().toNSString()]]];
+  } else {
+    [NSWorkspace.sharedWorkspace openURL:[NSURL fileURLWithPath:file.absolutePath().toNSString()
+                                                                  isDirectory:YES]];
+  }
+}
 
 struct MacSessionToolbar::Impl
 {
@@ -352,14 +411,16 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
   impl->delegate.identifiers = [impl->delegate.identifiers arrayByAddingObject:NSToolbarFlexibleSpaceItemIdentifier];
 
   if (voice) {
-    auto* mic = button(@"", @"mic.slash", 30, false);
+    auto* mic = button(@"", nil, 30, false);
     mic.toolTip = voice->text().toNSString();
     [mic setAccessibilityLabel:mic.toolTip];
     attachAction(mic, voice);
-    impl->voiceConnection = QObject::connect(voice, &QAction::changed, &widget, [mic, voice] {
-      mic.image = symbol(voice->isChecked() ? @"mic.fill" : @"mic.slash");
+    const auto refreshVoice = [mic, voice] {
+      mic.image = controlIcon(voice->isChecked() ? QStringLiteral("mic.fill") : QStringLiteral("mic.slash"), 28);
       mic.state = voice->isChecked() ? NSControlStateValueOn : NSControlStateValueOff;
-    });
+    };
+    refreshVoice();
+    impl->voiceConnection = QObject::connect(voice, &QAction::changed, &widget, refreshVoice);
     impl->add(@"microphone", mic.toolTip, mic);
   }
 

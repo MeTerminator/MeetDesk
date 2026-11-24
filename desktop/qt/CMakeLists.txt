@@ -28,6 +28,31 @@ if(APPLE)
     set_target_properties(meetdesk PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
     target_link_libraries(meetdesk PRIVATE "-framework AppKit")
 endif()
+qt_add_resources(meetdesk "control_menu_icons"
+    PREFIX "/control-menu-icons"
+    BASE "control-menu-icons"
+    FILES
+        control-menu-icons/arrow.up.left.and.arrow.down.right.png
+        control-menu-icons/cable.connector.png
+        control-menu-icons/circle.lefthalf.filled.png
+        control-menu-icons/command.png
+        control-menu-icons/display.png
+        control-menu-icons/eye.slash.png
+        control-menu-icons/folder.png
+        control-menu-icons/lock.shield.png
+        control-menu-icons/macwindow.png
+        control-menu-icons/mic.fill.png
+        control-menu-icons/mic.png
+        control-menu-icons/mic.slash.png
+        control-menu-icons/photo.png
+        control-menu-icons/point.3.connected.trianglepath.dotted.png
+        control-menu-icons/rectangle.on.rectangle.png
+        control-menu-icons/rectangle.portrait.and.arrow.right.png
+        control-menu-icons/shippingbox.png
+        control-menu-icons/speaker.slash.png
+        control-menu-icons/speaker.wave.2.png
+        control-menu-icons/terminal.png
+)
 set_target_properties(meetdesk PROPERTIES
     MACOSX_BUNDLE_BUNDLE_NAME MeetDesk
     MACOSX_BUNDLE_GUI_IDENTIFIER com.meetdesk.client

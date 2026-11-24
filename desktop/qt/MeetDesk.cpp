@@ -1,5 +1,9 @@
 #include "SessionWindow.h"
 
+#ifdef __APPLE__
+#include "MacSessionToolbar.h"
+#endif
+
 #include <QApplication>
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -783,10 +787,22 @@ private:
 
 int main(int argc, char **argv)
 {
+#ifdef Q_OS_MACOS
+    const bool session = argc > 1 && qstrcmp(argv[1], "--meetdesk-session") == 0;
+    if (session)
+        qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
+#endif
     QApplication app(argc, argv);
+#ifdef Q_OS_MACOS
+    if (session)
+        setMeetDeskMacSessionActivationPolicy();
+#endif
     app.setApplicationName("MeetDesk");
-    applyMeetDeskStyle();
     const auto arguments = QCoreApplication::arguments().mid(1);
+#ifdef Q_OS_MACOS
+    if (!(session && arguments.value(1) == "files"))
+#endif
+        applyMeetDeskStyle();
     if (!arguments.isEmpty() && arguments[0] == "--meetdesk-session") {
         if (arguments.size() < 3 || arguments.size() > 4 || !arguments[2].startsWith("device:"))
             return 2;

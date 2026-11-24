@@ -61,8 +61,12 @@ if [[ -n "${MEETDESK_DEFAULT_SERVER:-}" ]]; then
     printf '%s\n' "$MEETDESK_DEFAULT_SERVER" > "$resources_dir/server-url"
 fi
 
-ditto "$streaming_dir/Moonlight.app" "$helpers_dir/Moonlight.app"
-ditto "$streaming_dir/Sunshine.app" "$helpers_dir/Sunshine.app"
+for name in Moonlight Sunshine; do
+    helper="$helpers_dir/$name.app"
+    ditto "$streaming_dir/$name.app" "$helper"
+    chmod u+w "$helper/Contents/Info.plist"
+    plutil -replace LSUIElement -bool YES "$helper/Contents/Info.plist"
+done
 cp "$root/vendor/moonlight-qt/LICENSE" "$resources_dir/Moonlight-LICENSE.txt"
 cp "$root/vendor/sunshine/LICENSE" "$resources_dir/Sunshine-LICENSE.txt"
 cp "$root/vendor/sunshine/NOTICE" "$resources_dir/Sunshine-NOTICE.txt"

@@ -11,6 +11,8 @@ class QMenu;
 class QWidget;
 
 void activateMeetDeskMacApp();
+void setMeetDeskMacSessionActivationPolicy();
+void revealMeetDeskFileInFinder(const QString& path);
 
 class MacSessionToolbar
 {
