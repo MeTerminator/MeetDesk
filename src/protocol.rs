@@ -17,12 +17,16 @@ pub struct Network {
     pub enable_tcp: Option<bool>,
     #[serde(default)]
     pub enable_udp: bool,
-    #[serde(default)]
+    #[serde(default = "ipv6_enabled_by_default", alias = "enableIPv6")]
     pub enable_ipv6: bool,
     #[serde(default)]
     pub enable_webrtc: bool,
     #[serde(default)]
     pub ice_servers: String,
+}
+
+fn ipv6_enabled_by_default() -> bool {
+    true
 }
 
 #[derive(Deserialize, Serialize)]
@@ -107,6 +111,8 @@ pub struct DirectHost {
 #[derive(Clone, Default, Deserialize, Serialize)]
 pub struct DirectRequest {
     pub p2p: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ipv6: Option<SocketAddr>,
     pub mapped: Option<SocketAddr>,
 }
 
@@ -126,6 +132,11 @@ pub fn lan_candidate(addr: SocketAddr) -> bool {
                     && matches!(ip.segments()[0], 0x2000..=0x3fff | 0xfc00..=0xfdff)
             }
         }
+}
+
+pub fn global_ipv6_candidate(addr: SocketAddr) -> bool {
+    matches!(addr, SocketAddr::V6(v6) if v6.port() != 0 && v6.scope_id() == 0
+        && (0x2000..=0x3fff).contains(&v6.ip().segments()[0]))
 }
 
 pub fn public_candidate(addr: SocketAddr) -> bool {

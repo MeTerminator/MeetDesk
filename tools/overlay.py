@@ -945,7 +945,7 @@ replace(
     '''        let attempt = if let Some(viewer) = crate::meetdesk_session::wait_for_viewer().await? {
             if !interface.is_policy_relay() {
                 interface.msgbox("meetdesk-connection-stage", "优化连接路径", "正在尝试直连", "");
-                if let Ok(Ok(result)) = timeout(1000, Self::meetdesk_direct(
+                if let Ok(Ok(result)) = timeout(crate::meetdesk_paths::initial_direct_timeout(viewer), Self::meetdesk_direct(
                     viewer, peer, key, token, conn_type, interface.clone(),
                 )).await {
                     log::info!("MeetDesk selected {}", result.0.4);
@@ -974,9 +974,9 @@ replace(
             Ok(((stream, true, pk, None, transport), (0, String::new())))
         };
         let mapped = async {
-            let (stream, pk) = crate::meetdesk_paths::mapped(viewer).await
-                .context("No reachable UPnP port mapping")?;
-            Ok(((stream, true, pk, None, "P2P/UPnP"), (0, String::new())))
+            let (stream, pk, transport) = crate::meetdesk_paths::mapped(viewer).await
+                .context("No reachable reverse or mapped path")?;
+            Ok(((stream, true, pk, None, transport), (0, String::new())))
         };
         let punch = MEETDESK_DIRECT_ONLY.scope(
             (),

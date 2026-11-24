@@ -1,7 +1,7 @@
 use std::{
-    collections::HashMap,
+    collections::HashSet,
     io,
-    net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4},
+    net::{IpAddr, SocketAddr, SocketAddrV4},
     pin::Pin,
     sync::{Arc, OnceLock},
     task::{Context as TaskContext, Poll},
@@ -17,7 +17,7 @@ use hbb_common::{
     tokio::{
         self,
         io::{AsyncRead, AsyncWrite, ReadBuf},
-        net::{TcpListener, TcpStream},
+        net::TcpStream,
         sync::watch,
         time::{self, timeout},
     },
@@ -28,7 +28,8 @@ use igd_next::{aio::tokio::search_gateway, PortMappingProtocol, SearchOptions};
 use crate::{
     client::Client,
     meetdesk_protocol::{
-        lan_candidate, public_candidate, DirectHost, DirectRequest, NativeViewer, Presence,
+        global_ipv6_candidate, lan_candidate, public_candidate, DirectHost, DirectRequest,
+        NativeViewer, Presence,
     },
     server::{create_tcp_connection, ConnectionMeta, ServerPtr},
 };
@@ -79,11 +80,11 @@ async fn serve(socket: TcpStream, server: ServerPtr) {
 #[derive(Default)]
 pub(crate) struct HostPaths {
     mapping: Option<Mapping>,
-    reversed: HashMap<String, SocketAddr>,
+    reversed: HashSet<(String, SocketAddr)>,
 }
 
 impl HostPaths {
-    pub(crate) fn offer(&self) -> Option<DirectHost> {
+    pub(crate) fn offer(&self, enable_ipv6: bool) -> Option<DirectHost> {
         let (port, _) = HOST.get()?;
         let (_, key) = Config::get_key_pair();
         let mut lan = port
@@ -93,6 +94,18 @@ impl HostPaths {
             .collect::<Vec<_>>();
         lan.sort_unstable();
         lan.dedup();
+        if enable_ipv6 && lan.len() > 16 {
+            // Reserve space for each family on machines with many virtual interfaces.
+            let mut preferred = lan
+                .iter()
+                .copied()
+                .filter(|addr| global_ipv6_candidate(*addr))
+                .take(8)
+                .collect::<Vec<_>>();
+            lan.retain(|addr| !preferred.contains(addr));
+            preferred.extend(lan.into_iter().take(16 - preferred.len()));
+            lan = preferred;
+        }
         lan.truncate(16);
         Some(DirectHost {
             key: crate::encode64(key),
@@ -117,25 +130,33 @@ impl HostPaths {
         if let Some(port) = port {
             self.mapping.get_or_insert_with(|| Mapping::start(*port));
         }
-        self.reversed
-            .retain(|id, _| requests.iter().any(|(active, _)| active == id));
+        self.reversed.retain(|(id, addr)| {
+            requests.iter().any(|(active, req)| {
+                active == id && (req.ipv6 == Some(*addr) || req.mapped == Some(*addr))
+            })
+        });
         for (id, request) in requests {
-            let Some(endpoint) = request.mapped.filter(|addr| public_candidate(*addr)) else {
-                continue;
-            };
-            if !crate::meetdesk_session::grant_live(id)
-                || self.reversed.insert(id.clone(), endpoint) == Some(endpoint)
-            {
+            if !crate::meetdesk_session::grant_live(id) {
                 continue;
             }
-            let server = server.clone();
-            tokio::spawn(async move {
-                if let Ok(Ok(socket)) =
-                    timeout(Duration::from_secs(2), TcpStream::connect(endpoint)).await
-                {
-                    serve(socket, server).await;
+            for endpoint in request
+                .ipv6
+                .filter(|addr| global_ipv6_candidate(*addr))
+                .into_iter()
+                .chain(request.mapped.filter(|addr| public_candidate(*addr)))
+            {
+                if !self.reversed.insert((id.clone(), endpoint)) {
+                    continue;
                 }
-            });
+                let server = server.clone();
+                tokio::spawn(async move {
+                    if let Ok(Ok(socket)) =
+                        timeout(Duration::from_secs(2), TcpStream::connect(endpoint)).await
+                    {
+                        serve(socket, server).await;
+                    }
+                });
+            }
         }
     }
 }
@@ -155,6 +176,20 @@ fn local_networks() -> impl Iterator<Item = (IpAddr, u8)> {
                         .map(|net| (net.addr.into(), net.prefix_len)),
                 )
         })
+}
+
+fn local_global_ipv6(port: u16) -> Option<SocketAddr> {
+    local_networks()
+        .map(|(ip, _)| SocketAddr::new(ip, port))
+        .find(|addr| global_ipv6_candidate(*addr))
+}
+
+pub(crate) fn initial_direct_timeout(viewer: &NativeViewer) -> u64 {
+    if viewer.profile.network.enable_ipv6 && local_global_ipv6(1).is_some() {
+        5000
+    } else {
+        1000
+    }
 }
 
 fn same_subnet(address: SocketAddr, networks: &[(IpAddr, u8)]) -> bool {
@@ -241,53 +276,57 @@ impl<'a> Exchange<'a> {
     }
 }
 
-pub(crate) async fn advertised(viewer: &NativeViewer) -> Option<(Stream, Option<Vec<u8>>, &'static str)> {
+pub(crate) async fn advertised(
+    viewer: &NativeViewer,
+) -> Option<(Stream, Option<Vec<u8>>, &'static str)> {
     let exchange = Exchange::new(viewer)?;
     let offer = timeout(LAN_TIMEOUT, exchange.offer(None))
         .await
         .ok()?
         .ok()??;
     let networks = local_networks().collect::<Vec<_>>();
-    let candidates = offer
-        .lan
-        .iter()
-        .copied()
-        .filter_map(|address| {
-            let transport = if same_subnet(address, &networks) {
-                "LAN"
-            } else if viewer.profile.network.enable_ipv6
-                && matches!(address.ip(), IpAddr::V6(ip) if (0x2000..=0x3fff).contains(&ip.segments()[0]))
-            {
-                "P2P/IPv6"
-            } else if viewer.profile.network.enable_tcp.unwrap_or(true) && public_candidate(address) {
-                "P2P/TCP"
-            } else {
-                return None;
-            };
-            Some((address, transport))
-        });
+    let candidates = offer.lan.iter().copied().filter_map(|address| {
+        let transport = if same_subnet(address, &networks) {
+            "LAN"
+        } else if viewer.profile.network.enable_ipv6 && global_ipv6_candidate(address) {
+            "P2P/IPv6"
+        } else if viewer.profile.network.enable_tcp.unwrap_or(true) && public_candidate(address) {
+            "P2P/TCP"
+        } else {
+            return None;
+        };
+        Some((address, transport))
+    });
     let attempts = candidates
         .map(|(address, transport)| {
             let dial = exchange.dial(address, &offer);
-            Box::pin(async move {
-                dial.await.map(|(stream, pk)| (stream, pk, transport))
-            })
+            Box::pin(async move { dial.await.map(|(stream, pk)| (stream, pk, transport)) })
         })
         .collect::<Vec<_>>();
     if attempts.is_empty() {
         return None;
     }
-    let (connection, _) = timeout(Duration::from_secs(5), select_ok(attempts)).await.ok()?.ok()?;
+    let (connection, _) = timeout(Duration::from_secs(5), select_ok(attempts))
+        .await
+        .ok()?
+        .ok()?;
     Some(connection)
 }
 
-pub(crate) async fn mapped(viewer: &NativeViewer) -> Option<(Stream, Option<Vec<u8>>)> {
+pub(crate) async fn mapped(
+    viewer: &NativeViewer,
+) -> Option<(Stream, Option<Vec<u8>>, &'static str)> {
     let exchange = Exchange::new(viewer)?;
     let offer = timeout(LAN_TIMEOUT, exchange.offer(None))
         .await
         .ok()?
         .ok()??;
-    let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).await.ok();
+    let listener = hbb_common::tcp::listen_any(0).await.ok();
+    let ipv6 = listener
+        .as_ref()
+        .and_then(|listener| listener.local_addr().ok())
+        .filter(|addr| viewer.profile.network.enable_ipv6 && addr.is_ipv6())
+        .and_then(|addr| local_global_ipv6(addr.port()));
     let mapping = listener
         .as_ref()
         .and_then(|listener| listener.local_addr().ok())
@@ -297,13 +336,13 @@ pub(crate) async fn mapped(viewer: &NativeViewer) -> Option<(Stream, Option<Vec<
             result = async {
                 loop {
                     let local = mapping.as_deref().and_then(Mapping::address);
-                    let request = DirectRequest { p2p: true, mapped: local };
+                    let request = DirectRequest { p2p: true, ipv6, mapped: local };
                     if let Some(offer) = exchange.offer(Some(request)).await? {
                         if let Some(endpoint) = offer.mapped.filter(|addr| public_candidate(*addr)) {
-                            if let Ok(Ok(path)) =
+                            if let Ok(Ok((stream, pk))) =
                                 timeout(Duration::from_secs(3), exchange.dial(endpoint, &offer)).await
                             {
-                                return Ok::<_, hbb_common::anyhow::Error>(path);
+                                return Ok::<_, hbb_common::anyhow::Error>((stream, pk, "P2P/UPnP"));
                             }
                         }
                     }
@@ -315,11 +354,13 @@ pub(crate) async fn mapped(viewer: &NativeViewer) -> Option<(Stream, Option<Vec<
                     let Some(listener) = listener.as_ref() else {
                         return std::future::pending().await;
                     };
-                    let (socket, _) = listener.accept().await?;
+                    let (socket, peer) = listener.accept().await?;
+                    let v6 = matches!(peer.ip(), IpAddr::V6(ip) if ip.to_ipv4_mapped().is_none());
+                    if v6 && ipv6.is_none() { continue; }
                     if let Ok(Ok((stream, pk))) =
-                        timeout(LAN_TIMEOUT, exchange.authenticate(socket, &offer, mapping.clone())).await
+                        timeout(LAN_TIMEOUT, exchange.authenticate(socket, &offer, if v6 { None } else { mapping.clone() })).await
                     {
-                        return Ok((stream, pk));
+                        return Ok((stream, pk, if v6 { "P2P/IPv6" } else { "P2P/UPnP" }));
                     }
                 }
             } => result,

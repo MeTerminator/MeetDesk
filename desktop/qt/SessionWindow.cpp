@@ -773,13 +773,13 @@ public:
 #endif
     layout->addWidget(status);
     screen = new Screen(viewOnly, [this](QJsonObject action) { send(action); });
-    colorToast = new QLabel(screen);
-    colorToast->setAttribute(Qt::WA_TransparentForMouseEvents);
-    colorToast->setStyleSheet("background:#18222e;color:white;padding:7px 16px;border-radius:8px;");
-    colorToast->hide();
+    sessionToast = new QLabel(screen);
+    sessionToast->setAttribute(Qt::WA_TransparentForMouseEvents);
+    sessionToast->setStyleSheet("background:#18222e;color:white;padding:7px 16px;border-radius:8px;");
+    sessionToast->hide();
     toastTimer = new QTimer(this);
     toastTimer->setSingleShot(true);
-    connect(toastTimer, &QTimer::timeout, colorToast, &QWidget::hide);
+    connect(toastTimer, &QTimer::timeout, sessionToast, &QWidget::hide);
     layout->addWidget(screen, 1);
     setCentralWidget(content);
 #ifdef Q_OS_MACOS
@@ -915,15 +915,26 @@ protected:
           pendingColor = -1;
         }
       }
+      QStringList notices;
+      if (event["kernel"].isString() && state != "starting") {
+        const bool moonlight = state == "moonlight";
+        if (activeMoonlight != moonlight) {
+          activeMoonlight = moonlight;
+          notices.append(moonlight ? "已切换到 Moonlight 引擎" : "已切换到 RustDesk 引擎");
+        }
+      }
       const auto actual = event["trueColor"];
       if (actual.isBool() && pendingColor == int(actual.toBool()) &&
           (!pendingMoonlight || text(event, "kernel") == "moonlight")) {
         pendingColor = -1;
-        colorToast->setText(actual.toBool() ? "已切换到真彩" : "已切换到常规色彩");
-        colorToast->adjustSize();
-        colorToast->move((screen->width() - colorToast->width()) / 2, 24);
-        colorToast->raise();
-        colorToast->show();
+        notices.append(actual.toBool() ? "已切换到真彩" : "已切换到常规色彩");
+      }
+      if (!notices.isEmpty()) {
+        sessionToast->setText(notices.join(QStringLiteral(" · ")));
+        sessionToast->adjustSize();
+        sessionToast->move((screen->width() - sessionToast->width()) / 2, 24);
+        sessionToast->raise();
+        sessionToast->show();
         toastTimer->start(2000);
       }
       for (auto field = event.constBegin(); field != event.constEnd(); ++field) {
@@ -1108,13 +1119,14 @@ private:
   bool hdrRequested = false;
   bool trueColorRequested = false;
   int pendingColor = -1;
+  bool activeMoonlight = false;
   bool pendingMoonlight = false;
   QElapsedTimer modeRequest;
   QString modeField;
   bool modeValue = false;
   bool targetMoonlight = false;
   bool modeTimedOut = false;
-  QLabel* colorToast;
+  QLabel* sessionToast;
   QTimer* toastTimer;
   int volume = 100;
   int currentDisplay = 0;

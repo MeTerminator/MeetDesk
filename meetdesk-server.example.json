@@ -15,7 +15,7 @@
     "forceRelay": false,
     "enableTcp": true,
     "enableUdp": false,
-    "enableIPv6": false,
+    "enableIpv6": true,
     "enableWebrtc": false,
     "iceServers": ""
   }

@@ -5,6 +5,23 @@ use meetdesk::{broker::Broker, protocol::*};
 use reqwest::{Client, StatusCode};
 use serde_json::json;
 
+#[test]
+fn ipv6_is_enabled_by_default_and_respects_both_config_spellings() -> anyhow::Result<()> {
+    let config = json!({"rendezvous": "test", "relay": "test", "key": "test"});
+    assert!(serde_json::from_value::<Network>(config.clone())?.enable_ipv6);
+    for key in ["enableIPv6", "enableIpv6"] {
+        for enabled in [false, true] {
+            let mut value = config.clone();
+            value[key] = json!(enabled);
+            assert_eq!(
+                serde_json::from_value::<Network>(value)?.enable_ipv6,
+                enabled
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow::Result<()> {
     let dir = tempfile::tempdir()?;
@@ -17,7 +34,7 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
         force_relay: false,
         enable_tcp: None,
         enable_udp: false,
-        enable_ipv6: false,
+        enable_ipv6: true,
         enable_webrtc: false,
         ice_servers: String::new(),
     };
@@ -109,7 +126,10 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
     let direct_url = format!("{base}/sessions/{}/direct", grant.id);
     let host_offer = DirectHost {
         key: network.key.clone(),
-        lan: vec!["192.168.20.4:21120".parse()?],
+        lan: vec![
+            "192.168.20.4:21120".parse()?,
+            "[2001:db8::4]:21120".parse()?,
+        ],
         mapped: Some("203.0.114.3:21120".parse()?),
     };
     client
@@ -144,6 +164,7 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
     assert!(lan.mapped.is_none());
     let reverse = DirectRequest {
         p2p: true,
+        ipv6: Some("[2001:db8::2]:21120".parse()?),
         mapped: Some("204.0.114.2:21120".parse()?),
     };
     let p2p: DirectHost = client
@@ -180,6 +201,7 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
     assert!(for_target.grants[0].mode == Mode::View);
     assert_eq!(for_target.grants[0].controller, peer_id(&a.device_id));
     assert_eq!(for_target.direct_requests[0].0, grant.id);
+    assert_eq!(for_target.direct_requests[0].1.ipv6, reverse.ipv6);
     assert_eq!(for_target.direct_requests[0].1.mapped, reverse.mapped);
     assert!(get_grants(&foreign.token).await?.direct_requests.is_empty());
 

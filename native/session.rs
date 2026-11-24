@@ -564,7 +564,7 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
                     && Config::get_key_confirmed()
                     && config::get_online_state() > 0,
                 direct: (!settings.profile.network.force_relay)
-                    .then(|| paths.offer())
+                    .then(|| paths.offer(settings.profile.network.enable_ipv6))
                     .flatten(),
             })
             .send()

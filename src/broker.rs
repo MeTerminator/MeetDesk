@@ -581,6 +581,9 @@ async fn direct(
         return Ok(Json(None));
     }
     let p2p = input.is_some_and(|Json(mut request)| {
+        request.ipv6 = request
+            .ipv6
+            .filter(|addr| request.p2p && b.network.enable_ipv6 && global_ipv6_candidate(*addr));
         request.mapped = request
             .mapped
             .filter(|addr| request.p2p && public_candidate(*addr));

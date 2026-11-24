@@ -44,7 +44,7 @@ tools/build-meetdesk.sh client build
 
 如使用 WSS，把反向代理的 TLS 地址填到 `transport.rendezvous` 与 `transport.relay`，分别转发到 OSS 的 `21118` 和 `21119`。开启 `transport.websocket`，并在 `transport.registration` 填写原生注册地址。可选 `forceRelay`、`enableTcp`、`enableUdp`、`enableIpv6` 和 `enableWebrtc` 对应原版连接入口。需要跨 NAT 的 ICE 服务器时可填写自托管 `iceServers`。
 
-默认并行尝试局域网和跨网直连。直连共享 1 秒预算，超时即开始建立中继。桌面会话会在后台重试直连，成功后在原窗口通过新连接重新认证。使用会话虚拟屏期间保留当前连接。局域网直连需要被控端防火墙允许 `meetdesk-native` 接收 TCP 连接。跨网时，两端会尝试 UPnP 端口映射，任意一端的映射可达即可直连，同时也会尝试已启用的原生打洞方式。设置 `transport.forceRelay` 为 `true` 可直接使用中继。部署这套路径选择时请一起更新两端客户端、MeetDesk 账号服务和 `hbbs`。
+默认并行尝试局域网和跨网直连。默认开启 IPv6。控制端有全局 IPv6 地址时，会尝试连接被控端，也会通过账号服务邀请被控端反向连接。任一路径完成加密握手即可使用 P2P。此时前台直连最多等待 5 秒，其他情况最多等待 1 秒，超时后使用中继。桌面会话会在后台重试直连，成功后在原窗口通过新连接重新认证。使用会话虚拟屏期间保留当前连接。局域网直连需要被控端防火墙允许 `meetdesk-native` 接收 TCP 连接。跨网时，两端会尝试 UPnP 端口映射，任意一端的映射可达即可直连，同时也会尝试已启用的原生打洞方式。设置 `transport.forceRelay` 为 `true` 可直接使用中继。部署这套路径选择时请一起更新两端客户端、MeetDesk 账号服务和 `hbbs`。
 
 账号服务保留设备登记。重启账号服务后需重新登录。使用此前版本的设备文件和原安装密钥可继续使用原有设备记录。
 
