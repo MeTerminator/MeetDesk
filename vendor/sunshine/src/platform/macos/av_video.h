@@ -89,3 +89,8 @@ typedef bool (^FrameCallbackBlock)(CMSampleBufferRef);
 - (dispatch_semaphore_t)capture:(FrameCallbackBlock)frameCallback;
 
 @end
+
+#ifdef __cplusplus
+extern "C"
+#endif
+bool captureScreenKit(AVVideo *video, FrameCallbackBlock callback);

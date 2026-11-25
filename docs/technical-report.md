@@ -49,11 +49,21 @@ sequenceDiagram
 
 ## 3. 屏幕采集
 
+macOS 被控端使用 Sunshine 时，macOS 14 及以上的 SDR 会话优先通过 ScreenCaptureKit 按协商尺寸、像素格式和帧间隔采集指定显示器。回调只保留最新的完整帧，编码线程通过 FFmpeg 的 VideoToolbox 帧引用使用 NV12 表面。10 位采集、旧系统及 ScreenCaptureKit 初始化失败时使用 AVFoundation。[采集选择](../vendor/sunshine/src/platform/macos/display.mm) [帧交接](../vendor/sunshine/src/platform/macos/screen_capture.m) [编码输入](../vendor/sunshine/src/platform/macos/nv12_zero_device.cpp)
+
+本机 UU 远程 4.48.4 的 `libstreamer.dylib` 中，ScreenCaptureKit 视频启动日志包含显示器、分辨率和帧率，Mach-O 导入表同时包含 `SCStream`、`CGDisplayStreamCreateWithDispatchQueue` 和 `VTCompressionSessionEncodeFrame`。编码日志包含实时模式、帧重排、低延迟码控失败后的重试，以及码率重配置。以上是静态分析结果，具体会话的采集后端、编码格式和延迟仍需运行时观测。
+
 授权通过后，RustDesk 原生 `Connection` 构造登录响应，交换显示器信息、会话权限和解码能力，并订阅对应屏幕的视频服务。被控端 `display_service` 负责显示器清单及变化通知，`video_service::run` 维护每个视频服务的采集与编码循环。切换显示器、分辨率或采集源时，原有服务逻辑重新选择或初始化采集与编码资源。
 
 平台适配由 `scrap` 完成。macOS 走 Quartz 路径，并受屏幕录制权限约束。Windows 的主要路径使用 DXGI，以 RustDesk 的条件和策略回退到备用采集实现。Linux 的具体路径取决于构建特性、图形会话和授权，包含 X11 与 Wayland 的不同实现。采集后，屏幕帧以平台缓冲区的布局交给编解码层。软件编码按需要转换色彩空间及色度采样，带硬件路径的构建可以在条件满足时保留纹理或硬件缓冲区路径。
 
 对应 [显示器服务](../vendor/meetdesk/src/server/display_service.rs)、[视频循环](../vendor/meetdesk/src/server/video_service.rs)、[`scrap` 平台入口](../vendor/meetdesk/libs/scrap/src/lib.rs)。
+
+### macOS 权限浮窗与拖放
+
+本机 UU 远程 4.48.4 的 arm64 主程序中，`AppBundleDragSourceView` 从 `NSBundle.mainBundle.bundleURL` 取得主应用路径。鼠标移动距离超过 3 点后，它创建一个 `NSPasteboardItem`，以文件 URL、URL 和纯文本三种类型写入 `absoluteString`，再以 `NSFilenamesPboardType` 写入包含 POSIX 路径的数组。随后它创建 `NSDraggingItem` 并调用 AppKit 的 `beginDraggingSession`。该版本的 Mach-O 虚拟地址可用于复核：主包 URL 调用位于 `0x1001d237c`，距离判断位于 `0x1001d28f0`，四次写入位于 `0x1001d2bb8`、`0x1001d2bf8`、`0x1001d2c38` 和 `0x1001d2cd0`，操作掩码在 `0x1001d2e94` 返回 1（复制）。
+
+在本机 macOS 27.3 的 AppKit 中，直接以旧文件列表名称写入返回 false。MeetDesk 使用 UniformTypeIdentifiers 将该名称转换为 UTI，再写入同一数组。跨进程读回验证了四种表示。真实「屏幕与系统音频录制」列表中央和下沿的拖放均返回 0。通过列表的「＋」并验证身份后，系统文件选择窗口接受了应用拖放，返回 1。拖放操作的返回值只表示目标接收状态，应用在刷新权限状态时另行检查系统授权。[原生拖拽实现](../desktop/qt/MacPermissionPanel.swift)
 
 ## 4. 编码与动态质量
 

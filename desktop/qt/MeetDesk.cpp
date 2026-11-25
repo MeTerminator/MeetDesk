@@ -2,6 +2,7 @@
 
 #ifdef __APPLE__
 #include "MacSessionToolbar.h"
+#include "MacHostPermissions.h"
 #endif
 
 #include <QApplication>
@@ -646,16 +647,36 @@ private:
         share->setChecked(shared);
         share->setEnabled(shared || flag(local, "online"));
         layout->addWidget(share);
+#ifdef __APPLE__
+        auto *permissions = new QPushButton("系统权限未完整配置 · 立即配置");
+        permissions->setVisible(shared && !macHostPermissionsReady());
+        layout->addWidget(permissions);
+        connect(permissions, &QPushButton::clicked, &dialog, [&] {
+            if (configureMacHostPermissions(&dialog)) permissions->hide();
+        });
+        connect(share, &QCheckBox::toggled, &dialog, [&](bool enabled) {
+            if (enabled && !macHostPermissionsReady() && !configureMacHostPermissions(&dialog)) {
+                share->setChecked(false);
+                permissions->show();
+            }
+        });
+#endif
 
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
         auto *save = buttons->button(QDialogButtonBox::Save);
         save->setText("保存");
         save->setEnabled(false);
         buttons->button(QDialogButtonBox::Cancel)->setText("关闭");
-        connect(share, &QCheckBox::toggled, &dialog, [=](bool enabled) { save->setEnabled(enabled != shared); });
+        connect(share, &QCheckBox::toggled, &dialog, [=](bool) { save->setEnabled(share->isChecked() != shared); });
         auto *logout = buttons->addButton("退出登录", QDialogButtonBox::DestructiveRole);
         connect(logout, &QPushButton::clicked, &dialog, [&dialog] { dialog.done(2); });
-        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+        connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+#ifdef __APPLE__
+            if (share->isChecked() && !macHostPermissionsReady() && !configureMacHostPermissions(&dialog))
+                return;
+#endif
+            dialog.accept();
+        });
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         layout->addWidget(buttons);
 

@@ -17,6 +17,7 @@
 // platform includes
 #ifdef __APPLE__
   #include <mach-o/dyld.h>
+  #include <CoreGraphics/CoreGraphics.h>
 #endif
 #ifdef __linux__
   #include "platform/linux/graphics.h"
@@ -185,6 +186,11 @@ void mainThreadLoop(const std::shared_ptr<safe::event_t<bool>> &shutdown_event) 
  * @return Process or platform callback exit code.
  */
 int main(int argc, char *argv[]) {
+#ifdef __APPLE__
+  if (argc == 2 && argv[1] == "--meetdesk-check-screen-access"sv) {
+    return CGPreflightScreenCaptureAccess() ? 0 : 2;
+  }
+#endif
   const auto *session_token = std::getenv("MEETDESK_SUNSHINE_SESSION");
   const std::string token = session_token ? session_token : "";
   if (argc != 3 || !std::string_view(argv[1]).starts_with("port=") || argv[2] != "--meetdesk-display-stream"sv || token.size() != 64 || !std::ranges::all_of(token, [](char c) {

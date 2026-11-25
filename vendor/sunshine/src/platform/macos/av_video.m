@@ -24,25 +24,7 @@
   self.frameHeight = (int) CGDisplayModeGetPixelHeight(mode);
   _nativeSize = CGSizeMake(self.frameWidth, self.frameHeight);
   self.minFrameDuration = CMTimeMake(1, frameRate);
-  self.session = [[AVCaptureSession alloc] init];
-  self.videoOutputs = [[NSMapTable alloc] init];
-  self.captureCallbacks = [[NSMapTable alloc] init];
-  self.captureSignals = [[NSMapTable alloc] init];
-
   CFRelease(mode);
-
-  AVCaptureScreenInput *screenInput = [[AVCaptureScreenInput alloc] initWithDisplayID:self.displayID];
-  [screenInput setMinFrameDuration:self.minFrameDuration];
-
-  if ([self.session canAddInput:screenInput]) {
-    [self.session addInput:screenInput];
-  } else {
-    [screenInput release];
-    [self release];
-    return nil;
-  }
-
-  [screenInput release];
   return self;
 }
 
@@ -62,6 +44,24 @@
 
 - (dispatch_semaphore_t)capture:(FrameCallbackBlock)frameCallback {
   @synchronized(self) {
+    if (!self.session) {
+      AVCaptureSession *session = [[AVCaptureSession alloc] init];
+      AVCaptureScreenInput *input = [[AVCaptureScreenInput alloc] initWithDisplayID:self.displayID];
+      input.minFrameDuration = self.minFrameDuration;
+      if (!input || ![session canAddInput:input]) {
+        [input release];
+        [session release];
+        return nil;
+      }
+      [session addInput:input];
+      [input release];
+      self.session = session;
+      self.videoOutputs = [[NSMapTable alloc] init];
+      self.captureCallbacks = [[NSMapTable alloc] init];
+      self.captureSignals = [[NSMapTable alloc] init];
+    }
+  }
+  @synchronized(self.session) {
     AVCaptureVideoDataOutput *videoOutput = [[AVCaptureVideoDataOutput alloc] init];
 
     AVCaptureScreenInput *input = (AVCaptureScreenInput *)self.session.inputs.firstObject;
@@ -77,7 +77,7 @@
       (NSString *) AVVideoScalingModeKey: AVVideoScalingModeResizeAspect,
     }];
 
-    dispatch_queue_attr_t qos = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, DISPATCH_QUEUE_PRIORITY_HIGH);
+    dispatch_queue_attr_t qos = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
     dispatch_queue_t recordingQueue = dispatch_queue_create("videoCaptureQueue", qos);
     [videoOutput setSampleBufferDelegate:self queue:recordingQueue];
     dispatch_release(recordingQueue);
@@ -92,10 +92,12 @@
     AVCaptureConnection *videoConnection = [videoOutput connectionWithMediaType:AVMediaTypeVideo];
     dispatch_semaphore_t signal = dispatch_semaphore_create(0);
 
-    [self.videoOutputs setObject:videoOutput forKey:videoConnection];
+    @synchronized(self) {
+      [self.videoOutputs setObject:videoOutput forKey:videoConnection];
+      [self.captureCallbacks setObject:[[frameCallback copy] autorelease] forKey:videoConnection];
+      [self.captureSignals setObject:signal forKey:videoConnection];
+    }
     [videoOutput release];
-    [self.captureCallbacks setObject:[[frameCallback copy] autorelease] forKey:videoConnection];
-    [self.captureSignals setObject:signal forKey:videoConnection];
 
     [self.session startRunning];
 
@@ -115,14 +117,23 @@
     if (!callback(sampleBuffer)) {
       @synchronized(self) {
         [self.captureCallbacks removeObjectForKey:connection];
-        [self.session removeOutput:[self.videoOutputs objectForKey:connection]];
-        [self.videoOutputs removeObjectForKey:connection];
-        if (!self.session.outputs.count) {
-          [self.session stopRunning];
-        }
-        dispatch_semaphore_t signal = [self.captureSignals objectForKey:connection];
-        [self.captureSignals removeObjectForKey:connection];
-        dispatch_semaphore_signal(signal);
+        // stopRunning can wait for the delegate queue to drain.
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+          AVCaptureVideoDataOutput *output;
+          dispatch_semaphore_t signal;
+          @synchronized(self) {
+            output = [[self.videoOutputs objectForKey:connection] retain];
+            signal = [self.captureSignals objectForKey:connection];
+            [self.videoOutputs removeObjectForKey:connection];
+            [self.captureSignals removeObjectForKey:connection];
+          }
+          @synchronized(self.session) {
+            [self.session removeOutput:output];
+            if (!self.session.outputs.count) [self.session stopRunning];
+          }
+          [output release];
+          dispatch_semaphore_signal(signal);
+        });
       }
     }
   }

@@ -30,6 +30,7 @@ list(APPEND SUNSHINE_EXTERNAL_LIBRARIES
         ${APP_SERVICES_LIBRARY}
         ${AUDIO_TOOLBOX_LIBRARY}
         ${AUDIO_UNIT_LIBRARY}
+        "-weak_framework ScreenCaptureKit"
         ${AV_FOUNDATION_LIBRARY}
         ${CORE_AUDIO_LIBRARY}
         ${CORE_MEDIA_LIBRARY}
@@ -49,6 +50,7 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/src/platform/macos/av_img_t.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/av_video.h"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/av_video.m"
+        "${CMAKE_SOURCE_DIR}/src/platform/macos/screen_capture.m"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/display.mm"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/input.cpp"
         "${CMAKE_SOURCE_DIR}/src/platform/macos/microphone.mm"
@@ -61,3 +63,5 @@ set(PLATFORM_TARGET_FILES
         "${CMAKE_SOURCE_DIR}/third-party/TPCircularBuffer/TPCircularBuffer.h"
         ${APPLE_ENTITLEMENTS_FILE}
         ${APPLE_PLIST_FILE})
+
+set_source_files_properties("${CMAKE_SOURCE_DIR}/src/platform/macos/screen_capture.m" PROPERTIES COMPILE_OPTIONS "-fobjc-arc")

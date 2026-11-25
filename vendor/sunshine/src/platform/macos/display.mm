@@ -67,7 +67,8 @@ namespace platf {
     }
 
     capture_e capture(const push_captured_image_cb_t &push_captured_image_cb, const pull_free_image_cb_t &pull_free_image_cb, bool *cursor) override {
-      auto signal = [av_capture capture:^(CMSampleBufferRef sampleBuffer) {
+      auto callback = ^bool(CMSampleBufferRef sampleBuffer) {
+        if (!sampleBuffer) return push_captured_image_cb(nullptr, false);
         const auto captured_at = std::chrono::steady_clock::now();
         std::shared_ptr<img_t> img_out;
         if (!pull_free_image_cb(img_out)) {
@@ -87,8 +88,10 @@ namespace platf {
         }
 
         return true;
-      }];
-
+      };
+      if (captureScreenKit(av_capture, callback)) return capture_e::ok;
+      BOOST_LOG(info) << "Using AVFoundation display capture";
+      auto signal = [av_capture capture:callback];
       if (!signal) {
         return capture_e::error;
       }
@@ -145,10 +148,12 @@ namespace platf {
       }
 
       __block bool assigned = false;
-      auto signal = [av_capture capture:^(CMSampleBufferRef sampleBuffer) {
+      auto callback = ^bool(CMSampleBufferRef sampleBuffer) {
         assigned = static_cast<av_img_t *>(img)->assign(sampleBuffer);
         return false;
-      }];
+      };
+      if (captureScreenKit(av_capture, callback)) return assigned ? 0 : 1;
+      auto signal = [av_capture capture:callback];
       if (!signal) {
         return 1;
       }

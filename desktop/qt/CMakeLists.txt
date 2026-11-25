@@ -23,10 +23,32 @@ target_link_libraries(meetdesk PRIVATE Qt6::Widgets Qt6::Svg meetdesk_vterm)
 target_compile_features(meetdesk PRIVATE cxx_std_17)
 if(APPLE)
     enable_language(OBJCXX)
-    target_sources(meetdesk PRIVATE MacSessionToolbar.mm)
-    set_source_files_properties(MacSessionToolbar.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    # Compile the AppKit bridge for the same architectures as Qt. The Unix
+    # Makefiles generator used by our macOS build cannot enable Swift directly.
+    set(panel_archs ${CMAKE_OSX_ARCHITECTURES})
+    if(NOT panel_archs)
+        set(panel_archs ${CMAKE_SYSTEM_PROCESSOR})
+    endif()
+    foreach(arch IN LISTS panel_archs)
+        set(obj "${CMAKE_CURRENT_BINARY_DIR}/MacPermissionPanel-${arch}.o")
+        add_custom_command(OUTPUT "${obj}"
+            COMMAND xcrun --sdk macosx swiftc -O -parse-as-library -emit-object
+                -target "${arch}-apple-macosx${CMAKE_OSX_DEPLOYMENT_TARGET}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/MacPermissionPanel.swift" -o "${obj}"
+            DEPENDS MacPermissionPanel.swift VERBATIM)
+        list(APPEND panel_objects "${obj}")
+    endforeach()
+    set(panel_object "${CMAKE_CURRENT_BINARY_DIR}/MacPermissionPanel.o")
+    add_custom_command(OUTPUT "${panel_object}"
+        COMMAND xcrun lipo -create ${panel_objects} -output "${panel_object}"
+        DEPENDS ${panel_objects} VERBATIM)
+    target_sources(meetdesk PRIVATE "${panel_object}")
+    target_link_options(meetdesk PRIVATE -L/usr/lib/swift)
+
+    target_sources(meetdesk PRIVATE MacSessionToolbar.mm MacHostPermissions.mm)
+    set_source_files_properties(MacSessionToolbar.mm MacHostPermissions.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
     set_target_properties(meetdesk PROPERTIES OBJCXX_STANDARD 17 OBJCXX_STANDARD_REQUIRED YES)
-    target_link_libraries(meetdesk PRIVATE "-framework AppKit")
+    target_link_libraries(meetdesk PRIVATE "-framework AppKit" "-framework ApplicationServices")
 elseif(WIN32)
     target_link_libraries(meetdesk PRIVATE shell32 ole32)
 endif()
