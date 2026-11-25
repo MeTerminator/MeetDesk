@@ -473,6 +473,8 @@ enum Request {
         down: bool,
         mods: Modifiers,
     },
+    #[cfg(windows)]
+    PhysicalKey { scan: u32, down: bool },
     Text {
         text: String,
     },
@@ -682,6 +684,23 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
         Request::Key { key, down, mods } if tool == Mode::Control => session.input_key(
             &key, down, false, mods.alt, mods.ctrl, mods.shift, mods.meta,
         ),
+        #[cfg(windows)]
+        Request::PhysicalKey { scan, down } if tool == Mode::Control => {
+            // Qt tags extended set-1 scan codes with bit 8, rdev uses the E0 prefix.
+            let scan = if (0x100..0x200).contains(&scan) { 0xe000 | (scan & 0xff) } else { scan };
+            let code = if hbb_common::config::LocalConfig::get_kb_layout_type() == "ISO" {
+                rdev::win_scancode_to_macos_iso_code(scan)
+            } else {
+                rdev::win_scancode_to_macos_code(scan)
+            };
+            if let Some(code) = code {
+                let mut key = KeyEvent::new();
+                key.mode = KeyboardMode::Map.into();
+                key.down = down;
+                key.set_chr(code);
+                session.send_key_event(&key);
+            }
+        }
         Request::Text { text } if tool == Mode::Control => session.input_string(&text),
         Request::CtrlAltDel if tool == Mode::Control => session.ctrl_alt_del(),
         Request::Lock if tool == Mode::Control => session.lock_screen(),

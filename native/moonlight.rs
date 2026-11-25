@@ -355,13 +355,14 @@ fn valid_token(token: &str) -> bool {
 struct LatencyControl {
     level: usize,
     healthy: u8,
+    congested: u8,
     minimum_rtt: f64,
     sample: u64,
 }
 
 impl Default for LatencyControl {
     fn default() -> Self {
-        Self { level: 2, healthy: 0, minimum_rtt: f64::INFINITY, sample: 0 }
+        Self { level: 2, healthy: 0, congested: 0, minimum_rtt: f64::INFINITY, sample: 0 }
     }
 }
 
@@ -373,27 +374,33 @@ impl LatencyControl {
         let (Some(Some(rtt)), Some(Some(loss)), Some(Some(decode))) =
             (fields.next(), fields.next(), fields.next()) else { return };
         if rtt > 0.0 {
-            self.minimum_rtt = self.minimum_rtt.min(rtt);
+            self.minimum_rtt = (self.minimum_rtt + 0.5).min(rtt);
         }
         let frame_ms = 1000.0 / f64::from(fps);
-        let queue_ms = rtt - self.minimum_rtt;
+        let queue_ms = if rtt > 0.0 { rtt - self.minimum_rtt } else { 0.0 };
         if queue_ms > 15.0 || loss >= 1.0 || decode >= frame_ms {
-            self.level = self.level.saturating_sub(1);
+            self.congested += 1;
+            if self.congested >= 3 {
+                self.level = self.level.saturating_sub(1);
+                self.congested = 0;
+            }
             self.healthy = 0;
         } else if queue_ms < 6.0 && loss < 0.2 && decode < 0.7 * frame_ms {
+            self.congested = 0;
             self.healthy += 1;
             if self.healthy >= 8 {
                 self.level = (self.level + 1).min(4);
                 self.healthy = 0;
             }
         } else {
+            self.congested = 0;
             self.healthy = 0;
         }
     }
 
     fn apply(&self, mut profile: VideoProfile) -> VideoProfile {
         if profile.mbps == 0 {
-            profile.auto_percent = profile.auto_percent * [18, 35, 55, 75, 100][self.level] / 100;
+            profile.auto_percent = profile.auto_percent * [65, 75, 85, 95, 100][self.level] / 100;
         }
         if profile.automatic_fps {
             profile.fps = profile.fps.min([30, 45, 60, 120, MAX_VIDEO_FPS][self.level]);
@@ -409,9 +416,12 @@ pub(crate) struct Round {
     display: Option<Display>,
     request_id: u32,
     awaiting_offer: bool,
+    offer_deadline: Option<Instant>,
     supported: bool,
     live_display: bool,
     pending_switch: bool,
+    retries: u8,
+    retry_at: Option<Instant>,
     secure_desktop: bool,
     profile: VideoProfile,
 }
@@ -433,26 +443,31 @@ impl Round {
             display: None,
             request_id: 0,
             awaiting_offer: false,
+            offer_deadline: None,
             supported: false,
             live_display: false,
             pending_switch: false,
+            retries: 0,
+            retry_at: None,
             secure_desktop: false,
             latency: LatencyControl::default(),
             profile: LatencyControl::default().apply(profile),
         })
     }
 
-    pub(crate) fn request(
-        &mut self,
-        supported: bool,
-        live_display: bool,
-        index: i32,
-        width: i32,
-        height: i32,
-    ) -> Option<Message> {
+    pub(crate) fn set_capabilities(&mut self, supported: bool, live_display: bool) {
+        if supported && !self.supported {
+            self.display = None;
+        }
         self.supported = supported;
         self.live_display = live_display;
-        self.switch_display(index, width, height)
+    }
+
+    fn schedule_retry(&mut self) {
+        if self.retries < 3 {
+            self.retry_at = Some(Instant::now() + Duration::from_secs(1 << self.retries));
+            self.retries += 1;
+        }
     }
 
     pub(crate) fn pending_display_message(&mut self) -> Option<Message> {
@@ -497,6 +512,19 @@ impl Round {
     }
 
     pub(crate) fn update_profile(&mut self, profile: VideoProfile) -> Option<Message> {
+        // Host::start allows 40 seconds for cold startup before returning an offer.
+        if self.awaiting_offer && self.offer_deadline.is_some_and(|at| Instant::now() >= at) {
+            self.awaiting_offer = false;
+            self.offer_deadline = None;
+            self.schedule_retry();
+            self.unavailable("host-unavailable");
+        }
+        if self.retry_at.is_some_and(|at| at <= Instant::now()) {
+            self.retry_at = None;
+            if !self.secure_desktop && STATE.lock().is_ok_and(|state| !state.prefer_rustdesk) {
+                return self.display.and_then(|display| self.start_display(display));
+            }
+        }
         if self.live_display && !self.secure_desktop && !self.awaiting_offer {
             if let Ok(state) = STATE.lock() {
                 if let Some(stream) = state.stream.as_ref().filter(|s| state.round == Some(self.id) && s.ready()) {
@@ -555,6 +583,7 @@ impl Round {
         if state.round != Some(self.id) {
             return None;
         }
+        self.retry_at = None;
         self.display = Some(display);
         if self.secure_desktop {
             return None;
@@ -579,6 +608,7 @@ impl Round {
         self.pending_switch = false;
         self.request_id = self.request_id.checked_add(1)?;
         self.awaiting_offer = true;
+        self.offer_deadline = Some(Instant::now() + Duration::from_secs(45));
         let mut misc = Misc::new();
         misc.set_meetdesk_embedded_request(MeetdeskStreamRequest {
             id: self.request_id,
@@ -629,6 +659,7 @@ impl Round {
                 && !offer.certificate.is_empty()
                 && offer.certificate.len() <= 4096
         }) else {
+            self.schedule_retry();
             self.unavailable("host-unavailable");
             return;
         };
@@ -646,6 +677,7 @@ impl Round {
             Ok(relay) => relay,
             Err(error) => {
                 hbb_common::log::warn!("Could not bind Moonlight tunnel ports: {error}");
+                self.schedule_retry();
                 self.unavailable("relay-ports-busy");
                 return;
             }
@@ -685,7 +717,7 @@ impl Round {
         }
     }
 
-    pub(crate) fn poll(&self) -> u32 {
+    pub(crate) fn poll(&mut self) -> u32 {
         let Ok(mut state) = STATE.lock() else {
             return 0;
         };
@@ -695,6 +727,9 @@ impl Round {
         if state.stream.as_mut().is_some_and(Stream::ended) {
             state.failed = !state.stream.as_ref().is_some_and(Stream::ready);
             state.stop_stream();
+            if state.failed && !state.prefer_rustdesk {
+                self.schedule_retry();
+            }
         }
         if state.stream.as_ref().is_some_and(Stream::ready) {
             self.request_id
@@ -818,6 +853,25 @@ pub(crate) fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn isolated_loss_and_duplicate_samples_do_not_lower_quality() {
+        let mut control = LatencyControl::default();
+        let bad = "55 8.5 20 2 3";
+        let good = "60 8.5 20 0 3";
+        control.observe(1, bad, 60);
+        control.observe(1, bad, 60);
+        control.observe(2, good, 60);
+        control.observe(3, bad, 60);
+        control.observe(4, bad, 60);
+        assert_eq!(control.level, 2);
+        control.observe(5, bad, 60);
+        assert_eq!(control.level, 1);
+        for sequence in 6..14 {
+            control.observe(sequence, good, 60);
+        }
+        assert_eq!(control.level, 2);
+    }
 
     #[test]
     fn accepts_only_fixed_length_session_tokens() {

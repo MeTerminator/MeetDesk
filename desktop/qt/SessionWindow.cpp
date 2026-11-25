@@ -479,6 +479,15 @@ public:
   QImage frame;
   QRect remote;
   double remoteScale = 1.0;
+  bool macPeer = false;
+
+  void setPeerPlatform(const QString& platform)
+  {
+    macPeer = platform == "Mac OS" || platform.compare("macOS", Qt::CaseInsensitive) == 0;
+#ifdef Q_OS_WIN
+    setAttribute(Qt::WA_InputMethodEnabled, !viewOnly && !macPeer);
+#endif
+  }
 
   void setRemoteGeometry(const QJsonObject& geometry)
   {
@@ -543,6 +552,11 @@ protected:
 
   void focusOutEvent(QFocusEvent* event) override
   {
+#ifdef Q_OS_WIN
+    for (const auto scan : pressedScans)
+      sendPhysicalKey(scan, false);
+    pressedScans.clear();
+#endif
     for (const auto& key : pressed)
       send({ { "action", "key" }, { "key", key }, { "down", false }, { "mods", QJsonObject() } });
     pressed.clear();
@@ -575,6 +589,14 @@ private:
   bool viewOnly;
   std::function<void(QJsonObject)> send;
   QHash<quint32, QString> pressed;
+#ifdef Q_OS_WIN
+  QSet<quint32> pressedScans;
+
+  void sendPhysicalKey(quint32 scan, bool down)
+  {
+    send({ { "action", "physicalKey" }, { "scan", int(scan) }, { "down", down } });
+  }
+#endif
   QSet<int> buttons;
   QPoint last;
 
@@ -593,6 +615,18 @@ private:
     if (viewOnly || frame.isNull())
       return;
     const auto scan = event->nativeScanCode();
+#ifdef Q_OS_WIN
+    if (macPeer && scan) {
+      if (event->isAutoRepeat() && (!down || event->key() == Qt::Key_CapsLock))
+        return;
+      if (down)
+        pressedScans.insert(scan);
+      else
+        pressedScans.remove(scan);
+      sendPhysicalKey(scan, down);
+      return;
+    }
+#endif
     const quint32 physical = scan ? scan : (0x80000000u | quint32(event->key()));
     const auto name = down ? keyName(event->key()) : pressed.value(physical);
     const auto typed = event->text();
@@ -643,8 +677,8 @@ private:
     const bool releasing = action == 2 && buttons.contains(button);
     if (!QRectF(canvas).contains(point) && !releasing)
       return;
-    const int inputWidth = qMax(1, qRound(remote.width() / remoteScale));
-    const int inputHeight = qMax(1, qRound(remote.height() / remoteScale));
+    const int inputWidth = qMax(1, qRound(remote.width() / (macPeer ? 1.0 : remoteScale)));
+    const int inputHeight = qMax(1, qRound(remote.height() / (macPeer ? 1.0 : remoteScale)));
     last = QPoint(
       remote.x() + qBound(0, int((point.x() - canvas.x()) * inputWidth / canvas.width()), inputWidth - 1),
       remote.y() + qBound(0, int((point.y() - canvas.y()) * inputHeight / canvas.height()), inputHeight - 1));
@@ -949,6 +983,7 @@ protected:
       refreshStats();
     } else if (type == "peer") {
       remotePlatform = text(event, "platform");
+      screen->setPeerPlatform(remotePlatform);
       remoteVersion = text(event, "version");
       isWindows = remotePlatform == "Windows";
       if (secureAttention) {
@@ -1639,9 +1674,11 @@ private:
         label = modeTimedOut ? "请求未生效" : modeField == "hdr" ? "正在切换 HDR"
           : modeField == "trueColor" ? "正在切换色彩" : "切换中";
       }
-      if (state == "failed" || state == "client-missing" || state == "host-unavailable" ||
-          state == "relay-ports-busy" || state == "secure-desktop")
-        moon = state == "failed" ? "连接失败" : "暂不可用";
+      if (state == "failed") moon = "连接失败";
+      else if (state == "client-missing") moon = "缺少客户端组件";
+      else if (state == "host-unavailable") moon = "被控端暂未就绪";
+      else if (state == "relay-ports-busy") moon = "本地转发端口被占用";
+      else if (state == "secure-desktop") moon = "安全桌面中";
       moonlightKernel->setText(moon.isEmpty() ? "Moonlight" : QString("Moonlight（%1）").arg(moon));
       rustdeskKernel->setText(rust.isEmpty() ? "RustDesk" : QString("RustDesk（%1）").arg(rust));
       const bool pauseTrueColor = hdrRequested && (usingMoonlight || state == "starting");

@@ -635,7 +635,7 @@ replace(
                                     break;
                                 }
                             }
-                            let active = kernel_round.as_ref().map(|round| round.poll()).unwrap_or(0);
+                            let active = kernel_round.as_mut().map(|round| round.poll()).unwrap_or(0);
                             if active != moonlight_active {
                                 moonlight_active = active;
                                 let mut misc = Misc::new();
@@ -701,9 +701,10 @@ replace(
     io_loop,
     "                        self.handler.handle_peer_info(pi);",
     """                        if let Some(round) = kernel_round.as_mut() {
+                            round.set_capabilities(pi.meetdesk_embedded_stream, pi.meetdesk_live_display);
                             if let Some(display) = pi.displays.get(pi.current_display as usize) {
-                                if let Some(request) = round.request(
-                                    pi.meetdesk_embedded_stream, pi.meetdesk_live_display, pi.current_display, display.width, display.height,
+                                if let Some(request) = round.switch_display(
+                                    pi.current_display, display.width, display.height,
                                 ) {
                                     if peer.send(&request).await.is_err() {
                                         return false;
@@ -763,10 +764,18 @@ replace(
 replace(
     io_loop,
     "                    self.handler.set_displays(&pi.displays);",
-    """                    if kernel_round.is_some() {
-                        let mut lc = self.handler.lc.write().unwrap();
-                        if let Some(current) = lc.peer_info.as_mut() {
-                            current.displays.clone_from(&pi.displays);
+    """                    if let Some(round) = kernel_round.as_mut() {
+                        let current = {
+                            let mut lc = self.handler.lc.write().unwrap();
+                            lc.peer_info.as_mut().map(|current| {
+                                current.displays.clone_from(&pi.displays);
+                                current.current_display
+                            })
+                        };
+                        if let Some((index, display)) = current.and_then(|i| pi.displays.get(i as usize).map(|d| (i,d))) {
+                            if let Some(request) = round.switch_display(index, display.width, display.height) {
+                                if peer.send(&request).await.is_err() { return false; }
+                            }
                         }
                     }
                     self.handler.set_displays(&pi.displays);""",

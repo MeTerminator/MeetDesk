@@ -291,15 +291,21 @@ pub fn run() -> ResultType<()> {
             // Retain RustDesk's local connection manager and file-system IPC.
             std::thread::spawn(|| crate::ipc::start(""));
             exit_with_parent();
-            let result = tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()?
-                .block_on(async {
-                    tokio::select! {
-                        result = presence(settings) => result,
-                        _ = crate::RendezvousMediator::start_all() => bail!("rendezvous stopped"),
-                    }
-                });
+            let run_host = move || {
+                tokio::runtime::Builder::new_multi_thread()
+                    .enable_all()
+                    .build()?
+                    .block_on(async {
+                        tokio::select! {
+                            result = presence(settings) => result,
+                            _ = crate::RendezvousMediator::start_all() => bail!("rendezvous stopped"),
+                        }
+                    })
+            };
+            #[cfg(target_os = "macos")]
+            let result = run_with_main_queue(run_host);
+            #[cfg(not(target_os = "macos"))]
+            let result = run_host();
             stop_helpers();
             result
         }
@@ -325,6 +331,19 @@ pub fn run() -> ResultType<()> {
         }
         _ => bail!("MeetDesk native engine requires a host or viewer role"),
     }
+}
+
+#[cfg(target_os = "macos")]
+fn run_with_main_queue(work: impl FnOnce() -> ResultType<()> + Send + 'static) -> ResultType<()> {
+    use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoopRunInMode};
+    // RustDesk posts remote input to the main queue. Finder also uses this
+    // run loop for file transfers while the network session runs on a worker.
+    let worker = std::thread::spawn(work);
+    while !worker.is_finished() {
+        unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 0) };
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    worker.join().map_err(|_| anyhow!("MeetDesk session worker panicked"))?
 }
 
 fn run_viewer(input: ViewerInput) -> ResultType<()> {
@@ -360,15 +379,7 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
         let run_session = move || crate::meetdesk_qt_session::run(controller, target, name, tool, relay);
         #[cfg(target_os = "macos")]
         if tool == Mode::Control {
-            use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoopRunInMode};
-            // The Qt window runs in a child process. Finder asks this native
-            // process for the file URL, so keep its main run loop servicing IPC.
-            let worker = std::thread::spawn(run_session);
-            while !worker.is_finished() {
-                unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 0) };
-                std::thread::sleep(std::time::Duration::from_millis(5));
-            }
-            return worker.join().map_err(|_| anyhow!("Qt session worker panicked"))?;
+            return run_with_main_queue(run_session);
         }
         return run_session();
     }
