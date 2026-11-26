@@ -12,7 +12,7 @@
 /target/
 /reference/
 /vendor/*/target/
-!/vendor/meetdesk/libs/hbb_common/tests/data/websocket-cert.pem
-!/vendor/meetdesk/libs/hbb_common/tests/data/websocket-key.pem
+!/vendor/rustdesk/libs/hbb_common/tests/data/websocket-cert.pem
+!/vendor/rustdesk/libs/hbb_common/tests/data/websocket-key.pem
 __pycache__/
 *.py[cod]

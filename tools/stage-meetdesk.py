@@ -12,7 +12,10 @@ import tempfile
 
 IGNORED = {".git", ".DS_Store", "target"}
 ROOT = Path(__file__).resolve().parent.parent
-RECIPES = {"client": "meetdesk", "server": "meetdesk-server"}
+RECIPES = {
+    "client": ("rustdesk", "meetdesk"),
+    "server": ("rustdesk-server", "meetdesk-server"),
+}
 
 
 def update_fingerprint(digest, path, name):
@@ -50,8 +53,8 @@ def prepare_sqlx_database(source):
 
 
 def stage(role):
-    repository = RECIPES[role]
-    source = ROOT / "vendor" / repository
+    source_name, staged_name = RECIPES[role]
+    source = ROOT / "vendor" / source_name
     if not (source / "Cargo.toml").is_file() or not (source / "libs/hbb_common/Cargo.toml").is_file():
         raise SystemExit(f"Incomplete vendored source at {source}")
 
@@ -63,12 +66,12 @@ def stage(role):
 
     build_root = ROOT / ".build/meetdesk"
     build_root.mkdir(parents=True, exist_ok=True)
-    destination = build_root / f"{repository}-{digest[:20]}"
+    destination = build_root / f"{staged_name}-{digest[:20]}"
     if destination.is_dir():
         return destination
 
     with tempfile.TemporaryDirectory(prefix="setup-", dir=build_root) as tmp:
-        prepared = Path(tmp) / repository
+        prepared = Path(tmp) / staged_name
         shutil.copytree(source, prepared, symlinks=True, ignore=shutil.ignore_patterns(*IGNORED))
         if fingerprint(prepared, inputs) != digest:
             raise SystemExit("RustDesk sources changed while staging; run the build again")

@@ -9,7 +9,7 @@
 
 ## 构建
 
-需要 Rust、Python 3、Git 和目标平台的 RustDesk 原生构建依赖。使用 [随项目管理的 vcpkg 清单](vendor/meetdesk/vcpkg.json) 准备依赖，指定 `VCPKG_ROOT`。原版 RustDesk 编解码器在同一构建中链接。macOS 27 的 SDK 与较旧 Rust 工具链组合遇到 `mis-aligned LINKEDIT string pool` 时，可指定 `CARGO_PROFILE_DEV_STRIP=none`。
+需要 Rust、Python 3、Git 和目标平台的 RustDesk 原生构建依赖。使用 [随项目管理的 vcpkg 清单](vendor/rustdesk/vcpkg.json) 准备依赖，指定 `VCPKG_ROOT`。原版 RustDesk 编解码器在同一构建中链接。macOS 27 的 SDK 与较旧 Rust 工具链组合遇到 `mis-aligned LINKEDIT string pool` 时，可指定 `CARGO_PROFILE_DEV_STRIP=none`。
 
 ```sh
 cargo build --locked --no-default-features --bin meetdesk-server
@@ -23,7 +23,7 @@ tools/build-meetdesk.sh client build
 
 - **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。脚本将 Qt 应用和 Rust 核心部署到 `bin/desktop/meetdesk.app`。将同架构的 `meetdesk-native` 和串流组件放入 `bin/`，执行 `bash tools/package-macos.sh` 生成应用包和 DMG。最低 macOS 版本取决于构建时使用的 Qt。
 - **Windows**：安装同架构且包含 SVG 模块的 Qt 6.5 或更新版本、CMake、Visual Studio C++ 工具链及 Rust MSVC 工具链。在 Visual Studio Developer PowerShell 中执行 `powershell -File tools/build-desktop-windows.ps1 -QtDir C:/Qt/6.x.x/msvc2022_64`，把路径替换为实际的 Qt 安装目录。脚本将 Qt 应用、Rust 核心及 Qt 运行库部署到 `bin/desktop/`。
-- **Linux**：执行 `cargo build --locked --bin meetdesk`，使用现有 egui 控制台和 Sciter 会话窗口。Sciter 运行库的下载地址见 [RustDesk README](vendor/meetdesk/docs/README-ZH.md)。
+- **Linux**：执行 `cargo build --locked --bin meetdesk`，使用现有 egui 控制台和 Sciter 会话窗口。Sciter 运行库的下载地址见 [RustDesk README](vendor/rustdesk/docs/README-ZH.md)。
 
 桌面应用在同级目录启动 Rust 核心和 RustDesk 会话引擎。可用 `--engine PATH` 指定会话程序。
 

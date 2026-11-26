@@ -14,7 +14,7 @@ Environment:
 --*/
 
 #include "Driver.h"
-#include "../../../vendor/meetdesk/src/platform/meetdesk_display_mode.h"
+#include "../../../vendor/rustdesk/src/platform/meetdesk_display_mode.h"
 #include "Driver.tmh"
 
 using namespace std;

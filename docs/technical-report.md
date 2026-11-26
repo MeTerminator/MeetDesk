@@ -10,8 +10,8 @@ MeetDesk 由设备控制台、Rust 账号服务、基于 RustDesk 构建的原�
 | `meetdesk-core` | HTTPS 登录、设备状态、启动与回收原生会话进程 | [客户端核心](../src/bin/meetdesk.rs)、[桌面进程接口](../src/bin/meetdesk/bridge.rs) |
 | `meetdesk-server` | TLS 终止、账号、设备注册、在线状态与会话授权 | [服务入口](../src/bin/meetdesk-server.rs)、[账号与设备逻辑](../src/broker.rs) |
 | `meetdesk-native` | 取用授权、接入 RustDesk 被控端和原生会话窗口 | [原生接入](../native/session.rs)、[构建时补丁](../tools/overlay.py) |
-| `hbbs` | RustDesk 设备 ID 与公钥登记、对端发现、打洞协调 | [信令服务](../vendor/meetdesk-server/src/rendezvous_server.rs) |
-| `hbbr` | 按 RustDesk 中继标识配对和转发数据 | [中继服务](../vendor/meetdesk-server/src/relay_server.rs) |
+| `hbbs` | RustDesk 设备 ID 与公钥登记、对端发现、打洞协调 | [信令服务](../vendor/rustdesk-server/src/rendezvous_server.rs) |
+| `hbbr` | 按 RustDesk 中继标识配对和转发数据 | [中继服务](../vendor/rustdesk-server/src/relay_server.rs) |
 
 客户端核心固定使用 `817ba32b25c4930cd0b8ca7a89aa59b9d4cc94e2`，服务端固定使用 `680b60395ecf99a76f74a1d934e453bb6e5e0aa2`。客户端、服务端和两套 `hbb_common` 随项目纳入 [vendor](../vendor/README.md)，可根据记录的提交独立审阅。构建从本地源码生成暂存副本，再应用 MeetDesk 适配。
 
@@ -57,7 +57,7 @@ macOS 被控端使用 Sunshine 时，macOS 14 及以上的 SDR 会话优先通�
 
 平台适配由 `scrap` 完成。macOS 走 Quartz 路径，并受屏幕录制权限约束。Windows 的主要路径使用 DXGI，以 RustDesk 的条件和策略回退到备用采集实现。Linux 的具体路径取决于构建特性、图形会话和授权，包含 X11 与 Wayland 的不同实现。采集后，屏幕帧以平台缓冲区的布局交给编解码层。软件编码按需要转换色彩空间及色度采样，带硬件路径的构建可以在条件满足时保留纹理或硬件缓冲区路径。
 
-对应 [显示器服务](../vendor/meetdesk/src/server/display_service.rs)、[视频循环](../vendor/meetdesk/src/server/video_service.rs)、[`scrap` 平台入口](../vendor/meetdesk/libs/scrap/src/lib.rs)。
+对应 [显示器服务](../vendor/rustdesk/src/server/display_service.rs)、[视频循环](../vendor/rustdesk/src/server/video_service.rs)、[`scrap` 平台入口](../vendor/rustdesk/libs/scrap/src/lib.rs)。
 
 ### macOS 权限浮窗与拖放
 
@@ -73,7 +73,7 @@ RustDesk 根据被控端的编码器、控制端通知的解码能力和用户�
 
 `video_qos` 将 `TestDelay` 的时延反馈、发送进度、连接质量选项和编码器能力结合起来，调整码率、质量比例和帧间隔。如果当前编码策略可以降低码率，质量控制优先调整码率，再根据后续反馈改变帧率。收到的画面确认也可用于协调发送节奏，具体规则随连接配置及 RustDesk 协议协商结果而变化。
 
-对应 [编码器选择](../vendor/meetdesk/libs/scrap/src/common/codec.rs)、[视频封装与发送](../vendor/meetdesk/src/server/video_service.rs)、[时延和质量控制](../vendor/meetdesk/src/server/video_qos.rs)、[媒体消息定义](../vendor/meetdesk/libs/base/protos/message.proto)。
+对应 [编码器选择](../vendor/rustdesk/libs/scrap/src/common/codec.rs)、[视频封装与发送](../vendor/rustdesk/src/server/video_service.rs)、[时延和质量控制](../vendor/rustdesk/src/server/video_qos.rs)、[媒体消息定义](../vendor/rustdesk/libs/base/protos/message.proto)。
 
 ## 5. 路由、密钥与中继
 
@@ -83,7 +83,7 @@ RustDesk 根据被控端的编码器、控制端通知的解码能力和用户�
 
 项目向 RustDesk 注入自托管信令、中继和公钥，并关闭不属于部署的云 API 和默认公网 ICE。需要 STUN 或 TURN 的网络可从服务器配置注入自己的地址。
 
-对应 [控制端连接选择](../vendor/meetdesk/src/client.rs)、[被控端信令与打洞](../vendor/meetdesk/src/rendezvous_mediator.rs)、[被控端身份握手](../vendor/meetdesk/src/server.rs)、[中继配对](../vendor/meetdesk-server/src/relay_server.rs)。
+对应 [控制端连接选择](../vendor/rustdesk/src/client.rs)、[被控端信令与打洞](../vendor/rustdesk/src/rendezvous_mediator.rs)、[被控端身份握手](../vendor/rustdesk/src/server.rs)、[中继配对](../vendor/rustdesk-server/src/relay_server.rs)。
 
 ## 6. 接收、解码与呈现
 
@@ -93,7 +93,7 @@ RustDesk 根据被控端的编码器、控制端通知的解码能力和用户�
 
 键鼠方向与画面相反。Sciter 窗口接收本地事件，走 RustDesk 的键盘映射与鼠标坐标处理后发送协议消息。被控 `Connection` 检查会话权限后交给 `input_service`，由平台输入 API 注入。普通控制使用上游对键鼠、剪贴板、音频及显示的处理。观看模式的只读约束由被控端执行。
 
-对应 [控制端消息循环](../vendor/meetdesk/src/client/io_loop.rs)、[媒体工作线程](../vendor/meetdesk/src/client.rs)、[Sciter 原版远控窗口](../vendor/meetdesk/src/ui/remote.rs)、[音频服务](../vendor/meetdesk/src/server/audio_service.rs)、[输入服务](../vendor/meetdesk/src/server/input_service.rs)。
+对应 [控制端消息循环](../vendor/rustdesk/src/client/io_loop.rs)、[媒体工作线程](../vendor/rustdesk/src/client.rs)、[Sciter 原版远控窗口](../vendor/rustdesk/src/ui/remote.rs)、[音频服务](../vendor/rustdesk/src/server/audio_service.rs)、[输入服务](../vendor/rustdesk/src/server/input_service.rs)。
 
 ## 7. 验证结果与定位方法
 
