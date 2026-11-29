@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(any(target_os = "linux", target_os = "macos"))]
 
 use std::{collections::HashMap, os::unix::fs::PermissionsExt, process::Stdio, sync::Arc};
 
@@ -232,13 +232,44 @@ cat >/dev/null
         .await?;
     assert_eq!(pulse["grants"].as_array().unwrap().len(), 5);
 
+    let signed_out = exchange(&mut input, &mut output, json!({"action":"logout"})).await?;
+    assert!(signed_out["account"].is_null());
+    assert!(signed_out["devices"].as_array().unwrap().is_empty());
+    let revoked = client
+        .get(format!("{base}/v1/devices"))
+        .bearer_auth(token)
+        .send()
+        .await?;
+    assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+
+    let signed_in = exchange(
+        &mut input,
+        &mut output,
+        json!({"action":"login", "server":base, "username":"owner", "password":"test-password"}),
+    )
+    .await?;
+    assert_eq!(signed_in["account"]["username"], "owner");
+    let new_host: Value = timeout(Duration::from_secs(3), async {
+        loop {
+            if let Ok(contents) = std::fs::read(&host_settings) {
+                if let Ok(value) = serde_json::from_slice::<Value>(&contents) {
+                    if value["token"].as_str().is_some_and(|new| new != token) {
+                        break value;
+                    }
+                }
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await?;
+
     drop(input);
     assert!(timeout(Duration::from_secs(9), core.wait())
         .await??
         .success());
     let revoked = client
         .get(format!("{base}/v1/devices"))
-        .bearer_auth(token)
+        .bearer_auth(new_host["token"].as_str().context("missing new token")?)
         .send()
         .await?;
     assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);

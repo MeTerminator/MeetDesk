@@ -269,7 +269,6 @@ pub struct PipeWireRecorder {
     appsink: AppSink,
     width: usize,
     height: usize,
-    saved_raw_data: Vec<u8>, // for faster compare and copy
 }
 
 // Element creation fails the same way for a plugin that is not installed as for one that is
@@ -306,6 +305,10 @@ impl PipeWireRecorder {
         let convert = gst_element("videoconvert")?;
 
         let sink = gst_element("appsink")?;
+        // PipeWire already timestamps and paces capture. Deliver the latest sample
+        // immediately so the encoder does not wait for another playback clock.
+        sink.set_property("sync", &false)?;
+        sink.set_property("enable-last-sample", &false)?;
         sink.set_property("drop", &true)?;
         sink.set_property("max-buffers", &1u32)?;
 
@@ -370,7 +373,6 @@ impl PipeWireRecorder {
             height: 0,
             buffer_cropped: vec![],
             is_cropped: false,
-            saved_raw_data: Vec::new(),
         })
     }
 }
@@ -390,7 +392,7 @@ impl Recorder for PipeWireRecorder {
             let h: i32 = cap.get_value("height")?.get_some()?;
             let w = w as usize;
             let h = h as usize;
-            self.pix_fmt = cap
+            let pix_fmt = cap
                 .get::<&str>("format")?
                 .ok_or("Failed to get pixel format")?
                 .to_string();
@@ -408,9 +410,6 @@ impl Recorder for PipeWireRecorder {
             let buf = buf
                 .into_mapped_buffer_readable()
                 .map_err(|_| GStreamerError("Failed to map buffer.".into()))?;
-            if let Err(..) = crate::would_block_if_equal(&mut self.saved_raw_data, buf.as_slice()) {
-                return Ok(PixelProvider::NONE);
-            }
             let buf_size = buf.get_size();
             // BGRx is 4 bytes per pixel
             if buf_size != (w * h * 4) {
@@ -424,7 +423,16 @@ impl Recorder for PipeWireRecorder {
                     w,
                     h
                 );
+                return Ok(PixelProvider::NONE);
             } else {
+                // The previous mapped sample remains owned until we replace it.
+                if crop.is_none() && !self.is_cropped && self.width == w && self.height == h
+                    && self.pix_fmt == pix_fmt
+                    && self.buffer.as_ref().is_some_and(|old| old.as_slice() == buf.as_slice())
+                {
+                    return Ok(PixelProvider::NONE);
+                }
+                self.pix_fmt = pix_fmt;
                 // Copy region specified by crop into self.buffer_cropped
                 // TODO: Figure out if ffmpeg provides a zero copy alternative
                 if let Some((x_off, y_off, w_crop, h_crop)) = crop {
@@ -1707,7 +1715,7 @@ fn fill_multi_matched_positions_cursor(
                         && wd.height as usize == d.0.physical_size.1
                     {
                         mouse_move_to_(&mouse_move_to, get_cursor_pos, wd.x + 8, wd.y + 8);
-                        rec.saved_raw_data.clear();
+                        rec.buffer = None;
                         match rec.capture(CAPTURE_TIMEOUT_MS) {
                             Ok(PixelProvider::BGR0(_, _, data2)) if is_bgr => {
                                 if compare_left_up_corner(w, &first_buf, data2) {

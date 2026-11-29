@@ -7,7 +7,7 @@ use meetdesk::protocol::{Device, Mode};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::{Action, Panel};
+use super::{Action, LoginIdentity, Panel};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -18,6 +18,8 @@ enum Request {
         server: String,
         username: String,
         password: String,
+        #[serde(default)]
+        remember: bool,
     },
     Logout,
     SetSharing {
@@ -56,6 +58,7 @@ struct Account {
 #[serde(rename_all = "camelCase")]
 struct State {
     account: Option<Account>,
+    saved_login: Option<LoginIdentity>,
     devices: Vec<Device>,
     shortcuts: BTreeMap<String, Vec<Mode>>,
     notice: Option<String>,
@@ -123,6 +126,7 @@ impl State {
             self.notice = error.map(|error| error.to_string());
         }
         let snapshot = panel.snapshot().await;
+        self.saved_login = snapshot.saved_login;
         if snapshot.expired {
             self.notice = Some("会话已过期，请重新登录。".into());
         }
@@ -156,10 +160,12 @@ impl State {
                 server,
                 username,
                 password,
+                remember,
             } => Action::Login {
                 server,
                 username: username.trim().into(),
                 password,
+                remember,
             },
             Request::Logout => Action::Logout,
             Request::SetSharing { enabled } => Action::SetSharing(enabled),

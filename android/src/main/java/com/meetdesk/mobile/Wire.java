@@ -1,0 +1,253 @@
+package com.meetdesk.mobile;
+
+import com.google.protobuf.ByteString;
+import com.google.protobuf.MessageLite;
+import com.iwebpp.crypto.TweetNaclFast;
+
+import hbb.MessageOuterClass.*;
+import hbb.Rendezvous.*;
+
+import org.bouncycastle.crypto.digests.Blake2bDigest;
+
+import java.io.*;
+import java.net.*;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.Base64;
+
+/** RustDesk's framed TCP stream. Authenticate the signed host identity before sending the grant. */
+final class Wire implements Closeable {
+    private final Socket socket;
+    private final javax.net.ssl.SSLSocketFactory tls;
+    private volatile WsFrames ws;
+    private int readTimeout = 12000;
+
+    Wire(javax.net.ssl.SSLSocketFactory tls) {
+        this.socket = new Socket();
+        this.tls = tls;
+    }
+
+    Wire(Socket accepted) throws IOException {
+        tls = null;
+        socket = accepted;
+        streams();
+    }
+
+    private InputStream input;
+    private OutputStream output;
+    private TweetNaclFast.SecretBox tx, rx;
+    private long sent, received;
+
+    void connect(String address, int defaultPort, int timeout) throws Exception {
+        if (address.startsWith("wss://")) {
+            WsFrames frames = new WsFrames(new URI(address), timeout);
+            ws = frames;
+            if (tls != null) frames.setSocketFactory(tls);
+            if (socket.isClosed()
+                    || !frames.connectBlocking(timeout, java.util.concurrent.TimeUnit.MILLISECONDS))
+                throw new IOException("WebSocket 连接失败");
+            return;
+        }
+        URI endpoint = new URI("tcp://" + address);
+        if (endpoint.getHost() == null) throw new IOException("无效的传输地址");
+        socket.connect(
+                new InetSocketAddress(
+                        endpoint.getHost(),
+                        endpoint.getPort() < 0 ? defaultPort : endpoint.getPort()),
+                timeout);
+        streams();
+    }
+
+    private void streams() throws IOException {
+        socket.setTcpNoDelay(true);
+        socket.setSoTimeout(12000);
+        input = new BufferedInputStream(socket.getInputStream());
+        output = new BufferedOutputStream(socket.getOutputStream());
+    }
+
+    void hostTimeout() throws IOException {
+        setReadTimeout(0);
+    }
+
+    void setReadTimeout(int milliseconds) throws IOException {
+        readTimeout = milliseconds;
+        if (ws == null) socket.setSoTimeout(milliseconds);
+    }
+
+    @Override
+    public void close() {
+        if (ws != null) ws.close();
+        try {
+            socket.close();
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static byte[] nonce(long sequence) {
+        return ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN).putLong(sequence).array();
+    }
+
+    synchronized void send(MessageLite message) throws IOException {
+        byte[] data = message.toByteArray();
+        if (tx != null) data = tx.box(data, nonce(++sent));
+        if (ws != null) {
+            ws.send(data);
+            return;
+        }
+        int n = data.length;
+        int extra = n < 64 ? 0 : n < 16384 ? 1 : n < 4194304 ? 2 : 3;
+        int header = (n << 2) | extra;
+        for (int i = 0; i <= extra; i++) output.write(header >>> (8 * i));
+        output.write(data);
+        output.flush();
+    }
+
+    byte[] read() throws IOException {
+        for (; ; ) {
+            byte[] data = ws == null ? tcpFrame() : ws.receive(readTimeout);
+            if (data.length == 0) continue;
+            if (rx == null) return data;
+            data = rx.open(data, nonce(++received));
+            if (data == null) throw new IOException("会话数据校验失败");
+            return data;
+        }
+    }
+
+    private byte[] tcpFrame() throws IOException {
+        int head = input.read();
+        if (head < 0) throw new EOFException("远端已断开");
+        int extra = head & 3;
+        for (int i = 1; i <= extra; i++) {
+            int octet = input.read();
+            if (octet < 0) throw new EOFException();
+            head |= octet << (8 * i);
+        }
+        int n = head >>> 2;
+        if (n > 16 * 1024 * 1024) throw new IOException("画面数据过大");
+        byte[] data = new byte[n];
+        new DataInputStream(input).readFully(data);
+        return data;
+    }
+
+    static IdPk identity(String target, byte[] key, byte[] signed) throws Exception {
+        if (key.length != 32 || signed.length <= 64) throw new IOException("设备身份无效");
+        byte[] payload = new TweetNaclFast.Signature(key, null).open(signed);
+        if (payload == null) throw new IOException("设备签名不匹配");
+        IdPk peer = IdPk.parseFrom(payload);
+        if (!target.equals(peer.getId()) || peer.getPk().size() != 32)
+            throw new IOException("目标设备身份不匹配");
+        return peer;
+    }
+
+    void handshake(String target, byte[] signingKey) throws Exception {
+        SignedId signed = Message.parseFrom(read()).getSignedId();
+        IdPk peer = identity(target, signingKey, signed.getId().toByteArray());
+        int advertised = peer.getKxVersion();
+        if (advertised < 1) throw new IOException("请升级被控端以支持分方向会话密钥");
+        byte[] remote = peer.getPk().toByteArray();
+        TweetNaclFast.Box.KeyPair local = TweetNaclFast.Box.keyPair();
+        byte[] master = new byte[32];
+        new SecureRandom().nextBytes(master);
+        byte[] sealed =
+                new TweetNaclFast.Box(remote, local.getSecretKey()).box(master, new byte[24]);
+        send(
+                Message.newBuilder()
+                        .setPublicKey(
+                                PublicKey.newBuilder()
+                                        .setAsymmetricValue(
+                                                ByteString.copyFrom(local.getPublicKey()))
+                                        .setSymmetricValue(ByteString.copyFrom(sealed))
+                                        .setKxVersion(1))
+                        .build());
+        tx = subkey(master, 1, advertised, local.getPublicKey(), remote);
+        rx = subkey(master, 2, advertised, local.getPublicKey(), remote);
+    }
+
+    void acceptHandshake(String id, TweetNaclFast.Signature.KeyPair signing) throws Exception {
+        TweetNaclFast.Box.KeyPair local = TweetNaclFast.Box.keyPair();
+        byte[] payload =
+                IdPk.newBuilder()
+                        .setId(id)
+                        .setPk(ByteString.copyFrom(local.getPublicKey()))
+                        .setKxVersion(1)
+                        .build()
+                        .toByteArray();
+        byte[] signed =
+                new TweetNaclFast.Signature(signing.getPublicKey(), signing.getSecretKey())
+                        .sign(payload);
+        send(
+                Message.newBuilder()
+                        .setSignedId(SignedId.newBuilder().setId(ByteString.copyFrom(signed)))
+                        .build());
+        PublicKey key = Message.parseFrom(read()).getPublicKey();
+        if (key.getKxVersion() != 1
+                || key.getAsymmetricValue().size() != 32
+                || key.getSymmetricValue().size() != 48) throw new IOException("不支持的会话握手");
+        byte[] remote = key.getAsymmetricValue().toByteArray();
+        byte[] master =
+                new TweetNaclFast.Box(remote, local.getSecretKey())
+                        .open(key.getSymmetricValue().toByteArray(), new byte[24]);
+        if (master == null || master.length != 32) throw new IOException("握手验证失败");
+        tx = subkey(master, 2, 1, remote, local.getPublicKey());
+        rx = subkey(master, 1, 1, remote, local.getPublicKey());
+    }
+
+    private static TweetNaclFast.SecretBox subkey(
+            byte[] master, int direction, int version, byte[] local, byte[] remote) {
+        Blake2bDigest hash = new Blake2bDigest(master, 32, null, null);
+        byte[] transcript =
+                ByteBuffer.allocate(81)
+                        .order(ByteOrder.LITTLE_ENDIAN)
+                        .put("rdkx-spl".getBytes(StandardCharsets.US_ASCII))
+                        .put((byte) direction)
+                        .putInt(version)
+                        .putInt(1)
+                        .put(local)
+                        .put(remote)
+                        .array();
+        hash.update(transcript, 0, transcript.length);
+        byte[] key = new byte[32];
+        hash.doFinal(key, 0);
+        return new TweetNaclFast.SecretBox(key);
+    }
+
+    static RelayResponse requestRelay(Wire signal, String target, String key, ConnType type)
+            throws Exception {
+        signal.send(
+                RendezvousMessage.newBuilder()
+                        .setPunchHoleRequest(
+                                PunchHoleRequest.newBuilder()
+                                        .setId(target)
+                                        .setLicenceKey(key)
+                                        .setConnType(type)
+                                        .setVersion("1.4.7")
+                                        .setForceRelay(true)
+                                        .setNatType(NatType.SYMMETRIC)
+                                        .setMeetdeskPath(2))
+                        .build());
+        for (int i = 0; i < 4; i++) {
+            RendezvousMessage reply = RendezvousMessage.parseFrom(signal.read());
+            if (reply.hasKeyExchange()) continue;
+            if (reply.hasRelayResponse() && !reply.getRelayResponse().getUuid().isEmpty())
+                return reply.getRelayResponse();
+            throw new IOException("中继未能连接目标设备");
+        }
+        throw new IOException("中继未响应");
+    }
+
+    void joinRelay(RelayResponse reply, String target, String key, ConnType type) throws Exception {
+        IdPk host = identity(target, Base64.getDecoder().decode(key), reply.getPk().toByteArray());
+        send(
+                RendezvousMessage.newBuilder()
+                        .setRequestRelay(
+                                RequestRelay.newBuilder()
+                                        .setUuid(reply.getUuid())
+                                        .setLicenceKey(key)
+                                        .setConnType(type)
+                                        .setId(target))
+                        .build());
+        handshake(target, host.getPk().toByteArray());
+    }
+}

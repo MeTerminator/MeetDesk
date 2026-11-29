@@ -11,7 +11,7 @@ use eframe::egui::{self, Color32, Id, RichText, Stroke, Vec2};
 use meetdesk::protocol::{Device, Mode};
 use tokio::runtime::Handle;
 
-use super::{Action, Panel, SignedIn, Snapshot};
+use super::{Action, LoginIdentity, Panel, SignedIn, Snapshot};
 
 const INK: Color32 = Color32::from_rgb(22, 37, 49);
 const MUTED: Color32 = Color32::from_rgb(83, 104, 120);
@@ -44,7 +44,12 @@ pub(super) fn run(panel: Arc<Panel>, runtime: Handle, data: PathBuf) -> Result<(
     eframe::run_native(
         "MeetDesk",
         options,
-        Box::new(move |context| Ok(Box::new(Desktop::new(context, panel, runtime, data)))),
+        Box::new(move |context| {
+            let saved = runtime.block_on(panel.saved_identity());
+            let mut desktop = Desktop::new(context, panel, runtime, data);
+            desktop.restore_login(saved);
+            Ok(Box::new(desktop))
+        }),
     )
     .map_err(|error| anyhow!("无法打开 MeetDesk 窗口：{error}"))
 }
@@ -84,6 +89,8 @@ struct Desktop {
     server: String,
     username: String,
     password: String,
+    remember_login: bool,
+    saved_login: Option<LoginIdentity>,
     cover: Option<egui::TextureHandle>,
     shortcut_file: PathBuf,
     shortcuts: BTreeMap<String, Vec<Mode>>,
@@ -132,10 +139,21 @@ impl Desktop {
             server: String::new(),
             username: String::new(),
             password: String::new(),
+            remember_login: false,
+            saved_login: None,
             cover,
             shortcut_file,
             shortcuts,
         }
+    }
+
+    fn restore_login(&mut self, saved: Option<LoginIdentity>) {
+        self.remember_login = saved.is_some();
+        if let Some(identity) = &saved {
+            self.server.clone_from(&identity.server);
+            self.username.clone_from(&identity.username);
+        }
+        self.saved_login = saved;
     }
 
     fn dispatch(&mut self, ctx: &egui::Context, action: Action) {
@@ -175,6 +193,7 @@ impl Desktop {
             }
             let Snapshot {
                 account,
+                saved_login,
                 devices,
                 expired,
             } = result.snapshot;
@@ -182,6 +201,9 @@ impl Desktop {
                 self.notice = Some("会话已过期，请重新登录。".into());
             }
             if account.is_none() {
+                if self.account.is_some() {
+                    self.restore_login(saved_login);
+                }
                 self.selected = None;
                 self.dialog = None;
             }
@@ -249,16 +271,29 @@ impl Desktop {
                         );
                         ui.add_space(8.0);
                         ui.label("密码");
+                        let can_use_saved = self.saved_login.as_ref().is_some_and(|saved| {
+                            saved.server == self.server.trim()
+                                && saved.username == self.username.trim()
+                        });
                         let password = ui.add(
                             egui::TextEdit::singleline(&mut self.password)
                                 .password(true)
+                                .hint_text(if can_use_saved {
+                                    "使用已保存的密码"
+                                } else {
+                                    ""
+                                })
                                 .desired_width(f32::INFINITY),
+                        );
+                        ui.add_enabled(
+                            !self.pending,
+                            egui::Checkbox::new(&mut self.remember_login, "保存账号和密码"),
                         );
                         ui.add_space(12.0);
                         let valid = !self.pending
                             && !self.server.trim().is_empty()
                             && !self.username.trim().is_empty()
-                            && !self.password.is_empty();
+                            && (can_use_saved || !self.password.is_empty());
                         let enter = password.lost_focus()
                             && ui.input(|input| input.key_pressed(egui::Key::Enter));
                         if ui
@@ -278,6 +313,7 @@ impl Desktop {
                                 server: self.server.clone(),
                                 username: self.username.trim().to_owned(),
                                 password: std::mem::take(&mut self.password),
+                                remember: self.remember_login,
                             };
                             self.dispatch(ui.ctx(), action);
                         }
@@ -343,6 +379,12 @@ impl Desktop {
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add_enabled(!self.pending, egui::Button::new("退出登录"))
+                            .clicked()
+                        {
+                            self.dispatch(ctx, Action::Logout);
+                        }
                         if ui.button("设置").clicked() {
                             self.dialog = Some(Dialog::Settings);
                         }
@@ -696,17 +738,6 @@ impl Desktop {
             .changed()
         {
             self.dispatch(ui.ctx(), Action::SetSharing(enabled));
-        }
-        ui.add_space(10.0);
-        if ui
-            .add_enabled(
-                !self.pending,
-                egui::Button::new(RichText::new("退出登录").color(DANGER)),
-            )
-            .clicked()
-        {
-            self.dispatch(ui.ctx(), Action::Logout);
-            return true;
         }
         false
     }

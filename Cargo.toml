@@ -6,7 +6,7 @@ license = "AGPL-3.0-or-later"
 
 [features]
 default = ["desktop"]
-desktop = ["dep:directories-next", "dep:eframe", "dep:image", "dep:reqwest", "dep:windows-sys"]
+desktop = ["dep:directories-next", "dep:eframe", "dep:image", "dep:keyring", "dep:reqwest", "dep:windows-sys"]
 
 [[bin]]
 name = "meetdesk"
@@ -37,9 +37,15 @@ url = "2"
 [dev-dependencies]
 reqwest = { version = "0.12", default-features = false, features = ["json"] }
 
-[target.'cfg(not(any(target_os = "macos", windows)))'.dependencies]
+[target.'cfg(not(any(target_os = "macos", target_os = "linux", windows)))'.dependencies]
 eframe = { version = "=0.32.3", default-features = false, features = ["accesskit", "default_fonts", "glow", "wayland", "x11"], optional = true }
 image = { version = "=0.25.8", default-features = false, features = ["jpeg"], optional = true }
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
+keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"], optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3.6.3", features = ["apple-native"], optional = true }
 
 [profile.dev]
 debug = 0
@@ -47,6 +53,7 @@ strip = "none"
 incremental = false
 
 [target.'cfg(windows)'.dependencies]
+keyring = { version = "3.6.3", features = ["windows-native"], optional = true }
 windows-sys = { version = "0.61.2", optional = true, features = [
     "Win32_Foundation",
     "Win32_Security",

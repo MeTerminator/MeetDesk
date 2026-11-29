@@ -16,3 +16,7 @@
 !/vendor/rustdesk/libs/hbb_common/tests/data/websocket-key.pem
 __pycache__/
 *.py[cod]
+
+/android/.gradle/
+/android/build/
+/android/local.properties

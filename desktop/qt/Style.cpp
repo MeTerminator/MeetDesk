@@ -34,7 +34,7 @@ applyMeetDeskStyle()
             background: %2; border: 1px solid %4; border-radius: 10px;
         }
         QWidget#sessionBar { border-radius: 0px; }
-        QWidget#workspaceRail { background: %3; border-radius: 10px; }
+        QWidget#workspaceRail { background: %3; border: 1px solid %4; border-radius: 12px; }
         QLabel[type="title"] { color: %5; font-size: 17px; font-weight: 650; border: none; }
         QLabel[type="status"] { color: %6; border: none; }
         QLabel#notice { color: %5; background: %7; padding: 8px 12px; border-radius: 6px; }
@@ -62,8 +62,8 @@ applyMeetDeskStyle()
         QMenu::item:disabled { color: %6; }
         QTreeWidget::item { min-height: 23px; }
         QHeaderView::section { background: %3; color: %5; padding: 5px; border: 0; border-bottom: 1px solid %4; }
-        QGroupBox { border: 1px solid %4; border-radius: 8px; margin-top: 14px; padding-top: 11px; }
-        QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0px 5px; }
+        QGroupBox { background: %2; border: 1px solid %4; border-radius: 10px; margin-top: 12px; padding: 19px 8px 6px 8px; }
+        QGroupBox::title { subcontrol-origin: padding; subcontrol-position: top left; left: 14px; top: 5px; color: %5; font-weight: 600; }
     )")
                         .arg(background.name(),
                              surface.name(),

@@ -714,6 +714,8 @@ fn run(vs: VideoService) -> ResultType<()> {
 
     let start = time::Instant::now();
     let mut last_check_displays = time::Instant::now();
+    #[cfg(target_os = "linux")]
+    let mut frame_deadline = start;
     #[cfg(windows)]
     let mut try_gdi = 1;
     #[cfg(windows)]
@@ -1033,6 +1035,19 @@ fn run(vs: VideoService) -> ResultType<()> {
         let elapsed = now.elapsed();
         // may need to enable frame(timeout)
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
+        #[cfg(target_os = "linux")]
+        {
+            // Keep a fixed cadence across scheduler jitter. After an overrun,
+            // start a fresh interval rather than accumulating overdue frames.
+            frame_deadline += spf;
+            let finished = time::Instant::now();
+            if frame_deadline > finished {
+                std::thread::sleep(frame_deadline - finished);
+            } else if finished - frame_deadline >= spf {
+                frame_deadline = finished;
+            }
+        }
+        #[cfg(not(target_os = "linux"))]
         if elapsed < spf {
             std::thread::sleep(spf - elapsed);
         }
@@ -1146,6 +1161,14 @@ fn get_encoder_config(
                     quality,
                     keyframe_interval,
                 });
+            }
+            #[cfg(target_os = "linux")]
+            if negotiated_codec == CodecFormat::H264 && scrap::linux_h264::available() {
+                return EncoderCfg::LinuxH264 {
+                    width: c.width, height: c.height, quality,
+                    // Size the encoder VBV for the negotiated rate. QoS starts at 15 FPS.
+                    fps: VIDEO_QOS.lock().unwrap().highest_fps(),
+                };
             }
             EncoderCfg::VPX(VpxEncoderConfig {
                 width: c.width as _,

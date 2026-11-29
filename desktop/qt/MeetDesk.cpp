@@ -1,5 +1,6 @@
 #include "SessionWindow.h"
 #include "ControlMenuIcons.h"
+#include "ElidedLabel.h"
 
 #ifdef __APPLE__
 #include "MacSessionToolbar.h"
@@ -15,6 +16,7 @@
 #include <QFormLayout>
 #include <QGridLayout>
 #include <QGroupBox>
+#include <QHeaderView>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -114,6 +116,53 @@ void setMargins(QLayout *layout)
     layout->setSpacing(12);
 }
 
+// Both groups use the buttons' native size hints, including translated text and display scaling.
+class ToolLayout final : public QLayout {
+public:
+    ToolLayout() { setContentsMargins(0, 0, 0, 0); setSpacing(8); }
+    ~ToolLayout() override { while (!items.isEmpty()) delete takeAt(0); }
+
+    void addItem(QLayoutItem *item) override { items.append(item); invalidate(); }
+    int count() const override { return items.size(); }
+    QLayoutItem *itemAt(int index) const override { return items.value(index); }
+    QLayoutItem *takeAt(int index) override {
+        return index >= 0 && index < count() ? items.takeAt(index) : nullptr;
+    }
+    QSize minimumSize() const override {
+        QSize cell(0, 0);
+        for (auto *item : items)
+            if (!item->isEmpty()) cell = cell.expandedTo(item->sizeHint());
+        return cell;
+    }
+    QSize sizeHint() const override { return minimumSize(); }
+    bool hasHeightForWidth() const override { return true; }
+    int heightForWidth(int width) const override { return arrange(QRect(0, 0, width, 0), false); }
+    void setGeometry(const QRect &bounds) override {
+        QLayout::setGeometry(bounds);
+        arrange(bounds, true);
+    }
+
+private:
+    int arrange(const QRect &bounds, bool place) const {
+        const QSize cell = minimumSize();
+        if (cell.isEmpty()) return 0;
+        const int columns = qMax(1, (bounds.width() + spacing()) / (cell.width() + spacing()));
+        int visible = 0;
+        for (auto *item : items) {
+            if (item->isEmpty()) continue;
+            if (place) {
+                const int x = bounds.x() + (visible % columns) * (cell.width() + spacing());
+                const int y = bounds.y() + (visible / columns) * (cell.height() + spacing());
+                item->setGeometry(QRect(QPoint(x, y), cell));
+            }
+            ++visible;
+        }
+        const int rows = (visible + columns - 1) / columns;
+        return rows * cell.height() + qMax(0, rows - 1) * spacing();
+    }
+    QList<QLayoutItem *> items;
+};
+
 class DeviceCover : public QWidget {
 public:
     DeviceCover()
@@ -152,7 +201,7 @@ public:
     {
         setWindowTitle("MeetDesk");
         resize(960, 630);
-        setMinimumSize(700, 500);
+        setMinimumSize(600, 360);
 
         pages = new QStackedWidget;
         setCentralWidget(pages);
@@ -257,7 +306,17 @@ private:
                 render();
                 continue;
             }
+            const bool showSavedLogin = !loginIdentityLoaded || !account().isEmpty();
             state = response.object();
+            if (showSavedLogin && account().isEmpty()) {
+                loginIdentityLoaded = true;
+                const auto saved = state.value("savedLogin").toObject();
+                rememberLogin->setChecked(!saved.isEmpty());
+                if (!saved.isEmpty()) {
+                    server->setText(value(saved, "server"));
+                    username->setText(value(saved, "username"));
+                }
+            }
             if (flag(state, "closeWindow")) {
                 close();
                 return;
@@ -304,6 +363,8 @@ private:
         fields->addRow("账号", username);
         fields->addRow("密码", password);
         layout->addLayout(fields);
+        rememberLogin = new QCheckBox("保存账号和密码");
+        layout->addWidget(rememberLogin);
         login = new QPushButton("登录");
         login->setProperty("kind", "primary");
         layout->addWidget(login);
@@ -316,7 +377,11 @@ private:
         outer->addStretch();
         outer->addWidget(form, 0, Qt::AlignHCenter);
         outer->addStretch();
-        pages->addWidget(page);
+        auto *scroll = new QScrollArea;
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        scroll->setWidget(page);
+        pages->addWidget(scroll);
 
         for (auto *field : {server, username, password}) {
             connect(field, &QLineEdit::textChanged, this, [this] { updateLogin(); });
@@ -324,7 +389,8 @@ private:
         }
         connect(login, &QPushButton::clicked, this, [this] {
             request({{"action", "login"}, {"server", server->text()},
-                     {"username", username->text()}, {"password", password->text()}});
+                     {"username", username->text()}, {"password", password->text()},
+                     {"remember", rememberLogin->isChecked()}});
             password->clear();
         });
     }
@@ -355,8 +421,10 @@ private:
         bar->addWidget(workspaceElevate);
         refresh = new QPushButton("刷新");
         settings = new QPushButton("设置");
+        logout = new QPushButton("退出登录");
         bar->addWidget(refresh);
         bar->addWidget(settings);
+        bar->addWidget(logout);
         outer->addLayout(bar);
         workspaceNotice = plainLabel();
         workspaceNotice->setObjectName("notice");
@@ -374,6 +442,8 @@ private:
         railLayout->addWidget(railTitle);
         navigation = new QListWidget;
         navigation->setObjectName("navigation");
+        navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+        navigation->setTextElideMode(Qt::ElideRight);
         navigation->setAccessibleName("设备导航");
         railLayout->addWidget(navigation, 1);
         split->addWidget(rail);
@@ -397,6 +467,9 @@ private:
         tree->setAccessibleName("全部设备");
         tree->setHeaderLabels({"设备名称", "平台", "状态"});
         tree->setUniformRowHeights(true);
+        tree->header()->setStretchLastSection(false);
+        tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
+        for (int column : {1, 2}) tree->header()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
         tree->setAlternatingRowColors(true);
         overviewLayout->addWidget(tree, 1);
         auto *actions = new QHBoxLayout;
@@ -412,6 +485,7 @@ private:
 
         connect(settings, &QPushButton::clicked, this, [this] { settingsDialog(); });
         connect(refresh, &QPushButton::clicked, this, [this] { request({{"action", "refresh"}}); });
+        connect(logout, &QPushButton::clicked, this, [this] { request({{"action", "logout"}}); });
         connect(navigation, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
             selected = item ? item->data(Qt::UserRole).toString() : QString();
             render();
@@ -434,13 +508,18 @@ private:
         layout->setSpacing(15);
 
         auto *row = new QHBoxLayout;
-        deviceTitle = heading({}, 18);
-        deviceTitle->setWordWrap(true);
+        deviceTitle = new ElidedLabel;
+        QFont titleFont = deviceTitle->font();
+        titleFont.setPointSize(18);
+        titleFont.setBold(true);
+        deviceTitle->setFont(titleFont);
+        deviceTitle->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         row->addWidget(deviceTitle, 1);
         detail = new QPushButton("详情");
         row->addWidget(detail);
         layout->addLayout(row);
         deviceStatus = plainLabel();
+        deviceStatus->setWordWrap(true);
         layout->addWidget(deviceStatus);
 
         auto *banner = new DeviceCover;
@@ -457,24 +536,24 @@ private:
         layout->addWidget(banner);
 
         auto *tools = new QGroupBox("会话工具");
-        auto *toolsLayout = new QGridLayout(tools);
-        toolsLayout->setSpacing(9);
+        auto *toolsLayout = new QVBoxLayout(tools);
+        auto *toolGrid = new ToolLayout;
+        toolsLayout->addLayout(toolGrid);
         for (size_t index = 1; index < modes.size(); ++index) {
             const auto mode = modes[index];
             auto *button = sessionButton(mode);
-            toolsLayout->addWidget(button, 0, static_cast<int>(index - 1));
+            toolGrid->addWidget(button);
             toolButtons[index] = button;
         }
         layout->addWidget(tools);
 
         auto *quick = new QGroupBox("快速启动");
         auto *quickLayout = new QVBoxLayout(quick);
-        auto *buttons = new QHBoxLayout;
+        auto *buttons = new ToolLayout;
         for (size_t index = 0; index < modes.size(); ++index) {
             pinnedButtons[index] = sessionButton(modes[index]);
             buttons->addWidget(pinnedButtons[index]);
         }
-        buttons->addStretch();
         quickLayout->addLayout(buttons);
         editShortcuts = new QPushButton;
         quickLayout->addWidget(editShortcuts, 0, Qt::AlignLeft);
@@ -506,9 +585,15 @@ private:
 
     void updateLogin()
     {
+        const auto saved = state.value("savedLogin").toObject();
+        const bool canUseSaved = !saved.isEmpty()
+                                 && value(saved, "server") == server->text().trimmed()
+                                 && value(saved, "username") == username->text().trimmed();
+        password->setPlaceholderText(canUseSaved ? QStringLiteral("使用已保存的密码") : QString());
         login->setEnabled(core.state() == QProcess::Running && !busy
                           && !server->text().trimmed().isEmpty()
-                          && !username->text().trimmed().isEmpty() && !password->text().isEmpty());
+                          && !username->text().trimmed().isEmpty()
+                          && (canUseSaved || !password->text().isEmpty()));
     }
 
     void render()
@@ -530,6 +615,7 @@ private:
         progress->setVisible(busy);
         settings->setEnabled(!busy);
         refresh->setEnabled(!busy);
+        logout->setEnabled(!busy);
         detail->setEnabled(!busy);
         editShortcuts->setEnabled(!busy);
 
@@ -547,7 +633,7 @@ private:
         content->setCurrentIndex(current.isEmpty() ? 0 : 1);
         if (current.isEmpty())
             return;
-        deviceTitle->setText(value(current, "name"));
+        deviceTitle->setName(value(current, "name"));
         auto title = platformName(value(current, "platform")) + " · " + status(current);
         const bool ready = flag(current, "online") && flag(current, "sharing");
         if (flag(current, "online") && !flag(current, "sharing"))
@@ -594,7 +680,7 @@ private:
             if (id != local) {
                 auto *item = new QListWidgetItem(icon, name, navigation);
                 item->setData(Qt::UserRole, id);
-                item->setToolTip(status(object));
+                item->setToolTip(name + " · " + status(object));
                 if (id == selected)
                     navigation->setCurrentItem(item);
             }
@@ -608,7 +694,6 @@ private:
         if (previousRow)
             tree->setCurrentItem(previousRow);
         tree->expandAll();
-        tree->resizeColumnToContents(0);
         noDevices->setVisible(devices().isEmpty());
     }
 
@@ -678,8 +763,6 @@ private:
         save->setEnabled(false);
         buttons->button(QDialogButtonBox::Cancel)->setText("关闭");
         connect(share, &QCheckBox::toggled, &dialog, [=](bool) { save->setEnabled(share->isChecked() != shared); });
-        auto *logout = buttons->addButton("退出登录", QDialogButtonBox::DestructiveRole);
-        connect(logout, &QPushButton::clicked, &dialog, [&dialog] { dialog.done(2); });
         connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
 #ifdef __APPLE__
             if (share->isChecked() && !macHostPermissionsReady() && !configureMacHostPermissions(&dialog))
@@ -690,10 +773,7 @@ private:
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         layout->addWidget(buttons);
 
-        const int choice = dialog.exec();
-        if (choice == 2)
-            request({{"action", "logout"}});
-        else if (choice == QDialog::Accepted)
+        if (dialog.exec() == QDialog::Accepted)
             request({{"action", "setSharing"}, {"enabled", share->isChecked()}});
     }
 
@@ -787,11 +867,13 @@ private:
     QString errorText;
     bool busy = false;
     bool closing = false;
+    bool loginIdentityLoaded = false;
 
     QStackedWidget *pages;
     QLineEdit *server;
     QLineEdit *username;
     QLineEdit *password;
+    QCheckBox *rememberLogin;
     QPushButton *login;
     QPushButton *loginElevate;
     QLabel *loginNotice;
@@ -799,6 +881,7 @@ private:
     QPushButton *workspaceElevate;
     QPushButton *refresh;
     QPushButton *settings;
+    QPushButton *logout;
     QLabel *workspaceNotice;
     QListWidget *navigation;
     QStackedWidget *content;
@@ -806,7 +889,7 @@ private:
     QTreeWidget *tree;
     QPushButton *treeDetails;
     QPushButton *treeOpen;
-    QLabel *deviceTitle;
+    ElidedLabel *deviceTitle;
     QLabel *deviceStatus;
     QPushButton *detail;
     QPushButton *editShortcuts;

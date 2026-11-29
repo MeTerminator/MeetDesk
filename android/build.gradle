@@ -1,0 +1,65 @@
+plugins { id 'com.android.application' version '9.0.1' }
+
+android {
+    ndkVersion '28.2.13676358'
+    buildFeatures { aidl true }
+    externalNativeBuild { ndkBuild { path file('src/main/jni/Android.mk') } }
+    namespace 'com.meetdesk.mobile'
+    compileSdk 36
+    defaultConfig {
+        applicationId 'com.meetdesk.mobile'
+        minSdk 26
+        targetSdk 35
+        versionCode 1
+        versionName '0.2.0'
+    }
+    sourceSets.main.assets.srcDir 'build/generated/assets'
+    sourceSets.main.java.srcDir 'build/generated/wire'
+}
+
+configurations { protocolCompiler; terminalAssets }
+def os = System.getProperty('os.name').toLowerCase()
+def arch = System.getProperty('os.arch') == 'aarch64' ? 'aarch_64' : 'x86_64'
+def classifier = os.contains('mac') ? "osx-${arch}" : os.contains('win') ? 'windows-x86_64' : "linux-${arch}"
+dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    protocolCompiler "com.google.protobuf:protoc:3.25.5:${classifier}@exe"
+    implementation 'com.google.protobuf:protobuf-javalite:3.25.5'
+    terminalAssets 'org.webjars.npm:xterm__xterm:5.5.0@jar'
+    implementation 'com.github.luben:zstd-jni:1.5.7-4@aar'
+    implementation 'org.java-websocket:Java-WebSocket:1.6.0'
+    implementation 'org.purejava:tweetnacl-java:1.1.2'
+    implementation 'org.bouncycastle:bcprov-jdk18on:1.85'
+}
+def protos = ['../vendor/rustdesk/libs/base/protos/message.proto',
+              '../vendor/rustdesk/libs/hbb_common/protos/rendezvous.proto'].collect { file(it) }
+tasks.register('generateProtocol') {
+    inputs.files(protos, configurations.protocolCompiler)
+    def generated = layout.buildDirectory.dir('generated/wire')
+    outputs.dir(generated)
+    doLast {
+        def compiler = layout.buildDirectory.file('tools/protoc' + (os.contains('win') ? '.exe' : '')).get().asFile
+        compiler.parentFile.mkdirs()
+        def fresh = File.createTempFile('protoc-', '.tmp', compiler.parentFile)
+        fresh.bytes = configurations.protocolCompiler.singleFile.bytes
+        fresh.setExecutable(true)
+        java.nio.file.Files.move(fresh.toPath(), compiler.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        generated.get().asFile.mkdirs()
+        protos.each { proto ->
+            providers.exec {
+                commandLine compiler, "-I${proto.parent}", "--java_out=lite:${generated.get().asFile}", proto
+            }.result.get()
+        }
+    }
+}
+tasks.named('preBuild') { dependsOn 'generateProtocol' }
+
+tasks.register('installTerminal', Copy) {
+    from({ zipTree(configurations.terminalAssets.singleFile) }) {
+        include '**/lib/xterm.js', '**/css/xterm.css', '**/LICENSE'
+        eachFile { path = name }
+        includeEmptyDirs = false
+    }
+    into layout.buildDirectory.dir('generated/assets/terminal')
+}
+tasks.named('preBuild') { dependsOn 'installTerminal' }

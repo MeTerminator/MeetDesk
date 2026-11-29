@@ -83,6 +83,19 @@ impl EncoderApi for VpxEncoder {
                 // In dynamic scenes, low bitrate gets low fps while high bitrate gets high fps.
                 c.rc_dropframe_thresh = 25;
                 c.g_threads = codec_thread_num(64) as _;
+                #[cfg(target_os = "linux")]
+                if u64::from(c.g_w) * u64::from(c.g_h) >= 1920 * 1080 {
+                    // A 1080p realtime encoder benefits from row workers even on a
+                    // desktop with under 4 GiB free. Leave a core for capture when possible.
+                    let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
+                    let workers = cpus.saturating_sub(1).clamp(1, 4);
+                    c.g_threads = c.g_threads.max(workers as _);
+                }
+                #[cfg(target_os = "linux")]
+                {
+                    // Live capture has no future frames available for lookahead.
+                    c.g_lag_in_frames = 0;
+                }
                 c.g_error_resilient = VPX_ERROR_RESILIENT_DEFAULT;
                 // https://developers.google.com/media/vp9/bitrate-modes/
                 // Constant Bitrate mode (CBR) is recommended for live streaming with VP9.
@@ -140,7 +153,14 @@ impl EncoderApi for VpxEncoder {
                     Higher numbers (7 or 8) will be lower quality but more manageable for lower latency
                     use cases and also for lower CPU power devices such as mobile.
                     */
-                    call_vpx!(vpx_codec_control_(&mut ctx, VP8E_SET_CPUUSED as _, 7,));
+                    let speed = if cfg!(target_os = "linux") && c.g_threads >= 2
+                        && u64::from(c.g_w) * u64::from(c.g_h) >= 1920 * 1080
+                    {
+                        8
+                    } else {
+                        7
+                    };
+                    call_vpx!(vpx_codec_control_(&mut ctx, VP8E_SET_CPUUSED as _, speed,));
                     // set row level multi-threading
                     /*
                     as some people in comments and below have already commented,
@@ -190,6 +210,7 @@ impl EncoderApi for VpxEncoder {
         {
             frames.push(VpxEncoder::create_frame(frame));
         }
+        #[cfg(not(target_os = "linux"))]
         for ref frame in self.flush().with_context(|| "Failed to flush")? {
             frames.push(VpxEncoder::create_frame(frame));
         }

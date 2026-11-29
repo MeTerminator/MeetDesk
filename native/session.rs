@@ -323,6 +323,8 @@ pub fn run() -> ResultType<()> {
                 &std::env::var("MEETDESK_CM_ID").context("missing connection manager profile")?,
                 false,
             )?;
+            #[cfg(target_os = "linux")]
+            std::thread::spawn(crate::ipc::start_pa);
             let cm = crate::ui_cm_interface::ConnectionManager {
                 ui_handler: HeadlessCmHandler,
             };
@@ -369,7 +371,7 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
     VIEWER_NAME
         .set(name.clone())
         .map_err(|_| anyhow!("duplicate viewer"))?;
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     {
         let relay = profile.network.force_relay;
         let controller = profile.id.clone();
@@ -384,7 +386,7 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
         return run_session();
     }
 
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     {
         load_sciter()?;
         if tool == Mode::Files {
@@ -408,7 +410,7 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
 }
 
 fn install_viewer(input: ViewerInput) {
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let accepts_activation =
         matches!(&input, ViewerInput::Launch(launch) if launch.tool == Mode::Control);
     let viewer = match input {
@@ -437,7 +439,7 @@ fn install_viewer(input: ViewerInput) {
     });
     let _ = VIEWER.set(viewer);
     VIEWER_READY.notify_waiters();
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     if accepts_activation {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
             if line == "activate" {
@@ -521,7 +523,7 @@ pub(crate) fn quiet_sciter_debug_output() {
     (sciter::SciterAPI().SciterSetupDebugOutput)(0 as _, 0 as _, log_sciter);
 }
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 fn load_sciter() -> ResultType<()> {
     use std::path::PathBuf;
     let filename = if cfg!(windows) {

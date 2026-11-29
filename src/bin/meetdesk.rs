@@ -13,7 +13,11 @@ use std::{
 #[path = "meetdesk/elevation.rs"]
 mod elevation;
 
+#[path = "meetdesk/credentials.rs"]
+mod credentials;
+
 use anyhow::{anyhow, bail, Context, Result};
+use credentials::{Credentials, LoginIdentity, SavedLogin};
 use meetdesk::{protocol::*, random_key};
 use reqwest::{Client, Method, Url};
 use tokio::{
@@ -21,10 +25,10 @@ use tokio::{
     sync::Mutex,
 };
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 use {std::collections::HashMap, tokio::sync::mpsc};
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 type ControlWindows = HashMap<(String, String), mpsc::Sender<()>>;
 
 #[derive(Clone)]
@@ -47,7 +51,8 @@ struct Panel {
     engine: PathBuf,
     ca: Option<String>,
     host: Mutex<Option<Host>>,
-    #[cfg(any(target_os = "macos", windows))]
+    saved_login: Mutex<Option<SavedLogin>>,
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     control_windows: Mutex<ControlWindows>,
     #[cfg(windows)]
     portable_data: Option<PathBuf>,
@@ -126,22 +131,25 @@ fn run() -> Result<()> {
             "meetdesk-native"
         })
     });
+    let install = install_key(&data)?;
+    let saved_login = Credentials::load(&install).ok().flatten();
     let panel = Arc::new(Panel {
-        install: install_key(&data)?,
+        install,
         hostname: hostname(),
         client: client.build()?,
         engine,
         ca,
         host: Mutex::new(None),
-        #[cfg(any(target_os = "macos", windows))]
+        saved_login: Mutex::new(saved_login),
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         control_windows: Mutex::default(),
         #[cfg(windows)]
         portable_data: portable.then(|| data.clone()),
     });
     let runtime = tokio::runtime::Runtime::new()?;
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let result = runtime.block_on(bridge::run(&panel, &data));
-    #[cfg(not(any(target_os = "macos", windows)))]
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let result = ui::run(panel.clone(), runtime.handle().clone(), data);
     runtime.block_on(panel.logout());
     result
@@ -245,7 +253,13 @@ impl Panel {
         }
     }
 
-    async fn login(&self, server: &str, username: String, password: String) -> Result<()> {
+    async fn login(
+        &self,
+        server: &str,
+        username: String,
+        password: String,
+        remember: bool,
+    ) -> Result<()> {
         let server = url(server)?;
         let mut active = self.host.lock().await;
         if active.is_some() {
@@ -254,12 +268,25 @@ impl Panel {
         if !self.engine.is_file() {
             bail!("找不到 meetdesk-native，请检查客户端构建");
         }
+        let mut saved = self.saved_login.lock().await;
+        let password = if password.is_empty() {
+            saved
+                .as_ref()
+                .filter(|login| {
+                    login.identity.server == server && login.identity.username == username
+                })
+                .context("请输入密码")?
+                .password
+                .clone()
+        } else {
+            password
+        };
         let welcome: Welcome = checked(
             self.client
                 .post(format!("{server}/v1/login"))
                 .json(&Login {
                     username: username.clone(),
-                    password,
+                    password: password.clone(),
                     install_key: self.install.clone(),
                     name: self.hostname.clone(),
                     platform: std::env::consts::OS.into(),
@@ -287,13 +314,24 @@ impl Panel {
         let (child, input) = self.spawn("host", &settings).await?;
         *active = Some(Host {
             account: SignedIn {
-                username,
-                server,
+                username: username.clone(),
+                server: server.clone(),
                 welcome,
             },
             child,
             _input: input,
         });
+        if remember {
+            let login = SavedLogin {
+                identity: LoginIdentity { server, username },
+                password,
+            };
+            Credentials::save(&self.install, &login).context("无法保存登录凭据到系统凭据库")?;
+            *saved = Some(login);
+        } else if saved.is_some() {
+            Credentials::forget(&self.install).context("无法从系统凭据库移除登录凭据")?;
+            *saved = None;
+        }
         Ok(())
     }
 
@@ -312,7 +350,7 @@ impl Panel {
                     .env("MEETDESK_MOONLIGHT_DATA", data.join("Moonlight"));
             }
         }
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             let executable = std::env::current_exe()?.with_file_name(if cfg!(windows) {
                 "meetdesk.exe"
@@ -345,9 +383,11 @@ impl Panel {
 
     async fn logout(&self) {
         if let Some(mut host) = self.host.lock().await.take() {
-            let _ = self.api(&host.account, Method::POST, "logout").send().await;
             drop(host._input);
-            let _ = tokio::time::timeout(Duration::from_secs(2), host.child.wait()).await;
+            let _ = tokio::join!(
+                self.api(&host.account, Method::POST, "logout").send(),
+                tokio::time::timeout(Duration::from_secs(2), host.child.wait()),
+            );
         }
     }
 
@@ -358,7 +398,7 @@ impl Panel {
         target_name: String,
         mode: Mode,
     ) -> Result<()> {
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         if mode == Mode::Control {
             let key = (user.welcome.device_id.clone(), target.clone());
             let mut windows = self.control_windows.lock().await;
@@ -380,7 +420,7 @@ impl Panel {
             target,
             target_name,
             mode,
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             None,
         )
         .await
@@ -392,7 +432,7 @@ impl Panel {
         target: String,
         target_name: String,
         mode: Mode,
-        #[cfg(any(target_os = "macos", windows))] mut focus: Option<mpsc::Receiver<()>>,
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))] mut focus: Option<mpsc::Receiver<()>>,
     ) -> Result<()> {
         use tokio::io::AsyncWriteExt;
 
@@ -447,7 +487,7 @@ impl Panel {
                 tokio::select! {
                     _ = child.wait() => break,
                     Some(()) = async {
-                        #[cfg(any(target_os = "macos", windows))]
+                        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                         if let Some(receiver) = &mut focus {
                             return receiver.recv().await;
                         }
@@ -474,7 +514,7 @@ impl Panel {
             if let Some(path) = path {
                 let _ = panel.api(&user, Method::DELETE, &path).send().await;
             }
-            #[cfg(any(target_os = "macos", windows))]
+            #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             drop(focus);
         });
         Ok(())
@@ -501,6 +541,7 @@ async fn checked(response: reqwest::Response) -> Result<reqwest::Response> {
 
 struct Snapshot {
     account: Option<SignedIn>,
+    saved_login: Option<LoginIdentity>,
     devices: Result<Vec<Device>>,
     expired: bool,
 }
@@ -510,6 +551,7 @@ enum Action {
         server: String,
         username: String,
         password: String,
+        remember: bool,
     },
     Logout,
     Refresh,
@@ -527,10 +569,19 @@ enum Action {
 }
 
 impl Panel {
+    async fn saved_identity(&self) -> Option<LoginIdentity> {
+        self.saved_login
+            .lock()
+            .await
+            .as_ref()
+            .map(|login| login.identity.clone())
+    }
+
     async fn snapshot(&self) -> Snapshot {
         let Some(account) = self.account().await else {
             return Snapshot {
                 account: None,
+                saved_login: self.saved_identity().await,
                 devices: Ok(Vec::new()),
                 expired: false,
             };
@@ -543,6 +594,7 @@ impl Panel {
             self.logout().await;
             return Snapshot {
                 account: None,
+                saved_login: self.saved_identity().await,
                 devices: Ok(Vec::new()),
                 expired: true,
             };
@@ -557,6 +609,7 @@ impl Panel {
         .await;
         Snapshot {
             account: Some(account),
+            saved_login: None,
             devices,
             expired: false,
         }
@@ -569,7 +622,8 @@ impl Panel {
                 server,
                 username,
                 password,
-            } => return self.login(&server, username, password).await,
+                remember,
+            } => return self.login(&server, username, password, remember).await,
             Action::Logout => {
                 self.logout().await;
                 return Ok(());
@@ -597,10 +651,10 @@ impl Panel {
     }
 }
 
-#[cfg(any(target_os = "macos", windows))]
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
 #[path = "meetdesk/bridge.rs"]
 mod bridge;
 
-#[cfg(not(any(target_os = "macos", windows)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 #[path = "meetdesk/ui.rs"]
 mod ui;

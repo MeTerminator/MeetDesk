@@ -10,7 +10,7 @@ pub struct Capturer {
     buffer: *const u8,
 
     size: usize,
-    saved_raw_data: Vec<u8>, // for faster compare and copy
+    previous: Option<usize>,
 }
 
 impl Capturer {
@@ -19,14 +19,23 @@ impl Capturer {
 
         let pixel_width = display.pixfmt().bytes_per_pixel();
         let rect = display.rect();
-        let size = (rect.w as usize) * (rect.h as usize) * pixel_width;
+        let stride = (rect.w as usize * pixel_width).next_multiple_of(4);
+        let size = stride
+            .checked_mul(rect.h as usize)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "XShm frame too large"))?;
 
+        // Alternate the destination of XShmGetImage. The other slot remains valid
+        // for duplicate detection without copying the entire desktop each frame.
+        let segment_size = size
+            .checked_mul(2)
+            .filter(|n| *n <= u32::MAX as usize)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "XShm frame too large"))?;
         // Create a shared memory segment.
 
         let shmid = unsafe {
             libc::shmget(
                 libc::IPC_PRIVATE,
-                size,
+                segment_size,
                 // Everyone can do anything.
                 libc::IPC_CREAT | 0o777,
             )
@@ -63,7 +72,7 @@ impl Capturer {
             xcbid,
             buffer,
             size,
-            saved_raw_data: Vec::new(),
+            previous: None,
         };
         Ok(c)
     }
@@ -72,7 +81,7 @@ impl Capturer {
         &self.display
     }
 
-    fn get_image(&self) {
+    fn get_image(&self, offset: usize) -> io::Result<()> {
         let rect = self.display.rect();
         unsafe {
             let request = xcb_shm_get_image_unchecked(
@@ -85,18 +94,33 @@ impl Capturer {
                 !0,
                 XCB_IMAGE_FORMAT_Z_PIXMAP,
                 self.xcbid,
-                0,
+                offset as u32,
             );
             let response =
                 xcb_shm_get_image_reply(self.display.server().raw(), request, ptr::null_mut());
+            if response.is_null() {
+                return Err(io::Error::new(io::ErrorKind::Other, "XShm capture failed"));
+            }
             libc::free(response as *mut _);
+            Ok(())
         }
     }
 
     pub fn frame<'b>(&'b mut self) -> std::io::Result<&'b [u8]> {
-        self.get_image();
-        let result = unsafe { slice::from_raw_parts(self.buffer, self.size) };
-        crate::would_block_if_equal(&mut self.saved_raw_data, result)?;
+        let offset = if self.previous == Some(0) {
+            self.size
+        } else {
+            0
+        };
+        self.get_image(offset)?;
+        let result = unsafe { slice::from_raw_parts(self.buffer.add(offset), self.size) };
+        if let Some(previous) = self.previous {
+            let old = unsafe { slice::from_raw_parts(self.buffer.add(previous), self.size) };
+            if old == result {
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+        }
+        self.previous = Some(offset);
         Ok(result)
     }
 }

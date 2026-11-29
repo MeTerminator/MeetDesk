@@ -3,6 +3,7 @@
   "tlsCert": "/path/to/fullchain.pem",
   "tlsKey": "/path/to/privkey.pem",
   "devicesFile": "devices.json",
+  "indexHtml": null,
   "accounts": {
     "owner": "replace-with-a-long-unique-password"
   },

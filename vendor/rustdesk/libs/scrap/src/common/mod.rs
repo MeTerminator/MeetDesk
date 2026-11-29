@@ -38,6 +38,8 @@ cfg_if! {
     }
 }
 
+#[cfg(all(target_os = "linux", feature = "wayland"))]
+pub mod linux_h264;
 pub mod codec;
 pub mod convert;
 #[cfg(feature = "hwcodec")]

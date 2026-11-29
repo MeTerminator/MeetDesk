@@ -50,6 +50,8 @@ pub const ENCODE_NEED_SWITCH: &'static str = "ENCODE_NEED_SWITCH";
 #[derive(Debug, Clone)]
 pub enum EncoderCfg {
     VPX(VpxEncoderConfig),
+    #[cfg(all(target_os = "linux", feature = "wayland"))]
+    LinuxH264 { width: usize, height: usize, quality: f32, fps: u32 },
     AOM(AomEncoderConfig),
     #[cfg(feature = "hwcodec")]
     HWRAM(HwRamEncoderConfig),
@@ -137,6 +139,8 @@ impl Encoder {
             EncoderCfg::VPX(_) => Ok(Encoder {
                 codec: Box::new(VpxEncoder::new(config, i444)?),
             }),
+            #[cfg(all(target_os = "linux", feature = "wayland"))]
+            EncoderCfg::LinuxH264 { .. } => Ok(Encoder { codec: Box::new(crate::linux_h264::LinuxH264::new(config, false)?) }),
             EncoderCfg::AOM(_) => Ok(Encoder {
                 codec: Box::new(AomEncoder::new(config, i444)?),
             }),
@@ -230,8 +234,12 @@ impl Encoder {
                     HwRamEncoder::try_get(CodecFormat::H265).map_or(None, |c| Some(c.name));
             }
         }
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        let software_h264 = crate::linux_h264::available() && decodings.values().any(|d| d.prefer.enum_value() == Ok(PreferCodec::H264));
+        #[cfg(not(all(target_os = "linux", feature = "wayland")))]
+        let software_h264 = false;
         let h264_useable =
-            _all_support_h264_decoding && (h264vram_encoding || h264hw_encoding.is_some());
+            _all_support_h264_decoding && (h264vram_encoding || h264hw_encoding.is_some() || software_h264);
         let h265_useable =
             _all_support_h265_decoding && (h265vram_encoding || h265hw_encoding.is_some());
         let mut format = ENCODE_CODEC_FORMAT.lock().unwrap();
@@ -295,7 +303,7 @@ impl Encoder {
             PreferCodec::VP9 => CodecFormat::VP9,
             PreferCodec::AV1 => CodecFormat::AV1,
             PreferCodec::H264 => {
-                if h264vram_encoding || h264hw_encoding.is_some() {
+                if h264_useable {
                     CodecFormat::H264
                 } else {
                     auto_codec
@@ -351,6 +359,8 @@ impl Encoder {
             encoding.h264 |= VRamEncoder::available(CodecFormat::H264).len() > 0;
             encoding.h265 |= VRamEncoder::available(CodecFormat::H265).len() > 0;
         }
+        #[cfg(all(target_os = "linux", feature = "wayland"))]
+        { encoding.h264 |= crate::linux_h264::available(); }
         encoding
     }
 
@@ -364,6 +374,8 @@ impl Encoder {
                 VpxVideoCodecId::VP8 => CodecFormat::VP8,
                 VpxVideoCodecId::VP9 => CodecFormat::VP9,
             },
+            #[cfg(all(target_os = "linux", feature = "wayland"))]
+            EncoderCfg::LinuxH264 { .. } => CodecFormat::H264,
             EncoderCfg::AOM(_) => CodecFormat::AV1,
             #[cfg(feature = "hwcodec")]
             EncoderCfg::HWRAM(hw) => {
@@ -410,6 +422,8 @@ impl Encoder {
                 VpxVideoCodecId::VP8 => false,
                 VpxVideoCodecId::VP9 => decodings.iter().all(|d| d.1.i444.vp9),
             },
+            #[cfg(all(target_os = "linux", feature = "wayland"))]
+            EncoderCfg::LinuxH264 { .. } => false,
             EncoderCfg::AOM(_) => decodings.iter().all(|d| d.1.i444.av1),
             #[cfg(feature = "hwcodec")]
             EncoderCfg::HWRAM(_) => false,

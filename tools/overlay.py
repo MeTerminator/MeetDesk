@@ -24,6 +24,42 @@ if sys.argv[3] == "server":
     replace("src/main.rs", "    crate::common::check_software_update();\n", "    // MeetDesk checks for updates through its deployment.\n")
     sys.exit()
 
+# Mutter maps portal keysyms to physical keys. Supply Shift for uppercase text sequences.
+replace(
+    "src/server/rdp_input.rs",
+    """            for c in s.chars() {
+                let keysym = char_to_keysym(c);""",
+    """            for c in s.chars() {
+                let needs_shift = c.is_ascii_uppercase()
+                    && !(self.modifier_state.shift_left || self.modifier_state.shift_right);
+                if needs_shift {
+                    if let Err(err) = handle_key(true, Key::Shift, self.conn.clone(), &self.session) {
+                        log::error!("Unable to press Shift for text input: {err}");
+                        return;
+                    }
+                }
+                let keysym = char_to_keysym(c.to_ascii_lowercase());""",
+)
+replace(
+    "src/server/rdp_input.rs",
+    """                }
+            }
+        }
+
+        fn key_down(&mut self, key: Key) -> enigo::ResultType {""",
+    """                }
+                if needs_shift {
+                    if let Err(err) = handle_key(false, Key::Shift, self.conn.clone(), &self.session) {
+                        log::error!("Unable to release Shift after text input: {err}");
+                        return;
+                    }
+                }
+            }
+        }
+
+        fn key_down(&mut self, key: Key) -> enigo::ResultType {""",
+)
+
 replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-type = ["rlib"]')
 write("src/meetdesk_qt_session.rs", (root / "native/qt_session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
@@ -39,7 +75,7 @@ write("src/meetdesk_streaming_paths.rs", '#![allow(dead_code)]\n' + (root / "src
 write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text(encoding="utf-8"))
 (source / "src/bin").mkdir(exist_ok=True)
 write("src/bin/meetdesk-native.rs", "#![cfg_attr(windows, windows_subsystem = \"windows\")]\nfn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
-replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[cfg(any(target_os = \"macos\", windows))]\nmod meetdesk_qt_session;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
+replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[cfg(any(target_os = \"macos\", target_os = \"linux\", windows))]\nmod meetdesk_qt_session;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
 replace(
     "libs/hbb_common/src/config.rs",
     "    pub fn path<P: AsRef<Path>>(p: P) -> PathBuf {",
@@ -1638,6 +1674,13 @@ replace(connection, "                    self.terminal_service_id = terminal.ser
 replace("src/port_forward.rs",
         '    let listener = tcp::new_listener(format!("127.0.0.1:{}", port), true).await?;',
         '''    let binding = tcp::new_listener(format!("127.0.0.1:{}", port), true).await;
-    #[cfg(any(target_os = "macos", windows))]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     crate::meetdesk_qt_session::mapping_listener(port, binding.is_ok());
     let listener = binding?;''')
+
+# A user-launched X11/Wayland session can exist without a logind seat (e.g. Xvfb).
+replace("src/platform/linux.rs", "pub fn is_prelogin() -> bool {", """pub fn is_prelogin() -> bool {
+    if crate::meetdesk_session::active() && !is_root() && get_active_username().is_empty()
+        && ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())) {
+        return false;
+    }""")

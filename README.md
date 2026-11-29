@@ -1,10 +1,11 @@
 # MeetDesk
 
-MeetDesk 是面向个人设备的自托管远程桌面。两台电脑登录同一个自建账号服务后，可在设备列表发起远程控制、观看、文件传输和端口映射。
+MeetDesk 是面向个人设备的自托管远程桌面。电脑和安卓设备登录同一个自建账号服务后，可从设备列表发起远程控制、观看、文件传输、端口映射和终端会话。
 
 - **设备和权限**　MeetDesk 账号服务管理设备登记、在线状态、同账号访问与会话授权。
 - **远程桌面**　RustDesk 建立加密会话，支持直连和中继。进入桌面时可优先使用 Sunshine 与 Moonlight 串流，串流组件不可用时由 RustDesk 接续。观看模式在被控端限制输入。
-- **桌面客户端**　macOS 和 Windows 使用 Qt Widgets，提供设备分组、远控控制中心、双栏文件传输和远程终端。Linux 使用 egui 控制台和 Sciter 会话窗口。
+- **桌面客户端**　macOS、Windows 和 Linux 使用 Qt Widgets，提供设备分组、远控控制中心、双栏文件传输和远程终端。
+- **安卓客户端**　支持从手机连接桌面，也支持将手机屏幕共享给同账号设备。文件、端口映射和隔离终端可在开启共享时一并授权。
 
 [快速开始](#快速开始) · [构建](#构建) · [服务端部署](#服务端部署) · [内置串流](#内置串流) · [第三方版权与引用](THIRD_PARTY_NOTICES.md)
 
@@ -13,7 +14,7 @@ MeetDesk 是面向个人设备的自托管远程桌面。两台电脑登录同�
 1. 按[服务端部署说明](#服务端部署)准备 MeetDesk 账号服务和 RustDesk 信令、中继服务，并按[构建说明](#构建)准备客户端。
 2. 在控制端和被控端打开 MeetDesk，填写同一个账号服务 HTTPS 地址并登录同一账号。macOS 打开 `MeetDesk.app`，Windows 运行 `meetdesk.exe`，Linux 运行 `meetdesk`。使用私有 CA 时，可通过客户端参数 `--ca /path/to/ca.pem` 指定 CA 证书。
 3. 在被控电脑的「设置」中开启「允许同账号设备访问本机」，并保持客户端运行。macOS 首次开启时按提示授予录屏和辅助功能权限。
-4. 在控制端选择设备，使用「进入桌面」「观看模式」「文件传输」或「端口映射」。账号服务持续核验会话。关闭访问或移除设备会撤销授权。
+4. 在控制端打开设备卡片，选择「进入桌面」「观看模式」「文件传输」「端口映射」或「终端」。账号服务持续核验会话。关闭访问或移除设备会撤销授权。
 5. 退出登录或关闭 MeetDesk 窗口会结束本机登录和远程访问。
 
 ### macOS 权限
@@ -22,7 +23,7 @@ MeetDesk 是面向个人设备的自托管远程桌面。两台电脑登录同�
 
 ## 构建
 
-需要 Rust、Python 3、Git 和目标平台的 RustDesk 原生构建依赖。使用 [随项目管理的 vcpkg 清单](vendor/rustdesk/vcpkg.json) 准备依赖，指定 `VCPKG_ROOT`。原版 RustDesk 编解码器在同一构建中链接。macOS 27 的 SDK 与较旧 Rust 工具链组合遇到 `mis-aligned LINKEDIT string pool` 时，可指定 `CARGO_PROFILE_DEV_STRIP=none`。
+需要 Rust、Python 3、Git 和目标平台的 RustDesk 原生构建依赖。通过 [vcpkg 清单](vendor/rustdesk/vcpkg.json) 准备依赖时，指定 `VCPKG_ROOT`。Linux 也可使用下文列出的发行版开发库。原版 RustDesk 编解码器在同一构建中链接。macOS 27 的 SDK 与较旧 Rust 工具链组合遇到 `mis-aligned LINKEDIT string pool` 时，可指定 `CARGO_PROFILE_DEV_STRIP=none`。
 
 ```sh
 cargo build --locked --no-default-features --bin meetdesk-server
@@ -42,9 +43,51 @@ RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在
 
 - **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。`bin/desktop/meetdesk.app` 是打包用的中间产物。执行 `MEETDESK_NATIVE_BIN=/path/to/meetdesk-native bash tools/package-macos.sh`，将同架构的原生引擎和 `bin/streaming/` 下的串流组件打入 `dist/MeetDesk.app` 和 DMG。完成后启动 `dist/MeetDesk.app`。最低 macOS 版本取决于构建时使用的 Qt。
 - **Windows**：安装同架构且包含 SVG 模块的 Qt 6.5 或更新版本、CMake、Visual Studio C++ 工具链及 Rust MSVC 工具链。在 Visual Studio Developer PowerShell 中执行 `powershell -File tools/build-desktop-windows.ps1 -QtDir C:/Qt/6.x.x/msvc2022_64`，把路径替换为实际的 Qt 安装目录。脚本将 Qt 应用、Rust 核心及 Qt 运行库部署到 `bin/desktop/`。
-- **Linux**：执行 `cargo build --locked --bin meetdesk`，使用现有 egui 控制台和 Sciter 会话窗口。Sciter 运行库的下载地址见 [RustDesk README](vendor/rustdesk/docs/README-ZH.md)。
+- **Linux**：使用 Qt 6（含 SVG）、CMake、Rust 和原生引擎开发库。在 Debian 13 运行 `bash tools/build-desktop-linux.sh`，然后运行 `bin/linux/meetdesk`。执行 `bash tools/package-linux.sh` 可生成当前架构的 Debian 包；用 `sudo apt install ./dist/MeetDesk-0.2.0-$(dpkg --print-architecture).deb` 安装。在已登录的图形会话中启动 MeetDesk。
+
+<details>
+<summary>Debian 13 原生构建依赖</summary>
+
+安装 Rust 工具链后，可以用以下命令准备系统开发库。
+
+```sh
+sudo apt install build-essential cmake clang nasm libclang-dev pkg-config protobuf-compiler git python3 dpkg-dev \
+  qt6-base-dev qt6-svg-dev libgtk-3-dev libayatana-appindicator3-dev libdbus-1-dev libpam0g-dev \
+  libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpipewire-0.3-dev libpulse-dev libasound2-dev \
+  libaom-dev libvpx-dev libopus-dev libyuv-dev libsodium-dev libssl-dev libzstd-dev liblzma-dev \
+  libdrm-dev libgbm-dev libva-dev libvdpau-dev libudev-dev libusb-1.0-0-dev libwayland-dev \
+  libxcb1-dev libxcb-keysyms1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-shm0-dev libxcb-xfixes0-dev \
+  libxcb-xtest0-dev libxcursor-dev libxdo-dev libxfixes-dev libxinerama-dev libxkbcommon-dev libxss-dev libxtst-dev
+```
+
+</details>
+
+在 Wayland 桌面上，从已登录的图形会话启动 MeetDesk。被控端需要 PipeWire、GStreamer 的 PipeWire 插件和对应桌面的 XDG Desktop Portal 后端。首次连接时，在系统对话框选择屏幕；远控还需允许远程交互。桌面声音通过 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务传输。
 
 桌面应用在同级目录启动 Rust 核心和 RustDesk 会话引擎。可用 `--engine PATH` 指定会话程序。
+
+登录时勾选「保存账号和密码」，客户端会通过系统凭据库记住服务器地址和登录凭据。下次打开客户端，可直接点击「登录」。主界面的「退出登录」会结束当前登录，已保存的凭据可继续使用。要移除已保存的凭据，取消勾选后登录一次。Linux 需要运行支持 Secret Service 的凭据库才能使用保存功能。
+
+### 安卓构建与使用
+
+需要 JDK 21、Android SDK Platform 36 和 NDK 28.2.13676358。构建会从仓库内的协议定义生成 Java 类。Android 8.0 起可安装。
+
+```sh
+cd android
+./gradlew assembleDebug
+adb install -r build/outputs/apk/debug/MeetDesk-debug.apk
+```
+
+1. 打开 MeetDesk，填写账号服务的 HTTPS 地址和账号。如果服务使用私有 CA，点「选用私有 CA」导入 CA 证书。
+2. 在设备卡片选择进入桌面、观看、文件、映射或终端。文件通过系统选择器上传或保存。可以新建远端目录，也可以长按条目重命名或删除。映射监听手机的 `127.0.0.1`，本机端口填 `0` 可自动分配。 在远控画面点「工具」也可以打开文件传输、远程终端或端口映射，关闭工具后返回原来的远控画面。终端支持交互键盘和「输入行」。
+3. 要让桌面访问手机，点「共享本机屏幕」并确认系统录屏提示。远端点击或拖动还需要在系统无障碍设置中启用「MeetDesk 触屏控制」。
+4. 需要远端工具时，勾选「同时开放文件、端口映射和隔离终端」。安卓被控端的共享目录为 `Android/media/com.meetdesk.mobile/Shared`。终端使用隔离用户权限。系统限制伪终端时使用行输入，支持普通 shell 命令。停止共享会断开当前连接。
+
+设备列表的「画质」控制下一次远控或观看的请求帧率，可选 30、60 或 90 FPS，默认 60 FPS。会话顶部显示连接方式、远端分辨率、安卓解码器报告的渲染帧率和接收到的压缩视频码率。实际结果随画面变化、远端编码能力和网络状况变化。
+
+要复测 Linux 动态桌面，可在 1920×1080 的图形会话中运行 `python3 tools/linux-video-test-scene.py`（依赖 PyQt6 和 NumPy）。从安卓打开远控或观看并连接 ADB 后，运行 `python3 tools/measure-android-video.py --seconds 60`。输出包含实收视频码率、解码渲染帧率，以及 SurfaceFlinger 提供时间戳时的实际显示帧率、最低完整一秒帧数和帧间隔。
+
+安卓优先尝试账号服务提供的局域网地址，可通过 TCP 或 WSS 中继连接。安卓接收端支持 H.264、VP8 和 VP9。使用「高清 · 60 FPS」时，支持 H.264 解码的手机会向主机请求 H.264。Debian 上的 Linux 主机可以通过 `gstreamer1.0-plugins-ugly` 提供低延迟 x264 软件编码。进入桌面和观看都支持播放远端的 Opus 音频。Android 10 及以上共享本机时，可勾选「共享设备播放的声音」并授予系统录音权限。此选项只采集允许共享的应用播放声音。
 
 ## 服务端部署
 
@@ -62,6 +105,8 @@ RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在
 2. 将模板复制为 `meetdesk-server.json`，填写账号和独立密码。`transport.rendezvous` 和 `transport.relay` 填写**客户端可访问的传输地址**，例如 `transport.example.com:21116` 和 `transport.example.com:21117`。将 `hbbs` 生成的 `id_ed25519.pub` 填入 `transport.key`。传输私钥留在传输主机上。
 3. 由现有 Web 服务器提供 HTTPS 时，把整个 `/v1/` 路径转发给账号服务并保留原路径，将 `listen` 设为 `127.0.0.1:8080`，移除 `tlsCert` 和 `tlsKey`。如果由账号服务直接提供 HTTPS，使用模板的 `0.0.0.0:8443` 和有效的证书链、私钥路径。
 4. 在持久、可写目录运行 `./meetdesk-server /path/to/meetdesk-server.json`。`devicesFile` 建议使用绝对路径，且所在目录必须可写。限制配置和私钥的读取权限，并保持一个常驻实例，因为登录状态和会话授权保存在进程内存中。部署后可用 `curl -i https://accounts.example.com/v1/devices` 检查路由，未登录时应返回 `401`。
+
+在浏览器访问账号服务的 `/` 可打开首页。服务优先返回进程运行目录中的 `index.html`，文件更新后刷新浏览器即可看到。没有该文件时，可通过配置中的 `indexHtml` 字符串设置首页 HTML。两者都未设置时，服务返回内置的 MeetDesk 欢迎页和 GitHub 仓库链接。通过反向代理访问首页时，也需要转发 `/`。
 
 ### 信令和中继
 

@@ -205,13 +205,14 @@ fn frame_size(size: &str) -> Option<(u32, u32, usize)> {
     Some((width, height, (width * height * 4) as usize))
 }
 
-#[cfg(all(any(target_os = "macos", windows), not(feature = "flutter")))]
+#[cfg(all(any(target_os = "macos", target_os = "linux", windows), not(feature = "flutter")))]
 fn present_frame(width: u32, height: u32, pixels: &mut Vec<u8>) -> bool {
     crate::meetdesk_qt_session::present_frame(width as usize, height as usize, pixels)
 }
 
 #[cfg(not(any(
     target_os = "macos",
+    target_os = "linux",
     windows,
     target_os = "android",
     target_os = "ios",

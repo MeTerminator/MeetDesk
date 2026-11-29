@@ -1,4 +1,5 @@
 #include "SessionWindow.h"
+#include "ElidedLabel.h"
 #include "ControlMenuIcons.h"
 
 #ifdef Q_OS_MACOS
@@ -1479,9 +1480,8 @@ private:
       QTabBar::tab:selected { background:palette(highlight); color:palette(highlighted-text); }
     )");
     bar->setSpacing(6);
-    auto* deviceName = title(device);
-    deviceName->setMinimumWidth(1);
-    deviceName->setToolTip(device);
+    auto* deviceName = new ElidedLabel(device);
+    deviceName->setProperty("type", "title");
     bar->addWidget(deviceName);
     if (securityMenu) {
       auto* security = new QToolButton;
@@ -2303,8 +2303,8 @@ public:
       QPushButton#folderTool:hover:enabled { background:palette(alternate-base); border-color:palette(midlight); }
       QPushButton#folderTool:pressed, QPushButton#folderTool:focus { border-color:palette(highlight); }
     )");
-    localName = label(QSysInfo::machineHostName());
-    remoteName = label(device);
+    localName = new ElidedLabel(QSysInfo::machineHostName());
+    remoteName = new ElidedLabel(device);
     for (auto* name : {localName, remoteName}) {
       auto font = name->font();
       font.setWeight(QFont::DemiBold);
@@ -2883,9 +2883,11 @@ public:
     auto* layout = new QVBoxLayout(content);
     layout->setContentsMargins(24, 16, 24, 24);
     auto* heading = new QHBoxLayout;
-    heading->addWidget(title(device));
+    auto* deviceHeading = new ElidedLabel(device);
+    deviceHeading->setProperty("type", "title");
+    deviceHeading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    heading->addWidget(deviceHeading, 1);
     heading->addWidget(status);
-    heading->addStretch();
     layout->addLayout(heading);
     auto* card = new QWidget;
     card->setObjectName("card");
@@ -2978,7 +2980,7 @@ private:
     auto* card = new QWidget;
     card->setObjectName("card");
     auto* form = new QFormLayout(card);
-    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
+    form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     form->setVerticalSpacing(22);
     form->setContentsMargins(12, 20, 12, 20);
@@ -2991,10 +2993,9 @@ private:
       field->setValidator(new QIntValidator(1, 65535, field));
       field->setPlaceholderText("请输入端口");
     }
-    for (auto* field : {name, local, host, port})
-      field->setFixedWidth(240);
-    form->setFormAlignment(Qt::AlignVCenter | Qt::AlignHCenter);
-    form->setHorizontalSpacing(110);
+    form->setLabelAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    form->setFormAlignment(Qt::AlignVCenter);
+    form->setHorizontalSpacing(18);
     form->addRow("名称", name);
     form->addRow("本地端口", local);
     form->addRow("目标地址", host);
