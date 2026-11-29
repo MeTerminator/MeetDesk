@@ -1,4 +1,5 @@
 #include "SessionWindow.h"
+#include "ControlMenuIcons.h"
 
 #ifdef __APPLE__
 #include "MacSessionToolbar.h"
@@ -43,11 +44,16 @@ namespace {
 struct Mode {
     const char *id;
     const char *title;
+    const char *symbol;
+    const char *description;
 };
 
 constexpr std::array<Mode, 5> modes{{
-    {"control", "进入桌面"}, {"files", "文件传输"},
-    {"view", "观看模式"}, {"tunnel", "端口映射"}, {"terminal", "远程终端"},
+    {"control", "进入桌面", "display", "使用键盘和鼠标控制远端桌面"},
+    {"files", "文件传输", "folder", "浏览本机和远端目录，发送或接收文件"},
+    {"view", "观看模式", "rectangle.on.rectangle", "仅观看远端画面"},
+    {"tunnel", "端口映射", "point.3.connected.trianglepath.dotted", "通过本机端口访问远端服务"},
+    {"terminal", "远程终端", "terminal", "在远端设备上运行命令"},
 }};
 
 const QStringList groups{"电脑", "手机和平板", "电视", "其他设备"};
@@ -445,6 +451,7 @@ private:
         bannerTitle->setStyleSheet("color: #ffffff; background: transparent;");
         bannerLayout->addWidget(bannerTitle);
         toolButtons[0] = sessionButton(modes[0]);
+        toolButtons[0]->setIcon(bundledControlIcon(modes[0].symbol, true, Qt::white));
         toolButtons[0]->setProperty("kind", "primary");
         bannerLayout->addWidget(toolButtons[0], 0, Qt::AlignLeft);
         layout->addWidget(banner);
@@ -483,6 +490,9 @@ private:
     QPushButton *sessionButton(Mode mode)
     {
         auto *button = new QPushButton(QString::fromUtf8(mode.title));
+        button->setIcon(bundledControlIcon(mode.symbol));
+        button->setToolTip(QString::fromUtf8(mode.description));
+        button->setAccessibleDescription(button->toolTip());
         connect(button, &QPushButton::clicked, this, [this, mode] {
 #ifdef Q_OS_WIN
             if (QLatin1String(mode.id) == "control"
@@ -821,8 +831,7 @@ int main(int argc, char **argv)
     app.setApplicationName("MeetDesk");
     const auto arguments = QCoreApplication::arguments().mid(1);
     const bool sessionMode = arguments.value(0) == "--meetdesk-session";
-    if (!(sessionMode && arguments.value(1) == "files"))
-        applyMeetDeskStyle();
+    applyMeetDeskStyle();
     if (sessionMode) {
         if (arguments.size() < 3 || arguments.size() > 4 || !arguments[2].startsWith("device:"))
             return 2;

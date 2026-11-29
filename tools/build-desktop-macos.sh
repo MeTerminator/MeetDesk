@@ -10,9 +10,10 @@ if [[ -n "${QT_DIR:-}" ]]; then
 fi
 
 cd "$root"
-cmake -S desktop/qt -B "$build_dir/qt" -DCMAKE_BUILD_TYPE=Release "${qt_args[@]}"
+cmake -S desktop/qt -B "$build_dir/qt" -DCMAKE_BUILD_TYPE=Release ${qt_args[@]+"${qt_args[@]}"}
 cmake --build "$build_dir/qt" --config Release --parallel
 cargo build --locked --release --bin meetdesk --target-dir "$build_dir/rust"
 cmake --install "$build_dir/qt" --config Release --prefix "$out_dir"
 install -m 755 "$build_dir/rust/release/meetdesk" "$out_dir/meetdesk.app/Contents/MacOS/meetdesk-core"
 codesign --force --sign - "$out_dir/meetdesk.app"
+printf 'Qt build artifacts: %s\nRun tools/package-macos.sh to assemble the runnable client with meetdesk-native, Moonlight, and Sunshine.\n' "$out_dir/meetdesk.app"

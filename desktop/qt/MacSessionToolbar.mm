@@ -426,6 +426,7 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
 
   auto* control = button(@"控制中心", @"switch.2", 99, true);
   attachMenu(control, controls, true);
+  control.toolTip = @"打开控制中心，调整画面、声音和会话工具";
   impl->add(@"controls", @"控制中心", control, NSToolbarItemVisibilityPriorityUser);
 
   impl->toolbar = [[NSToolbar alloc] initWithIdentifier:@"MeetDeskSession"];

@@ -40,7 +40,7 @@ RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在
 
 ### 构建设备控制台
 
-- **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。脚本将 Qt 应用和 Rust 核心部署到 `bin/desktop/meetdesk.app`。将同架构的 `meetdesk-native` 和串流组件放入 `bin/`，执行 `bash tools/package-macos.sh` 生成应用包和 DMG。最低 macOS 版本取决于构建时使用的 Qt。
+- **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。`bin/desktop/meetdesk.app` 是打包用的中间产物。执行 `MEETDESK_NATIVE_BIN=/path/to/meetdesk-native bash tools/package-macos.sh`，将同架构的原生引擎和 `bin/streaming/` 下的串流组件打入 `dist/MeetDesk.app` 和 DMG。完成后启动 `dist/MeetDesk.app`。最低 macOS 版本取决于构建时使用的 Qt。
 - **Windows**：安装同架构且包含 SVG 模块的 Qt 6.5 或更新版本、CMake、Visual Studio C++ 工具链及 Rust MSVC 工具链。在 Visual Studio Developer PowerShell 中执行 `powershell -File tools/build-desktop-windows.ps1 -QtDir C:/Qt/6.x.x/msvc2022_64`，把路径替换为实际的 Qt 安装目录。脚本将 Qt 应用、Rust 核心及 Qt 运行库部署到 `bin/desktop/`。
 - **Linux**：执行 `cargo build --locked --bin meetdesk`，使用现有 egui 控制台和 Sciter 会话窗口。Sciter 运行库的下载地址见 [RustDesk README](vendor/rustdesk/docs/README-ZH.md)。
 

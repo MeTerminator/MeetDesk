@@ -507,7 +507,11 @@ protected:
     painter.fillRect(rect(), QColor("#0b1420"));
     if (frame.isNull()) {
       painter.setPen(QColor("#c3d3e3"));
-      painter.drawText(rect(), Qt::AlignCenter, "等待远程画面…");
+      const auto center = rect().center();
+      static const auto displayIcon = bundledControlIcon("display", true, QColor("#b9cde8"));
+      displayIcon.paint(&painter, QRect(center.x() - 16, center.y() - 29, 32, 32));
+      painter.drawText(QRect(0, center.y() + 10, width(), fontMetrics().height() + 4),
+                       Qt::AlignCenter, "等待远端设备传回画面…");
     } else {
       painter.setRenderHint(QPainter::SmoothPixmapTransform);
       painter.drawImage(area(), frame);
@@ -1209,20 +1213,6 @@ private:
   int targetFps = 60;
   int lastCustomBitrate = 20;
 
-  static QIcon bundledControlIcon(const char* symbol, bool tint = true)
-  {
-    QPixmap image(controlMenuIconPath(QString::fromLatin1(symbol)));
-    if (image.isNull())
-      return {};
-    if (tint) {
-      QPainter painter(&image);
-      painter.setCompositionMode(QPainter::CompositionMode_SourceIn);
-      painter.fillRect(image.rect(), qApp->palette().color(QPalette::WindowText));
-    }
-    image.setDevicePixelRatio(2);
-    return QIcon(image);
-  }
-
   static QAction* withSymbol(QAction* action, const char* symbol,
                               QStyle::StandardPixmap fallback = QStyle::SP_FileDialogContentsView)
   {
@@ -1551,6 +1541,9 @@ private:
     }
     auto* control = new QToolButton;
     control->setText(controls->title());
+    control->setIcon(bundledControlIcon("command"));
+    control->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    control->setToolTip("打开控制中心，调整画面、声音和会话工具");
     control->setMenu(controls);
     control->setPopupMode(QToolButton::InstantPopup);
     bar->addWidget(control);
@@ -1875,7 +1868,8 @@ public:
       button->setIcon(icon);
 #endif
       button->setIconSize(QSize(14, 14));
-      button->setFixedWidth(30);
+      button->setFixedWidth(32);
+      button->setStyleSheet("padding: 2px;");
       ++symbol;
       bar->addWidget(button);
     }
@@ -2220,7 +2214,7 @@ public:
   explicit FileWindow(const QString& device)
     : SessionWindow(device)
   {
-    setWindowTitle("文件传输");
+    setWindowTitle("文件传输 · " + device);
     resize(962, 616);
     setMinimumSize(790, 540);
     auto* content = new QWidget;
@@ -2234,8 +2228,10 @@ public:
       name->setFont(font);
       name->setToolTip(name->text());
     }
-    upload = new QPushButton("发送 →");
-    download = new QPushButton("← 接收");
+    upload = new QPushButton("发送");
+    download = new QPushButton("接收");
+    upload->setIcon(style()->standardIcon(QStyle::SP_ArrowRight));
+    download->setIcon(style()->standardIcon(QStyle::SP_ArrowLeft));
     upload->setAccessibleName("将所选文件发送到远端");
     download->setAccessibleName("将所选文件接收到本机");
     for (auto* button : {upload, download}) {
@@ -2254,8 +2250,9 @@ public:
     remote = buildPane("远端 · " + device, true);
     auto addSide = [panes](FolderPane* pane, QLabel* name, QPushButton* send, bool remote) {
       auto* side = new QWidget;
+      side->setObjectName("card");
       auto* column = new QVBoxLayout(side);
-      column->setContentsMargins(0, 0, 0, 0);
+      column->setContentsMargins(10, 10, 10, 10);
       auto* heading = new QHBoxLayout;
       column->setSpacing(8);
       name->setMinimumWidth(1);
@@ -2506,7 +2503,7 @@ private:
         if (state == "已完成") ++completed;
       }
     }
-    counts->setText(QString("已完成 %1 项").arg(completed));
+    counts->setText(jobs.isEmpty() ? QStringLiteral("暂无传输任务") : QString("共 %1 项 · 已完成 %2 项").arg(jobs.size()).arg(completed));
     resume->setEnabled(waiting > 0);
     pause->setEnabled(running > 0);
     cancel->setEnabled(running + waiting > 0);

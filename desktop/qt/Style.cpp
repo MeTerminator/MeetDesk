@@ -9,14 +9,14 @@ applyMeetDeskStyle()
 {
   const auto native = qApp->palette();
   const bool dark = native.color(QPalette::Window).lightness() < 128;
-  const QColor background(dark ? "#111a25" : "#eff4f8");
+  const QColor background(dark ? "#111a25" : "#f8fbfd");
   const QColor surface(dark ? "#1a2735" : "#ffffff");
-  const QColor sidebar(dark ? "#16212e" : "#e5edf3");
+  const QColor sidebar(dark ? "#16212e" : "#f0f4f7");
   const QColor border(dark ? "#314357" : "#cfdde7");
   const QColor ink(dark ? "#e7f1f9" : "#132a3e");
   const QColor muted(dark ? "#a9bfd1" : "#4c667a");
-  const QColor accent(dark ? "#8fd3d1" : "#116a70");
-  const QColor selected(dark ? "#28464f" : "#d7ebeb");
+  const QColor accent(dark ? "#8fb9ff" : "#0b66dd");
+  const QColor selected(dark ? "#253e61" : "#def0ff");
 
   QPalette palette(native);
   palette.setColor(QPalette::Window, background);
@@ -47,15 +47,19 @@ applyMeetDeskStyle()
         }
         QPushButton:hover, QToolButton:hover { background: %7; border-color: %8; }
         QPushButton:focus, QToolButton:focus { border-color: %8; }
-        QPushButton:disabled, QToolButton:disabled { color: palette(mid); border-color: %4; background: %1; }
+        QPushButton:disabled, QToolButton:disabled { color: %6; border-color: %4; background: %1; }
         QPushButton[kind="primary"]:enabled {
-            background: #116a70; color: white; border: 1px solid #116a70; font-weight: 650; min-height: 30px;
+            background: #0b66dd; color: white; border: 1px solid #0b66dd; font-weight: 650; min-height: 30px;
         }
-        QPushButton[kind="primary"]:hover { background: #0c555a; }
+        QPushButton[kind="primary"]:enabled:hover { background: #1740b0; }
         QListWidget#navigation { background: %3; border: none; border-radius: 8px; outline: none; }
         QListWidget#navigation::item { min-height: 30px; padding: 2px 8px; margin: 2px 4px; border-radius: 6px; }
         QListWidget#navigation::item:selected { background: %7; color: %5; }
         QTreeWidget { background: %2; border: 1px solid %4; border-radius: 7px; }
+        QMenu { background: %2; color: %5; border: 1px solid %4; padding: 4px; }
+        QMenu::item { padding: 5px 22px; border-radius: 4px; }
+        QMenu::item:selected { background: %7; }
+        QMenu::item:disabled { color: %6; }
         QTreeWidget::item { min-height: 23px; }
         QHeaderView::section { background: %3; color: %5; padding: 5px; border: 0; border-bottom: 1px solid %4; }
         QGroupBox { border: 1px solid %4; border-radius: 8px; margin-top: 14px; padding-top: 11px; }
