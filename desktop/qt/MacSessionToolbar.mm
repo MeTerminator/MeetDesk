@@ -425,6 +425,7 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
   }
 
   auto* control = button(@"控制中心", @"switch.2", 99, true);
+  control.toolTip = @"打开控制中心";
   attachMenu(control, controls, true);
   impl->add(@"controls", @"控制中心", control, NSToolbarItemVisibilityPriorityUser);
 
@@ -487,7 +488,7 @@ MacSessionToolbar::setConnection(const QString& path, bool secured)
   impl->security.toolTip = !connected ? @"等待连接" : secured ? @"连接已加密" : @"连接未加密";
   [impl->security setAccessibilityLabel:impl->security.toolTip];
   impl->connection.contentTintColor = connected ? NSColor.systemGreenColor : NSColor.secondaryLabelColor;
-  impl->connection.toolTip = path.toNSString();
+  impl->connection.toolTip = [NSString stringWithFormat:@"%@ · 查看网络状态与传输统计", path.toNSString()];
 }
 
 void
