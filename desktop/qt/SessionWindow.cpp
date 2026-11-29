@@ -43,6 +43,8 @@
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QSvgRenderer>
+#include <QPixmapCache>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QStyle>
@@ -506,8 +508,8 @@ protected:
     QPainter painter(this);
     painter.fillRect(rect(), QColor("#0b1420"));
     if (frame.isNull()) {
-      painter.setPen(QColor("#c3d3e3"));
       const auto center = rect().center();
+      painter.setPen(QColor("#c3d3e3"));
       static const auto displayIcon = bundledControlIcon("display", true, QColor("#b9cde8"));
       displayIcon.paint(&painter, QRect(center.x() - 16, center.y() - 29, 32, 32));
       painter.drawText(QRect(0, center.y() + 10, width(), fontMetrics().height() + 4),
@@ -939,7 +941,8 @@ protected:
 #ifdef Q_OS_MACOS
       toolbar->setConnection(path, secured);
 #else
-      connection->setToolTip(path);
+      connection->setText(path);
+      connection->setToolTip("查看网络状态与传输统计");
 #endif
       refreshStats();
     } else if (type == "quality") {
@@ -1467,8 +1470,19 @@ private:
     auto* header = new QWidget;
     header->setObjectName("sessionBar");
     auto* bar = new QHBoxLayout(header);
-    bar->setContentsMargins(14, 8, 14, 8);
-    bar->addWidget(title(device));
+    bar->setContentsMargins(12, 5, 12, 5);
+    header->setStyleSheet(R"(
+      QToolButton, QPushButton { border:1px solid transparent; padding:2px 6px; }
+      QToolButton:hover, QPushButton:hover, QTabBar::tab:hover { background:palette(alternate-base); }
+      QToolButton:focus, QPushButton:focus { border-color:palette(highlight); }
+      QTabBar::tab { padding:5px 8px; margin:1px; border-radius:5px; color:palette(window-text); }
+      QTabBar::tab:selected { background:palette(highlight); color:palette(highlighted-text); }
+    )");
+    bar->setSpacing(6);
+    auto* deviceName = title(device);
+    deviceName->setMinimumWidth(1);
+    deviceName->setToolTip(device);
+    bar->addWidget(deviceName);
     if (securityMenu) {
       auto* security = new QToolButton;
       security->setIcon(securityMenu->menuAction()->icon());
@@ -1479,6 +1493,9 @@ private:
     }
     displayTabs = new QTabBar;
     displayTabs->setExpanding(false);
+    displayTabs->setDrawBase(false);
+    displayTabs->setElideMode(Qt::ElideRight);
+    displayTabs->setAccessibleName("选择远端显示屏");
     connect(displayTabs, &QTabBar::tabBarClicked, this, [this](int i) {
       if (i >= 0 && i != currentDisplay) selectDisplay(i);
     });
@@ -1513,7 +1530,9 @@ private:
     connection = new QToolButton;
     connection->setAccessibleName("网络状态");
     connection->setToolTip("网络状态");
-    connection->setIcon(QIcon::fromTheme("network-transmit-receive", style()->standardIcon(QStyle::SP_ComputerIcon)));
+    connection->setIcon(bundledControlIcon("point.3.connected.trianglepath.dotted"));
+    connection->setText("连接中");
+    connection->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
     auto* network = new QMenu(connection);
     auto* details = new QWidgetAction(network);
     networkDetails = new QLabel;
@@ -1525,6 +1544,8 @@ private:
     connection->setPopupMode(QToolButton::InstantPopup);
     bar->addWidget(connection);
     elapsed = label("00:00:00");
+    elapsed->setToolTip("连接时长");
+    elapsed->setAccessibleName("连接时长");
     bar->addWidget(elapsed);
     bar->addStretch();
     if (voice) {
@@ -1832,6 +1853,61 @@ private:
   }
 };
 
+// Original 20-unit outlines shared by the folder toolbar and transfer queue.
+namespace FileGlyph {
+constexpr auto back = "M12 4l-6 6 6 6";
+constexpr auto up = "M4 10l6-6 6 6 M10 4v12";
+constexpr auto refresh = "M16 8a6 6 0 1 0 0 5 M16 3v5h-5";
+constexpr auto create = "M2 6V4h6l2 2h8v10H2V6 M10 8v6 M7 11h6";
+constexpr auto file = "M5 2h7l4 4v12H5z M12 2v5h4";
+constexpr auto folder = "M2 4h6l2 2h8v10H2z";
+constexpr auto drive = "M4 4h12l2 8v4H2v-4z M2 12h16 M14 14h1";
+constexpr auto open = "M2 14V4h6l2 2h7v2 M2 16l3-7h14l-3 7z";
+constexpr auto play = "M6 4l10 6-10 6z";
+constexpr auto pause = "M7 4v12 M13 4v12";
+constexpr auto cancel = "M5 5l10 10 M15 5L5 15";
+constexpr auto clear = "M3 5h14 M8 5V3h4v2 M5 5l1 12h8l1-12 M8 8v6 M12 8v6";
+
+QIcon icon(const char* path)
+{
+  const auto palette = qApp->palette();
+  QIcon icon;
+  for (auto mode : {QIcon::Normal, QIcon::Disabled}) {
+    const auto color = palette.color(mode == QIcon::Disabled ? QPalette::Disabled : QPalette::Active,
+                                     QPalette::ButtonText).name();
+    const auto key = QStringLiteral("meetdesk-file/%1/%2").arg(color, QString::fromLatin1(path));
+    QPixmap pixmap;
+    if (!QPixmapCache::find(key, &pixmap)) {
+      const auto svg = QStringLiteral("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 20 20'>"
+          "<path d='%1' fill='none' stroke='%2' stroke-width='1.7' stroke-linecap='round' "
+          "stroke-linejoin='round'/></svg>").arg(QString::fromLatin1(path), color);
+      QSvgRenderer renderer(svg.toUtf8());
+      pixmap = QPixmap(64, 64);
+      pixmap.fill(Qt::transparent);
+      QPainter painter(&pixmap);
+      renderer.render(&painter);
+      painter.end();
+      pixmap.setDevicePixelRatio(4);
+      QPixmapCache::insert(key, pixmap);
+    }
+    icon.addPixmap(pixmap, mode);
+  }
+  return icon;
+}
+}
+
+QLabel* listHint(QTreeWidget* tree, const QString& message)
+{
+  auto* layout = new QVBoxLayout(tree->viewport());
+  auto* hint = new QLabel(message);
+  hint->setForegroundRole(QPalette::PlaceholderText);
+  hint->setWordWrap(true);
+  hint->setAlignment(Qt::AlignCenter);
+  hint->setAttribute(Qt::WA_TransparentForMouseEvents);
+  layout->addWidget(hint);
+  return hint;
+}
+
 class FolderPane : public QWidget
 {
 public:
@@ -1846,30 +1922,20 @@ public:
     outer->setSpacing(7);
     auto* bar = new QHBoxLayout;
     bar->setSpacing(5);
-#ifdef Q_OS_MACOS
-    const std::array macSymbols{"chevron.left", "chevron.up", "arrow.clockwise", "folder.badge.plus"};
-#endif
     back = new QPushButton("后退");
     up = new QPushButton("上级");
     auto* refresh = new QPushButton("刷新");
     auto* newFolder = new QPushButton("新建文件夹");
-    const std::array symbols{QStyle::SP_ArrowBack, QStyle::SP_ArrowUp,
-                             QStyle::SP_BrowserReload, QStyle::SP_FileDialogNewFolder};
+    const std::array glyphs{FileGlyph::back, FileGlyph::up, FileGlyph::refresh, FileGlyph::create};
     int symbol = 0;
     for (auto* button : { back, up, refresh, newFolder }) {
       button->setToolTip(button->text());
       button->setAccessibleName(button->text());
       button->setText({});
-      const auto icon = style()->standardIcon(symbols[symbol]);
-#ifdef Q_OS_MACOS
-      button->setIcon(QIcon::fromTheme(macSymbols[symbol], icon));
-      button->setAttribute(Qt::WA_MacSmallSize);
-#else
-      button->setIcon(icon);
-#endif
-      button->setIconSize(QSize(14, 14));
-      button->setFixedWidth(32);
-      button->setStyleSheet("padding: 2px;");
+      button->setIcon(FileGlyph::icon(glyphs[symbol]));
+      button->setObjectName("folderTool");
+      button->setIconSize(QSize(16, 16));
+      button->setFixedSize(28, 28);
       ++symbol;
       bar->addWidget(button);
     }
@@ -1897,9 +1963,10 @@ public:
     tree->header()->setMinimumSectionSize(28);
     tree->header()->setSectionResizeMode(QHeaderView::Interactive);
     tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
-    tree->header()->resizeSection(1, 135);
+    tree->header()->resizeSection(1, tree->fontMetrics().horizontalAdvance("0000-00-00 00:00") + 12);
     tree->header()->resizeSection(2, 54);
-    tree->header()->resizeSection(3, 92);
+    tree->header()->resizeSection(3, 72);
+    hint = listHint(tree, "等待读取目录");
     outer->addWidget(tree, 1);
     setEnabled(false);
 
@@ -1945,6 +2012,7 @@ public:
     });
   }
 
+  QLabel* hint;
   QTreeWidget* tree;
   QString path;
   bool windows = false;
@@ -1967,6 +2035,7 @@ public:
   {
     returning = false;
     locations->setEditText(path);
+    if (path.isEmpty()) hint->setText("无法读取目录");
   }
 
   void showFolder(const QString& folder, const QJsonArray& entries)
@@ -1979,6 +2048,8 @@ public:
     }
     returning = false;
     path = folder;
+    hint->setText("此目录为空");
+    hint->setVisible(entries.isEmpty());
     locations->setEditText(folder);
     locations->setToolTip(folder);
     back->setEnabled(!history.isEmpty());
@@ -1987,10 +2058,14 @@ public:
     tree->clear();
     QFileIconProvider icons;
     QList<QIcon> received;
+    const auto genericFile = FileGlyph::icon(FileGlyph::file);
+    const auto genericFolder = FileGlyph::icon(FileGlyph::folder);
+    const auto genericDrive = FileGlyph::icon(FileGlyph::drive);
     for (const auto item : entries) {
       const auto entry = item.toObject();
       const auto name = text(entry, "name");
       const bool directory = flag(entry, "directory");
+      const bool drive = flag(entry, "drive");
       const auto modified = entry["modified"].toInteger();
       const auto date = modified > 0
                           ? QDateTime::fromSecsSinceEpoch(modified).toLocalTime().toString("yyyy-MM-dd HH:mm")
@@ -2017,15 +2092,17 @@ public:
         }
         received.append(icon);
       } else {
-        icon = icons.icon(QFileInfo(flag(entry, "drive") ? name + "\\" : join(path, name)));
+        icon = icons.icon(QFileInfo(drive ? name + "\\" : join(path, name)));
       }
-      row->setIcon(0, icon.isNull() ? icons.icon(directory ? QFileIconProvider::Folder : QFileIconProvider::File) : icon);
+      if (icon.isNull())
+        icon = drive ? genericDrive : directory ? genericFolder : genericFile;
+      row->setIcon(0, icon);
       row->setFlags(row->flags() & ~Qt::ItemIsUserCheckable);
       row->setData(3, Qt::UserRole, directory ? 0 : entry["size"].toInteger());
       row->setTextAlignment(3, Qt::AlignRight | Qt::AlignVCenter);
       row->setData(0, Qt::UserRole, name);
       row->setData(0, Qt::UserRole + 1, directory);
-      row->setData(0, Qt::UserRole + 2, flag(entry, "drive"));
+      row->setData(0, Qt::UserRole + 2, drive);
       row->setToolTip(0, name);
     }
     setEnabled(true);
@@ -2186,23 +2263,20 @@ public:
     const bool running = state == "正在传输";
     const bool waiting = state == "等待继续";
     setAction(primary, running ? "暂停传输" : waiting ? "继续传输" : revealFileCaption,
-              running ? "pause.circle" : waiting ? "play.circle" : "folder",
-              running ? "Ⅱ" : waiting ? "▶" : "", QStyle::SP_DirOpenIcon);
+              running ? FileGlyph::pause : waiting ? FileGlyph::play : FileGlyph::open);
     setAction(secondary, running || waiting ? "取消传输" : "移除任务",
-              running || waiting ? "xmark.circle" : "trash",
-              running || waiting ? "×" : "", QStyle::SP_TrashIcon);
+              running || waiting ? FileGlyph::cancel : FileGlyph::clear);
   }
 
   QPushButton* const primary = new QPushButton(this);
   QPushButton* const secondary = new QPushButton(this);
 
 private:
-  void setAction(QPushButton* button, const QString& name, const QString& symbol, const QString& fallbackText,
-                 QStyle::StandardPixmap fallbackIcon)
+  void setAction(QPushButton* button, const QString& name, const char* glyph)
   {
-    const auto icon = QIcon::fromTheme(symbol, fallbackText.isEmpty() ? style()->standardIcon(fallbackIcon) : QIcon());
-    button->setIcon(icon);
-    button->setText(icon.isNull() ? fallbackText : QString());
+    if (button->accessibleName() == name)
+      return;
+    button->setIcon(FileGlyph::icon(glyph));
     button->setToolTip(name);
     button->setAccessibleName(name);
   }
@@ -2220,6 +2294,15 @@ public:
     auto* content = new QWidget;
     auto* layout = new QVBoxLayout(content);
     layout->setContentsMargins(16, 14, 16, 16);
+    setStyleSheet(R"(
+      QWidget#filePanel { background:palette(base); border:1px solid palette(midlight); border-radius:8px; }
+      QTreeWidget { border:0; background:palette(base); }
+      QHeaderView::section { background:palette(base); color:palette(window-text); padding:4px;
+                             border:0; border-bottom:1px solid palette(midlight); }
+      QPushButton#folderTool { background:transparent; border:1px solid transparent; border-radius:5px; padding:2px; }
+      QPushButton#folderTool:hover:enabled { background:palette(alternate-base); border-color:palette(midlight); }
+      QPushButton#folderTool:pressed, QPushButton#folderTool:focus { border-color:palette(highlight); }
+    )");
     localName = label(QSysInfo::machineHostName());
     remoteName = label(device);
     for (auto* name : {localName, remoteName}) {
@@ -2250,9 +2333,9 @@ public:
     remote = buildPane("远端 · " + device, true);
     auto addSide = [panes](FolderPane* pane, QLabel* name, QPushButton* send, bool remote) {
       auto* side = new QWidget;
-      side->setObjectName("card");
+      side->setObjectName("filePanel");
       auto* column = new QVBoxLayout(side);
-      column->setContentsMargins(10, 10, 10, 10);
+      column->setContentsMargins(10, 8, 10, 8);
       auto* heading = new QHBoxLayout;
       column->setSpacing(8);
       name->setMinimumWidth(1);
@@ -2280,8 +2363,9 @@ public:
     vertical->addWidget(panes);
 
     auto* transfers = new QWidget;
+    transfers->setObjectName("filePanel");
     auto* transferLayout = new QVBoxLayout(transfers);
-    transferLayout->setContentsMargins(0, 0, 0, 0);
+    transferLayout->setContentsMargins(10, 8, 10, 8);
     status->setContentsMargins(0, 0, 0, 0);
     auto* transferBar = new QHBoxLayout;
     auto* queueTitle = label("传输列表");
@@ -2295,20 +2379,15 @@ public:
     pause = new QAction("全部暂停", this);
     cancel = new QAction("全部取消", this);
     clear = new QAction("清除已结束任务", this);
-    const std::array symbols{"play.circle", "pause.circle", "xmark.circle", "trash"};
-#ifndef Q_OS_MACOS
-    const std::array fallbackIcons{QStyle::SP_MediaPlay, QStyle::SP_MediaPause,
-                                   QStyle::SP_DialogCancelButton, QStyle::SP_TrashIcon};
-#endif
+    const std::array glyphs{FileGlyph::play, FileGlyph::pause, FileGlyph::cancel, FileGlyph::clear};
     size_t symbolIndex = 0;
     for (auto* action : {resume, pause, cancel, clear}) {
-      auto* button = new QPushButton(action->text());
-#ifdef Q_OS_MACOS
-      button->setAttribute(Qt::WA_MacSmallSize);
-      button->setIcon(QIcon::fromTheme(symbols[symbolIndex]));
-#else
-      button->setIcon(QIcon::fromTheme(symbols[symbolIndex], style()->standardIcon(fallbackIcons[symbolIndex])));
-#endif
+      auto* button = new QPushButton;
+      button->setAccessibleName(action->text());
+      button->setToolTip(action->text());
+      button->setObjectName("folderTool");
+      button->setFixedSize(28, 28);
+      button->setIcon(FileGlyph::icon(glyphs[symbolIndex]));
       ++symbolIndex;
       connect(button, &QPushButton::clicked, action, &QAction::trigger);
       connect(action, &QAction::changed, button, [button, action] {
@@ -2335,6 +2414,7 @@ public:
     header->resizeSection(3, 145);
     header->resizeSection(4, 145);
     header->setSectionResizeMode(5, QHeaderView::ResizeToContents);
+    queueHint = listHint(queue, "选择本机文件后点击“发送”，或选择远端文件后点击“接收”。");
     transferLayout->addWidget(queue, 1);
     vertical->addWidget(transfers);
     vertical->setHandleWidth(8);
@@ -2490,6 +2570,7 @@ private:
   QTreeWidget* queue;
   QAction *resume, *pause, *cancel, *clear;
   QLabel* counts;
+  QLabel* queueHint;
 
   void updateQueue()
   {
@@ -2503,7 +2584,9 @@ private:
         if (state == "已完成") ++completed;
       }
     }
-    counts->setText(jobs.isEmpty() ? QStringLiteral("暂无传输任务") : QString("共 %1 项 · 已完成 %2 项").arg(jobs.size()).arg(completed));
+    queueHint->setVisible(jobs.isEmpty());
+    counts->setVisible(!jobs.isEmpty());
+    counts->setText(QString("共 %1 项 · 已完成 %2 项").arg(jobs.size()).arg(completed));
     resume->setEnabled(waiting > 0);
     pause->setEnabled(running > 0);
     cancel->setEnabled(running + waiting > 0);
@@ -2609,7 +2692,7 @@ private:
       const auto source = from->entryPath(selected);
       const auto target = to->join(to->path, selected->data(0, Qt::UserRole).toString());
       const int id = nextId++;
-      auto* row = addRow(id, incoming, source, target);
+      auto* row = addRow(id, incoming, source, target, selected->icon(0));
       if (!selected->data(0, Qt::UserRole + 1).toBool()) {
         row->setData(2, Qt::UserRole, selected->data(3, Qt::UserRole));
         updateProgress(row);
@@ -2622,7 +2705,7 @@ private:
     }
   }
 
-  QTreeWidgetItem* addRow(int id, bool incoming, const QString& source, const QString& target)
+  QTreeWidgetItem* addRow(int id, bool incoming, const QString& source, const QString& target, const QIcon& sourceIcon = {})
   {
     auto name = source;
     if ((incoming ? remote : local)->windows)
@@ -2630,8 +2713,12 @@ private:
     auto* row = new QTreeWidgetItem(queue, { QFileInfo(name).fileName(), "正在传输", {}, source, target });
     row->setData(0, Qt::UserRole, id);
     row->setData(0, Qt::UserRole + 1, incoming);
-    QFileIconProvider icons;
-    row->setIcon(0, icons.icon(QFileInfo(incoming ? target : source)));
+    if (!sourceIcon.isNull())
+      row->setIcon(0, sourceIcon);
+    else if (incoming)
+      row->setIcon(0, FileGlyph::icon(FileGlyph::file));
+    else
+      row->setIcon(0, QFileIconProvider().icon(QFileInfo(source)));
     row->setToolTip(0, row->text(0));
     row->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
     row->setToolTip(3, source);
