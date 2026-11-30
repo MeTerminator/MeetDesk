@@ -13,6 +13,11 @@ use super::{Action, LoginIdentity, Panel};
 #[serde(tag = "action", rename_all = "camelCase")]
 enum Request {
     Shutdown,
+    Wallpaper {
+        device: String,
+        #[serde(default)]
+        data: Option<String>,
+    },
     Refresh,
     Login {
         server: String,
@@ -80,12 +85,21 @@ pub(super) async fn run(panel: &Arc<Panel>, data: &Path) -> Result<()> {
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut output = tokio::io::stdout();
     while let Some(line) = input.next_line().await? {
-        match serde_json::from_str(&line) {
+        let response = match serde_json::from_str(&line) {
             Ok(Request::Shutdown) => break,
-            Ok(request) => state.update(panel, &path, request).await,
-            Err(_) => state.notice = Some("收到了无效的客户端请求。".into()),
-        }
-        let mut response = serde_json::to_vec(&state)?;
+            Ok(Request::Wallpaper { device, data }) => {
+                let result = wallpaper(panel, &device, data).await.unwrap_or_default();
+                serde_json::to_vec(&serde_json::json!({"wallpaperDevice":device,"data":result}))?
+            }
+            request => {
+                match request {
+                    Ok(request) => state.update(panel, &path, request).await,
+                    Err(_) => state.notice = Some("收到了无效的客户端请求。".into()),
+                }
+                serde_json::to_vec(&state)?
+            }
+        };
+        let mut response = response;
         response.push(b'\n');
         output.write_all(&response).await?;
         output.flush().await?;
@@ -95,6 +109,40 @@ pub(super) async fn run(panel: &Arc<Panel>, data: &Path) -> Result<()> {
         }
     }
     Ok(())
+}
+
+async fn wallpaper(panel: &Panel, device: &str, data: Option<String>) -> Result<String> {
+    anyhow::ensure!(
+        device.len() == 64 && device.bytes().all(|b| b.is_ascii_hexdigit()),
+        "设备身份无效"
+    );
+    let account = panel
+        .account()
+        .await
+        .ok_or_else(|| anyhow::anyhow!("请先登录"))?;
+    let path = format!("devices/{device}/wallpaper");
+    if let Some(data) = data {
+        anyhow::ensure!(device == account.welcome.device_id, "设备身份无效");
+        panel
+            .api(&account, reqwest::Method::PUT, &path)
+            .body(data)
+            .send()
+            .await?
+            .error_for_status()?;
+        Ok(String::new())
+    } else {
+        let mut response = panel
+            .api(&account, reqwest::Method::GET, &path)
+            .send()
+            .await?
+            .error_for_status()?;
+        let mut data = Vec::new();
+        while let Some(bytes) = response.chunk().await? {
+            anyhow::ensure!(data.len() + bytes.len() <= 96 * 1024, "壁纸过大");
+            data.extend_from_slice(&bytes);
+        }
+        Ok(String::from_utf8(data)?)
+    }
 }
 
 impl State {

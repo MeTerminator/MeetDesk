@@ -47,6 +47,8 @@ struct Registered {
     owner: String,
     #[serde(flatten)]
     device: Device,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    wallpaper: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     windows_sharing: Option<bool>,
     #[serde(skip)]
@@ -156,6 +158,12 @@ impl Broker {
                 get(ice_answer).put(ice_offer).post(publish_ice_answer),
             )
             .layer(DefaultBodyLimit::max(16 * 1024))
+            .route(
+                "/v1/devices/{id}/wallpaper",
+                get(wallpaper)
+                    .put(set_wallpaper)
+                    .layer(DefaultBodyLimit::max(96 * 1024)),
+            )
             .with_state(self)
     }
 
@@ -337,6 +345,7 @@ async fn login(
             name: input.name,
             platform: input.platform,
             arch: input.arch,
+            wallpaper_version: String::new(),
             online: false,
             sharing: false,
         };
@@ -345,6 +354,7 @@ async fn login(
             Registered {
                 owner: input.username.clone(),
                 device,
+                wallpaper: String::new(),
                 windows_sharing: None,
                 last_seen: None,
                 signaling_online: false,
@@ -398,6 +408,53 @@ async fn devices(
             })
             .collect(),
     ))
+}
+
+async fn wallpaper(
+    State(b): State<Arc<Broker>>,
+    headers: HeaderMap,
+    Route(id): Route<String>,
+) -> Result<String, ApiError> {
+    let state = b.registry()?;
+    let user = state.member(&headers)?;
+    let device = state
+        .devices
+        .get(&id)
+        .filter(|d| d.owner == user.owner && !d.wallpaper.is_empty())
+        .ok_or(NOT_FOUND)?;
+    Ok(device.wallpaper.clone())
+}
+
+async fn set_wallpaper(
+    State(b): State<Arc<Broker>>,
+    headers: HeaderMap,
+    Route(id): Route<String>,
+    data: String,
+) -> Result<StatusCode, ApiError> {
+    let mut state = b.registry()?;
+    let user = state.member(&headers)?;
+    if user.device != id {
+        return Err(NOT_FOUND);
+    }
+    let jpeg = base64::engine::general_purpose::STANDARD
+        .decode(&data)
+        .map_err(|_| (StatusCode::BAD_REQUEST, "无效壁纸"))?;
+    if !jpeg.starts_with(&[0xff, 0xd8, 0xff]) || !jpeg.ends_with(&[0xff, 0xd9]) {
+        return Err((StatusCode::BAD_REQUEST, "无效壁纸"));
+    }
+    let device = state.devices.get_mut(&id).ok_or(NOT_FOUND)?;
+    let version = format!("{:x}", Sha256::digest(&jpeg));
+    if version != device.device.wallpaper_version {
+        let old_version = std::mem::replace(&mut device.device.wallpaper_version, version);
+        let old_data = std::mem::replace(&mut device.wallpaper, data);
+        if b.persist(&state).is_err() {
+            let device = state.devices.get_mut(&id).ok_or(NOT_FOUND)?;
+            device.device.wallpaper_version = old_version;
+            device.wallpaper = old_data;
+            return Err(STORAGE_ERROR);
+        }
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[derive(Deserialize)]

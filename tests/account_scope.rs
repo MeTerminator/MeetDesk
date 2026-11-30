@@ -103,6 +103,59 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
         .await?;
     assert_eq!(list.len(), 2);
     assert!(list.iter().all(|device| device.id != foreign.device_id));
+    // Only the host can publish its cover, and only its account can retrieve it.
+    let cover = format!("{base}/devices/{}/wallpaper", b.device_id);
+    let preview = "/9j/2Q==";
+    assert_eq!(
+        client
+            .put(&cover)
+            .bearer_auth(&a.token)
+            .body(preview)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    client
+        .put(&cover)
+        .bearer_auth(&b.token)
+        .body(preview)
+        .send()
+        .await?
+        .error_for_status()?;
+    assert_eq!(
+        client
+            .get(&cover)
+            .bearer_auth(&a.token)
+            .send()
+            .await?
+            .text()
+            .await?,
+        preview
+    );
+    assert_eq!(
+        client
+            .get(&cover)
+            .bearer_auth(&foreign.token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let devices: Vec<Device> = client
+        .get(format!("{base}/devices"))
+        .bearer_auth(&a.token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(devices
+        .iter()
+        .any(|d| d.id == b.device_id && d.wallpaper_version.len() == 64));
+    assert!(devices
+        .iter()
+        .any(|d| d.id == a.device_id && d.wallpaper_version.is_empty()));
     let start = Start {
         target: b.device_id.clone(),
         mode: Mode::View,

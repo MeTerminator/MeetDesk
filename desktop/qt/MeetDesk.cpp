@@ -1,6 +1,13 @@
 #include "SessionWindow.h"
 #include "ControlMenuIcons.h"
 #include "ElidedLabel.h"
+#include "Wallpaper.h"
+
+#include <QBuffer>
+#include <QCryptographicHash>
+#include <QFutureWatcher>
+#include <QImageReader>
+#include <QtConcurrentRun>
 
 #ifdef __APPLE__
 #include "MacSessionToolbar.h"
@@ -170,6 +177,14 @@ public:
         setMinimumHeight(170);
     }
 
+    bool missingWallpaper() const { return cover.isNull(); }
+
+    void setWallpaper(const QPixmap &image)
+    {
+        cover = image;
+        update();
+    }
+
 protected:
     void paintEvent(QPaintEvent *) override
     {
@@ -192,7 +207,7 @@ protected:
     }
 
 private:
-    QPixmap cover{":/desktop-cover.jpg"};
+    QPixmap cover;
 };
 
 class DesktopWindow final : public QMainWindow {
@@ -232,6 +247,15 @@ public:
                 request({{"action", "refresh"}});
         });
         poll.start(8000);
+        wallpaperTimer.setInterval(60000);
+        connect(&wallpaperTimer, &QTimer::timeout, this, [this] { checkLocalWallpaper(); });
+        connect(&wallpaperJob, &QFutureWatcher<QByteArray>::finished, this, [this] {
+            const auto jpeg = wallpaperJob.result();
+            if (closing || jpeg.isEmpty() || wallpaperAccount != account()) return;
+            const auto id = value(account(), "deviceId");
+            if (wallpaperHash(jpeg) != value(device(id), "wallpaperVersion"))
+                wallpaperRequest(id, jpeg.toBase64());
+        });
 
 #ifdef Q_OS_WIN
         const auto program = QStringLiteral("/meetdesk-core.exe");
@@ -300,14 +324,40 @@ private:
     {
         while (core.canReadLine()) {
             const auto response = QJsonDocument::fromJson(core.readLine());
-            busy = false;
             if (!response.isObject()) {
+                busy = false;
                 errorText = "无法读取 MeetDesk 核心响应。";
                 render();
                 continue;
             }
+            const auto reply = response.object();
+            if (reply.contains("wallpaperDevice")) {
+                // Wallpaper transfers have their own replies and do not complete a UI action.
+                const auto data = QByteArray::fromBase64(value(reply, "data").toLatin1());
+                if (!selected.isEmpty() && value(reply, "wallpaperDevice") == selected && !data.isEmpty()
+                    && wallpaperHash(data) == value(device(selected), "wallpaperVersion")) {
+                    QBuffer buffer;
+                    buffer.setData(data);
+                    buffer.open(QIODevice::ReadOnly);
+                    QImageReader reader(&buffer, "JPEG");
+                    const auto size = reader.size();
+                    if (size.isValid() && size.width() <= 640 && size.height() <= 640)
+                        banner->setWallpaper(QPixmap::fromImage(reader.read()));
+                }
+                continue;
+            }
+            busy = false;
+            if (banner->missingWallpaper()) coverVersion.clear();
             const bool showSavedLogin = !loginIdentityLoaded || !account().isEmpty();
-            state = response.object();
+            const auto previousAccount = account();
+            state = reply;
+            if (previousAccount != account()) {
+                wallpaperTimer.stop();
+                if (!account().isEmpty()) {
+                    checkLocalWallpaper();
+                    wallpaperTimer.start();
+                }
+            }
             if (showSavedLogin && account().isEmpty()) {
                 loginIdentityLoaded = true;
                 const auto saved = state.value("savedLogin").toObject();
@@ -323,6 +373,25 @@ private:
             }
             render();
         }
+    }
+
+    static QString wallpaperHash(const QByteArray &jpeg)
+    {
+        return QString::fromLatin1(QCryptographicHash::hash(jpeg, QCryptographicHash::Sha256).toHex());
+    }
+
+    void wallpaperRequest(const QString &id, const QByteArray &upload = {})
+    {
+        QJsonObject message{{"action", "wallpaper"}, {"device", id}};
+        if (!upload.isEmpty()) message.insert("data", QString::fromLatin1(upload));
+        core.write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
+    }
+
+    void checkLocalWallpaper()
+    {
+        if (closing || account().isEmpty() || wallpaperJob.isRunning()) return;
+        wallpaperAccount = account();
+        wallpaperJob.setFuture(QtConcurrent::run(desktopWallpaperPreview));
     }
 
     void disconnected(const QString &details)
@@ -522,7 +591,7 @@ private:
         deviceStatus->setWordWrap(true);
         layout->addWidget(deviceStatus);
 
-        auto *banner = new DeviceCover;
+        banner = new DeviceCover;
         auto *bannerLayout = new QVBoxLayout(banner);
         bannerLayout->setContentsMargins(21, 16, 21, 18);
         bannerLayout->addStretch();
@@ -630,6 +699,13 @@ private:
         updateTreeActions();
 
         const auto current = device(selected);
+        const auto version = value(current, "wallpaperVersion");
+        if (coverDevice != selected || coverVersion != version) {
+            coverDevice = selected;
+            coverVersion = version;
+            banner->setWallpaper({});
+            if (!selected.isEmpty() && !version.isEmpty()) wallpaperRequest(selected);
+        }
         content->setCurrentIndex(current.isEmpty() ? 0 : 1);
         if (current.isEmpty())
             return;
@@ -860,6 +936,12 @@ private:
 
     QProcess core;
     QTimer poll;
+    QTimer wallpaperTimer;
+    QFutureWatcher<QByteArray> wallpaperJob;
+    QJsonObject wallpaperAccount;
+    QString coverDevice;
+    QString coverVersion;
+    DeviceCover *banner;
     QJsonObject state;
     QJsonArray renderedDevices;
     QString renderedLocal;

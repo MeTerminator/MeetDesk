@@ -55,6 +55,8 @@ pub struct Device {
     pub name: String,
     pub platform: String,
     pub arch: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub wallpaper_version: String,
     #[serde(default)]
     pub online: bool,
     #[serde(default)]
