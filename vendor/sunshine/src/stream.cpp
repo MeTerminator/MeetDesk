@@ -29,6 +29,7 @@ extern "C" {
 #include "input.h"
 #include "logging.h"
 #include "network.h"
+#include "packet_pacing.h"
 #include "platform/common.h"
 #include "process.h"
 #include "stream.h"
@@ -1653,18 +1654,12 @@ namespace stream {
       }
 
       try {
-        // Use around 80% of 1Gbps          1Gbps            percent    ms     packet      byte
-        size_t ratecontrol_packets_in_1ms = std::giga::num * 80 / 100 / 1000 / blocksize / 8;
-
-        // Send less than 64K in a single batch.
-        // On Windows, batches above 64K seem to bypass SO_SNDBUF regardless of its size,
-        // appear in "Other I/O" and begin waiting for interrupts.
-        // This gives inconsistent performance so we'd rather avoid it.
-        size_t send_batch_size = 64 * 1024 / blocksize;
-        // Also don't exceed 64 packets, which can happen when Moonlight requests
-        // unusually small packet size.
-        // Generic Segmentation Offload on Linux can't do more than 64.
-        send_batch_size = std::min<size_t>(64, send_batch_size);
+        // Spread ordinary frames over the frame interval. Twofold headroom
+        // covers FEC and size variation. Bound the pacing delay for an IDR so
+        // a single oversized frame cannot stall the broadcast worker.
+        const auto pacing = video::packet_pacing(blocksize, payload.size(), fecPercentage,
+          video::pacing_budget_kbps(session->config.monitor.bitrate), session->config.monitor.framerate);
+        const auto send_batch_size = pacing.batch;
 
         // Don't ignore the last ratecontrol group of the previous frame
         auto ratecontrol_frame_start = std::max(ratecontrol_next_frame_start, std::chrono::steady_clock::now());
@@ -1767,14 +1762,17 @@ namespace stream {
               // Do pacing within the frame.
               // Also trigger pacing before the first send_batch() of the frame
               // to account for the last send_batch() of the previous frame.
-              if (ratecontrol_group_packets_sent >= ratecontrol_packets_in_1ms || ratecontrol_frame_packets_sent == 0) {
+              if (ratecontrol_group_packets_sent >= send_batch_size || ratecontrol_frame_packets_sent == 0) {
                 auto due = ratecontrol_frame_start +
-                           std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                             ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
+                           pacing.packet_interval * static_cast<int64_t>(ratecontrol_frame_packets_sent);
 
                 auto now = std::chrono::steady_clock::now();
                 if (now < due) {
                   timer->sleep_for(due - now);
+                } else if (now - due > 1ms) {
+                  // A preempted worker must not spend accumulated pacing
+                  // credit in a burst when it resumes.
+                  ratecontrol_frame_start += now - due;
                 }
 
                 ratecontrol_group_packets_sent = 0;
@@ -1814,8 +1812,7 @@ namespace stream {
 
           // remember this in case the next frame comes immediately
           ratecontrol_next_frame_start = ratecontrol_frame_start +
-                                         std::chrono::duration_cast<std::chrono::nanoseconds>(1ms) *
-                                           ratecontrol_frame_packets_sent / ratecontrol_packets_in_1ms;
+                                         pacing.packet_interval * static_cast<int64_t>(ratecontrol_frame_packets_sent);
 
           frame_network_latency_logger.second_point_now_and_log();
 

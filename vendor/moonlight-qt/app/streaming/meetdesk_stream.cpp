@@ -29,12 +29,38 @@ extern "C" {
 #include <string>
 
 #ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <initguid.h>
+#include <d3d11.h>
+#include <wrl/client.h>
 #include <fcntl.h>
 #include <io.h>
 #endif
 
 namespace {
 using Clock = std::chrono::steady_clock;
+
+#ifdef Q_OS_WIN
+// Older adapters can decode AVC in hardware but only decode HEVC on the CPU.
+// Query the coded dimensions too, since decoder limits vary by generation.
+bool preferHardwareAvc(int width, int height)
+{
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11VideoDevice> video;
+    if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0,
+                                 D3D11_SDK_VERSION, &device, nullptr, nullptr)) ||
+        FAILED(device.As(&video))) return false;
+    const auto supports = [&](const GUID& profile) {
+        D3D11_VIDEO_DECODER_DESC desc{profile, UINT(width), UINT(height), DXGI_FORMAT_NV12};
+        UINT count = 0;
+        return SUCCEEDED(video->GetVideoDecoderConfigCount(&desc, &count)) && count > 0;
+    };
+    return !supports(D3D11_DECODER_PROFILE_HEVC_VLD_MAIN) && supports(D3D11_DECODER_PROFILE_H264_VLD_NOFGT);
+}
+#endif
 
 // The Qt session displays sRGB. Convert HDR10 PQ to linear BT.2020 before
 // gamut conversion and roll highlights off above the desktop's midtones.
@@ -116,31 +142,44 @@ public:
         decoder->thread_count = std::clamp(std::thread::hardware_concurrency(), 2u, 8u);
         decoder->thread_type = FF_THREAD_SLICE;
         decoder->flags |= AV_CODEC_FLAG_LOW_DELAY;
-        // Let FFmpeg negotiate the device format for this stream profile.
-#if defined(Q_OS_MACOS) || defined(Q_OS_WIN)
-#ifdef Q_OS_MACOS
-        const auto device = AV_HWDEVICE_TYPE_VIDEOTOOLBOX;
+        decoder->get_format = [](AVCodecContext* ctx, const AVPixelFormat* formats) {
+            // FFmpeg calls back again without a rejected format if profile or
+            // surface allocation fails. Try the remaining backends in order.
+#if defined(Q_OS_WIN)
+            // A hybrid laptop can present on the iGPU and decode HEVC RExt on NVDEC.
+            // Direct3D defaults to the presentation adapter, CUDA selects an NVIDIA GPU.
+            const auto* input = av_pix_fmt_desc_get(ctx->sw_pix_fmt);
+            const bool fullChroma = ctx->codec_id == AV_CODEC_ID_HEVC && input &&
+                                    input->nb_components >= 3 && !input->log2_chroma_w && !input->log2_chroma_h;
+            const AVHWDeviceType devices[] = {fullChroma ? AV_HWDEVICE_TYPE_CUDA : AV_HWDEVICE_TYPE_NONE,
+                                              AV_HWDEVICE_TYPE_D3D11VA, av_hwdevice_find_type_by_name("d3d12va"),
+                                              AV_HWDEVICE_TYPE_DXVA2, fullChroma ? AV_HWDEVICE_TYPE_NONE : AV_HWDEVICE_TYPE_CUDA,
+                                              AV_HWDEVICE_TYPE_VULKAN};
+#elif defined(Q_OS_MACOS)
+            const AVHWDeviceType devices[] = {AV_HWDEVICE_TYPE_VIDEOTOOLBOX};
 #else
-        const auto device = AV_HWDEVICE_TYPE_D3D11VA;
+            const AVHWDeviceType devices[] = {AV_HWDEVICE_TYPE_VAAPI, AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_VDPAU};
 #endif
-        for (int i = 0; const auto* config = avcodec_get_hw_config(codec, i); ++i) {
-            if (config->device_type != device || !(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
-                continue;
-            if (av_hwdevice_ctx_create(&decoder->hw_device_ctx, device, nullptr, nullptr, 0) == 0) {
-                hwFormat = config->pix_fmt;
-                decoder->opaque = this;
-                decoder->get_format = [](AVCodecContext* ctx, const AVPixelFormat* formats) {
-                    auto wanted = static_cast<FrameOutput*>(ctx->opaque)->hwFormat;
-                    for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f)
-                        if (*f == wanted) return wanted;
-                    for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f)
-                        if (!(av_pix_fmt_desc_get(*f)->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *f;
-                    return AV_PIX_FMT_NONE;
-                };
+            av_buffer_unref(&ctx->hw_device_ctx);
+            if (qEnvironmentVariableIntValue("MEETDESK_SOFTWARE_DECODE") != 1) {
+                for (auto device : devices) {
+                    if (device == AV_HWDEVICE_TYPE_NONE) continue;
+                    for (int i = 0; const auto* config = avcodec_get_hw_config(ctx->codec, i); ++i) {
+                        if (config->device_type != device || !(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX))
+                            continue;
+                        for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f) {
+                            if (*f == config->pix_fmt && av_hwdevice_ctx_create(&ctx->hw_device_ctx, device, nullptr, nullptr, 0) == 0)
+                                return *f;
+                        }
+                    }
+                }
             }
-            break;
-        }
-#endif
+            for (auto f = formats; *f != AV_PIX_FMT_NONE; ++f) {
+                const auto* desc = av_pix_fmt_desc_get(*f);
+                if (desc && !(desc->flags & AV_PIX_FMT_FLAG_HWACCEL)) return *f;
+            }
+            return AV_PIX_FMT_NONE;
+        };
         const int result = avcodec_open2(decoder, codec, nullptr);
         if (result == 0) {
             writer = std::thread([this] { writeLatest(); });
@@ -276,6 +315,11 @@ private:
                     av_frame_copy_props(download, next) < 0) image = nullptr;
                 else image = download;
             }
+            if (image && lastMode < 0) {
+                std::fprintf(stderr, "MeetDesk decoder output: %s -> %s, %dx%d\n",
+                             av_get_pix_fmt_name(AVPixelFormat(next->format)),
+                             av_get_pix_fmt_name(AVPixelFormat(image->format)), image->width, image->height);
+            }
             const bool ok = image && writeFrame(image, hdrActive, next->hw_frames_ctx != nullptr);
             av_frame_free(&next);
             if (ok) ++presented;
@@ -368,7 +412,6 @@ private:
     AVPacket* packet = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
     AVFrame* download = av_frame_alloc();
-    AVPixelFormat hwFormat = AV_PIX_FMT_NONE;
     std::atomic<unsigned> presented{0};
     SwsContext* converter = nullptr;
     std::vector<uint8_t> pixels;
@@ -467,6 +510,11 @@ int runMeetDeskStream(int argc, char* argv[])
         } else if (trueColor && (codecs & SCM_H264_HIGH8_444)) {
             config.supportedVideoFormats = VIDEO_FORMAT_H264_HIGH8_444;
         }
+#ifdef Q_OS_WIN
+        if (qEnvironmentVariableIntValue("MEETDESK_SOFTWARE_DECODE") != 1 &&
+            !hdr && !trueColor && config.supportedVideoFormats == VIDEO_FORMAT_H265 &&
+            preferHardwareAvc(width, height)) config.supportedVideoFormats = VIDEO_FORMAT_H264;
+#endif
         config.colorSpace = COLORSPACE_REC_709;
         config.colorRange = COLOR_RANGE_LIMITED;
         config.encryptionFlags = ENCFLG_ALL;

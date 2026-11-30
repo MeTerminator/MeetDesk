@@ -68,6 +68,7 @@ write("src/meetdesk_file_locations.rs", (root / "native/file_locations.rs").read
 write("src/meetdesk_paths.rs", (root / "native/paths.rs").read_text(encoding="utf-8"))
 replace("Cargo.toml", '[dependencies]\n', '[dependencies]\ntempfile = "=3.10.1"\n')
 replace("Cargo.lock", ' "termios 0.3.3",\n "tiny-skia",', ' "tempfile",\n "termios 0.3.3",\n "tiny-skia",')
+write("src/meetdesk_debug.rs", (root / "native/session_debug.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_sunshine.rs", (root / "native/sunshine.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight.rs", (root / "native/moonlight.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight_relay.rs", (root / "native/moonlight_relay.rs").read_text(encoding="utf-8"))
@@ -75,7 +76,7 @@ write("src/meetdesk_streaming_paths.rs", '#![allow(dead_code)]\n' + (root / "src
 write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text(encoding="utf-8"))
 (source / "src/bin").mkdir(exist_ok=True)
 write("src/bin/meetdesk-native.rs", "#![cfg_attr(windows, windows_subsystem = \"windows\")]\nfn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
-replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[cfg(any(target_os = \"macos\", target_os = \"linux\", windows))]\nmod meetdesk_qt_session;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
+replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_debug;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[cfg(any(target_os = \"macos\", target_os = \"linux\", windows))]\nmod meetdesk_qt_session;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
 replace(
     "libs/hbb_common/src/config.rs",
     "    pub fn path<P: AsRef<Path>>(p: P) -> PathBuf {",
@@ -376,7 +377,7 @@ message Misc {""",
 replace(
     message_proto,
     "    DisplayScale change_display_scale = 40;",
-    "    DisplayScale change_display_scale = 40;\n    uint32 meetdesk_embedded_active = 50007;\n    bytes meetdesk_moonlight_relay = 50002;\n    MeetdeskStreamRequest meetdesk_embedded_request = 50005;\n    MeetdeskStreamOffer meetdesk_stream_offer = 50006;\n    MeetdeskStreamProfile meetdesk_stream_profile = 50008;\n    bool meetdesk_secure_desktop = 50009;\n    bool meetdesk_host_mute = 50010;",
+    "    DisplayScale change_display_scale = 40;\n    uint32 meetdesk_embedded_active = 50007;\n    bytes meetdesk_moonlight_relay = 50002;\n    MeetdeskStreamRequest meetdesk_embedded_request = 50005;\n    MeetdeskStreamOffer meetdesk_stream_offer = 50006;\n    MeetdeskStreamProfile meetdesk_stream_profile = 50008;\n    bool meetdesk_secure_desktop = 50009;\n    bool meetdesk_host_mute = 50010;\n    string meetdesk_session_debug = 50011;",
 )
 replace(
     connection,
@@ -423,6 +424,7 @@ replace(
     """        let (moonlight_tx, mut moonlight_rx) = mpsc::channel::<crate::meetdesk_moonlight_relay::Queued>(128);
         let mut stream_start = hbb_common::tokio::task::JoinSet::new();
         let mut stream_host: Option<crate::meetdesk_sunshine::Host> = None;
+        let mut diagnostics = crate::meetdesk_debug::Endpoint::default();
         let mut stream_request_id = 0;
         #[cfg(windows)]
         let mut meetdesk_secure_desktop = false;
@@ -464,6 +466,14 @@ replace(
                                                 crate::meetdesk_session::grant_live(&grant.id)
                                             });
                                         match misc.union.as_ref() {
+                                            Some(misc::Union::MeetdeskSessionDebug(packet)) => {
+                                                if stream_authorized() {
+                                                    if let Some(reply) = diagnostics.respond(packet, stream_host.as_mut()) {
+                                                        if conn.stream.send(&reply).await.is_err() { break; }
+                                                    }
+                                                }
+                                                continue;
+                                            }
                                             Some(misc::Union::MeetdeskEmbeddedRequest(request)) => {
                                                 if request.id > stream_request_id && stream_authorized() {
                                                     stream_request_id = request.id;
@@ -671,6 +681,9 @@ replace(
                                     break;
                                 }
                             }
+                            if let Some(msg) = kernel_round.as_mut().and_then(|round| round.debug_poll()) {
+                                if peer.send(&msg).await.is_err() { break; }
+                            }
                             let active = kernel_round.as_mut().map(|round| round.poll()).unwrap_or(0);
                             if active != moonlight_active {
                                 moonlight_active = active;
@@ -713,6 +726,10 @@ replace(
                 return true;
             }
             if let Some(message::Union::Misc(misc)) = msg_in.union.as_ref() {
+                if let Some(misc::Union::MeetdeskSessionDebug(packet)) = misc.union.as_ref() {
+                    if let Some(round) = kernel_round.as_mut() { round.diagnostics.receive(packet); }
+                    return true;
+                }
                 if let Some(misc::Union::MeetdeskSecureDesktop(secure)) = misc.union.as_ref() {
                     if let Some(request) = kernel_round.as_mut().and_then(|round| round.set_secure_desktop(*secure)) {
                         if peer.send(&request).await.is_err() {

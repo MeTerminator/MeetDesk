@@ -14,6 +14,8 @@ use hbb_common::{
 use crate::meetdesk_moonlight_relay::{endpoint, Relay, Sender, TCP, UDP};
 
 pub(super) struct Host {
+    debug_offset: u64,
+    pub(super) debug_profile: Option<(u32, u32, u32)>,
     offer: MeetdeskStreamOffer,
     relay: Relay,
     process: Option<(tokio::process::Child, tempfile::TempDir)>,
@@ -89,9 +91,29 @@ impl Host {
                 token,
                 ..Default::default()
             },
+            debug_offset: 0,
+            debug_profile: None,
             relay,
             process: Some((process, data)),
         })
+    }
+
+    pub(super) fn debug_frames(&mut self) -> Option<[f64; 3]> {
+        use std::io::{Read, Seek, SeekFrom};
+        let mut file = std::fs::File::open(self.process.as_ref()?.1.path().join("sunshine.log")).ok()?;
+        let size = file.metadata().ok()?.len();
+        if self.debug_offset == size { return None; }
+        let start = if self.debug_offset > size { 0 } else { self.debug_offset }.max(size.saturating_sub(16384));
+        file.seek(SeekFrom::Start(start)).ok()?;
+        let mut bytes = Vec::new();
+        file.take(size - start).read_to_end(&mut bytes).ok()?;
+        let complete = bytes.iter().rposition(|b| *b == b'\n')? + 1;
+        self.debug_offset = start + complete as u64;
+        let text = String::from_utf8_lossy(&bytes[..complete]);
+        let tail = text.lines().rev().find_map(|s| s.split_once("MeetDesk host frames: ").map(|(_,v)| v))?;
+        let mut fields = tail.split_ascii_whitespace();
+        let mut number = |prefix: &str| fields.next()?.strip_prefix(prefix)?.parse::<f64>().ok().filter(|x| x.is_finite());
+        Some([number("target=")?, number("capture_fps=")?, number("encode_fps=")?])
     }
 
     pub(super) fn offer(&self) -> MeetdeskStreamOffer {
@@ -126,7 +148,9 @@ impl Host {
         } else {
             format!("profile {} {}\n", profile.fps, profile.bitrate_kbps)
         };
-        stdin.write_all(command.as_bytes()).await
+        stdin.write_all(command.as_bytes()).await?;
+        self.debug_profile = Some((profile.width, profile.height, profile.bitrate_kbps));
+        Ok(())
     }
 
     pub(super) fn receive(&self, payload: &[u8]) {

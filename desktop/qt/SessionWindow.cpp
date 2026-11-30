@@ -1,3 +1,4 @@
+#include "SessionDiagnostics.h"
 #include "SessionWindow.h"
 #include "ElidedLabel.h"
 #include "ControlMenuIcons.h"
@@ -159,6 +160,7 @@ struct Inbox
   std::mutex mutex;
   std::deque<QJsonObject> events;
   QImage latest;
+  QImage spare;
   bool closed = false;
   QObject* receiver = nullptr;
   bool scheduled = false;
@@ -231,11 +233,18 @@ readPackets(const std::shared_ptr<Inbox>& inbox)
       const auto h = qFromLittleEndian<quint32>(dimensions + 4);
       if (!w || !h || w > 16384 || h > 16384 || quint64(w) * h * 4 != size - 9)
         break;
-      QImage frame(w, h, QImage::Format_RGB32);
+      QImage frame;
+      {
+        std::lock_guard lock(inbox->mutex);
+        frame.swap(inbox->spare);
+      }
+      if (frame.size() != QSize(int(w), int(h)) || !frame.isDetached())
+        frame = QImage(w, h, QImage::Format_RGB32);
       if (frame.isNull() || std::fread(frame.bits(), 1, size - 9, stdin) != size - 9)
         break;
       std::lock_guard lock(inbox->mutex);
-      inbox->latest = std::move(frame);
+      inbox->latest.swap(frame);
+      if (!frame.isNull()) inbox->spare = std::move(frame);
       inbox->notify();
     } else {
       break;
@@ -346,6 +355,13 @@ protected:
   {
     send({ { "action", "close" } });
     event->accept();
+  }
+
+  void recycleFrame(QImage image)
+  {
+    if (image.isNull()) return;
+    std::lock_guard lock(inbox->mutex);
+    if (inbox->spare.isNull()) inbox->spare = std::move(image);
   }
 
   virtual void showFrame(QImage) {}
@@ -480,6 +496,8 @@ public:
   }
 
   QImage frame;
+  quint64 paintedFrames = 0;
+  qint64 lastPaintedImage = 0;
   QRect remote;
   double remoteScale = 1.0;
   bool macPeer = false;
@@ -507,7 +525,8 @@ protected:
   void paintEvent(QPaintEvent*) override
   {
     QPainter painter(this);
-    painter.fillRect(rect(), QColor("#0b1420"));
+    const QRect destination = frame.isNull() ? QRect{} : area();
+    if (!destination.contains(rect())) painter.fillRect(rect(), QColor("#0b1420"));
     if (frame.isNull()) {
       const auto center = rect().center();
       painter.setPen(QColor("#c3d3e3"));
@@ -516,8 +535,18 @@ protected:
       painter.drawText(QRect(0, center.y() + 10, width(), fontMetrics().height() + 4),
                        Qt::AlignCenter, "等待远端设备传回画面…");
     } else {
-      painter.setRenderHint(QPainter::SmoothPixmapTransform);
-      painter.drawImage(area(), frame);
+      if (frame.cacheKey() != lastPaintedImage) {
+        lastPaintedImage = frame.cacheKey();
+        ++paintedFrames;
+      }
+      const QSize pixels = (QSizeF(destination.size()) * devicePixelRatioF()).toSize();
+      if (!pixels.isEmpty() && (pixels.width() < frame.width() || pixels.height() < frame.height())) {
+        // Area resampling includes all contributing texels during minification.
+        painter.drawImage(destination, frame.scaled(pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+      } else {
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, pixels != frame.size());
+        painter.drawImage(destination, frame);
+      }
     }
     if (!stats.isEmpty()) {
       painter.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
@@ -607,6 +636,7 @@ private:
   QSet<int> buttons;
   QPoint last;
 
+public:
   QRect area() const
   {
     if (sizing == Sizing::Stretch || frame.isNull())
@@ -617,6 +647,7 @@ private:
     return QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size);
   }
 
+private:
   void key(QKeyEvent* event, bool down)
   {
     if (viewOnly || frame.isNull())
@@ -723,6 +754,17 @@ public:
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     auto* controls = new QMenu("控制中心", this);
+#ifdef Q_OS_WIN
+    controls->setMinimumWidth(254);
+    controls->setStyleSheet(R"(
+      QMenu {font:14px "Microsoft YaHei UI";color:#191919;background:#fafbfd;border:1px solid #dedfe1;border-radius:7px;padding:2px 0;}
+      QMenu::item {height:26px;margin:3px 5px;padding:0 26px 0 9px;border-radius:3px;}
+      QMenu::item:selected,QMenu::item:pressed {background:rgba(0,0,0,13);} QMenu::item:disabled {color:#93989d;}
+      QMenu::separator {height:1px;background:#dedfe1;margin:2px 10px;}
+      QMenu::right-arrow {image:url(:/session/menu-arrow.svg);width:14px;height:14px;}
+      QMenu::indicator:checked {image:url(:/session/menu-radio.svg);width:20px;height:20px;}
+    )");
+#endif
     displayMenu = controls->addMenu("显示屏");
     withSymbol(displayMenu->menuAction(), "display", QStyle::SP_ComputerIcon);
     displayMenu->setEnabled(false);
@@ -758,6 +800,7 @@ public:
     auto* more = new QMenu("更多", controls);
     withSymbol(more->menuAction(), "command", QStyle::SP_FileDialogDetailedView);
     buildQualityMenu(controls, more);
+    more->addAction("会话调试…", this, [this] { SessionDiagnostics::show(this); });
     buildWindowMenu(controls);
     buildSoundMenu(controls);
 
@@ -815,6 +858,9 @@ public:
     withSymbol(disconnect, "rectangle.portrait.and.arrow.right", QStyle::SP_DialogCloseButton);
 
 #ifndef Q_OS_MACOS
+#ifdef Q_OS_WIN
+    setWindowFlag(Qt::FramelessWindowHint);
+#endif
     layout->addWidget(buildQtHeader(controls));
 #endif
     layout->addWidget(status);
@@ -826,6 +872,7 @@ public:
     toastTimer = new QTimer(this);
     toastTimer->setSingleShot(true);
     connect(toastTimer, &QTimer::timeout, sessionToast, &QWidget::hide);
+    screen->installEventFilter(this);
     layout->addWidget(screen, 1);
     setCentralWidget(content);
 #ifdef Q_OS_MACOS
@@ -844,7 +891,10 @@ protected:
     if (!clock.isValid())
       clock.start();
     status->hide();
-    screen->frame = std::move(image);
+    const bool resized = screen->frame.size() != image.size();
+    screen->frame.swap(image);
+    recycleFrame(std::move(image));
+    if (resized) applyRemoteCursor();
     screen->update();
   }
 
@@ -877,6 +927,7 @@ protected:
         const auto geometry = items.at(currentDisplay).toObject();
         if (geometry.contains("scale") && number(geometry, "width") > 0 && number(geometry, "height") > 0) {
           screen->setRemoteGeometry(geometry);
+          applyRemoteCursor();
           refreshResolution();
         }
       }
@@ -1058,6 +1109,7 @@ protected:
       setFrameRateLabel(number(event, "targetFps"));
       setEncoding(text(event, "quality"));
       hdrRequested = flag(event, "hdrRequested");
+      softwareDecode->setChecked(flag(event, "softwareDecode"));
       trueColorRequested = flag(event, "trueColorRequested");
       refreshVideoMode();
       if (clipboard)
@@ -1087,6 +1139,40 @@ protected:
     }
   }
 
+  bool eventFilter(QObject* object, QEvent* event) override
+  {
+    if (object == screen && event->type() == QEvent::Resize) applyRemoteCursor();
+    return SessionWindow::eventFilter(object, event);
+  }
+
+#ifdef Q_OS_WIN
+  bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
+  {
+    const auto* msg = static_cast<const MSG*>(message);
+    if (msg->message == WM_NCHITTEST && !isFullScreen()) {
+      POINT client = {short(LOWORD(msg->lParam)), short(HIWORD(msg->lParam))};
+      ScreenToClient(msg->hwnd, &client);
+      const QPoint point = (QPointF(client.x, client.y) / devicePixelRatioF()).toPoint();
+      if (!isMaximized()) {
+        const bool l = point.x() < 5, r = point.x() >= width() - 5;
+        const bool t = point.y() < 5, b = point.y() >= height() - 5;
+        if (l || r || t || b) {
+          *result = t ? (l ? HTTOPLEFT : r ? HTTOPRIGHT : HTTOP)
+                      : b ? (l ? HTBOTTOMLEFT : r ? HTBOTTOMRIGHT : HTBOTTOM)
+                          : l ? HTLEFT : HTRIGHT;
+          return true;
+        }
+      }
+      QWidget* target = childAt(point);
+      if (target && (target->objectName() == "sessionBar" || target->property("caption").toBool())) {
+        *result = HTCAPTION;
+        return true;
+      }
+    }
+    return SessionWindow::nativeEvent(type, message, result);
+  }
+#endif
+
   bool event(QEvent* event) override
   {
     const bool handled = SessionWindow::event(event);
@@ -1105,6 +1191,10 @@ protected:
     if (event->type() == QEvent::WindowStateChange && fullscreen) {
       withSymbol(fullscreen, isFullScreen() ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
                  isFullScreen() ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton);
+#ifdef Q_OS_WIN
+      if (auto* button = findChild<QToolButton*>("captionMaximize"))
+        button->setIcon(bundledControlIcon(isMaximized() || isFullScreen() ? "restore" : "max"));
+#endif
       fullscreen->setText(isFullScreen() ? "退出全屏幕" : "进入全屏幕");
     }
   }
@@ -1123,13 +1213,17 @@ private:
       screen->setCursor(Qt::ArrowCursor);
       return;
     }
-    // Cursor images and hotspots arrive in pixels. Tag the original bitmap
-    // for this screen so Qt doesn't enlarge it on every nested connection.
-    auto pixmap = it->pixmap;
-    const auto ratio = screen->devicePixelRatioF();
-    pixmap.setDevicePixelRatio(ratio);
-    screen->setCursor(QCursor(pixmap, qRound(it->hotspot.x() / ratio),
-                              qRound(it->hotspot.y() / ratio)));
+    const QSize source = screen->remote.size().isEmpty() ? screen->frame.size() : screen->remote.size();
+    if (source.isEmpty()) return;
+    const QSize canvas = screen->area().size();
+    const qreal sx = qreal(canvas.width()) / source.width();
+    const qreal sy = qreal(canvas.height()) / source.height();
+    const qreal dpr = screen->devicePixelRatioF();
+    const QSize bitmap(qMax(1, qRound(it->pixmap.width() * sx * dpr)),
+                       qMax(1, qRound(it->pixmap.height() * sy * dpr)));
+    auto pixmap = it->pixmap.scaled(bitmap, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+    pixmap.setDevicePixelRatio(dpr);
+    screen->setCursor(QCursor(pixmap, qRound(it->hotspot.x() * sx), qRound(it->hotspot.y() * sy)));
   }
 
   const bool viewOnly;
@@ -1163,6 +1257,7 @@ private:
   QList<QAction*> frameRates;
   QMenu* resolution = nullptr;
   QMenu* encodingMenu;
+  QAction* softwareDecode;
   QAction* moonlightKernel = nullptr;
   QAction* rustdeskKernel = nullptr;
   QAction* hdr = nullptr;
@@ -1215,6 +1310,9 @@ private:
   static constexpr int maxBitrate = 500;
   int targetBitrate = 0;
   int targetFps = 60;
+  QElapsedTimer paintInterval;
+  quint64 lastPaintCount = 0;
+  QString paintFps;
   int lastCustomBitrate = 20;
 
   static QAction* withSymbol(QAction* action, const char* symbol,
@@ -1223,7 +1321,7 @@ private:
     action->setProperty("symbol", symbol);
     action->setIconVisibleInMenu(true);
     auto icon = bundledControlIcon(symbol, !action->property("destructive").toBool());
-#ifndef Q_OS_MACOS
+#if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
     if (icon.isNull())
       icon = qApp->style()->standardIcon(fallback);
 #else
@@ -1244,6 +1342,9 @@ private:
   void buildQualityMenu(QMenu* controls, QMenu* more)
   {
     auto* quality = section(controls, "画质", "photo");
+#ifdef Q_OS_WIN
+    quality->setMinimumWidth(310);
+#endif
     const std::array<std::pair<const char*, int>, 4> presets{
       { { "自动", 0 }, { "原画 30M", 30 }, { "超清 14M", 14 }, { "高清 8M", 8 } }
     };
@@ -1279,7 +1380,7 @@ private:
 #endif
 
     quality->addSeparator();
-    for (int fps : { 0, 240, 144, 120, 90, 60, 30 }) {
+    for (int fps : { 0, 240, 180, 165, 144, 120, 90, 60, 30 }) {
       auto* rate = quality->addAction(fps ? QString("%1 帧").arg(fps) : QStringLiteral("跟随目标显示器"), this, [this, fps] {
         send({ { "action", "frameRate" }, { "fps", fps } });
         setFrameRateLabel(fps);
@@ -1330,6 +1431,11 @@ private:
     relay->setProperty("subtitle", "画面卡顿时可尝试，仅本次会话生效。");
     relay->setEnabled(false);
 
+    softwareDecode = more->addAction("Moonlight 软件解码", this, [this](bool enabled) {
+      send({{"action", "softwareDecode"}, {"enabled", enabled}});
+    });
+    softwareDecode->setCheckable(true);
+
     encodingMenu = section(more, "编码预设", "slider.horizontal.3");
     const std::array<std::pair<const char*, const char*>, 3> levels{
       { { "均衡", "balanced" }, { "画质优先", "best" }, { "延迟优先", "low" } }
@@ -1360,6 +1466,7 @@ private:
     const auto addMode = [this, menu, sizing](const QString& name, Screen::Sizing mode, const char* symbol) {
       auto* action = menu->addAction(name, this, [this, mode] {
         screen->sizing = mode;
+        applyRemoteCursor();
         screen->update();
       });
       withSymbol(action, symbol);
@@ -1486,6 +1593,9 @@ private:
     if (securityMenu) {
       auto* security = new QToolButton;
       security->setIcon(securityMenu->menuAction()->icon());
+#ifdef Q_OS_WIN
+      security->setIcon(bundledControlIcon("lock.shield", true, QColor("#97752a")));
+#endif
       security->setToolTip(securityMenu->title());
       security->setMenu(securityMenu);
       security->setPopupMode(QToolButton::InstantPopup);
@@ -1502,11 +1612,18 @@ private:
     bar->addWidget(displayTabs);
     if (virtualDisplay) {
       auto* add = new QPushButton("＋");
+#ifdef Q_OS_WIN
+      add->setText({});
+      add->setIcon(bundledControlIcon("add"));
+      add->setIconSize(QSize(28,28));
+#endif
       add->setToolTip(virtualDisplay->text());
       add->setEnabled(virtualDisplay->isEnabled());
       connect(add, &QPushButton::clicked, virtualDisplay, &QAction::trigger);
       connect(virtualDisplay, &QAction::changed, add, [this, add] {
+#ifndef Q_OS_WIN
         add->setText(virtualDisplay->property("busy").toBool() ? QString() : QStringLiteral("＋"));
+#endif
         add->setEnabled(virtualDisplay->isEnabled());
       });
       auto* spin = new QTimer(add);
@@ -1523,7 +1640,14 @@ private:
       });
       connect(virtualDisplay, &QAction::changed, spin, [this, spin, add] {
         if (virtualDisplay->property("busy").toBool()) spin->start(65);
-        else { spin->stop(); add->setIcon(QIcon()); }
+        else {
+          spin->stop();
+#ifdef Q_OS_WIN
+          add->setIcon(bundledControlIcon("add"));
+#else
+          add->setIcon(QIcon());
+#endif
+        }
       });
       bar->addWidget(add);
     }
@@ -1536,6 +1660,9 @@ private:
     auto* network = new QMenu(connection);
     auto* details = new QWidgetAction(network);
     networkDetails = new QLabel;
+#ifdef Q_OS_WIN
+    network->setStyleSheet("QMenu {background:white;border:1px solid rgba(0,0,0,24);border-radius:4px;padding:4px;} QLabel {background:transparent;color:#222;font:14px 'Microsoft YaHei UI';}");
+#endif
     networkDetails->setTextFormat(Qt::RichText);
     networkDetails->setContentsMargins(12, 8, 12, 8);
     details->setDefaultWidget(networkDetails);
@@ -1554,7 +1681,12 @@ private:
       microphone->setAccessibleName(voice->text());
       microphone->setToolTip(voice->text());
       const auto refreshVoiceIcon = [microphone, action = voice] {
-        microphone->setIcon(bundledControlIcon(action->isChecked() ? "mic.fill" : "mic.slash"));
+#ifdef Q_OS_WIN
+        const QColor ink("#36414a");
+#else
+        const QColor ink = qApp->palette().color(QPalette::WindowText);
+#endif
+        microphone->setIcon(bundledControlIcon(action->isChecked() ? "mic.fill" : "mic.slash", true, ink));
       };
       refreshVoiceIcon();
       connect(voice, &QAction::changed, microphone, refreshVoiceIcon);
@@ -1568,6 +1700,54 @@ private:
     control->setMenu(controls);
     control->setPopupMode(QToolButton::InstantPopup);
     bar->addWidget(control);
+#ifdef Q_OS_WIN
+    header->setFixedHeight(38);
+    bar->setContentsMargins(10, 0, 0, 0);
+    bar->setSpacing(3);
+    header->setStyleSheet(R"(
+      QWidget#sessionBar { background:#d9dfe3; border:0; }
+      QWidget#sessionBar > QLabel { background:transparent; color:#273039; font:14px "Microsoft YaHei UI"; }
+      QWidget#sessionBar > QToolButton, QWidget#sessionBar > QPushButton {
+        background:transparent; color:#273039; border:0; border-radius:5px; padding:4px 6px; min-width:12px;
+      }
+      QWidget#sessionBar > QToolButton:hover, QWidget#sessionBar > QPushButton:hover { background:#c3cbd1; }
+      QWidget#sessionBar > QToolButton::menu-indicator { image:none; }
+      QTabBar::tab { padding:6px 13px; min-width:184px; color:#303841; background:transparent; }
+      QTabBar::tab:selected { background:#fafbfc; border-top-left-radius:8px; border-top-right-radius:8px; }
+      QWidget#sessionBar > QToolButton#controlCenter {background:#c9cfd3;border-radius:12px;padding:4px 12px;}
+      QWidget#sessionBar > QToolButton#captionClose:hover { background:#df4848; color:white; }
+    )");
+    auto* logo = new QLabel;
+    logo->setPixmap(bundledControlIcon("display", true, QColor("#168dcd")).pixmap(QSize(18,18), devicePixelRatioF()));
+    logo->setProperty("caption", true);
+    bar->insertWidget(0, logo);
+    deviceName->setProperty("caption", true);
+    elapsed->setProperty("caption", true);
+    bar->setAlignment(displayTabs, Qt::AlignBottom);
+    control->setObjectName("controlCenter");
+    control->setIcon(bundledControlIcon("control-center"));
+    connection->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    connection->setIcon(bundledControlIcon("cellularbars"));
+    const auto captionButton = [bar](const QString& glyph, const QString& name) {
+      auto* button = new QToolButton;
+      button->setIcon(bundledControlIcon(qPrintable(glyph)));
+      button->setAccessibleName(name);
+      button->setToolTip(name);
+      button->setFixedSize(40,36);
+      button->setIconSize(QSize(40,35));
+      bar->addWidget(button);
+      return button;
+    };
+    connect(captionButton("min", "最小化"), &QToolButton::clicked, this, &QWidget::showMinimized);
+    auto* maximize = captionButton("max", "最大化或还原");
+    maximize->setObjectName("captionMaximize");
+    connect(maximize, &QToolButton::clicked, this, [this] {
+      isMaximized() || isFullScreen() ? showNormal() : showMaximized();
+    });
+    auto* closeButton = captionButton("close", "关闭");
+    closeButton->setObjectName("captionClose");
+    connect(closeButton, &QToolButton::clicked, this, &QWidget::close);
+#endif
     return header;
   }
 #endif
@@ -1602,10 +1782,17 @@ private:
     while (displayTabs->count()) displayTabs->removeTab(0);
     for (auto* choice : choices) {
       const int tab = displayTabs->addTab(choice->text());
+#ifdef Q_OS_WIN
+      displayTabs->setTabIcon(tab, bundledControlIcon(ownedDisplays.contains(choice->data().toString()) ? "screen-virtual" : "screen"));
+#endif
       const int key = ownedDisplays.value(choice->data().toString()).toInt();
       if (key > 0 && !viewOnly && !superEnabled) {
         auto* close = new QToolButton;
+#ifdef Q_OS_WIN
+        close->setIcon(bundledControlIcon("item_close"));
+#else
         close->setText("×");
+#endif
         close->setToolTip("关闭虚拟显示器");
         connect(close, &QToolButton::clicked, this, [this, key] { removeDisplay(key); });
         displayTabs->setTabButton(tab, QTabBar::RightSide, close);
@@ -1808,9 +1995,18 @@ private:
       : QStringLiteral("—");
     if (flag(quality, "hdr"))
       color += " · HDR";
+    if (!paintInterval.isValid()) {
+      paintInterval.start();
+    } else if (paintInterval.elapsed() >= 900) {
+      const auto elapsedMs = paintInterval.restart();
+      paintFps = QString("%1 fps").arg((screen->paintedFrames - lastPaintCount) * 1000.0 / elapsedMs, 0, 'f', 1);
+      if (moonlight) send({{"action", "debugPaint"}, {"tenths", qRound((screen->paintedFrames - lastPaintCount) * 10000.0 / elapsedMs)}});
+      lastPaintCount = screen->paintedFrames;
+    }
     const NetworkRows rows{
       { "当前引擎", kernel },
-      { "帧率", fps },
+      { "输出帧率", fps },
+      { "本机绘制帧率", valueOrDash(paintFps) },
       { "带宽占用", valueOrDash(speed) },
       { "视频丢帧率", sample(3, "%") },
       { "组帧 / 解码", QString("%1 / %2").arg(sample(5, " ms"), sample(4, " ms")) },
@@ -1870,6 +2066,23 @@ constexpr auto clear = "M3 5h14 M8 5V3h4v2 M5 5l1 12h8l1-12 M8 8v6 M12 8v6";
 
 QIcon icon(const char* path)
 {
+#ifdef Q_OS_WIN
+  static const QHash<QByteArray, const char*> roles{
+    {back, "file-back"},
+    {up, "file-up"},
+    {refresh, "file-refresh"},
+    {create, "file-create"},
+    {file, "file-file"},
+    {folder, "file-folder"},
+    {drive, "file-drive"},
+    {open, "file-open"},
+    {play, "file-play"},
+    {pause, "file-pause"},
+    {cancel, "file-cancel"},
+    {clear, "file-clear"},
+  };
+  return bundledControlIcon(roles.value(path, ""));
+#else
   const auto palette = qApp->palette();
   QIcon icon;
   for (auto mode : {QIcon::Normal, QIcon::Disabled}) {
@@ -1893,6 +2106,7 @@ QIcon icon(const char* path)
     icon.addPixmap(pixmap, mode);
   }
   return icon;
+#endif
 }
 }
 
@@ -1934,7 +2148,11 @@ public:
       button->setText({});
       button->setIcon(FileGlyph::icon(glyphs[symbol]));
       button->setObjectName("folderTool");
+#ifdef Q_OS_WIN
+      button->setIconSize(QSize(26, 26));
+#else
       button->setIconSize(QSize(16, 16));
+#endif
       button->setFixedSize(28, 28);
       ++symbol;
       bar->addWidget(button);
@@ -2074,6 +2292,14 @@ public:
       const auto suffix = QFileInfo(name).suffix();
       auto* row = new QTreeWidgetItem(tree, { name, date, directory ? "文件夹" : suffix, size });
       QIcon icon;
+#ifdef Q_OS_WIN
+      static const QHash<QString, const char*> types{
+        {"pdf","file-pdf"},{"doc","file-word"},{"docx","file-word"},{"ppt","file-ppt"},{"pptx","file-ppt"},
+        {"xls","file-excel"},{"xlsx","file-excel"},{"txt","file-text"},{"png","file-picture"},{"jpg","file-picture"},
+        {"jpeg","file-picture"},{"mp4","file-video"},{"mp3","file-music"}
+      };
+      if (!directory && !drive) icon = bundledControlIcon(types.value(suffix.toLower(), "file-file"));
+#else
       if (remoteSide) {
         const auto encoded = text(entry, "icon");
         if (encoded.startsWith('@')) {
@@ -2094,6 +2320,7 @@ public:
       } else {
         icon = icons.icon(QFileInfo(drive ? name + "\\" : join(path, name)));
       }
+#endif
       if (icon.isNull())
         icon = drive ? genericDrive : directory ? genericFolder : genericFile;
       row->setIcon(0, icon);
@@ -2123,9 +2350,19 @@ public:
       auto name = text(value, "name");
       if (name.isEmpty())
         name = names.value(kind, location);
+#ifdef Q_OS_WIN
+      static const QHash<QString, const char*> artwork{
+        {"computer","location-computer"}, {"desktop","location-desktop"}, {"downloads","location-downloads"},
+        {"documents","location-documents"}, {"home","file-folder"}, {"drive","file-drive"},
+        {"pictures","file-picture"}, {"videos","file-video"}, {"music","file-music"}
+      };
+      const auto art = artwork.value(kind, nullptr);
+      locations->addItem(art ? bundledControlIcon(art) : QIcon(), name, location);
+#else
       QPixmap pixmap;
       pixmap.loadFromData(QByteArray::fromBase64(text(value, "icon").toLatin1()), "PNG");
       locations->addItem(QIcon(pixmap), name, location);
+#endif
     }
     locations->setEditText(path);
   }
@@ -2294,15 +2531,6 @@ public:
     auto* content = new QWidget;
     auto* layout = new QVBoxLayout(content);
     layout->setContentsMargins(16, 14, 16, 16);
-    setStyleSheet(R"(
-      QWidget#filePanel { background:palette(base); border:1px solid palette(midlight); border-radius:8px; }
-      QTreeWidget { border:0; background:palette(base); }
-      QHeaderView::section { background:palette(base); color:palette(window-text); padding:4px;
-                             border:0; border-bottom:1px solid palette(midlight); }
-      QPushButton#folderTool { background:transparent; border:1px solid transparent; border-radius:5px; padding:2px; }
-      QPushButton#folderTool:hover:enabled { background:palette(alternate-base); border-color:palette(midlight); }
-      QPushButton#folderTool:pressed, QPushButton#folderTool:focus { border-color:palette(highlight); }
-    )");
     localName = new ElidedLabel(QSysInfo::machineHostName());
     remoteName = new ElidedLabel(device);
     for (auto* name : {localName, remoteName}) {
@@ -2313,8 +2541,13 @@ public:
     }
     upload = new QPushButton("发送");
     download = new QPushButton("接收");
+#ifdef Q_OS_WIN
+    upload->setIcon(bundledControlIcon("file-right"));
+    download->setIcon(bundledControlIcon("file-left"));
+#else
     upload->setIcon(style()->standardIcon(QStyle::SP_ArrowRight));
     download->setIcon(style()->standardIcon(QStyle::SP_ArrowLeft));
+#endif
     upload->setAccessibleName("将所选文件发送到远端");
     download->setAccessibleName("将所选文件接收到本机");
     for (auto* button : {upload, download}) {
@@ -2422,6 +2655,37 @@ public:
     vertical->setChildrenCollapsible(false);
     layout->addWidget(vertical, 1);
     setCentralWidget(content);
+#ifdef Q_OS_WIN
+    content->setStyleSheet(R"(
+      QWidget {background:white;color:#202124;font:14px "Microsoft YaHei UI";}
+      QWidget#filePanel {background:white;border:1px solid #d9d9d9;border-radius:4px;}
+      QTreeWidget {background:white;alternate-background-color:#f8fafb;color:#222;border:0;border-top:1px solid #d9d9d9;selection-color:#181818;selection-background-color:#dcdcdc;}
+      QTreeWidget::item {height:27px;background:white;color:#222;} QTreeWidget::item:alternate {background:#f8fafb;} QTreeWidget::item:selected {background:#dcdcdc;color:#181818;}
+      QHeaderView::section {background:transparent;color:rgba(0,0,0,156);height:28px;padding:4px 0 0 7px;border:0;border-left:1px solid #e9ecf1;font:14px "Microsoft YaHei UI";}
+      QScrollBar:vertical {background:transparent;width:4px;margin-right:2px;border:0;}
+      QScrollBar::handle:vertical {background:rgba(0,0,0,64);border-radius:1px;min-height:8px;}
+      QScrollBar::handle:vertical:hover,QScrollBar::handle:vertical:pressed {background:rgba(0,0,0,115);}
+      QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}
+      QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
+      QSplitter {background:#f9fbfd;}
+      QComboBox,QLineEdit,QPushButton {background:white;color:#222;border:1px solid #d9d9d9;border-radius:4px;padding:2px 6px;}
+      QPushButton:disabled {color:#959595;}
+      QPushButton#folderTool {background:transparent;border:0;border-radius:3px;padding:2px;}
+      QPushButton#folderTool:hover:enabled {background:#e8ebed;}
+      QLabel {color:#26282b;background:transparent;}
+    )");
+#else
+    setStyleSheet(R"(
+      QWidget#filePanel { background:palette(base); border:1px solid palette(midlight); border-radius:8px; }
+      QTreeWidget { border:0; background:palette(base); }
+      QHeaderView::section { background:palette(base); color:palette(window-text); padding:4px;
+                             border:0; border-bottom:1px solid palette(midlight); }
+      QPushButton#folderTool { background:transparent; border:1px solid transparent; border-radius:5px; padding:2px; }
+      QPushButton#folderTool:hover:enabled { background:palette(alternate-base); border-color:palette(midlight); }
+      QPushButton#folderTool:pressed, QPushButton#folderTool:focus { border-color:palette(highlight); }
+    )");
+#endif
+
 
     connect(local->tree, &QTreeWidget::itemSelectionChanged, this, [this] { updateActions(); });
     connect(remote->tree, &QTreeWidget::itemSelectionChanged, this, [this] { updateActions(); });
@@ -2715,10 +2979,15 @@ private:
     row->setData(0, Qt::UserRole + 1, incoming);
     if (!sourceIcon.isNull())
       row->setIcon(0, sourceIcon);
+#ifdef Q_OS_WIN
+    else
+      row->setIcon(0, FileGlyph::icon(FileGlyph::file));
+#else
     else if (incoming)
       row->setIcon(0, FileGlyph::icon(FileGlyph::file));
     else
       row->setIcon(0, QFileIconProvider().icon(QFileInfo(source)));
+#endif
     row->setToolTip(0, row->text(0));
     row->setTextAlignment(2, Qt::AlignRight | Qt::AlignVCenter);
     row->setToolTip(3, source);
@@ -2908,7 +3177,11 @@ public:
     auto* prompt = new QVBoxLayout(empty);
     auto* illustration = label();
     illustration->setAlignment(Qt::AlignCenter);
+#ifdef Q_OS_WIN
+    illustration->setPixmap(bundledControlIcon("point.3.connected.trianglepath.dotted").pixmap(48,48));
+#else
     illustration->setPixmap(style()->standardIcon(QStyle::SP_DirOpenIcon).pixmap(56, 56));
+#endif
     prompt->addWidget(illustration);
     prompt->addWidget(label("暂无映射规则"), 0, Qt::AlignCenter);
     auto* first = new QPushButton("添加");
@@ -3191,7 +3464,11 @@ runSessionWindow(const QString& mode, const QString& device, const QString& cont
   else
     return 2;
   if (mode == "tunnel" || mode == "terminal") {
+#ifdef Q_OS_WIN
+    const bool dark = false;
+#else
     const bool dark = qApp->palette().color(QPalette::Window).lightness() < 128;
+#endif
     window->setStyleSheet(QString(R"(
       QMainWindow { background:%1; }
       QDialog { background:%2; }
@@ -3202,7 +3479,7 @@ runSessionWindow(const QString& mode, const QString& device, const QString& cont
       QPushButton, QToolButton { min-height:19px; padding:1px 7px; border-radius:5px; }
       QComboBox, QLineEdit { min-height:20px; padding:1px 5px; }
       QSplitter::handle { background:transparent; }
-    )").arg(dark ? "#252525" : "#ededed", dark ? "#303030" : "#ffffff",
+    )").arg(dark ? "#252525" : "#f9fbfd", dark ? "#303030" : "#ffffff",
             dark ? "#484848" : "#dfdfdf", dark ? "#363636" : "#f5f5f5"));
   }
 #ifdef Q_OS_WIN

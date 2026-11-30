@@ -272,6 +272,9 @@ int main(int argc, char *argv[]) {
     return 0;
   }
 
+  // An arriving desktop capture wakes the encoder immediately. During idle,
+  // keep the decoder alive without continuously resending the same picture.
+  config::video.minimum_fps_target = 3;
   config::sunshine.bind_address = "127.0.0.1";
   if (const char *display = std::getenv("MEETDESK_SUNSHINE_DISPLAY"); display && *display) {
     config::video.output_name = display;

@@ -1452,6 +1452,14 @@ namespace platf::dxgi {
       return capture_e::timeout;
     }
 
+    // MeetDesk sends cursor shape/position separately. A pointer-only DXGI
+    // update with no cursor blended into the last image changes no video pixels.
+    if (!frame_update_flag && !cursor_visible &&
+        std::holds_alternative<std::shared_ptr<platf::img_t>>(last_frame_variant) &&
+        std::getenv("MEETDESK_SUNSHINE_SESSION")) {
+      return capture_e::timeout;
+    }
+
     enum class lfa {
       nothing,
       replace_surface_with_img,

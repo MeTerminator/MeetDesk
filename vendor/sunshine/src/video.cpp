@@ -1514,6 +1514,11 @@ namespace video {
     }
   }
 
+  int pacing_budget_kbps(int negotiated_kbps) {
+    const auto profile = read_managed_profile();
+    return profile.bitrate > 0 ? profile.bitrate : negotiated_kbps;
+  }
+
   int64_t video_bitrate_from_budget(int64_t bitrate_kbps, int audio_kbps) {
     if (config::stream.fec_percentage <= 80) {
       bitrate_kbps /= 100.f / (100 - config::stream.fec_percentage);

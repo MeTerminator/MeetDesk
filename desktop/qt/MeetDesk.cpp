@@ -1,3 +1,4 @@
+#include "SessionDiagnostics.h"
 #include "SessionWindow.h"
 #include "ControlMenuIcons.h"
 #include "ElidedLabel.h"
@@ -730,7 +731,12 @@ private:
         const QSignalBlocker blockTree(tree);
         const auto previous = treeSelection();
         navigation->clear();
-        auto *overview = new QListWidgetItem(style()->standardIcon(QStyle::SP_DirHomeIcon), "全部设备", navigation);
+#ifdef Q_OS_WIN
+        const QIcon overviewIcon(":/session/all_device_20.svg");
+#else
+        const auto overviewIcon = style()->standardIcon(QStyle::SP_DirHomeIcon);
+#endif
+        auto *overview = new QListWidgetItem(overviewIcon, "全部设备", navigation);
         navigation->setCurrentItem(overview);
         tree->clear();
 
@@ -748,7 +754,15 @@ private:
             auto *row = new QTreeWidgetItem(sections[platformGroup(platform)],
                 {id == local ? name + "（本机）" : name, platformName(platform), status(object)});
             row->setData(0, Qt::UserRole, id);
+#ifdef Q_OS_WIN
+            static const QMap<QString, QString> deviceIcons{{"windows","win"},{"macos","ios_mac"},{"darwin","ios_mac"},
+                                                           {"linux","linux"},{"android","an_phone"},{"ios","ios_phone"}};
+            const auto family = deviceIcons.value(platform);
+            const auto icon = family.isEmpty() ? QIcon() : QIcon(QString(":/session/%1_%2_20.svg")
+                .arg(family, flag(object, "online") ? "online" : "offline"));
+#else
             const auto icon = style()->standardIcon(platformGroup(platform) == 0 ? QStyle::SP_ComputerIcon : QStyle::SP_DriveNetIcon);
+#endif
             row->setIcon(0, icon);
             row->setForeground(2, flag(object, "online") ? QColor("#278b78") : palette().color(QPalette::Mid));
             if (id == previous)
@@ -813,6 +827,9 @@ private:
         information->addRow("信令", plainLabel(value(user, "rendezvous")));
         information->addRow("中继", plainLabel(value(user, "relay")));
         layout->addLayout(information);
+        auto *debug = new QPushButton("会话调试…");
+        layout->addWidget(debug);
+        connect(debug, &QPushButton::clicked, &dialog, [&] { SessionDiagnostics::show(&dialog); });
         const bool shared = flag(local, "sharing");
         auto *share = new QCheckBox("允许同账号设备访问本机");
         share->setChecked(shared);

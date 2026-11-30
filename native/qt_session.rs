@@ -481,6 +481,8 @@ enum Request {
     Display {
         index: i32,
     },
+    SoftwareDecode { enabled: bool },
+    DebugPaint { tenths: u32 },
     HostMute { enabled: bool },
     VirtualDisplay {
         index: i32,
@@ -644,6 +646,12 @@ fn sync_file_clipboard(session: &Session<QtUi>) -> bool {
 
 fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
     match command {
+        Request::SoftwareDecode { enabled } if matches!(tool, Mode::Control | Mode::View) => {
+            session.set_option("meetdesk-software-decode".into(), if enabled { "Y" } else { "N" }.into());
+        }
+        Request::DebugPaint { tenths } if matches!(tool, Mode::Control | Mode::View) => {
+            crate::meetdesk_debug::PAINT_TENTHS.store(tenths, std::sync::atomic::Ordering::Relaxed);
+        }
         Request::Close => return false,
         Request::Retry if tool != Mode::Tunnel => session.reconnect(false),
         Request::UseRelay if matches!(tool, Mode::Control | Mode::View) => {
@@ -976,6 +984,7 @@ pub(crate) fn run(
         "autoLock":session.get_toggle_option("lock-after-session-end".into()), "targetMbps":profile.mbps, "targetFps":session.get_option("custom-fps".into()).parse::<u32>().unwrap_or(0), "version":crate::VERSION,
         "customBitrate":custom_bitrate, "customMbps":saved_custom_mbps,
         "hdrRequested":session.get_option("meetdesk-hdr".into()) == "Y",
+        "softwareDecode":session.get_option("meetdesk-software-decode".into()) == "Y",
         "trueColorRequested":session.get_option("i444".into()) == "Y",
         "clipboard":!session.get_toggle_option("disable-clipboard".into()),
         "local":hbb_common::whoami::fallible::devicename().unwrap_or_else(|_| crate::hostname())}),

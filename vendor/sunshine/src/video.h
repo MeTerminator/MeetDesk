@@ -711,6 +711,13 @@ namespace video {
   void set_meetdesk_profile(int fps, int bitrate_kbps, int width = 0, int height = 0, int hdr = 0, int color = 0);
 
   /**
+   * @brief Return the latest transport budget for pacing video datagrams.
+   * @param negotiated_kbps Initial encoder bitrate before any live feedback.
+   * @return Kilobits per second available to the stream.
+   */
+  int pacing_budget_kbps(int negotiated_kbps);
+
+  /**
    * @brief Subtract transport and audio overhead from a client bitrate budget.
    * @param bitrate_kbps Client bitrate budget in kilobits per second.
    * @param audio_kbps Audio bandwidth in kilobits per second.

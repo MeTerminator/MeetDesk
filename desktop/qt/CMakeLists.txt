@@ -55,6 +55,10 @@ else()
         target_link_libraries(meetdesk PRIVATE shell32 ole32 user32)
     endif()
 endif()
+if(WIN32)
+    file(GLOB session_icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/session-icons/*.svg")
+    qt_add_resources(meetdesk "session_artwork" PREFIX "/session" BASE "session-icons" FILES ${session_icons})
+endif()
 qt_add_resources(meetdesk "control_menu_icons"
     PREFIX "/control-menu-icons"
     BASE "control-menu-icons"

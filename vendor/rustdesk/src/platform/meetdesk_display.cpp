@@ -34,10 +34,10 @@ struct Topology {
         modes.resize(m);
         return true;
     }
-    bool apply() {
+    bool apply(bool allowChanges = true) {
         return SetDisplayConfig(static_cast<UINT32>(paths.size()), paths.data(),
             static_cast<UINT32>(modes.size()), modes.data(),
-            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_ALLOW_CHANGES) == ERROR_SUCCESS;
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | (allowChanges ? SDC_ALLOW_CHANGES : 0)) == ERROR_SUCCESS;
     }
 };
 
@@ -268,7 +268,7 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     primary.dmSize = sizeof(primary);
     bool haveMode = EnumDisplaySettingsW(nullptr, ENUM_CURRENT_SETTINGS, &primary);
     Topology previous;
-    if (!previous.read() && exclusive) return false;
+    if (!previous.read()) return false;
     auto inf = driverInf();
     if (inf.empty()) return false;
     const bool usesMttVdd = inf.stem() == L"MttVDD";
@@ -305,6 +305,10 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     if (FAILED(SwDeviceCreate(L"MeetDesk", L"HTREE\\ROOT\\0", &info, haveMode ? 1 : 0,
                               haveMode ? &property : nullptr, created, nullptr, &handle)))
         return false;
+    auto rollback = [&] {
+        SwDeviceClose(handle);
+        previous.apply(false);
+    };
     for (int i = 0; i < 60; ++i) {
         Topology current;
         if (current.read()) {
@@ -331,16 +335,35 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
                         ChangeDisplaySettingsExW(source.viewGdiDeviceName, &mode, nullptr, 0, nullptr);
                     // Keep MttVDD's active mode when it has no usable match for the primary.
                     if (result != DISP_CHANGE_SUCCESSFUL && !(usesMttVdd && result == DISP_CHANGE_BADMODE)) {
-                        SwDeviceClose(handle);
+                        rollback();
                         return false;
                     }
-                    if (exclusive && !current.read()) { SwDeviceClose(handle); return false; }
-                    if (exclusive) {
+                    if (!current.read()) { rollback(); return false; }
+                    {
+                        bool found = false;
                         for (const auto& updated : current.paths)
-                            if (isAdapter(updated, instance)) { path = updated; break; }
+                            if (isAdapter(updated, instance)) { path = updated; found = true; break; }
+                        if (!found) break;
                     }
                 }
                 if (!exclusive) {
+                    // PnP may reactivate dormant physical targets. Supply exactly the
+                    // pre-arrival paths and modes plus the new independent source.
+                    if (path.sourceInfo.modeInfoIdx >= current.modes.size() ||
+                        path.targetInfo.modeInfoIdx >= current.modes.size()) break;
+                    Topology extended = previous;
+                    auto virtualSource = current.modes[path.sourceInfo.modeInfoIdx];
+                    LONG right = 0;
+                    for (const auto& mode : previous.modes)
+                        if (mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+                            right = (std::max)(right, mode.sourceMode.position.x + LONG(mode.sourceMode.width));
+                    virtualSource.sourceMode.position = {right, 0};
+                    path.sourceInfo.modeInfoIdx = static_cast<UINT32>(extended.modes.size());
+                    extended.modes.push_back(virtualSource);
+                    extended.modes.push_back(current.modes[path.targetInfo.modeInfoIdx]);
+                    path.targetInfo.modeInfoIdx = static_cast<UINT32>(extended.modes.size() - 1);
+                    extended.paths.push_back(path);
+                    if (!extended.apply(false)) { rollback(); return false; }
                     state.extra.emplace(serial, SessionDisplays::Extra{handle, instance});
                     return true;
                 }
@@ -368,13 +391,13 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
                     if (!previous.apply())
                         SetDisplayConfig(0, nullptr, 0, nullptr, SDC_APPLY | SDC_USE_DATABASE_CURRENT);
                 }
-                SwDeviceClose(handle);
+                rollback();
                 return false;
             }
         }
         Sleep(100);
     }
-    SwDeviceClose(handle);
+    rollback();
     return false;
 }
 

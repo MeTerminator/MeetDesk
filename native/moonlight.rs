@@ -73,6 +73,7 @@ impl Stream {
             .arg("--meetdesk-embedded")
             .arg(offer.size.0.to_string())
             .arg(offer.size.1.to_string())
+            .env("MEETDESK_SOFTWARE_DECODE", if offer.profile.software_decode { "1" } else { "0" })
             .env("MEETDESK_VIDEO_FPS", offer.profile.fps.to_string())
             .env(
                 "MEETDESK_VIDEO_HDR",
@@ -240,8 +241,10 @@ pub(crate) struct VideoProfile {
     pub(crate) fps: u32,
     hdr: bool,
     true_color: bool,
+    software_decode: bool,
     automatic_fps: bool,
     auto_percent: u32,
+    delivery_cap_kbps: u32,
     low_latency: bool,
 }
 
@@ -293,6 +296,7 @@ impl VideoProfile {
         Self {
             mbps: mbps.min(MAX_VIDEO_MBPS),
             hdr,
+            software_decode: option("meetdesk-software-decode") == "Y",
             true_color: !hdr && option("i444") == "Y",
             fps: option("custom-fps")
                 .parse::<u32>()
@@ -300,6 +304,7 @@ impl VideoProfile {
                 .clamp(5, MAX_VIDEO_FPS),
             automatic_fps: option("custom-fps").parse::<u32>().is_err(),
             auto_percent,
+            delivery_cap_kbps: MAX_VIDEO_MBPS * 1000,
             low_latency: quality == "low",
         }
     }
@@ -308,7 +313,7 @@ impl VideoProfile {
         let (w, h) = display.stream_size();
         // Limit pixels per frame on the latency preset to reduce encode, decode and copy time.
         let scale = if self.low_latency {
-            (1920.0 / f64::from(w.max(h))).min(1.0)
+            (2560.0 / f64::from(w.max(h))).min(1.0)
         } else {
             1.0
         };
@@ -326,7 +331,7 @@ impl VideoProfile {
             let color_factor = if self.true_color { 1.5 } else { 1.0 };
             ((base as f64 * fps_factor * color_factor * f64::from(self.auto_percent) / 100.0)
                 .round() as u32)
-                .clamp(1000, MAX_VIDEO_MBPS * 1000)
+                .clamp(1000, self.delivery_cap_kbps)
         }
     }
 
@@ -358,12 +363,16 @@ struct LatencyControl {
     healthy: u8,
     congested: u8,
     minimum_rtt: f64,
+    fps_ready: u8,
+    requested_kbps: u32,
+    delivery_cap_kbps: u32,
     sample: u64,
 }
 
 impl Default for LatencyControl {
     fn default() -> Self {
-        Self { level: 2, healthy: 0, congested: 0, minimum_rtt: f64::INFINITY, sample: 0 }
+        Self { level: 4, healthy: 0, congested: 0, minimum_rtt: f64::INFINITY, fps_ready: 0, requested_kbps: 0,
+               delivery_cap_kbps: MAX_VIDEO_MBPS * 1000, sample: 0 }
     }
 }
 
@@ -371,29 +380,54 @@ impl LatencyControl {
     fn observe(&mut self, sequence: u64, stats: &str, fps: u32) {
         if sequence == self.sample { return; }
         self.sample = sequence;
-        let mut fields = stats.split_ascii_whitespace().skip(2).map(|v| v.parse::<f64>().ok());
-        let (Some(Some(rtt)), Some(Some(loss)), Some(Some(decode))) =
-            (fields.next(), fields.next(), fields.next()) else { return };
+        let mut values = stats.split_ascii_whitespace();
+        let Some(presented) = values.next().and_then(|v| v.parse::<f64>().ok()) else { return };
+        let mut fields = values.map(|v| v.parse::<f64>().ok());
+        let (Some(Some(_mbps)), Some(Some(rtt)), Some(Some(loss)), Some(Some(decode))) =
+            (fields.next(), fields.next(), fields.next(), fields.next()) else { return };
+
         if rtt > 0.0 {
             self.minimum_rtt = (self.minimum_rtt + 0.5).min(rtt);
         }
         let frame_ms = 1000.0 / f64::from(fps);
         let queue_ms = if rtt > 0.0 { rtt - self.minimum_rtt } else { 0.0 };
         if queue_ms > 15.0 || loss >= 1.0 || decode >= frame_ms {
+            self.fps_ready = 0;
             self.congested += 1;
             if self.congested >= 3 {
+                // A quiet desktop is application-limited. Only use measured
+                // delivery to constrain the encoder when the network backs up.
+                if queue_ms > 15.0 || loss >= 1.0 {
+                    // Payload throughput depends on screen motion, even on a fast LAN.
+                    // Reduce the active encoder budget gradually on sustained congestion.
+                    if self.requested_kbps > 0 {
+                        self.delivery_cap_kbps = (self.requested_kbps.min(self.delivery_cap_kbps) * 85 / 100).max(1000);
+                    }
+                }
                 self.level = self.level.saturating_sub(1);
                 self.congested = 0;
             }
             self.healthy = 0;
         } else if queue_ms < 6.0 && loss < 0.2 && decode < 0.7 * frame_ms {
             self.congested = 0;
+            if presented >= f64::from(fps) * 0.94 && decode < frame_ms * 0.4 {
+                self.fps_ready += 1;
+                if self.fps_ready >= 30 {
+                    self.level = (self.level + 1).min(4);
+                    self.fps_ready = 0;
+                }
+            } else {
+                self.fps_ready = 0;
+            }
             self.healthy += 1;
             if self.healthy >= 8 {
-                self.level = (self.level + 1).min(4);
+                self.delivery_cap_kbps = (self.delivery_cap_kbps + (self.delivery_cap_kbps / 4).max(500))
+                    .min(MAX_VIDEO_MBPS * 1000);
+
                 self.healthy = 0;
             }
         } else {
+            self.fps_ready = 0;
             self.congested = 0;
             self.healthy = 0;
         }
@@ -401,7 +435,7 @@ impl LatencyControl {
 
     fn apply(&self, mut profile: VideoProfile) -> VideoProfile {
         if profile.mbps == 0 {
-            profile.auto_percent = profile.auto_percent * [65, 75, 85, 95, 100][self.level] / 100;
+            profile.delivery_cap_kbps = self.delivery_cap_kbps;
         }
         if profile.automatic_fps {
             profile.fps = profile.fps.min([30, 45, 60, 120, MAX_VIDEO_FPS][self.level]);
@@ -411,6 +445,7 @@ impl LatencyControl {
 }
 
 pub(crate) struct Round {
+    pub(crate) diagnostics: crate::meetdesk_debug::Endpoint,
     latency: LatencyControl,
     id: u32,
     relay: Option<crate::meetdesk_moonlight_relay::Relay>,
@@ -439,6 +474,7 @@ impl Round {
         state.reset();
         state.round = Some(round);
         Some(Self {
+            diagnostics: Default::default(),
             id: round,
             relay: None,
             display: None,
@@ -454,6 +490,10 @@ impl Round {
             latency: LatencyControl::default(),
             profile: LatencyControl::default().apply(profile),
         })
+    }
+
+    pub(crate) fn debug_poll(&mut self) -> Option<Message> {
+        if self.supported { self.diagnostics.poll() } else { None }
     }
 
     pub(crate) fn set_capabilities(&mut self, supported: bool, live_display: bool) {
@@ -530,6 +570,9 @@ impl Round {
             if let Ok(state) = STATE.lock() {
                 if let Some(stream) = state.stream.as_ref().filter(|s| state.round == Some(self.id) && s.ready()) {
                     if let Ok(stats) = stream.stats.lock() {
+                        if let Some(display) = self.display {
+                            self.latency.requested_kbps = self.profile.bitrate_kbps(self.profile.size(display));
+                        }
                         self.latency.observe(stats.0, &stats.1, self.profile.fps);
                     }
                 }
@@ -540,7 +583,8 @@ impl Round {
             return None;
         }
         let restart =
-            self.profile.hdr != profile.hdr || self.profile.true_color != profile.true_color;
+            self.profile.hdr != profile.hdr || self.profile.true_color != profile.true_color
+                || self.profile.software_decode != profile.software_decode;
         self.profile = profile;
         if restart {
             return self.display.and_then(|display| self.start_display(display));
@@ -857,7 +901,7 @@ mod tests {
 
     #[test]
     fn isolated_loss_and_duplicate_samples_do_not_lower_quality() {
-        let mut control = LatencyControl::default();
+        let mut control = LatencyControl { level: 2, ..Default::default() };
         let bad = "55 8.5 20 2 3";
         let good = "60 8.5 20 0 3";
         control.observe(1, bad, 60);
@@ -868,10 +912,44 @@ mod tests {
         assert_eq!(control.level, 2);
         control.observe(5, bad, 60);
         assert_eq!(control.level, 1);
-        for sequence in 6..14 {
+        for sequence in 6..36 {
             control.observe(sequence, good, 60);
         }
         assert_eq!(control.level, 2);
+    }
+
+    #[test]
+    fn delivery_cap_requires_congestion_and_recovers() {
+        let mut control = LatencyControl::default();
+        for sequence in 1..=12 {
+            control.observe(sequence, "10 0.2 5 0 2", 60);
+        }
+        assert_eq!(control.delivery_cap_kbps, MAX_VIDEO_MBPS * 1000);
+        control.requested_kbps = 20_000;
+        for sequence in 13..=15 {
+            control.observe(sequence, "50 8 40 0 2", 60);
+        }
+        assert_eq!(control.delivery_cap_kbps, 17_000);
+        for sequence in 16..=23 {
+            control.observe(sequence, "60 6 5 0 2", 60);
+        }
+        assert_eq!(control.delivery_cap_kbps, 21_250);
+    }
+
+    #[test]
+    fn slow_presentation_does_not_probe_higher_fps() {
+        let mut control = LatencyControl { level: 2, ..Default::default() };
+        for sequence in 1..=120 {
+            control.observe(sequence, "48 3.8 1 0 5", 60);
+        }
+        assert_eq!(control.level, 2);
+    }
+
+    #[test]
+    fn starts_at_display_refresh_on_a_new_connection() {
+        let mut profile = VideoProfile::from_options("", |_| String::new());
+        profile.fps = 165;
+        assert_eq!(LatencyControl::default().apply(profile).fps, 165);
     }
 
     #[test]
@@ -986,7 +1064,9 @@ mod tests {
         let low = VideoProfile::from_options("low", |_| String::new());
         assert_eq!(low.bitrate_kbps((640, 360)), 2600);
         let portrait = Display { index: 1, width: 2160, height: 3840 };
-        assert_eq!(low.size(portrait), (1080, 1920));
+        assert_eq!(low.size(portrait), (1440, 2560));
+        assert_eq!(low.size(Display { index: 0, width: 3840, height: 2160 }), (2560, 1440));
+        assert_eq!(low.size(Display { index: 0, width: 1920, height: 1080 }), (1920, 1080));
         assert_eq!(auto.size(portrait), (2160, 3840));
     }
 

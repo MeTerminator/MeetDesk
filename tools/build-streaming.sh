@@ -55,6 +55,11 @@ build_moonlight() {
             touch "$dependency_dir/$name.ready"
         fi
     fi
+    case "$platform:${VSCMD_ARG_TGT_ARCH:-x64}" in
+        MINGW*:x64|MSYS*:x64)
+            bash "$root/tools/build-moonlight-nvdec.sh" "$work/windows-codecs" "$source/libs/windows" "$jobs"
+            ;;
+    esac
     (
         cd "$build"
         "$qmake" "$source/moonlight-qt.pro"
@@ -77,7 +82,7 @@ build_moonlight() {
         MINGW*|MSYS*)
             mkdir -p "$runtime/moonlight"
             cp "$build/app/release/Moonlight.exe" "$runtime/moonlight/"
-            cp "$source/libs/windows/bin/${VSCMD_ARG_TGT_ARCH:-x64}/"*.dll "$runtime/moonlight/"
+            cp "$source/libs/windows/lib/${VSCMD_ARG_TGT_ARCH:-x64}/"*.dll "$runtime/moonlight/"
             local qt_bin
             qt_bin="$("$qmake" -query QT_INSTALL_BINS)"
             "$qt_bin/windeployqt.exe" --release --qmldir "$source/app/gui" "$runtime/moonlight/Moonlight.exe"

@@ -248,6 +248,15 @@ namespace platf::dxgi {
       SetThreadExecutionState(ES_CONTINUOUS);
     });
 
+    // Near native refresh, wait directly on DXGI/WGC. A second timer can miss a
+    // presentation. Still limit the outgoing cadence (including pointer events).
+    const bool follow_present = std::getenv("MEETDESK_SUNSHINE_SESSION") &&
+                                display_refresh_rate_rounded >= 90 &&
+                                client_frame_rate_adjusted.Numerator >=
+                                  uint64_t(display_refresh_rate_rounded) * client_frame_rate_adjusted.Denominator * 9 / 10;
+    const auto requested_period = std::chrono::nanoseconds(1s) *
+                                  client_frame_rate_adjusted.Denominator / client_frame_rate_adjusted.Numerator;
+    std::chrono::steady_clock::time_point next_present {};
     sleep_overshoot_logger.reset();
 
     while (true) {
@@ -262,7 +271,7 @@ namespace platf::dxgi {
       std::shared_ptr<img_t> img_out;
 
       // Try to continue frame pacing group, snapshot() is called with zero timeout after waiting for client frame interval
-      if (frame_pacing_group_start) {
+      if (!follow_present && frame_pacing_group_start) {
         const uint32_t seconds = (uint64_t) frame_pacing_group_frames * client_frame_rate_adjusted.Denominator / client_frame_rate_adjusted.Numerator;
         const uint32_t remainder = (uint64_t) frame_pacing_group_frames * client_frame_rate_adjusted.Denominator % client_frame_rate_adjusted.Numerator;
         const auto sleep_target = *frame_pacing_group_start +
@@ -292,7 +301,7 @@ namespace platf::dxgi {
       }
 
       // Start new frame pacing group if necessary, snapshot() is called with non-zero timeout
-      if (status == capture_e::timeout || (status == capture_e::ok && !frame_pacing_group_start)) {
+      if (follow_present || status == capture_e::timeout || (status == capture_e::ok && !frame_pacing_group_start)) {
         status = snapshot(pull_free_image_cb, img_out, 200ms, *cursor);
 
         if (status == capture_e::ok && img_out) {
@@ -323,6 +332,17 @@ namespace platf::dxgi {
           // while each time we reach our max frame timeout. This will only happen when nothing
           // is updating the display, so no visible stutter should be introduced by the sleep.
           std::this_thread::sleep_for(10ms);
+        }
+      }
+
+      if (follow_present && status == capture_e::ok && img_out) {
+        const auto now = std::chrono::steady_clock::now();
+        if (now + 500us < next_present) {
+          status = capture_e::timeout;
+        } else {
+          // Retain the phase across a single late vblank (e.g. 180 Hz to 165 fps).
+          // Re-anchor only after a gap of a full period.
+          next_present = (now - next_present >= requested_period ? now : next_present) + requested_period;
         }
       }
 
