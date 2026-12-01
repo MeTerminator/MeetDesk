@@ -35,5 +35,15 @@ fn component(mac: &str, windows: &str, unix: &str) -> Option<PathBuf> {
     bundled
         .into_iter()
         .chain([directory.join("streaming").join(relative)])
-        .find(|path| Path::is_file(path))
+        .find_map(|path| {
+            #[cfg(windows)]
+            {
+                let component = path.parent()?.file_name()?.to_str()?;
+                let packaged = path.with_file_name(format!("meetdesk-{component}.exe"));
+                if packaged.is_file() {
+                    return Some(packaged);
+                }
+            }
+            Path::is_file(&path).then_some(path)
+        })
 }

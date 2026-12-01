@@ -40,7 +40,7 @@ def main():
         parser.error(f"missing the Qt Windows platform plugin under {desktop}")
 
     files = {path.name: path for path in args.bin.glob("*.dll")}
-    files["meetdesk-native.exe"] = args.bin / "meetdesk-native.exe"
+    files["meetdesk-rustdesk.exe"] = args.bin / "meetdesk-native.exe"
     files.pop("sciter.dll", None)
     # Qt deployment writes the platform plugin path into qt.conf. Preserve that layout.
     files.update({
@@ -53,17 +53,25 @@ def main():
             parser.error(f"missing {directory / program}; build Windows streaming components first")
         for path in directory.rglob("*"):
             relative = path.relative_to(directory)
+            # MeetDesk launches a session-scoped Sunshine process directly.
+            if component == "sunshine" and (
+                relative.parts[0].lower() == "scripts" or relative.as_posix().lower() == "tools/sunshinesvc.exe"
+            ):
+                continue
             if relative.parts[0].lower() in {"data", "config", "cache", "boxart", "qmlcache"}:
                 continue
             if path.name.lower() == "portable.dat" or path.suffix.lower() in {".ini", ".key", ".pem", ".log"}:
                 continue
             if path.is_file():
+                if path == directory / program:
+                    relative = Path(f"meetdesk-{component}.exe")
                 files[f"streaming/{component}/{relative.as_posix()}"] = path
     driver = args.bin / "display-driver"
     files.update({
         "licenses/MeetDeskDisplay.txt": ROOT / "native/windows/MeetDeskDisplay/LICENSE",
         "README.md": ROOT / "README.md",
         "licenses/MeetDesk.txt": ROOT / "LICENSE",
+        "licenses/RustDesk.txt": ROOT / "vendor/rustdesk/LICENCE",
         "licenses/Moonlight.txt": ROOT / "vendor/moonlight-qt/LICENSE",
         "licenses/Sunshine.txt": ROOT / "vendor/sunshine/LICENSE",
         "licenses/Sunshine-NOTICE.txt": ROOT / "vendor/sunshine/NOTICE",

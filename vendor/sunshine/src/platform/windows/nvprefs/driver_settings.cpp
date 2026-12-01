@@ -11,7 +11,6 @@
 namespace {
 
   const auto sunshine_application_profile_name = L"SunshineStream";
-  const auto sunshine_application_path = L"sunshine.exe";
 
   void nvapi_error_message(NvAPI_Status status) {
     NvAPI_ShortString message = {};
@@ -219,6 +218,15 @@ namespace nvprefs {
     }
 
     modified = false;
+    // Register the running executable, including a renamed portable build.
+    wchar_t module_path[32768];
+    const auto length = GetModuleFileNameW(nullptr, module_path, _countof(module_path));
+    if (!length || length >= _countof(module_path)) {
+      error_message("Could not determine the executable name for the NVIDIA profile");
+      return false;
+    }
+    const auto separator = wcsrchr(module_path, L'\\');
+    const auto sunshine_application_path = separator ? separator + 1 : module_path;
     NvAPI_Status status;
 
     NvAPI_UnicodeString profile_name = {};

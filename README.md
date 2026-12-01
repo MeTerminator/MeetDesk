@@ -116,7 +116,7 @@ adb install -r build/outputs/apk/debug/MeetDesk-debug.apk
 
 默认并行尝试局域网、IPv6、UPnP、已启用的原生打洞方式和 WebRTC ICE。ICE 通过账号服务在授权会话内交换候选地址，支持原生信令和 WSS 部署。部署自托管 STUN 后，在 `transport.iceServers` 填入客户端可访问的地址，例如 `stun:stun.example.com:3478`，供两端发现 IPv4 NAT 的公网映射。配置为空时，ICE 仍可尝试设备自身的接口地址。设置 `transport.enableWebrtc` 为 `false` 可关闭 ICE。
 
-任一路径完成加密握手即可使用 P2P。ICE 启用时前台直连最多等待 5 秒，关闭时最多等待 1 秒，超时后使用中继。桌面会话会在后台重试直连，成功后在原窗口通过新连接重新认证。使用会话虚拟屏期间保留当前连接。局域网直连需要被控端防火墙允许 `meetdesk-native` 接收 TCP 连接。设置 `transport.forceRelay` 为 `true` 可直接使用中继。启用 ICE 需要更新两端客户端和 MeetDesk 账号服务。
+任一路径完成加密握手即可使用 P2P。ICE 启用时前台直连最多等待 5 秒，关闭时最多等待 1 秒，超时后使用中继。桌面会话会在后台重试直连，成功后在原窗口通过新连接重新认证。使用会话虚拟屏期间保留当前连接。局域网直连需要被控端防火墙允许 RustDesk 会话引擎接收 TCP 连接（Windows 便携版为 `meetdesk-rustdesk.exe`）。设置 `transport.forceRelay` 为 `true` 可直接使用中继。启用 ICE 需要更新两端客户端和 MeetDesk 账号服务。
 
 账号服务保留设备登记。重启账号服务后需重新登录。使用此前版本的设备文件和原安装密钥可继续使用原有设备记录。
 
@@ -141,6 +141,16 @@ macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。�
 注销、关闭被控端访问、移除设备或结束会话会关闭受该会话管理的串流。Sunshine 的串流端口仅绑定本机回环地址，管理页及设备发现已从运行流程移除。
 
 ## Windows 便携版
+
+| 包内程序 | 职责 |
+| --- | --- |
+| `meetdesk.exe` | Qt 桌面入口，启动控制台和会话窗口 |
+| `meetdesk-core.exe` | MeetDesk 客户端核心，负责登录、设备列表和会话进程管理 |
+| `meetdesk-rustdesk.exe` | RustDesk 会话引擎，处理远控连接和文件传输；被控端局域网直连时放行此程序 |
+| `streaming/sunshine/meetdesk-sunshine.exe` | 被控端采集、编码和发送画面 |
+| `streaming/moonlight/meetdesk-moonlight.exe` | 控制端接收、解码和显示画面 |
+
+三个引擎由客户端按需启动。串流程序与各自的 DLL、插件和资源放在同一组件目录。便携版按会话启动 Sunshine，打包时省略独立安装脚本和 Windows 服务启动器。
 
 先构建 Qt 控制台。将同一架构的 `meetdesk-native.exe` 和编译好的 Windows `streaming/` 放入 `bin/`，保留脚本生成的 `bin/desktop/`，执行 `python tools/package-windows.py` 生成便携 ZIP。将完整目录解压到普通用户可写的位置，双击 `meetdesk.exe`。便携包通过同级的 `portable.dat` 启用便携模式，将设备身份、RustDesk 配置和 Moonlight 的本地设置保存在同级 `data/` 目录。也可用 `--portable` 启用该模式。
 

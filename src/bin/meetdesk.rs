@@ -125,11 +125,17 @@ fn run() -> Result<()> {
     };
     let current = std::env::current_exe()?;
     let engine = engine.unwrap_or_else(|| {
-        current.with_file_name(if cfg!(windows) {
-            "meetdesk-native.exe"
-        } else {
-            "meetdesk-native"
-        })
+        #[cfg(windows)]
+        {
+            let packaged = current.with_file_name("meetdesk-rustdesk.exe");
+            let staged = current.with_file_name("meetdesk-native.exe");
+            if !packaged.is_file() && staged.is_file() {
+                return staged;
+            }
+            packaged
+        }
+        #[cfg(not(windows))]
+        current.with_file_name("meetdesk-native")
     });
     let install = install_key(&data)?;
     let saved_login = Credentials::load(&install).ok().flatten();
@@ -266,7 +272,7 @@ impl Panel {
             bail!("设备已登录");
         }
         if !self.engine.is_file() {
-            bail!("找不到 meetdesk-native，请检查客户端构建");
+            bail!("找不到 RustDesk 会话引擎：{}", self.engine.display());
         }
         let mut saved = self.saved_login.lock().await;
         let password = if password.is_empty() {

@@ -9,7 +9,8 @@ MeetDesk 由设备控制台、Rust 账号服务、基于 RustDesk 构建的原�
 | `meetdesk` | 设备控制台、设置与会话入口 | [Qt 控制台](../desktop/qt/MeetDesk.cpp)、[Qt 会话窗口](../desktop/qt/SessionWindow.cpp)、[Linux egui](../src/bin/meetdesk/ui.rs) |
 | `meetdesk-core` | HTTPS 登录、设备状态、启动与回收原生会话进程 | [客户端核心](../src/bin/meetdesk.rs)、[桌面进程接口](../src/bin/meetdesk/bridge.rs) |
 | `meetdesk-server` | TLS 终止、账号、设备注册、在线状态与会话授权 | [服务入口](../src/bin/meetdesk-server.rs)、[账号与设备逻辑](../src/broker.rs) |
-| `meetdesk-native` | 取用授权、接入 RustDesk 被控端和原生会话窗口 | [原生接入](../native/session.rs)、[构建时补丁](../tools/overlay.py) |
+| `meetdesk-rustdesk.exe`（Windows 便携版），`meetdesk-native`（macOS、Linux） | 取用授权、接入 RustDesk 被控端和原生会话窗口 | [原生接入](../native/session.rs)、[构建时补丁](../tools/overlay.py) |
+| `meetdesk-sunshine.exe`、`meetdesk-moonlight.exe`（Windows 便携版） | 分别负责被控端串流和控制端播放，由会话引擎按需启动 | [被控端](../native/sunshine.rs)、[控制端](../native/moonlight.rs) |
 | `hbbs` | RustDesk 设备 ID 与公钥登记、对端发现、打洞协调 | [信令服务](../vendor/rustdesk-server/src/rendezvous_server.rs) |
 | `hbbr` | 按 RustDesk 中继标识配对和转发数据 | [中继服务](../vendor/rustdesk-server/src/relay_server.rs) |
 
