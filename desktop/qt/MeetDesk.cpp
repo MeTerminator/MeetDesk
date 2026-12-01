@@ -1,6 +1,7 @@
 #include "SessionDiagnostics.h"
 #include "SessionWindow.h"
 #include "NetworkPreferences.h"
+#include "KeyboardPage.h"
 #include <QComboBox>
 #include "ControlMenuIcons.h"
 #include "ElidedLabel.h"
@@ -889,6 +890,9 @@ private:
         audioLayout->addWidget(audioHelp);
         audioLayout->addStretch();
 #endif
+        auto *keyboard = new KeyboardPage;
+        tabs->insertTab(tabs->indexOf(miscPage), keyboard, "键盘");
+        const auto initialKeyboard = keyboard->prefs;
         auto *networkPage = new QWidget;
         tabs->insertTab(tabs->indexOf(miscPage), networkPage, "网络");
         if (networkOnly) {
@@ -961,8 +965,11 @@ private:
 #ifdef Q_OS_WIN
             changed |= audio->isChecked() != QFile::exists(audioFlag);
 #endif
+            changed |= initialKeyboard.mapping != keyboard->prefs.mapping
+                || initialKeyboard.localShortcuts != keyboard->prefs.localShortcuts;
             save->setEnabled(changed);
         };
+        keyboard->changed = updateSave;
         connect(mode, &QComboBox::currentIndexChanged, &dialog, updateSave);
         connect(proxyAddress, &QLineEdit::textChanged, &dialog, updateSave);
         connect(share, &QCheckBox::toggled, &dialog, updateSave);
@@ -1012,6 +1019,11 @@ private:
                 }
             }
 #endif
+            if ((initialKeyboard.mapping != keyboard->prefs.mapping
+                 || initialKeyboard.localShortcuts != keyboard->prefs.localShortcuts) && !keyboard->prefs.save()) {
+                QMessageBox::warning(&dialog, "键盘设置", "无法保存键盘设置，请检查目录权限。");
+                return;
+            }
             dialog.accept();
         });
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -1207,6 +1219,9 @@ int main(int argc, char **argv)
         }
         return runSessionWindow(arguments[1], arguments[2].mid(7), controlWindow);
     }
+    // Session windows are child processes and do not receive the desktop arguments.
+    const auto directory = QFileInfo(NetworkPreferences::fileName()).absoluteDir();
+    qputenv("MEETDESK_KEYBOARD_SETTINGS", directory.filePath("keyboard.ini").toUtf8());
     DesktopWindow window(arguments);
     window.show();
     return app.exec();

@@ -1,4 +1,5 @@
 #include "SessionDiagnostics.h"
+#include "KeyboardPreferences.h"
 #include "SessionWindow.h"
 #include "ElidedLabel.h"
 #include "ControlMenuIcons.h"
@@ -62,6 +63,7 @@
 #include <algorithm>
 #include <atomic>
 #include <utility>
+#include <vector>
 #include <array>
 #include <condition_variable>
 #include <cstdio>
@@ -518,6 +520,7 @@ public:
     : viewOnly(view)
     , send(std::move(command))
   {
+    reloadKeyboard();
     setFocusPolicy(view ? Qt::NoFocus : Qt::StrongFocus);
     setMouseTracking(!view);
     setAttribute(Qt::WA_InputMethodEnabled, !view);
@@ -534,6 +537,7 @@ public:
 
   void setPeerPlatform(const QString& platform)
   {
+    windowsPeer = platform.compare("Windows", Qt::CaseInsensitive) == 0;
     macPeer = platform == "Mac OS" || platform.compare("macOS", Qt::CaseInsensitive) == 0;
 #ifdef Q_OS_WIN
     setAttribute(Qt::WA_InputMethodEnabled, !viewOnly && !macPeer);
@@ -594,14 +598,22 @@ protected:
   bool event(QEvent* event) override
   {
     if (!viewOnly && event->type() == QEvent::ShortcutOverride) {
+      auto *key = static_cast<QKeyEvent*>(event);
+      if (isLocalChord(key)) {
+        reserveLocal(key);
+        event->ignore();
+        return false;
+      }
       event->accept();
       return true;
     }
     if (!viewOnly && event->type() == QEvent::KeyPress) {
       auto* key = static_cast<QKeyEvent*>(event);
       if (key->key() == Qt::Key_Tab || key->key() == Qt::Key_Backtab) {
-        keyPressEvent(key);
-        return true;
+        if (!isLocalChord(key)) {
+          keyPressEvent(key);
+          return true;
+        }
       }
     }
     return QWidget::event(event);
@@ -616,6 +628,12 @@ protected:
       send({ { "action", "text" }, { "text", event->commitString() } });
   }
 
+  void focusInEvent(QFocusEvent* event) override
+  {
+    reloadKeyboard();
+    QWidget::focusInEvent(event);
+  }
+
   void focusOutEvent(QFocusEvent* event) override
   {
 #ifdef Q_OS_WIN
@@ -626,6 +644,8 @@ protected:
     for (const auto& key : pressed)
       send({ { "action", "key" }, { "key", key }, { "down", false }, { "mods", QJsonObject() } });
     pressed.clear();
+    pending.clear();
+    localKeys.clear();
     for (int button : buttons)
       sendMouse((button << 3) | 2, last, {});
     buttons.clear();
@@ -653,10 +673,90 @@ protected:
 
 private:
   bool viewOnly;
+  bool windowsPeer = false;
+  KeyboardPreferences keyboard;
+  QList<QKeyCombination> localChords;
+  struct PendingModifier {
+    std::unique_ptr<QKeyEvent> event;
+    bool usedLocally = false;
+  };
+  std::vector<PendingModifier> pending;
+  QSet<quint32> localKeys;
+
+  void reloadKeyboard()
+  {
+    keyboard = KeyboardPreferences::load();
+    localChords.clear();
+    for (const auto &value : keyboard.localShortcuts) {
+      const auto sequence = QKeySequence::fromString(value);
+      if (sequence.count() == 1) localChords.append(sequence[0]);
+    }
+  }
+
+  static quint32 identity(const QKeyEvent *event)
+  {
+    return event->nativeScanCode() ? event->nativeScanCode() : (0x80000000u | quint32(event->key()));
+  }
+
+  static Qt::KeyboardModifier modifierForKey(int key)
+  {
+    switch (key) {
+      case Qt::Key_Control: return Qt::ControlModifier;
+      case Qt::Key_Meta: return Qt::MetaModifier;
+      case Qt::Key_Shift: return Qt::ShiftModifier;
+      case Qt::Key_Alt: return Qt::AltModifier;
+      default: return Qt::NoModifier;
+    }
+  }
+
+  bool isLocalChord(QKeyEvent *event) const
+  {
+    // Once the remote has received a press it must also receive the release,
+    // even if the user changes modifiers while the key is repeating.
+    if (pressed.contains(identity(event))) return false;
+#ifdef Q_OS_WIN
+    if (pressedScans.contains(event->nativeScanCode())) return false;
+#endif
+    return localChords.contains(event->keyCombination());
+  }
+
+  void reserveLocal(QKeyEvent *event)
+  {
+    localKeys.insert(identity(event));
+    for (auto &modifier : pending) modifier.usedLocally = true;
+  }
+
+  void flushModifiers()
+  {
+    for (auto &modifier : pending) forwardKey(modifier.event.get(), true);
+    pending.clear();
+  }
+
+  QString mappedKey(const QString &name) const
+  {
+#ifdef Q_OS_MACOS
+    const bool map = windowsPeer;
+#else
+    const bool map = macPeer;
+#endif
+    return map ? keyboard.mapping.value(name, name) : name;
+  }
+
+  QJsonObject mappedModifiers(Qt::KeyboardModifiers flags) const
+  {
+    const auto original = modifiers(flags);
+    if (keyboard.mapping.isEmpty()) return original;
+    QJsonObject result{{"shift", original["shift"]}};
+    static const QMap<QString, QString> fields{{"Meta", "meta"}, {"VK_MENU", "alt"}, {"VK_CONTROL", "ctrl"}};
+    for (auto it = fields.begin(); it != fields.end(); ++it) {
+      if (original[it.value()].toBool()) result[fields.value(mappedKey(it.key()))] = true;
+    }
+    return result;
+  }
   std::function<void(QJsonObject)> send;
   QHash<quint32, QString> pressed;
 #ifdef Q_OS_WIN
-  QSet<quint32> pressedScans;
+  QHash<quint32, quint32> pressedScans;
 
   void sendPhysicalKey(quint32 scan, bool down)
   {
@@ -682,21 +782,65 @@ private:
   {
     if (viewOnly || frame.isNull())
       return;
+    const auto id = identity(event);
+    if (down && !event->isAutoRepeat()) localKeys.remove(id);
+    if (down && isLocalChord(event)) reserveLocal(event);
+    if (localKeys.contains(id)) {
+      if (!down && !event->isAutoRepeat()) localKeys.remove(id);
+      event->ignore();
+      return;
+    }
+    const auto modifier = modifierForKey(event->key());
+    if (modifier != Qt::NoModifier) {
+      auto it = std::find_if(pending.begin(), pending.end(), [id](const auto &item) {
+        return identity(item.event.get()) == id;
+      });
+      if (it != pending.end()) {
+        if (!down && !event->isAutoRepeat()) {
+          if (!it->usedLocally) {
+            forwardKey(it->event.get(), true);
+            forwardKey(event, false);
+          }
+          pending.erase(it);
+        }
+        return;
+      }
+      if (down && !event->isAutoRepeat() && std::any_of(localChords.begin(), localChords.end(),
+            [modifier](QKeyCombination chord) { return chord.keyboardModifiers().testFlag(modifier); })) {
+        pending.push_back({std::unique_ptr<QKeyEvent>(event->clone()), false});
+        return;
+      }
+    }
+    if (down) flushModifiers();
+    forwardKey(event, down);
+  }
+
+  void forwardKey(QKeyEvent* event, bool down)
+  {
     const auto scan = event->nativeScanCode();
 #ifdef Q_OS_WIN
     if (macPeer && scan) {
       if (event->isAutoRepeat() && (!down || event->key() == Qt::Key_CapsLock))
         return;
-      if (down)
-        pressedScans.insert(scan);
-      else
-        pressedScans.remove(scan);
-      sendPhysicalKey(scan, down);
+      if (!down && !pressedScans.contains(scan)) return;
+      const auto source = keyName(event->key());
+      const auto target = mappedKey(source);
+      auto output = pressedScans.value(scan, scan);
+      if (down && source != target) {
+        // Keep left/right location when translating extended Windows scan codes.
+        const bool right = scan == 0x15c || scan == 0x138 || scan == 0x11d;
+        if (target == "Meta") output = right ? 0x15c : 0x15b;
+        if (target == "VK_MENU") output = right ? 0x138 : 0x38;
+        if (target == "VK_CONTROL") output = right ? 0x11d : 0x1d;
+      }
+      if (down) pressedScans.insert(scan, output);
+      else pressedScans.remove(scan);
+      if (down || !pressedScans.values().contains(output)) sendPhysicalKey(output, down);
       return;
     }
 #endif
     const quint32 physical = scan ? scan : (0x80000000u | quint32(event->key()));
-    const auto name = down ? keyName(event->key()) : pressed.value(physical);
+    const auto name = down ? mappedKey(keyName(event->key())) : pressed.value(physical);
     const auto typed = event->text();
     const bool shortcut = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
     const bool composed = !shortcut && std::any_of(typed.cbegin(), typed.cend(),
@@ -710,10 +854,12 @@ private:
       return;
     if (down)
       pressed.insert(physical, name);
-    else
+    else {
       pressed.remove(physical);
+      if (pressed.values().contains(name)) return;
+    }
     send(
-      { { "action", "key" }, { "key", name }, { "down", down }, { "mods", modifiers(event->modifiers()) } });
+      { { "action", "key" }, { "key", name }, { "down", down }, { "mods", mappedModifiers(event->modifiers()) } });
   }
 
   void pointer(QMouseEvent* event, int action)
@@ -761,11 +907,18 @@ private:
 
   void sendMouse(int mask, QPoint point, Qt::KeyboardModifiers mods)
   {
+    if (mask || !buttons.isEmpty()) {
+      flushModifiers();
+    } else {
+      // Moving the pointer while typing a local chord must not leak its prefix.
+      for (const auto &modifier : pending)
+        mods.setFlag(modifierForKey(modifier.event->key()), false);
+    }
     send({ { "action", "mouse" },
            { "mask", mask },
            { "x", point.x() },
            { "y", point.y() },
-           { "mods", modifiers(mods) } });
+           { "mods", mappedModifiers(mods) } });
   }
 };
 
