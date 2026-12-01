@@ -57,6 +57,9 @@ namespace platf::dxgi {
    * DDAPI-specific initialization goes here.
    */
   int duplication_t::init(display_base_t *display, const ::video::config_t &config) {
+    report_updates = std::getenv("MEETDESK_SUNSHINE_SESSION") != nullptr;
+    update_sample_start = std::chrono::steady_clock::now();
+    desktop_images = merged_updates = pointer_only = 0;
     HRESULT status;
 
     // Capture format will be determined from the first call to AcquireNextFrame()
@@ -149,6 +152,28 @@ namespace platf::dxgi {
     }
 
     auto status = dup->AcquireNextFrame(timeout.count(), &frame_info, res_p);
+
+    if (report_updates && (status == S_OK || status == DXGI_ERROR_WAIT_TIMEOUT)) {
+      if (status == S_OK) {
+        if (frame_info.LastPresentTime.QuadPart) {
+          ++desktop_images;
+          if (frame_info.AccumulatedFrames > 1) {
+            merged_updates += frame_info.AccumulatedFrames - 1;
+          }
+        } else if (frame_info.LastMouseUpdateTime.QuadPart || frame_info.PointerShapeBufferSize) {
+          ++pointer_only;
+        }
+      }
+      const auto now = std::chrono::steady_clock::now();
+      const double seconds = std::chrono::duration<double>(now - update_sample_start).count();
+      if (seconds >= 10.0) {
+        BOOST_LOG(info) << "MeetDesk DXGI updates: desktop_fps=" << desktop_images / seconds
+                        << " merged_updates_per_sec=" << merged_updates / seconds
+                        << " pointer_only_per_sec=" << pointer_only / seconds;
+        desktop_images = merged_updates = pointer_only = 0;
+        update_sample_start = now;
+      }
+    }
 
     switch (status) {
       case S_OK:
@@ -256,7 +281,12 @@ namespace platf::dxgi {
                                   uint64_t(display_refresh_rate_rounded) * client_frame_rate_adjusted.Denominator * 9 / 10;
     const auto requested_period = std::chrono::nanoseconds(1s) *
                                   client_frame_rate_adjusted.Denominator / client_frame_rate_adjusted.Numerator;
+    const bool native_cadence = display_refresh_rate.Denominator > 0 &&
+      uint64_t(client_frame_rate_adjusted.Numerator) * display_refresh_rate.Denominator >=
+      uint64_t(display_refresh_rate.Numerator) * client_frame_rate_adjusted.Denominator;
     std::chrono::steady_clock::time_point next_present {};
+    auto sample_started = std::chrono::steady_clock::now();
+    unsigned acquired = 0, skipped = 0;
     sleep_overshoot_logger.reset();
 
     while (true) {
@@ -302,6 +332,7 @@ namespace platf::dxgi {
 
       // Start new frame pacing group if necessary, snapshot() is called with non-zero timeout
       if (follow_present || status == capture_e::timeout || (status == capture_e::ok && !frame_pacing_group_start)) {
+        const auto wait_started = std::chrono::steady_clock::now();
         status = snapshot(pull_free_image_cb, img_out, 200ms, *cursor);
 
         if (status == capture_e::ok && img_out) {
@@ -313,7 +344,10 @@ namespace platf::dxgi {
           }
 
           frame_pacing_group_frames = 1;
-        } else if (status == platf::capture_e::timeout) {
+        } else if (status == platf::capture_e::timeout &&
+                   std::chrono::steady_clock::now() - wait_started >= 200ms) {
+          // A pointer-only update can also return timeout, immediately. During a
+          // window drag the next desktop present may be less than one vblank away.
           // The D3D11 device is protected by an unfair lock that is held the entire time that
           // IDXGIOutputDuplication::AcquireNextFrame() is running. This is normally harmless,
           // however sometimes the encoding thread needs to interact with our ID3D11Device to
@@ -336,13 +370,30 @@ namespace platf::dxgi {
       }
 
       if (follow_present && status == capture_e::ok && img_out) {
-        const auto now = std::chrono::steady_clock::now();
-        if (now + 500us < next_present) {
+        const auto now = img_out->frame_timestamp.value_or(std::chrono::steady_clock::now());
+        // With independently delivered cursor updates, desktop presents at the
+        // native rate may arrive early after a late vblank. Allow one interval
+        // of phase variation while keeping the accumulated rate limit.
+        const auto slack = native_cadence && !*cursor ? requested_period : 500us;
+        ++acquired;
+        if (now + slack < next_present) {
+          ++skipped;
           status = capture_e::timeout;
         } else {
           // Retain the phase across a single late vblank (e.g. 180 Hz to 165 fps).
           // Re-anchor only after a gap of a full period.
           next_present = (now - next_present >= requested_period ? now : next_present) + requested_period;
+        }
+      }
+
+      if (follow_present) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto seconds = std::chrono::duration<double>(now - sample_started).count();
+        if (seconds >= 10.0) {
+          BOOST_LOG(info) << "MeetDesk capture timing: acquired_fps=" << acquired / seconds
+                          << " pacing_drops_fps=" << skipped / seconds;
+          sample_started = now;
+          acquired = skipped = 0;
         }
       }
 

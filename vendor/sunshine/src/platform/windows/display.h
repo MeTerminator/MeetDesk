@@ -604,6 +604,9 @@ namespace platf::dxgi {
   class duplication_t {
   public:
     dup_t dup;  ///< Desktop Duplication capture session.
+    bool report_updates {};
+    std::chrono::steady_clock::time_point update_sample_start {};
+    unsigned desktop_images {}, merged_updates {}, pointer_only {};
     bool has_frame {};  ///< Whether a frame is currently held by the duplication object.
     std::chrono::steady_clock::time_point last_protected_content_warning_time {};  ///< Last protected content warning time.
 

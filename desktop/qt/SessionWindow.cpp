@@ -60,6 +60,8 @@
 #include <QWidgetAction>
 #include <QtEndian>
 #include <algorithm>
+#include <atomic>
+#include <utility>
 #include <array>
 #include <condition_variable>
 #include <cstdio>
@@ -192,6 +194,8 @@ struct Outbox
   std::mutex mutex;
   std::condition_variable wake;
   std::deque<Command> commands;
+  unsigned receivedMoves = 0;  // GUI thread only
+  std::atomic<unsigned> writtenMoves{0};
   bool stopped = false;
 };
 
@@ -200,17 +204,20 @@ writeCommands(const std::shared_ptr<Outbox>& outbox)
 {
   while (true) {
     QByteArray line;
+    bool moving;
     {
       std::unique_lock lock(outbox->mutex);
       outbox->wake.wait(lock, [&] { return outbox->stopped || !outbox->commands.empty(); });
       if (outbox->commands.empty())
         return;
+      moving = outbox->commands.front().mouseMove;
       line = std::move(outbox->commands.front().line);
       outbox->commands.pop_front();
     }
     if (std::fwrite(line.constData(), 1, line.size(), stdout) != static_cast<size_t>(line.size()) ||
         std::fflush(stdout) != 0)
       return;
+    if (moving) outbox->writtenMoves.fetch_add(1, std::memory_order_relaxed);
   }
 }
 
@@ -346,6 +353,7 @@ protected:
   void send(const QJsonObject& command)
   {
     const bool moving = text(command, "action") == "mouse" && number(command, "mask") == 0;
+    if (moving) ++outbox->receivedMoves;
     auto payload = QJsonDocument(command).toJson(QJsonDocument::Compact) + '\n';
     {
       std::lock_guard lock(outbox->mutex);
@@ -355,6 +363,22 @@ protected:
         outbox->commands.push_back({ std::move(payload), moving });
     }
     outbox->wake.notify_one();
+  }
+
+  void recordInputSample(qint64 elapsedMs)
+  {
+    const auto received = std::exchange(outbox->receivedMoves, 0u);
+    const auto written = outbox->writtenMoves.exchange(0, std::memory_order_relaxed);
+    if (!received && !written) return;
+    const auto directory = SessionDiagnostics::directory();
+    if (!directory.exists("enabled")) return;
+    QFile file(directory.filePath(QString("input-%1.jsonl").arg(QCoreApplication::applicationPid())));
+    if (!file.open(QIODevice::WriteOnly | QIODevice::Append)) return;
+    const QJsonObject sample{
+      {"utc_ms", QDateTime::currentMSecsSinceEpoch()}, {"elapsed_ms", elapsedMs},
+      {"mouse_moves_received", qint64(received)}, {"mouse_moves_written", qint64(written)}
+    };
+    file.write(QJsonDocument(sample).toJson(QJsonDocument::Compact) + '\n');
   }
 
   void closeEvent(QCloseEvent* event) override
@@ -2051,6 +2075,7 @@ private:
       paintInterval.start();
     } else if (paintInterval.elapsed() >= 900) {
       const auto elapsedMs = paintInterval.restart();
+      if (moonlight) recordInputSample(elapsedMs);
       paintFps = QString("%1 fps").arg((screen->paintedFrames - lastPaintCount) * 1000.0 / elapsedMs, 0, 'f', 1);
       if (moonlight) send({{"action", "debugPaint"}, {"tenths", qRound((screen->paintedFrames - lastPaintCount) * 10000.0 / elapsedMs)}});
       lastPaintCount = screen->paintedFrames;

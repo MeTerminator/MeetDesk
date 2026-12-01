@@ -23,6 +23,7 @@ extern "C" {
 #include <condition_variable>
 #include <cstdio>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <vector>
 #include <thread>
@@ -107,7 +108,8 @@ void toneMapHdr(const std::vector<uint16_t>& input, std::vector<uint8_t>& output
 // Moonlight-common-c uses one active connection per process.
 class FrameOutput {
 public:
-    explicit FrameOutput(const QString& mode) :
+    FrameOutput(const QString& mode, int fps) :
+        burstWindow(fps >= 120 ? std::chrono::microseconds(1000000 / fps) : std::chrono::microseconds(0)),
         encoderModeBits(mode == "hardware" ? 48 : mode == "software" ? 16 : 0) {}
 
     ~FrameOutput()
@@ -120,7 +122,7 @@ public:
         if (writer.joinable()) {
             writer.join();
         }
-        av_frame_free(&pending);
+        for (auto& item : pending) av_frame_free(&item.frame);
         av_frame_free(&download);
         sws_freeContext(converter);
         av_frame_free(&frame);
@@ -230,9 +232,13 @@ public:
             }
             {
                 std::lock_guard<std::mutex> lock(queueMutex);
-                av_frame_free(&pending);
-                pending = next;
-                pendingHdr = unit.hdrActive;
+                // Keep one extra frame for back-to-back high-refresh arrivals.
+                // Under sustained pressure drop the oldest rather than blocking decode.
+                if (pending.size() >= (burstWindow.count() ? 2u : 1u)) {
+                    av_frame_free(&pending.front().frame);
+                    pending.pop_front();
+                }
+                pending.push_back({next, bool(unit.hdrActive), Clock::now()});
             }
             available.notify_one();
             av_frame_unref(frame);
@@ -286,11 +292,19 @@ private:
     {
         for (;;) {
             std::unique_lock<std::mutex> lock(queueMutex);
-            available.wait(lock, [this] { return stopping || pending || !pendingStats.empty(); });
-            if (stopping && !pending && pendingStats.empty()) return;
-            AVFrame* next = pending;
-            pending = nullptr;
-            const bool hdrActive = pendingHdr;
+            available.wait(lock, [this] { return stopping || !pending.empty() || !pendingStats.empty(); });
+            if (stopping && pending.empty() && pendingStats.empty()) return;
+            if (pending.size() == 2 && Clock::now() - pending.front().arrived > burstWindow) {
+                av_frame_free(&pending.front().frame);
+                pending.pop_front();
+            }
+            AVFrame* next = nullptr;
+            bool hdrActive = false;
+            if (!pending.empty()) {
+                next = pending.front().frame;
+                hdrActive = pending.front().hdr;
+                pending.pop_front();
+            }
             std::string stats;
             stats.swap(pendingStats);
             lock.unlock();
@@ -420,8 +434,14 @@ private:
     std::string pendingStats;
     std::condition_variable available;
     std::thread writer;
-    AVFrame* pending = nullptr;
-    bool pendingHdr = false, stopping = false;
+    struct QueuedFrame {
+        AVFrame* frame;
+        bool hdr;
+        Clock::time_point arrived;
+    };
+    const std::chrono::microseconds burstWindow;
+    std::deque<QueuedFrame> pending;
+    bool stopping = false;
     const int encoderModeBits; // bit 4: reported, bit 5: hardware
     int lastMode = -1;
     Clock::time_point sampleStarted = Clock::now();
@@ -536,7 +556,7 @@ int runMeetDeskStream(int argc, char* argv[])
         host.rtspSessionUrl = url.constData();
         host.serverCodecModeSupport = codecs;
 
-        FrameOutput frames(encoderMode);
+        FrameOutput frames(encoderMode, config.fps);
         output = &frames;
         CONNECTION_LISTENER_CALLBACKS connection {};
         connection.stageFailed = [](int stage, int error) {

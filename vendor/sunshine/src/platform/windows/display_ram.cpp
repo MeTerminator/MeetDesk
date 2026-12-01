@@ -233,7 +233,10 @@ namespace platf::dxgi {
     }
 
     std::optional<std::chrono::steady_clock::time_point> frame_timestamp;
-    if (auto qpc_displayed = std::max(frame_info.LastPresentTime.QuadPart, frame_info.LastMouseUpdateTime.QuadPart)) {
+    // When the cursor is sent separately, its updates must not shift a desktop
+    // frame's presentation timestamp or the pacing deadline for the next frame.
+    const auto present = frame_info.LastPresentTime.QuadPart;
+    if (auto qpc_displayed = present && !cursor_visible ? present : std::max(present, frame_info.LastMouseUpdateTime.QuadPart)) {
       // Translate QueryPerformanceCounter() value to steady_clock time point
       frame_timestamp = std::chrono::steady_clock::now() - qpc_time_difference(qpc_counter(), qpc_displayed);
     }

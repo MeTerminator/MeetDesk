@@ -9,6 +9,7 @@
 #include <bitset>
 #include <cstdlib>
 #include <list>
+#include <map>
 #include <thread>
 #include <utility>
 
@@ -477,6 +478,9 @@ namespace video {
       replacements = std::move(other.replacements);
 
       inject = other.inject;
+      pipeline = other.pipeline;
+      pending = std::move(other.pending);
+      packets_emitted = other.packets_emitted;
 
       return *this;
     }
@@ -531,6 +535,13 @@ namespace video {
     std::unique_ptr<platf::avcodec_encode_device_t> device;  ///< Platform device used by the FFmpeg hardware encoder.
 
     std::shared_ptr<const std::vector<packet_raw_t::replace_t>> replacements;  ///< Rewrites kept alive by queued IDR packets.
+    struct submission_t {
+      std::optional<std::chrono::steady_clock::time_point> timestamp;
+      bool keyframe;
+    };
+    bool pipeline = false;
+    std::map<int64_t, submission_t> pending;
+    uint64_t packets_emitted = 0;
     int inject;  ///< Parameter set injection mode.
   };
 
@@ -1800,10 +1811,23 @@ namespace video {
     platf::set_thread_name("video::capture");
     platf::adjust_thread_priority(platf::thread_priority_e::critical);
 
+    const bool report_capture = std::getenv("MEETDESK_SUNSHINE_SESSION") != nullptr;
+    auto capture_sample_start = std::chrono::steady_clock::now();
+    unsigned published_images = 0;
     while (capture_ctx_queue->running()) {
       bool artificial_reinit = false;
 
       auto push_captured_image_callback = [&](std::shared_ptr<platf::img_t> &&img, bool frame_captured) -> bool {
+        if (report_capture) {
+          published_images += frame_captured;
+          const auto now = std::chrono::steady_clock::now();
+          const double seconds = std::chrono::duration<double>(now - capture_sample_start).count();
+          if (seconds >= 10.0) {
+            BOOST_LOG(info) << "MeetDesk capture output: published_fps=" << published_images / seconds;
+            published_images = 0;
+            capture_sample_start = now;
+          }
+        }
         KITTY_WHILE_LOOP(auto capture_ctx = std::begin(capture_ctxs), capture_ctx != std::end(capture_ctxs), {
           if (!capture_ctx->images->running()) {
             capture_ctx = capture_ctxs.erase(capture_ctx);
@@ -1930,21 +1954,9 @@ namespace video {
    * @param frame_timestamp Capture timestamp associated with the encoded frame.
    * @return 0 when packets are queued; nonzero when encoding or packetization fails.
    */
-  int encode_avcodec(int64_t frame_nr, avcodec_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
-    auto &frame = session.device->frame;
-    frame->pts = frame_nr;
-
+  int receive_avcodec(int64_t frame_nr, avcodec_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
     auto &ctx = session.avcodec_ctx;
-
-    // send the frame to the encoder
-    auto ret = avcodec_send_frame(ctx.get(), frame);
-    if (ret < 0) {
-      char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
-      BOOST_LOG(error) << "Could not send a frame for encoding: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, ret);
-
-      return -1;
-    }
-
+    int ret = 0;
     while (ret >= 0) {
       auto packet = std::make_unique<packet_raw_avcodec>();
       auto av_packet = packet.get()->av_packet;
@@ -1960,7 +1972,22 @@ namespace video {
         BOOST_LOG(debug) << "Frame "sv << frame_nr << ": IDR Keyframe (AV_FRAME_FLAG_KEY)"sv;
       }
 
-      if ((frame->flags & AV_FRAME_FLAG_KEY) && !(av_packet->flags & AV_PKT_FLAG_KEY)) {
+      bool requested_keyframe = session.device->frame->flags & AV_FRAME_FLAG_KEY;
+      if (session.pipeline) {
+        const auto it = session.pending.find(av_packet->pts);
+        if (it == session.pending.end()) {
+          BOOST_LOG(error) << "AMF returned an unknown presentation timestamp: " << av_packet->pts;
+          return -1;
+        }
+        packet->frame_timestamp = it->second.timestamp;
+        requested_keyframe = it->second.keyframe;
+        session.pending.erase(it);
+        ++session.packets_emitted;
+      } else if (av_packet->pts == frame_nr) {
+        packet->frame_timestamp = frame_timestamp;
+      }
+
+      if (requested_keyframe && !(av_packet->flags & AV_PKT_FLAG_KEY)) {
         BOOST_LOG(error) << "Encoder did not produce IDR frame when requested!"sv;
       }
 
@@ -1983,10 +2010,6 @@ namespace video {
         session.replacements = std::move(replacements);
       }
 
-      if (av_packet && av_packet->pts == frame_nr) {
-        packet->frame_timestamp = frame_timestamp;
-      }
-
       if (packet->is_idr()) {
         packet->replacements = session.replacements;
       }
@@ -1995,6 +2018,46 @@ namespace video {
     }
 
     return 0;
+  }
+
+  int encode_avcodec(int64_t frame_nr, avcodec_encode_session_t &session, safe::mail_raw_t::queue_t<packet_t> &packets, void *channel_data, std::optional<std::chrono::steady_clock::time_point> frame_timestamp) {
+    auto *frame = session.device->frame;
+    frame->pts = frame_nr;
+
+    auto &ctx = session.avcodec_ctx;
+
+#ifdef _WIN32
+    // The converter reuses one render target. AMF keeps a reference to each
+    // submitted texture until its packet is ready, so submit a private copy.
+    avcodec_frame_t input;
+    if (session.pipeline) {
+      input.reset(av_frame_alloc());
+      if (!input || av_hwframe_get_buffer(ctx->hw_frames_ctx, input.get(), 0) < 0 ||
+          av_frame_copy_props(input.get(), frame) < 0) {
+        return -1;
+      }
+      auto *frames = reinterpret_cast<AVHWFramesContext *>(ctx->hw_frames_ctx->data);
+      auto *d3d = static_cast<AVD3D11VADeviceContext *>(frames->device_ctx->hwctx);
+      d3d->lock(d3d->lock_ctx);
+      d3d->device_context->CopyResource(reinterpret_cast<ID3D11Texture2D *>(input->data[0]),
+                                        reinterpret_cast<ID3D11Texture2D *>(frame->data[0]));
+      d3d->unlock(d3d->lock_ctx);
+      frame = input.get();
+    }
+#endif
+    // send the frame to the encoder
+    auto ret = avcodec_send_frame(ctx.get(), frame);
+    if (ret < 0) {
+      char err_str[AV_ERROR_MAX_STRING_SIZE] {0};
+      BOOST_LOG(error) << "Could not send a frame for encoding: "sv << av_make_error_string(err_str, AV_ERROR_MAX_STRING_SIZE, ret);
+
+      return -1;
+    }
+
+    if (session.pipeline) {
+      session.pending.emplace(frame_nr, avcodec_encode_session_t::submission_t {frame_timestamp, bool(frame->flags & AV_FRAME_FLAG_KEY)});
+    }
+    return receive_avcodec(frame_nr, session, packets, channel_data, frame_timestamp);
   }
 
   /**
@@ -2064,13 +2127,18 @@ namespace video {
     const config_t &config,
     int width,
     int height,
-    std::unique_ptr<platf::avcodec_encode_device_t> encode_device
+    std::unique_ptr<platf::avcodec_encode_device_t> encode_device,
+    bool allow_pipeline
   ) {
     auto platform_formats = dynamic_cast<const encoder_platform_formats_avcodec *>(encoder.platform_formats.get());
     if (!platform_formats) {
       return nullptr;
     }
 
+    bool pipeline = false;
+#ifdef _WIN32
+    pipeline = allow_pipeline && &encoder == &amdvce && config.framerate >= 120 && encode_device->data;
+#endif
     bool hardware = platform_formats->avcodec_base_dev_type != AV_HWDEVICE_TYPE_NONE;
 
     auto &video_format = encoder.codec_from_config(config);
@@ -2175,7 +2243,12 @@ namespace video {
 
       // We forcefully reset the flags to avoid clash on reuse of AVCodecContext
       ctx->flags = 0;
-      ctx->flags |= AV_CODEC_FLAG_CLOSED_GOP | AV_CODEC_FLAG_LOW_DELAY;
+      ctx->flags |= AV_CODEC_FLAG_CLOSED_GOP;
+      // With no B-frames AMF can retain one submitted frame while the next
+      // starts encoding. LOW_DELAY forces FFmpeg to query the current frame.
+      if (!pipeline) {
+        ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+      }
 
       ctx->flags2 |= AV_CODEC_FLAG2_FAST;
 
@@ -2234,6 +2307,11 @@ namespace video {
 
           // Allow the hwdevice to modify hwframe context parameters
           encode_device->init_hwframes(frame_ctx);
+          if (pipeline) {
+            // Dynamic D3D11 pools allocate individual textures, avoiding array
+            // slices and allowing FFmpeg to retain each submitted surface.
+            frame_ctx->initial_pool_size = 0;
+          }
 
           if (auto err = av_hwframe_ctx_init(frame_ref.get()); err < 0) {
             return nullptr;
@@ -2310,6 +2388,17 @@ namespace video {
           handle_option(option);
         }
       }
+
+#ifdef _WIN32
+      if (&encoder == &amdvce && config.framerate >= 120) {
+        av_dict_set(&options, "quality", "speed", 0);
+        if (pipeline) {
+          av_dict_set_int(&options, "async_depth", 2, 0);
+          BOOST_LOG(info) << "Using two AMF input surfaces";
+        }
+        BOOST_LOG(info) << "Using AMF speed preset for " << config.framerate << " FPS";
+      }
+#endif
 
       auto bitrate = ((config::video.max_bitrate > 0) ? std::min(config.bitrate, config::video.max_bitrate) : config.bitrate) * 1000;
       BOOST_LOG(info) << "Streaming bitrate is " << bitrate;
@@ -2443,6 +2532,7 @@ namespace video {
       config.videoFormat <= 1 ? (1 - static_cast<int>(video_format[encoder_t::VUI_PARAMETERS])) * (1 + config.videoFormat) : 0
     );
 
+    session->pipeline = pipeline;
     return session;
   }
 
@@ -2472,10 +2562,10 @@ namespace video {
    * @param encode_device Encode device.
    * @return Constructed encode session object.
    */
-  std::unique_ptr<encode_session_t> make_encode_session(platf::display_t *disp, const encoder_t &encoder, const config_t &config, int width, int height, std::unique_ptr<platf::encode_device_t> encode_device) {
+  std::unique_ptr<encode_session_t> make_encode_session(platf::display_t *disp, const encoder_t &encoder, const config_t &config, int width, int height, std::unique_ptr<platf::encode_device_t> encode_device, bool allow_pipeline = false) {
     if (dynamic_cast<platf::avcodec_encode_device_t *>(encode_device.get())) {
       auto avcodec_encode_device = boost::dynamic_pointer_cast<platf::avcodec_encode_device_t>(std::move(encode_device));
-      return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(avcodec_encode_device));
+      return make_avcodec_encode_session(disp, encoder, config, width, height, std::move(avcodec_encode_device), allow_pipeline);
     } else if (dynamic_cast<platf::nvenc_encode_device_t *>(encode_device.get())) {
       auto nvenc_encode_device = boost::dynamic_pointer_cast<platf::nvenc_encode_device_t>(std::move(encode_device));
       return make_nvenc_encode_session(config, std::move(nvenc_encode_device));
@@ -2508,7 +2598,7 @@ namespace video {
     const encoder_t &encoder,
     void *channel_data
   ) {
-    auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device));
+    auto session = make_encode_session(disp.get(), encoder, config, disp->width, disp->height, std::move(encode_device), true);
     if (!session) {
       return;
     }
@@ -2543,6 +2633,12 @@ namespace video {
     const bool report_frames = std::getenv("MEETDESK_SUNSHINE_SESSION") != nullptr;
     auto sample_start = std::chrono::steady_clock::now();
     unsigned captured = 0, encoded = 0;
+    auto *av_session = dynamic_cast<avcodec_encode_session_t *>(session.get());
+    auto *pipeline = av_session && av_session->pipeline ? av_session : nullptr;
+    uint64_t last_emitted = 0;
+    auto last_submission = sample_start;
+    const auto pipeline_wait = std::chrono::duration<double, std::milli>(1000.0 / config.framerate + 1.0);
+    std::chrono::steady_clock::duration conversion_time {}, encoding_time {};
     const bool wait_for_capture = frame_nr > 1 && std::getenv("MEETDESK_SUNSHINE_SESSION");
     bool have_image = !wait_for_capture;
     if (!wait_for_capture) {
@@ -2578,19 +2674,36 @@ namespace video {
 
       // Encode at a minimum FPS to avoid image quality issues with static content
       if (!have_image || !requested_idr_frame || images->peek()) {
-        if (auto img = images->pop(max_frametime)) {
+        const bool pending_output = pipeline && !pipeline->pending.empty();
+        if (auto img = images->pop(pending_output ? pipeline_wait : max_frametime)) {
           ++captured;
           frame_timestamp = img->frame_timestamp;
+          const auto conversion_start = report_frames ? std::chrono::steady_clock::now() : sample_start;
           if (session->convert(*img)) {
             BOOST_LOG(error) << "Could not convert image"sv;
             return;
+          }
+          if (report_frames) {
+            conversion_time += std::chrono::steady_clock::now() - conversion_start;
           }
           if (!have_image) {
             session->request_idr_frame();
             have_image = true;
           }
-        } else if (!images->running()) {
+        } else if (!images->running() || shutdown_event->peek() || (reinit_event.peek() && frame_nr > 1)) {
           break;
+        } else if (pending_output) {
+          // No next image to trigger output. Query the outstanding frame on
+          // this same codec thread without waiting for the idle heartbeat.
+          pipeline->avcodec_ctx->flags |= AV_CODEC_FLAG_LOW_DELAY;
+          const int err = receive_avcodec(frame_nr, *pipeline, packets, channel_data, {});
+          pipeline->avcodec_ctx->flags &= ~AV_CODEC_FLAG_LOW_DELAY;
+          if (err) {
+            return;
+          }
+          if (std::chrono::steady_clock::now() - last_submission < max_frametime) {
+            continue;
+          }
         }
       }
 
@@ -2611,6 +2724,8 @@ namespace video {
       if (!have_image) {
         continue;
       }
+      const auto encoding_start = report_frames ? std::chrono::steady_clock::now() : sample_start;
+      last_submission = encoding_start;
       if (encode(frame_nr++, *session, packets, channel_data, frame_timestamp)) {
         BOOST_LOG(error) << "Could not encode video packet"sv;
         return;
@@ -2619,11 +2734,16 @@ namespace video {
       if (report_frames) {
         ++encoded;
         const auto now = std::chrono::steady_clock::now();
+        encoding_time += now - encoding_start;
         const double seconds = std::chrono::duration<double>(now - sample_start).count();
         if (seconds >= 10.0) {
           BOOST_LOG(info) << "MeetDesk host frames: target=" << config.framerate
-                          << " capture_fps=" << captured / seconds << " encode_fps=" << encoded / seconds;
+                          << " capture_fps=" << captured / seconds << " encode_fps=" << (pipeline ? pipeline->packets_emitted - last_emitted : encoded) / seconds
+                          << " convert_ms=" << std::chrono::duration<double, std::milli>(conversion_time).count() / std::max(1u, captured)
+                          << " encode_ms=" << std::chrono::duration<double, std::milli>(encoding_time).count() / encoded;
+          last_emitted = pipeline ? pipeline->packets_emitted : 0;
           captured = encoded = 0;
+          conversion_time = encoding_time = {};
           sample_start = now;
         }
       }

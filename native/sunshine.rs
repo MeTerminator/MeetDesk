@@ -45,6 +45,9 @@ impl Host {
             br#"{"env":{},"apps":[{"name":"Desktop","image-path":"desktop.png"}]}"#,
         )
         .await?;
+        // Older portable Sunshine builds default to half the negotiated rate on
+        // an idle desktop. Set the floor in the session config they already read.
+        tokio::fs::write(data.path().join("sunshine.conf"), b"minimum_fps_target = 3\n").await?;
         let mut command = Command::new(&executable);
         if let Some(directory) = executable.parent() {
             command.current_dir(directory);
