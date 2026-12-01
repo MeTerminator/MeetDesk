@@ -71,6 +71,7 @@
 
 #ifdef Q_OS_WIN
 #include <qt_windows.h>
+#include <dwmapi.h>
 #include <shlobj.h>
 #include <fcntl.h>
 #include <io.h>
@@ -83,6 +84,11 @@ namespace {
 constexpr quint32 maximumPacket = 128 * 1024 * 1024;
 
 #ifdef Q_OS_WIN
+QIcon lightSurfaceGlyph(const char* symbol)
+{
+  return bundledControlIcon(symbol, true, QColor("#273039"));
+}
+
 const UINT activateSessionMessage = RegisterWindowMessageW(L"MeetDesk.ActivateControlWindow");
 
 std::wstring controlWindowProperty(const QString& id)
@@ -1096,12 +1102,13 @@ protected:
       updateVirtualDisplay();
     } else if (type == "options") {
       if (autoLock) autoLock->setChecked(flag(event, "autoLock"));
-      volume = number(event, "volume");
+      if (event["volume"].isDouble() && !volumeSlider->isSliderDown()) {
+        volume = qBound(0, event["volume"].toInt(), 100);
+        const QSignalBlocker guard(volumeSlider);
+        volumeSlider->setValue(volume);
+        if (volumeText) volumeText->setText(QString::number(volume) + "%");
+      }
       localVersion = text(event, "version");
-#ifdef Q_OS_MACOS
-      const QSignalBlocker guard(volumeSlider);
-      volumeSlider->setValue(volume);
-#endif
       const int mbps = number(event, "targetMbps");
       const bool custom = event["customBitrate"].toBool(mbps > 0 && mbps != 8 && mbps != 14 && mbps != 30);
       lastCustomBitrate = qBound(1, event["customMbps"].toInt(custom ? mbps : 20), maxBitrate);
@@ -1149,13 +1156,17 @@ protected:
   bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
   {
     const auto* msg = static_cast<const MSG*>(message);
+    if (msg->message == WM_NCCALCSIZE && msg->wParam && !IsZoomed(msg->hwnd)) {
+      *result = 0;
+      return true;
+    }
     if (msg->message == WM_NCHITTEST && !isFullScreen()) {
       POINT client = {short(LOWORD(msg->lParam)), short(HIWORD(msg->lParam))};
       ScreenToClient(msg->hwnd, &client);
       const QPoint point = (QPointF(client.x, client.y) / devicePixelRatioF()).toPoint();
       if (!isMaximized()) {
-        const bool l = point.x() < 5, r = point.x() >= width() - 5;
-        const bool t = point.y() < 5, b = point.y() >= height() - 5;
+        const bool l = point.x() < 7, r = point.x() >= width() - 7;
+        const bool t = point.y() < 7, b = point.y() >= height() - 7;
         if (l || r || t || b) {
           *result = t ? (l ? HTTOPLEFT : r ? HTTOPRIGHT : HTTOP)
                       : b ? (l ? HTBOTTOMLEFT : r ? HTBOTTOMRIGHT : HTBOTTOM)
@@ -1176,6 +1187,19 @@ protected:
   bool event(QEvent* event) override
   {
     const bool handled = SessionWindow::event(event);
+#ifdef Q_OS_WIN
+    if (event->type() == QEvent::Show || event->type() == QEvent::WindowStateChange) {
+      QTimer::singleShot(0, this, [this] {
+        if (!isVisible() || isFullScreen()) return;
+        const auto hwnd = reinterpret_cast<HWND>(winId());
+        SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
+        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                     SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
+        const DWORD corner = 2; // DWMWCP_ROUND on Windows 11
+        DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
+      });
+    }
+#endif
     if (event->type() == QEvent::ScreenChangeInternal
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
         || event->type() == QEvent::DevicePixelRatioChange
@@ -1193,7 +1217,7 @@ protected:
                  isFullScreen() ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton);
 #ifdef Q_OS_WIN
       if (auto* button = findChild<QToolButton*>("captionMaximize"))
-        button->setIcon(bundledControlIcon(isMaximized() || isFullScreen() ? "restore" : "max"));
+        button->setIcon(lightSurfaceGlyph(isMaximized() || isFullScreen() ? "restore" : "max"));
 #endif
       fullscreen->setText(isFullScreen() ? "退出全屏幕" : "进入全屏幕");
     }
@@ -1269,13 +1293,14 @@ private:
 #ifdef Q_OS_MACOS
   std::unique_ptr<MacSessionToolbar> toolbar;
   QSlider* bitrateSlider;
-  QSlider* volumeSlider;
 #else
   QTabBar* displayTabs;
   QToolButton* connection;
   QLabel* networkDetails;
   QLabel* elapsed;
 #endif
+  QSlider* volumeSlider = nullptr;
+  QLabel* volumeText = nullptr;
   QElapsedTimer clock;
   struct RemoteCursor {
     QPixmap pixmap;
@@ -1320,7 +1345,12 @@ private:
   {
     action->setProperty("symbol", symbol);
     action->setIconVisibleInMenu(true);
+#ifdef Q_OS_WIN
+    // The Windows control menus have a fixed light background.
+    auto icon = bundledControlIcon(symbol, !action->property("destructive").toBool(), QColor("#263441"));
+#else
     auto icon = bundledControlIcon(symbol, !action->property("destructive").toBool());
+#endif
 #if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
     if (icon.isNull())
       icon = qApp->style()->standardIcon(fallback);
@@ -1491,21 +1521,39 @@ private:
   {
     auto* sound = section(controls, "声音", "speaker.wave.2", QStyle::SP_MediaVolume);
 #ifdef Q_OS_MACOS
-    volumeSlider = addSlider(sound, "音量", "%", 0, 100, volume, "speaker.wave.2");
-    connect(volumeSlider, &QSlider::valueChanged, this, [this](int percent) { setVolume(percent); });
+    volumeSlider = addSlider(sound, "播放音量", "%", 0, 100, volume, "speaker.wave.2");
+    volumeSlider->setProperty("continuousTracking", true);
 #else
-    sound->addAction("调节音量…", this, [this] {
-      auto* dialog = new QInputDialog(this);
-      dialog->setAttribute(Qt::WA_DeleteOnClose);
-      dialog->setWindowTitle("远程音量");
-      dialog->setLabelText("音量 (%)");
-      dialog->setInputMode(QInputDialog::IntInput);
-      dialog->setIntRange(0, 100);
-      dialog->setIntValue(volume);
-      connect(dialog, &QDialog::accepted, this, [this, dialog] { setVolume(dialog->intValue()); });
-      dialog->open();
-    });
+    auto* action = new QWidgetAction(sound);
+    auto* row = new QWidget;
+    auto* layout = new QHBoxLayout(row);
+    layout->setContentsMargins(12, 6, 12, 6);
+    auto* label = new QLabel("播放音量");
+    volumeSlider = new QSlider(Qt::Horizontal);
+    volumeSlider->setAccessibleName(label->text());
+    volumeSlider->setMinimumWidth(112);
+    volumeSlider->setRange(0, 100);
+    volumeSlider->setValue(volume);
+    volumeText = new QLabel(QString::number(volume) + "%");
+    volumeText->setMinimumWidth(volumeText->fontMetrics().horizontalAdvance("100%"));
+    volumeText->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+#ifdef Q_OS_WIN
+    row->setStyleSheet("QLabel { color: #202830; background: transparent; }"
+                       "QSlider::groove:horizontal { height: 4px; background: #b6bec6; }"
+                       "QSlider::sub-page:horizontal { background: #2665a6; }"
+                       "QSlider::handle:horizontal { width: 14px; margin: -5px 0; "
+                       "border-radius: 7px; background: #2665a6; }");
 #endif
+    layout->addWidget(label);
+    layout->addWidget(volumeSlider);
+    layout->addWidget(volumeText);
+    action->setDefaultWidget(row);
+    sound->addAction(action);
+#endif
+    connect(volumeSlider, &QSlider::valueChanged, this, [this](int percent) {
+      if (volumeText) volumeText->setText(QString::number(percent) + "%");
+      setVolume(percent);
+    });
     withSymbol(sound->addAction("切换控制端静音", this, [this] { toggle("disable-audio"); }),
                "speaker.slash", QStyle::SP_MediaVolumeMuted);
   }
@@ -1594,7 +1642,7 @@ private:
       auto* security = new QToolButton;
       security->setIcon(securityMenu->menuAction()->icon());
 #ifdef Q_OS_WIN
-      security->setIcon(bundledControlIcon("lock.shield", true, QColor("#97752a")));
+      security->setIcon(bundledControlIcon("lock.shield", true, QColor("#765819")));
 #endif
       security->setToolTip(securityMenu->title());
       security->setMenu(securityMenu);
@@ -1614,7 +1662,7 @@ private:
       auto* add = new QPushButton("＋");
 #ifdef Q_OS_WIN
       add->setText({});
-      add->setIcon(bundledControlIcon("add"));
+      add->setIcon(lightSurfaceGlyph("add"));
       add->setIconSize(QSize(28,28));
 #endif
       add->setToolTip(virtualDisplay->text());
@@ -1643,7 +1691,7 @@ private:
         else {
           spin->stop();
 #ifdef Q_OS_WIN
-          add->setIcon(bundledControlIcon("add"));
+          add->setIcon(lightSurfaceGlyph("add"));
 #else
           add->setIcon(QIcon());
 #endif
@@ -1701,7 +1749,7 @@ private:
     control->setPopupMode(QToolButton::InstantPopup);
     bar->addWidget(control);
 #ifdef Q_OS_WIN
-    header->setFixedHeight(38);
+    header->setFixedHeight(40);
     bar->setContentsMargins(10, 0, 0, 0);
     bar->setSpacing(3);
     header->setStyleSheet(R"(
@@ -1712,29 +1760,33 @@ private:
       }
       QWidget#sessionBar > QToolButton:hover, QWidget#sessionBar > QPushButton:hover { background:#c3cbd1; }
       QWidget#sessionBar > QToolButton::menu-indicator { image:none; }
-      QTabBar::tab { padding:6px 13px; min-width:184px; color:#303841; background:transparent; }
-      QTabBar::tab:selected { background:#fafbfc; border-top-left-radius:8px; border-top-right-radius:8px; }
+      QTabBar::tab { height:30px; padding:0 10px; margin:0; color:#303841; background:transparent; }
+      QTabBar::tab:selected { background:#fafbfc; border-radius:6px; }
       QWidget#sessionBar > QToolButton#controlCenter {background:#c9cfd3;border-radius:12px;padding:4px 12px;}
       QWidget#sessionBar > QToolButton#captionClose:hover { background:#df4848; color:white; }
     )");
     auto* logo = new QLabel;
-    logo->setPixmap(bundledControlIcon("display", true, QColor("#168dcd")).pixmap(QSize(18,18), devicePixelRatioF()));
+    logo->setPixmap(bundledControlIcon("display", true, QColor("#116a97")).pixmap(QSize(18,18), devicePixelRatioF()));
     logo->setProperty("caption", true);
     bar->insertWidget(0, logo);
     deviceName->setProperty("caption", true);
     elapsed->setProperty("caption", true);
-    bar->setAlignment(displayTabs, Qt::AlignBottom);
+    displayTabs->setIconSize(QSize(24, 24));
+    bar->setAlignment(displayTabs, Qt::AlignVCenter);
+    for (auto *button : header->findChildren<QToolButton*>(Qt::FindDirectChildrenOnly))
+      button->setIconSize(QSize(24, 24));
     control->setObjectName("controlCenter");
-    control->setIcon(bundledControlIcon("control-center"));
+    control->setIcon(lightSurfaceGlyph("control-center"));
     connection->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    connection->setIcon(bundledControlIcon("cellularbars"));
+    connection->setIcon(bundledControlIcon("cellularbars", true, QColor("#087447")));
     const auto captionButton = [bar](const QString& glyph, const QString& name) {
       auto* button = new QToolButton;
-      button->setIcon(bundledControlIcon(qPrintable(glyph)));
+      button->setIcon(lightSurfaceGlyph(qPrintable(glyph)));
       button->setAccessibleName(name);
       button->setToolTip(name);
-      button->setFixedSize(40,36);
-      button->setIconSize(QSize(40,35));
+      button->setFixedSize(46, 40);
+      button->setStyleSheet("padding:0;");
+      button->setIconSize(QSize(46, 40));
       bar->addWidget(button);
       return button;
     };
@@ -1783,13 +1835,13 @@ private:
     for (auto* choice : choices) {
       const int tab = displayTabs->addTab(choice->text());
 #ifdef Q_OS_WIN
-      displayTabs->setTabIcon(tab, bundledControlIcon(ownedDisplays.contains(choice->data().toString()) ? "screen-virtual" : "screen"));
+      displayTabs->setTabIcon(tab, lightSurfaceGlyph(ownedDisplays.contains(choice->data().toString()) ? "screen-virtual" : "screen"));
 #endif
       const int key = ownedDisplays.value(choice->data().toString()).toInt();
       if (key > 0 && !viewOnly && !superEnabled) {
         auto* close = new QToolButton;
 #ifdef Q_OS_WIN
-        close->setIcon(bundledControlIcon("item_close"));
+        close->setIcon(lightSurfaceGlyph("item_close"));
 #else
         close->setText("×");
 #endif
@@ -2081,7 +2133,7 @@ QIcon icon(const char* path)
     {cancel, "file-cancel"},
     {clear, "file-clear"},
   };
-  return bundledControlIcon(roles.value(path, ""));
+  return bundledControlIcon(roles.value(path, ""), false);
 #else
   const auto palette = qApp->palette();
   QIcon icon;
@@ -2298,7 +2350,7 @@ public:
         {"xls","file-excel"},{"xlsx","file-excel"},{"txt","file-text"},{"png","file-picture"},{"jpg","file-picture"},
         {"jpeg","file-picture"},{"mp4","file-video"},{"mp3","file-music"}
       };
-      if (!directory && !drive) icon = bundledControlIcon(types.value(suffix.toLower(), "file-file"));
+      if (!directory && !drive) icon = bundledControlIcon(types.value(suffix.toLower(), "file-file"), false);
 #else
       if (remoteSide) {
         const auto encoded = text(entry, "icon");
@@ -2357,7 +2409,7 @@ public:
         {"pictures","file-picture"}, {"videos","file-video"}, {"music","file-music"}
       };
       const auto art = artwork.value(kind, nullptr);
-      locations->addItem(art ? bundledControlIcon(art) : QIcon(), name, location);
+      locations->addItem(art ? bundledControlIcon(art, false) : QIcon(), name, location);
 #else
       QPixmap pixmap;
       pixmap.loadFromData(QByteArray::fromBase64(text(value, "icon").toLatin1()), "PNG");
@@ -2542,8 +2594,8 @@ public:
     upload = new QPushButton("发送");
     download = new QPushButton("接收");
 #ifdef Q_OS_WIN
-    upload->setIcon(bundledControlIcon("file-right"));
-    download->setIcon(bundledControlIcon("file-left"));
+    upload->setIcon(bundledControlIcon("file-right", false));
+    download->setIcon(bundledControlIcon("file-left", false));
 #else
     upload->setIcon(style()->standardIcon(QStyle::SP_ArrowRight));
     download->setIcon(style()->standardIcon(QStyle::SP_ArrowLeft));
@@ -3178,7 +3230,7 @@ public:
     auto* illustration = label();
     illustration->setAlignment(Qt::AlignCenter);
 #ifdef Q_OS_WIN
-    illustration->setPixmap(bundledControlIcon("point.3.connected.trianglepath.dotted").pixmap(48,48));
+    illustration->setPixmap(lightSurfaceGlyph("point.3.connected.trianglepath.dotted").pixmap(48,48));
 #else
     illustration->setPixmap(style()->standardIcon(QStyle::SP_DirOpenIcon).pixmap(56, 56));
 #endif

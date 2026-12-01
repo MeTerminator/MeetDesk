@@ -166,6 +166,26 @@ Windows x64 便携包在 `display-driver/` 中附带签名的 Virtual Display Dr
 
 默认驱动来自 [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23)。如需使用自建的 MeetDeskDisplay，可在安装 WDK 的 Visual Studio Developer PowerShell 中运行 `tools/build-display-windows.ps1`，完成硬件驱动签名后，将 INF、DLL、CAT 放入 `bin/display-driver/` 再打包。
 
+## 网络和代理
+
+登录页的「网络设置」和「设置 → 网络」均可选择不启用代理、使用系统代理或自定义代理。默认为直连。自定义地址支持带端口的 HTTP、HTTPS 和 SOCKS5，例如 `http://127.0.0.1:7890`。登录后修改设置，下次登录时生效。
+
+系统模式按账号服务器地址查询系统代理。当选中代理时，账号请求和原生会话使用该代理，远控走中继。macOS 在直连和系统模式下会检查账号服务器是否位于当前 Wi-Fi 或以太网的直连子网。匹配时，账号请求以及同子网的原生 TCP、UDP 连接绑定到对应接口。自定义模式使用指定的代理。
+
+## 远程播放音量
+
+会话中打开「控制中心 → 声音」，拖动「播放音量」可调整控制端播放响度。Windows 版本号 20348 及以上的被控端在默认桌面音频模式下，采集各应用送出的声音，系统主音量调低或静音后仍可传声。应用自身的音量仍然生效。无法启动该采集接口时会回退到输出设备回环采集，响度可能受该设备影响。
+
+## Windows 虚拟音频
+
+Windows 11 x64 被控端在「设置 → 音频」中安装 MeetDesk 音频驱动，再启用虚拟扬声器和麦克风，保存后重新连接。将需要传声的 Windows 应用的输出设为「扬声器 (MeetDesk Streaming Speakers)」，控制端即可听到该应用的声音。将应用的输入设为「麦克风 (MeetDesk Streaming Microphone)」，再打开远控标题栏的麦克风，即可把控制端语音送入该应用。两条路径可以同时使用。驱动源代码位于 native/windows/MeetDeskAudio，可在 x64 Visual Studio 开发者命令行中运行 tools/build-audio-windows.ps1 构建。标准 Windows 安装需要 Microsoft 生产签名。麦克风同名播放端点供 MeetDesk 写入远端语音。
+
+## 客户端远程调试
+
+在已授权的远程终端中，从被控端客户端目录运行 `cmd /c "meetdesk.exe --diagnostics-json | more"`，可读取当前桌面的显示器、刷新率、缩放比例、随包驱动文件和会话日志目录。两端任一端可在「设置 → 杂项 → 会话调试」开启串流日志。Windows 虚拟屏操作失败时，控制端提示会显示被控端返回的失败阶段和错误码（如有）。
+
+MSVC 构建会在 Qt 构建目录生成与客户端匹配的 `meetdesk.pdb`。需要断点调试时，在目标电脑运行 Visual Studio Remote Debugger，使用 Windows 身份验证，从开发机附加到目标窗口对应的 `meetdesk.exe` 进程，并加载同次构建的 PDB。
+
 ## 项目文档与许可证
 
 - [技术报告](docs/technical-report.md)介绍会话授权、连接路径、采集、编解码和界面呈现。

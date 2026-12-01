@@ -230,6 +230,8 @@ pub async fn new_direct_udp_for(target: &str) -> ResultType<(Arc<UdpSocket>, Soc
     let peer_addr = test_target(target).await?;
     let local_addr = Config::get_any_listen_addr(peer_addr.is_ipv4());
     let socket = UdpSocket::bind(local_addr).await?;
+    #[cfg(target_os = "macos")]
+    crate::tcp::bind_lan_interface(&socket, peer_addr.ip())?;
     Ok((Arc::new(socket), peer_addr))
 }
 
@@ -243,6 +245,8 @@ pub async fn new_direct_udp_for_unverified(
     let peer_addr = super::timeout(1000, resolve_target(target)).await??;
     let local_addr = Config::get_any_listen_addr(peer_addr.is_ipv4());
     let socket = UdpSocket::bind(local_addr).await?;
+    #[cfg(target_os = "macos")]
+    crate::tcp::bind_lan_interface(&socket, peer_addr.ip())?;
     Ok((Arc::new(socket), peer_addr))
 }
 
@@ -257,10 +261,12 @@ pub async fn new_udp_for(
     } else {
         (true, target.into_target_addr()?)
     };
-    Ok((
-        new_udp(Config::get_any_listen_addr(ipv4), ms_timeout).await?,
-        target.to_owned(),
-    ))
+    let socket = new_udp(Config::get_any_listen_addr(ipv4), ms_timeout).await?;
+    #[cfg(target_os = "macos")]
+    if let (FramedSocket::Direct(framed), TargetAddr::Ip(peer)) = (&socket, &target) {
+        crate::tcp::bind_lan_interface(framed.get_ref(), peer.ip())?;
+    }
+    Ok((socket, target.to_owned()))
 }
 
 async fn new_udp<T: ToSocketAddrs>(local: T, ms_timeout: u64) -> ResultType<FramedSocket> {
@@ -288,10 +294,12 @@ pub async fn rebind_udp_for(
     }
     let addr = test_target(target).await?;
     let v4 = addr.is_ipv4();
-    Ok(Some((
-        FramedSocket::new(Config::get_any_listen_addr(v4)).await?,
-        addr.into_target_addr()?.to_owned(),
-    )))
+    let socket = FramedSocket::new(Config::get_any_listen_addr(v4)).await?;
+    #[cfg(target_os = "macos")]
+    if let FramedSocket::Direct(framed) = &socket {
+        crate::tcp::bind_lan_interface(framed.get_ref(), addr.ip())?;
+    }
+    Ok(Some((socket, addr.into_target_addr()?.to_owned())))
 }
 
 #[cfg(test)]

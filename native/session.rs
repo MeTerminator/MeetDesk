@@ -31,6 +31,20 @@ static VIEWER: OnceLock<Result<NativeViewer, String>> = OnceLock::new();
 static VIEWER_READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 const PRESENCE_TTL: Duration = Duration::from_secs(4);
 
+#[cfg(windows)]
+pub(crate) fn virtual_audio_host() -> bool {
+    std::env::args_os().nth(1).is_some_and(|role| role == "host")
+        && crate::meetdesk_debug::directory().is_some_and(|dir| dir.join("meetdesk-virtual-audio").is_file())
+}
+
+#[cfg(windows)]
+pub(crate) fn virtual_audio_render(host: &cpal::Host, endpoint: &str) -> Option<cpal::Device> {
+    use cpal::traits::{DeviceTrait, HostTrait};
+    host.output_devices().ok()?.find(|device| {
+        device.name().is_ok_and(|name| name == endpoint || name.ends_with(&format!("({endpoint})")))
+    })
+}
+
 pub(crate) fn active() -> bool {
     ROLE.get().is_some()
 }
@@ -163,6 +177,13 @@ fn configure(profile: &NativeProfile, viewer: bool) -> ResultType<()> {
     *config::EXE_RENDEZVOUS_SERVER
         .write()
         .map_err(|_| anyhow!("signaling configuration lock poisoned"))? = signaling.clone();
+    #[cfg(target_os = "macos")]
+    if let (Some(name), Some(ip), Some(prefix)) = (&profile.route.interface, profile.route.lan_address, profile.route.prefix) {
+        hbb_common::tcp::configure_lan_interface(name, ip, prefix)?;
+    }
+    Config::set_socks(profile.route.proxy.as_ref().map(|proxy| config::Socks5Server {
+        proxy: proxy.clone(), ..Default::default()
+    }));
     Config::set_id(&profile.id);
     if !viewer {
         Config::set_key_confirmed(false);
@@ -247,6 +268,19 @@ enum ViewerInput {
 }
 
 pub fn run() -> ResultType<()> {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--virtual-audio-status") {
+        use cpal::traits::{DeviceTrait, HostTrait};
+        let host = cpal::default_host();
+        let microphone = host.input_devices()?.any(|d| d.name().is_ok_and(|n|
+            n == "MeetDesk Streaming Microphone" || n.ends_with("(MeetDesk Streaming Microphone)")));
+        println!("{}", serde_json::json!({
+            "speaker": virtual_audio_render(&host, "MeetDesk Streaming Speakers").is_some(),
+            "microphoneRender": virtual_audio_render(&host, "MeetDesk Streaming Microphone").is_some(),
+            "microphoneCapture": microphone,
+        }));
+        return Ok(());
+    }
     #[cfg(target_os = "macos")]
     {
         use cocoa::{
@@ -566,21 +600,13 @@ pub(crate) fn spawn_viewer_tool(tool: Mode) -> ResultType<bool> {
     Ok(true)
 }
 
-pub(crate) fn account_client(profile: &NativeProfile) -> ResultType<reqwest::Client> {
-    let mut builder = reqwest::Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(3))
-        .redirect(reqwest::redirect::Policy::none());
-    if let Some(ca) = &profile.ca {
-        for cert in reqwest::Certificate::from_pem_bundle(&std::fs::read(ca)?)? {
-            builder = builder.add_root_certificate(cert);
-        }
-    }
-    Ok(builder.build()?)
+pub(crate) fn account_client(profile: &NativeProfile, server: &str) -> ResultType<reqwest::Client> {
+    crate::account_http::build(server, profile.route.proxy.as_deref(), profile.route.interface.as_deref(),
+        profile.route.lan_address, profile.ca.as_deref(), Duration::from_secs(3))
 }
 
 async fn presence(settings: NativeHost) -> ResultType<()> {
-    let client = account_client(&settings.profile)?;
+    let client = account_client(&settings.profile, &settings.server)?;
     let mut paths = crate::meetdesk_paths::HostPaths::default();
     let mut timer = tokio::time::interval(Duration::from_secs(1));
     loop {

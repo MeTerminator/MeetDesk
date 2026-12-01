@@ -310,6 +310,7 @@ impl Desktop {
                             || valid && enter
                         {
                             let action = Action::Login {
+                                route: Default::default(),
                                 server: self.server.clone(),
                                 username: self.username.trim().to_owned(),
                                 password: std::mem::take(&mut self.password),

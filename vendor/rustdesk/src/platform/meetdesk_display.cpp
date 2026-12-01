@@ -13,6 +13,7 @@
 #include <thread>
 #include <map>
 #include <mutex>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -34,10 +35,13 @@ struct Topology {
         modes.resize(m);
         return true;
     }
-    bool apply(bool allowChanges = true) {
+    LONG applyStatus(bool allowChanges) {
         return SetDisplayConfig(static_cast<UINT32>(paths.size()), paths.data(),
             static_cast<UINT32>(modes.size()), modes.data(),
-            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | (allowChanges ? SDC_ALLOW_CHANGES : 0)) == ERROR_SUCCESS;
+            SDC_APPLY | SDC_USE_SUPPLIED_DISPLAY_CONFIG | (allowChanges ? SDC_ALLOW_CHANGES : 0));
+    }
+    bool apply(bool allowChanges = true) {
+        return applyStatus(allowChanges) == ERROR_SUCCESS;
     }
 };
 
@@ -97,7 +101,15 @@ LONG changeMttVddMode(PCWSTR device, const MeetDeskDisplayMode& preferred) {
     return ChangeDisplaySettingsExW(device, &selected, nullptr, 0, nullptr);
 }
 
-void CALLBACK created(HSWDEVICE, HRESULT, PVOID, PCWSTR) {}
+thread_local std::string displayFailure;
+bool failed(const char* operation, unsigned long code) {
+    displayFailure = std::string(operation) + " (" + std::to_string(code) + ")";
+    return false;
+}
+void CALLBACK created(HSWDEVICE, HRESULT result, PVOID context, PCWSTR) {
+    std::unique_ptr<std::promise<HRESULT>> completion(static_cast<std::promise<HRESULT>*>(context));
+    completion->set_value(result);
+}
 }
 
 namespace {
@@ -246,8 +258,13 @@ extern "C" bool meetdesk_display_supported() {
     return !driverInf().empty();
 }
 
+extern "C" const char* meetdesk_display_failure() {
+    return displayFailure.c_str();
+}
+
 extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     std::lock_guard<std::mutex> lock(mutex);
+    displayFailure.clear();
     auto& state = sessions[owner];
     if (!on) {
         if (!exclusive && state.exclusive) return false;
@@ -270,11 +287,11 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     Topology previous;
     if (!previous.read()) return false;
     auto inf = driverInf();
-    if (inf.empty()) return false;
+    if (inf.empty()) return failed("display-driver package", ERROR_FILE_NOT_FOUND);
     const bool usesMttVdd = inf.stem() == L"MttVDD";
     BOOL reboot = FALSE;
     // On a previously provisioned host PnP can bind even without elevation.
-    DiInstallDriverW(nullptr, inf.c_str(), 0, &reboot);
+    const DWORD installError = DiInstallDriverW(nullptr, inf.c_str(), 0, &reboot) ? ERROR_SUCCESS : GetLastError();
     std::wstring instance = std::to_wstring(GetCurrentProcessId()) + L"-" + std::to_wstring(++serial);
     SW_DEVICE_CREATE_INFO info{};
     info.cbSize = sizeof(info);
@@ -302,9 +319,23 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     property.Type = DEVPROP_TYPE_BINARY;
     property.BufferSize = sizeof(preferred);
     property.Buffer = &preferred;
-    if (FAILED(SwDeviceCreate(L"MeetDesk", L"HTREE\\ROOT\\0", &info, haveMode ? 1 : 0,
-                              haveMode ? &property : nullptr, created, nullptr, &handle)))
-        return false;
+    auto completion = new std::promise<HRESULT>();
+    auto ready = completion->get_future();
+    const HRESULT create = SwDeviceCreate(L"MeetDesk", L"HTREE\\ROOT\\0", &info, haveMode ? 1 : 0,
+        haveMode ? &property : nullptr, created, completion, &handle);
+    if (FAILED(create)) {
+        delete completion;
+        return failed("SwDeviceCreate", create);
+    }
+    if (ready.wait_for(std::chrono::seconds(20)) != std::future_status::ready) {
+        SwDeviceClose(handle);
+        return failed("PnP device creation timeout", WAIT_TIMEOUT);
+    }
+    const HRESULT deviceStatus = ready.get();
+    if (FAILED(deviceStatus)) {
+        SwDeviceClose(handle);
+        return failed("PnP device creation", deviceStatus);
+    }
     auto rollback = [&] {
         SwDeviceClose(handle);
         previous.apply(false);
@@ -363,7 +394,11 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
                     extended.modes.push_back(current.modes[path.targetInfo.modeInfoIdx]);
                     path.targetInfo.modeInfoIdx = static_cast<UINT32>(extended.modes.size() - 1);
                     extended.paths.push_back(path);
-                    if (!extended.apply(false)) { rollback(); return false; }
+                    if (!extended.apply(false)) {
+                        // Allow Windows to choose compatible timings for this same set of paths.
+                        const LONG result = extended.applyStatus(true);
+                        if (result != ERROR_SUCCESS) { rollback(); return failed("SetDisplayConfig", result); }
+                    }
                     state.extra.emplace(serial, SessionDisplays::Extra{handle, instance});
                     return true;
                 }
@@ -398,7 +433,8 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
         Sleep(100);
     }
     rollback();
-    return false;
+    return installError ? failed("DiInstallDriverW", installError)
+                        : failed("Waiting for active virtual display path", WAIT_TIMEOUT);
 }
 
 extern "C" void meetdesk_display_release(int owner) {

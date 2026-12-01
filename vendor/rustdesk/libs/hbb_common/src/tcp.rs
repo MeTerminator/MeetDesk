@@ -115,6 +115,41 @@ pub(crate) fn new_socket(addr: std::net::SocketAddr, reuse: bool) -> Result<TcpS
     Ok(socket)
 }
 
+#[cfg(target_os = "macos")]
+static LAN_INTERFACE: std::sync::OnceLock<(u32, IpAddr, u8)> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "macos")]
+pub(crate) fn has_lan_interface() -> bool {
+    LAN_INTERFACE.get().is_some()
+}
+
+#[cfg(target_os = "macos")]
+pub fn configure_lan_interface(name: &str, address: IpAddr, prefix: u8) -> ResultType<()> {
+    let name = std::ffi::CString::new(name)?;
+    let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
+    if index == 0 { return Err(io::Error::last_os_error().into()); }
+    let _ = LAN_INTERFACE.set((index, address, prefix));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+pub fn bind_lan_interface(socket: &impl std::os::fd::AsRawFd, peer: IpAddr) -> io::Result<()> {
+    let Some(&(index, network, prefix)) = LAN_INTERFACE.get() else { return Ok(()) };
+    let (level, option) = match (network, peer) {
+        (IpAddr::V4(a), IpAddr::V4(b)) if (1..=32).contains(&prefix)
+            && (u32::from(a) ^ u32::from(b)).leading_zeros() >= u32::from(prefix) =>
+            (libc::IPPROTO_IP, libc::IP_BOUND_IF),
+        (IpAddr::V6(a), IpAddr::V6(b)) if (1..=128).contains(&prefix)
+            && (u128::from(a) ^ u128::from(b)).leading_zeros() >= u32::from(prefix) =>
+            (libc::IPPROTO_IPV6, libc::IPV6_BOUND_IF),
+        _ => return Ok(()),
+    };
+    let result = unsafe { libc::setsockopt(socket.as_raw_fd(), level, option,
+        (&index as *const u32).cast(), std::mem::size_of_val(&index) as libc::socklen_t) };
+    if result < 0 { return Err(io::Error::last_os_error()); }
+    Ok(())
+}
+
 impl FramedStream {
     pub async fn new<T: ToSocketAddrs + std::fmt::Display>(
         remote_addr: T,
@@ -128,6 +163,8 @@ impl FramedStream {
                 crate::config::Config::get_any_listen_addr(remote_addr.is_ipv4())
             };
             if let Ok(socket) = new_socket(local, true) {
+                #[cfg(target_os = "macos")]
+                bind_lan_interface(&socket, remote_addr.ip())?;
                 if let Ok(Ok(stream)) =
                     super::timeout(ms_timeout, socket.connect(remote_addr)).await
                 {

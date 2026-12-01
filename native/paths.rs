@@ -307,7 +307,7 @@ pub(crate) async fn ice(
         .account
         .as_ref()
         .context("MeetDesk account unavailable")?;
-    let client = crate::meetdesk_session::account_client(&viewer.profile)?;
+    let client = crate::meetdesk_session::account_client(&viewer.profile, &account.server)?;
     let url = ice_url(&account.server, &viewer.grant.id);
     let mut stream =
         Stream::WebRTC(WebRTCStream::new_direct("", network.enable_ipv6, ICE_TIMEOUT_MS).await?);
@@ -410,6 +410,13 @@ async fn connect_peer(address: SocketAddr) -> io::Result<TcpStream> {
             }
         }
     }
+    #[cfg(target_os = "macos")]
+    {
+        let socket = if address.is_ipv4() { tokio::net::TcpSocket::new_v4()? } else { tokio::net::TcpSocket::new_v6()? };
+        hbb_common::tcp::bind_lan_interface(&socket, address.ip())?;
+        return socket.connect(address).await;
+    }
+    #[cfg(not(target_os = "macos"))]
     TcpStream::connect(address).await
 }
 
@@ -438,7 +445,7 @@ impl<'a> Exchange<'a> {
     fn new(viewer: &'a NativeViewer) -> Option<Self> {
         let account = viewer.account.as_ref()?;
         Some(Self {
-            client: crate::meetdesk_session::account_client(&viewer.profile).ok()?,
+            client: crate::meetdesk_session::account_client(&viewer.profile, &viewer.account.as_ref()?.server).ok()?,
             viewer,
             url: format!("{}/v1/sessions/{}/direct", account.server, viewer.grant.id),
         })

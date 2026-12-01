@@ -166,7 +166,7 @@ menuSlider(QAction& action, QSlider& source)
   auto* slider = [NSSlider sliderWithValue:source.value() minValue:source.minimum()
                                    maxValue:source.maximum() target:view action:@selector(slide:)];
   slider.frame = NSMakeRect(65 + inset, 5, 123, 22);
-  slider.continuous = NO;
+  slider.continuous = source.property("continuousTracking").toBool();
   slider.enabled = action.isEnabled();
   [slider setAccessibilityLabel:caption.stringValue];
   [view addSubview:slider];

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 pub(crate) static PAINT_TENTHS: AtomicU32 = AtomicU32::new(u32::MAX);
 
-fn directory() -> Option<PathBuf> {
+pub(crate) fn directory() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let beside = exe.parent()?;
     if beside.join("portable.dat").is_file() {

@@ -1,5 +1,7 @@
 #include "SessionDiagnostics.h"
 #include "SessionWindow.h"
+#include "NetworkPreferences.h"
+#include <QComboBox>
 #include "ControlMenuIcons.h"
 #include "ElidedLabel.h"
 #include "Wallpaper.h"
@@ -19,6 +21,7 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QDialog>
+#include <QDesktopServices>
 #include <QDialogButtonBox>
 #include <QFile>
 #include <QFormLayout>
@@ -46,6 +49,10 @@
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTimer>
+#include <QTabWidget>
+#include <QScreen>
+#include <QSysInfo>
+#include <cstdio>
 #include <QTreeWidget>
 #include <array>
 
@@ -438,6 +445,9 @@ private:
         login = new QPushButton("登录");
         login->setProperty("kind", "primary");
         layout->addWidget(login);
+        auto *networkButton = new QPushButton("网络设置");
+        connect(networkButton, &QPushButton::clicked, this, [this] { settingsDialog(true); });
+        layout->addWidget(networkButton);
         loginElevate = elevationButton();
         layout->addWidget(loginElevate);
         loginNotice = plainLabel();
@@ -458,9 +468,28 @@ private:
             connect(field, &QLineEdit::returnPressed, login, &QPushButton::click);
         }
         connect(login, &QPushButton::clicked, this, [this] {
-            request({{"action", "login"}, {"server", server->text()},
-                     {"username", username->text()}, {"password", password->text()},
-                     {"remember", rememberLogin->isChecked()}});
+            if (resolvingNetwork) return;
+            const auto address = server->text().trimmed();
+            const QUrl url(address.contains("://") ? address : "https://" + address);
+            QJsonObject command{{"action", "login"}, {"server", address}, {"username", username->text()},
+                                {"password", password->text()}, {"remember", rememberLogin->isChecked()}};
+            resolvingNetwork = true;
+            updateLogin();
+            auto *lookup = new QFutureWatcher<QJsonObject>(this);
+            connect(lookup, &QFutureWatcher<QJsonObject>::finished, this, [this, lookup, command]() mutable {
+                const auto route = lookup->result();
+                lookup->deleteLater();
+                resolvingNetwork = false;
+                updateLogin();
+                if (route.contains("error")) {
+                    errorText = route.value("error").toString();
+                    render();
+                    return;
+                }
+                command.insert("route", route);
+                request(command);
+            });
+            lookup->setFuture(QtConcurrent::run([prefs = NetworkPreferences::load(), url] { return prefs.route(url); }));
             password->clear();
         });
     }
@@ -600,7 +629,7 @@ private:
         bannerTitle->setStyleSheet("color: #ffffff; background: transparent;");
         bannerLayout->addWidget(bannerTitle);
         toolButtons[0] = sessionButton(modes[0]);
-        toolButtons[0]->setIcon(bundledControlIcon(modes[0].symbol, true, Qt::white));
+        toolButtons[0]->setIcon(bundledControlIcon(modes[0].symbol, true, Qt::white, palette().color(QPalette::ButtonText)));
         toolButtons[0]->setProperty("kind", "primary");
         bannerLayout->addWidget(toolButtons[0], 0, Qt::AlignLeft);
         layout->addWidget(banner);
@@ -660,7 +689,7 @@ private:
                                  && value(saved, "server") == server->text().trimmed()
                                  && value(saved, "username") == username->text().trimmed();
         password->setPlaceholderText(canUseSaved ? QStringLiteral("使用已保存的密码") : QString());
-        login->setEnabled(core.state() == QProcess::Running && !busy
+        login->setEnabled(core.state() == QProcess::Running && !busy && !resolvingNetwork
                           && !server->text().trimmed().isEmpty()
                           && !username->text().trimmed().isEmpty()
                           && (canUseSaved || !password->text().isEmpty()));
@@ -812,7 +841,7 @@ private:
         }
     }
 
-    void settingsDialog()
+    void settingsDialog(bool networkOnly = false)
     {
         const auto user = account();
         const auto local = device(value(user, "deviceId"));
@@ -821,24 +850,94 @@ private:
         dialog.setMinimumWidth(420);
         auto *layout = new QVBoxLayout(&dialog);
         setMargins(layout);
-        auto *information = new QFormLayout;
+        auto *tabs = new QTabWidget;
+        layout->addWidget(tabs);
+        auto *infoPage = new QWidget;
+        auto *securityPage = new QWidget;
+        auto *miscPage = new QWidget;
+        tabs->addTab(infoPage, "信息");
+        tabs->addTab(securityPage, "安全");
+        tabs->addTab(miscPage, "杂项");
+        auto *security = new QVBoxLayout(securityPage);
+        auto *misc = new QVBoxLayout(miscPage);
+        auto *information = new QFormLayout(infoPage);
         information->addRow("账号", plainLabel(value(user, "username")));
         information->addRow("账号服务器", plainLabel(value(user, "server")));
         information->addRow("信令", plainLabel(value(user, "rendezvous")));
         information->addRow("中继", plainLabel(value(user, "relay")));
-        layout->addLayout(information);
         auto *debug = new QPushButton("会话调试…");
-        layout->addWidget(debug);
+        misc->addWidget(debug);
+#ifdef Q_OS_WIN
+        const auto audioDir = SessionDiagnostics::directory();
+        const auto audioFlag = audioDir.filePath("meetdesk-virtual-audio");
+        auto *audio = new QCheckBox("使用 MeetDesk 虚拟扬声器和麦克风");
+        audio->setChecked(QFile::exists(audioFlag));
+        auto *audioPage = new QWidget;
+        tabs->insertTab(2, audioPage, "音频");
+        auto *audioLayout = new QVBoxLayout(audioPage);
+        audioLayout->addWidget(audio);
+        const auto installer = QCoreApplication::applicationDirPath() + "/audio-driver/InstallAudio.exe";
+        auto *install = new QPushButton("安装 MeetDesk 音频驱动…");
+        audioLayout->addWidget(install);
+        install->setEnabled(QFile::exists(installer));
+        connect(install, &QPushButton::clicked, &dialog, [&, installer] {
+            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(installer)))
+                QMessageBox::warning(&dialog, "虚拟音频", "未能启动驱动安装程序。");
+        });
+        auto *audioHelp = new QLabel("安装驱动后，将被控端应用的输出设为 MeetDesk Streaming Speakers，输入设为 MeetDesk Streaming Microphone。保存后重新连接。");
+        audioHelp->setWordWrap(true);
+        audioLayout->addWidget(audioHelp);
+        audioLayout->addStretch();
+#endif
+        auto *networkPage = new QWidget;
+        tabs->insertTab(tabs->indexOf(miscPage), networkPage, "网络");
+        if (networkOnly) {
+            for (int i = 0; i < tabs->count(); ++i)
+                tabs->setTabVisible(i, tabs->widget(i) == networkPage);
+            tabs->setCurrentWidget(networkPage);
+        }
+        auto *network = new QFormLayout(networkPage);
+        auto *mode = new QComboBox;
+        mode->addItem("不启用代理", "direct");
+        mode->addItem("使用系统代理", "system");
+        mode->addItem("自定义代理", "custom");
+        const auto prefs = NetworkPreferences::load();
+        mode->setCurrentIndex(qMax(0, mode->findData(prefs.mode)));
+        auto *proxyAddress = new QLineEdit(prefs.address);
+        proxyAddress->setPlaceholderText("http://127.0.0.1:7890");
+        network->addRow("代理模式", mode);
+        network->addRow("代理地址", proxyAddress);
+        auto *hint = plainLabel("支持 HTTP、HTTPS 和 SOCKS5，请填写主机和端口。");
+        hint->setWordWrap(true);
+        network->addRow(hint);
+        if (!user.isEmpty()) network->addRow(plainLabel("网络设置将在下次登录时生效。"));
+        const auto selectMode = [=] {
+            const bool custom = mode->currentData() == "custom";
+            network->setRowVisible(proxyAddress, custom);
+            network->setRowVisible(hint, custom);
+        };
+        connect(mode, &QComboBox::currentIndexChanged, &dialog, selectMode);
+        selectMode();
+        misc->addStretch();
         connect(debug, &QPushButton::clicked, &dialog, [&] { SessionDiagnostics::show(&dialog); });
         const bool shared = flag(local, "sharing");
         auto *share = new QCheckBox("允许同账号设备访问本机");
         share->setChecked(shared);
         share->setEnabled(shared || flag(local, "online"));
-        layout->addWidget(share);
+        share->setStyleSheet("QCheckBox:disabled { color:#8894a2; }");
+        security->addWidget(share);
+        if (!share->isEnabled()) {
+            auto *reason = new QLabel(local.isEmpty()
+                ? "尚未获取本机设备信息，请刷新设备列表后重试。"
+                : "本机当前离线，恢复在线后即可开启访问。");
+            reason->setStyleSheet("color:#f07178;");
+            reason->setWordWrap(true);
+            security->addWidget(reason);
+        }
 #ifdef __APPLE__
         auto *permissions = new QPushButton("系统权限未完整配置 · 立即配置");
         permissions->setVisible(shared && !macHostPermissionsReady());
-        layout->addWidget(permissions);
+        security->addWidget(permissions);
         connect(permissions, &QPushButton::clicked, &dialog, [&] {
             if (configureMacHostPermissions(&dialog)) permissions->hide();
         });
@@ -850,23 +949,75 @@ private:
         });
 #endif
 
+        security->addStretch();
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
         auto *save = buttons->button(QDialogButtonBox::Save);
         save->setText("保存");
         save->setEnabled(false);
         buttons->button(QDialogButtonBox::Cancel)->setText("关闭");
-        connect(share, &QCheckBox::toggled, &dialog, [=](bool) { save->setEnabled(share->isChecked() != shared); });
+        const auto updateSave = [=] {
+            bool changed = share->isChecked() != shared || prefs.mode != mode->currentData().toString()
+                || (mode->currentData() == "custom" && prefs.address != proxyAddress->text().trimmed());
+#ifdef Q_OS_WIN
+            changed |= audio->isChecked() != QFile::exists(audioFlag);
+#endif
+            save->setEnabled(changed);
+        };
+        connect(mode, &QComboBox::currentIndexChanged, &dialog, updateSave);
+        connect(proxyAddress, &QLineEdit::textChanged, &dialog, updateSave);
+        connect(share, &QCheckBox::toggled, &dialog, updateSave);
+#ifdef Q_OS_WIN
+        connect(audio, &QCheckBox::toggled, &dialog, updateSave);
+#endif
         connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+#ifdef Q_OS_WIN
+            if (audio->isChecked() && !QFile::exists(audioFlag)) {
+                QProcess probe;
+                auto engine = QCoreApplication::applicationDirPath() + "/meetdesk-rustdesk.exe";
+                if (!QFile::exists(engine)) engine = QCoreApplication::applicationDirPath() + "/meetdesk-native.exe";
+                probe.start(engine, {"--virtual-audio-status"});
+                const bool finished = probe.waitForFinished(4000) && probe.exitCode() == 0;
+                const auto endpoints = QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
+                if (!finished || !endpoints["speaker"].toBool() || !endpoints["microphoneRender"].toBool()
+                    || !endpoints["microphoneCapture"].toBool()) {
+                    tabs->setCurrentWidget(audioPage);
+                    QMessageBox::warning(&dialog, "虚拟音频", "未检测到完整的 MeetDesk 音频设备，请先安装驱动。");
+                    return;
+                }
+            }
+#endif
+            const NetworkPreferences next{mode->currentData().toString(),
+                mode->currentData() == "custom" ? proxyAddress->text().trimmed() : prefs.address};
+            if (!next.valid()) {
+                tabs->setCurrentWidget(networkPage);
+                proxyAddress->setFocus();
+                QMessageBox::warning(&dialog, "代理地址", "请输入带协议和端口的代理地址，例如 socks5://127.0.0.1:1080。");
+                return;
+            }
+            if ((prefs.mode != next.mode || prefs.address != next.address) && !next.save()) {
+                QMessageBox::warning(&dialog, "网络设置", "无法保存代理设置，请检查目录权限。");
+                return;
+            }
 #ifdef __APPLE__
             if (share->isChecked() && !macHostPermissionsReady() && !configureMacHostPermissions(&dialog))
                 return;
+#endif
+#ifdef Q_OS_WIN
+            if (audio->isChecked() != QFile::exists(audioFlag)) {
+                QSaveFile file(audioFlag);
+                if (audio->isChecked() ? !(audioDir.mkpath(".") && file.open(QIODevice::WriteOnly) && file.commit())
+                                       : !QFile::remove(audioFlag)) {
+                    QMessageBox::warning(&dialog, "虚拟音频", "无法保存虚拟音频设置，请检查目录权限。");
+                    return;
+                }
+            }
 #endif
             dialog.accept();
         });
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
         layout->addWidget(buttons);
 
-        if (dialog.exec() == QDialog::Accepted)
+        if (dialog.exec() == QDialog::Accepted && share->isChecked() != shared)
             request({{"action", "setSharing"}, {"enabled", share->isChecked()}});
     }
 
@@ -966,6 +1117,7 @@ private:
     QString errorText;
     bool busy = false;
     bool closing = false;
+    bool resolvingNetwork = false;
     bool loginIdentityLoaded = false;
 
     QStackedWidget *pages;
@@ -1013,6 +1165,35 @@ int main(int argc, char **argv)
     app.setApplicationName("MeetDesk");
     const auto arguments = QCoreApplication::arguments().mid(1);
     const bool sessionMode = arguments.value(0) == "--meetdesk-session";
+    if (arguments == QStringList{"--diagnostics-json"}) {
+        QJsonArray screens;
+        for (auto *screen : app.screens())
+            screens.append(QJsonObject{{"name", screen->name()}, {"width", screen->size().width()},
+                {"height", screen->size().height()}, {"scale", screen->devicePixelRatio()},
+                {"refreshHz", screen->refreshRate()}});
+        const auto logs = SessionDiagnostics::directory();
+        QJsonObject report{{"system", QSysInfo::prettyProductName()}, {"qt", qVersion()},
+            {"screens", screens}, {"logDirectory", logs.absolutePath()},
+            {"sessionLogging", logs.exists("enabled")}};
+#ifdef Q_OS_WIN
+        const QDir drivers(app.applicationDirPath() + "/display-driver");
+        QProcess audioStatus;
+        auto engine = app.applicationDirPath() + "/meetdesk-rustdesk.exe";
+        if (!QFile::exists(engine)) engine = app.applicationDirPath() + "/meetdesk-native.exe";
+        audioStatus.start(engine, {"--virtual-audio-status"});
+        if (audioStatus.waitForFinished(4000) && audioStatus.exitCode() == 0) {
+            const auto status = QJsonDocument::fromJson(audioStatus.readAllStandardOutput());
+            if (status.isObject()) report.insert("virtualAudioEndpoints", status.object());
+        }
+        report.insert("virtualAudioEnabled", logs.exists("meetdesk-virtual-audio"));
+        report.insert("driverFiles", QJsonArray::fromStringList(drivers.entryList(
+            {"*.inf", "*.dll", "*.cat"}, QDir::Files)));
+#endif
+        QFile output;
+        if (!output.open(stdout, QIODevice::WriteOnly)) return 1;
+        const auto json = QJsonDocument(report).toJson();
+        return output.write(json) == json.size() && output.flush() ? 0 : 1;
+    }
     applyMeetDeskStyle();
     if (sessionMode) {
         if (arguments.size() < 3 || arguments.size() > 4 || !arguments[2].startsWith("device:"))

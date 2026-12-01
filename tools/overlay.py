@@ -68,6 +68,7 @@ write("src/meetdesk_file_locations.rs", (root / "native/file_locations.rs").read
 write("src/meetdesk_paths.rs", (root / "native/paths.rs").read_text(encoding="utf-8"))
 replace("Cargo.toml", '[dependencies]\n', '[dependencies]\ntempfile = "=3.10.1"\n')
 replace("Cargo.lock", ' "termios 0.3.3",\n "tiny-skia",', ' "tempfile",\n "termios 0.3.3",\n "tiny-skia",')
+write("src/account_http.rs", "use hbb_common::anyhow;\n" + (root / "src/account_http.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_debug.rs", (root / "native/session_debug.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_sunshine.rs", (root / "native/sunshine.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight.rs", (root / "native/moonlight.rs").read_text(encoding="utf-8"))
@@ -76,7 +77,7 @@ write("src/meetdesk_streaming_paths.rs", '#![allow(dead_code)]\n' + (root / "src
 write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text(encoding="utf-8"))
 (source / "src/bin").mkdir(exist_ok=True)
 write("src/bin/meetdesk-native.rs", "#![cfg_attr(windows, windows_subsystem = \"windows\")]\nfn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
-replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_debug;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[cfg(any(target_os = \"macos\", target_os = \"linux\", windows))]\nmod meetdesk_qt_session;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
+replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod account_http;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_debug;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[cfg(any(target_os = \"macos\", target_os = \"linux\", windows))]\nmod meetdesk_qt_session;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
 replace(
     "libs/hbb_common/src/config.rs",
     "    pub fn path<P: AsRef<Path>>(p: P) -> PathBuf {",

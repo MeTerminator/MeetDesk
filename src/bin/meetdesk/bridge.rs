@@ -20,6 +20,8 @@ enum Request {
     },
     Refresh,
     Login {
+        #[serde(default)]
+        route: meetdesk::protocol::ConnectionRoute,
         server: String,
         username: String,
         password: String,
@@ -208,8 +210,9 @@ impl State {
                 server,
                 username,
                 password,
-                remember,
+                remember, route,
             } => Action::Login {
+                route,
                 server,
                 username: username.trim().into(),
                 password,

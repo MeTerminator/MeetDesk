@@ -66,6 +66,15 @@ def main():
                 if path == directory / program:
                     relative = Path(f"meetdesk-{component}.exe")
                 files[f"streaming/{component}/{relative.as_posix()}"] = path
+    audio_driver = args.bin / "audio-driver"
+    if audio_driver.is_dir():
+        for stem in ("MeetDeskSpeakers", "MeetDeskMicrophone"):
+            for suffix in ("inf", "sys", "cat"):
+                name = f"{stem}.{suffix}"
+                files[f"audio-driver/{name}"] = audio_driver / name
+        files["audio-driver/InstallAudio.exe"] = audio_driver / "InstallAudio.exe"
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+            files[f"licenses/MeetDeskAudio/{name}"] = ROOT / "native/windows/MeetDeskAudio" / name
     driver = args.bin / "display-driver"
     files.update({
         "licenses/MeetDeskDisplay.txt": ROOT / "native/windows/MeetDeskDisplay/LICENSE",

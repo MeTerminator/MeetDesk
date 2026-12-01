@@ -170,10 +170,24 @@ pub fn public_candidate(addr: SocketAddr) -> bool {
         && !ip.is_documentation()
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+pub struct ConnectionRoute {
+    #[serde(default)]
+    pub proxy: Option<String>,
+    #[serde(default)]
+    pub interface: Option<String>,
+    #[serde(default)]
+    pub lan_address: Option<std::net::IpAddr>,
+    #[serde(default)]
+    pub prefix: Option<u8>,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct NativeProfile {
     pub id: String,
     pub network: Network,
+    #[serde(default)]
+    pub route: ConnectionRoute,
     pub ca: Option<String>,
 }
 

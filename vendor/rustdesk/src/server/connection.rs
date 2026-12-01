@@ -4049,17 +4049,22 @@ impl Connection {
                             let on = t.on;
                             #[cfg(windows)]
                             let target = std::ffi::CString::new(previous.clone().unwrap_or_default()).ok();
-                            let ok = tokio::task::spawn_blocking(move || unsafe {
+                            let (ok, detail) = tokio::task::spawn_blocking(move || unsafe {
                                 #[cfg(windows)]
                                 if exclusive {
-                                    return target.is_some_and(|name| meetdesk_privacy(owner, name.as_ptr(), on));
+                                    return (target.is_some_and(|name| meetdesk_privacy(owner, name.as_ptr(), on)), String::new());
                                 }
-                                if t.display < -2 && !on {
+                                let ok = if t.display < -2 && !on {
                                     (-3_i32).checked_sub(t.display).is_some_and(|key| meetdesk_extra_remove(owner, key))
                                 } else {
                                     meetdesk_display_change(owner, exclusive, on)
+                                };
+                                #[cfg(windows)]
+                                if !ok && t.display >= -2 {
+                                    return (false, std::ffi::CStr::from_ptr(meetdesk_display_failure()).to_string_lossy().into_owned());
                                 }
-                            }).await.unwrap_or(false);
+                                (ok, String::new())
+                            }).await.unwrap_or_default();
                             let owned = owned_displays(owner);
                             if ok {
                                 if let Some(lease) = &self.display_lease {
@@ -4086,7 +4091,9 @@ impl Connection {
                                 ("meetdesk-display-updated", "虚拟显示器已更新")
                             };
                             reply.set_message_box(MessageBox {
-                                msgtype: kind.into(), title: serde_json::Value::Object(owned).to_string(), text: text.into(), ..Default::default()
+                                msgtype: kind.into(), title: serde_json::Value::Object(owned).to_string(),
+                                text: if detail.is_empty() { text.into() } else { format!("被控端虚拟显示器操作失败：{detail}") },
+                                ..Default::default()
                             });
                             self.send(reply).await;
                             if ok && !(cfg!(windows) && exclusive) {
@@ -4181,6 +4188,10 @@ impl Connection {
                         _ => {}
                     },
                     Some(misc::Union::AudioFormat(format)) => {
+                        #[cfg(windows)]
+                        if crate::meetdesk_session::virtual_audio_host() && !self.voice_calling {
+                            return true;
+                        }
                         if !self.disable_audio {
                             // Drop the audio sender previously.
                             drop(std::mem::replace(&mut self.audio_sender, None));
@@ -4304,7 +4315,15 @@ impl Connection {
                             NonZeroI64::new(request.req_timestamp)
                                 .unwrap_or(NonZeroI64::new(get_time()).unwrap()),
                         );
-                        // Notify the connection manager.
+                        #[cfg(windows)]
+                        if crate::meetdesk_session::virtual_audio_host() {
+                            let accepted = self.authorized && self.stream.is_secured() && self.audio_enabled()
+                                && self.meetdesk_grant.as_ref().is_some_and(|grant|
+                                    grant.mode == crate::meetdesk_protocol::Mode::Control
+                                    && crate::meetdesk_session::grant_live(&grant.id));
+                            self.handle_voice_call(accepted).await;
+                            return true;
+                        }
                         self.send_to_cm(Data::VoiceCallIncoming);
                     } else {
                         self.close_voice_call().await;
@@ -5111,10 +5130,15 @@ impl Connection {
         if let Some(ts) = self.voice_call_request_timestamp.take() {
             let msg = new_voice_call_response(ts.get(), accepted);
             if accepted {
-                crate::audio_service::set_voice_call_input_device(
-                    crate::get_default_sound_input(),
-                    false,
-                );
+                #[cfg(windows)]
+                let use_host_mic = !crate::meetdesk_session::virtual_audio_host();
+                #[cfg(not(windows))]
+                let use_host_mic = true;
+                if use_host_mic {
+                    crate::audio_service::set_voice_call_input_device(
+                        crate::get_default_sound_input(), false,
+                    );
+                }
                 self.send_to_cm(Data::StartVoiceCall);
             } else {
                 self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
@@ -5140,6 +5164,7 @@ impl Connection {
         // Notify the connection manager that the voice call has been closed.
         self.send_to_cm(Data::CloseVoiceCall("".to_owned()));
         self.voice_calling = false;
+        self.audio_sender.take();
         if self.is_authed_view_camera_conn() {
             if let Some(s) = self.server.upgrade() {
                 s.write()
@@ -7078,6 +7103,8 @@ extern "C" {
     fn meetdesk_extra_remove(owner: i32, key: i32) -> bool;
     fn meetdesk_display_supported() -> bool;
     fn meetdesk_display_change(owner: i32, exclusive: bool, on: bool) -> bool;
+    #[cfg(windows)]
+    fn meetdesk_display_failure() -> *const std::ffi::c_char;
     fn meetdesk_display_release(owner: i32);
 }
 

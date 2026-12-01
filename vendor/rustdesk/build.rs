@@ -8,7 +8,10 @@ fn build_windows() {
         println!("cargo:rerun-if-changed=flutter/windows/runner/service_control.h");
     }
     let display = "src/platform/meetdesk_display.cpp";
-    build.cpp(true).std("c++17").file(display).file(file).file(file2).compile("windows");
+    let loopback = "src/platform/meetdesk_loopback.cpp";
+    println!("cargo:rerun-if-changed={loopback}");
+    println!("cargo:rustc-link-lib=Mmdevapi");
+    build.cpp(true).std("c++17").file(loopback).file(display).file(file).file(file2).compile("windows");
     println!("cargo:rerun-if-changed={display}");
     println!("cargo:rustc-link-lib=Swdevice");
     println!("cargo:rustc-link-lib=Newdev");

@@ -195,6 +195,8 @@ mod audio_capture;
 mod audio_capture_error;
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod audio_capture_queue;
+#[cfg(windows)]
+mod desktop_loopback;
 
 #[cfg(not(any(target_os = "linux", target_os = "android")))]
 mod cpal_impl {
@@ -223,7 +225,7 @@ mod cpal_impl {
     }
 
     struct ActiveCaptureStream {
-        stream: Option<Box<dyn StreamTrait>>,
+        stream: Option<Box<dyn std::any::Any>>,
         format: Arc<Message>,
         _encoder_worker: audio_capture_queue::CaptureEncoderWorker,
         errors: CaptureErrorHandler,
@@ -411,9 +413,13 @@ mod cpal_impl {
         // for the new scheduling risk, whose audible impact on Win7 is unmeasured.
         // https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording
         // https://learn.microsoft.com/en-us/windows/win32/coreaudio/capturesharedeventdriven
-        let device = HOST
-            .default_output_device()
-            .with_context(|| "Failed to get default output device for loopback")?;
+        let device = if crate::meetdesk_session::virtual_audio_host() {
+            crate::meetdesk_session::virtual_audio_render(&HOST, "MeetDesk Streaming Speakers")
+                .with_context(|| "Virtual speaker render endpoint is unavailable")?
+        } else {
+            HOST.default_output_device()
+            .with_context(|| "Failed to get default output device for loopback")?
+        };
         log::info!(
             "Default output device: {}",
             device.name().unwrap_or("".to_owned())
@@ -473,6 +479,26 @@ mod cpal_impl {
 
     fn play(sp: &GenericService) -> ResultType<ActiveCaptureStream> {
         use cpal::SampleFormat::*;
+        #[cfg(windows)]
+        if std::env::args_os().nth(1).is_some_and(|role| role == "host")
+            && super::get_audio_input().is_empty()
+            && !crate::meetdesk_session::virtual_audio_host()
+        {
+            let config = audio_capture_queue::CaptureEncoderConfig {
+                sample_rate: 48000, encode_channel: Stereo, max_packet_samples: 960,
+            };
+            let (sender, encoder) = audio_capture_queue::start_capture_encoder(config, sp.clone())?;
+            let errors = CaptureErrorHandler::default();
+            match desktop_loopback::DesktopLoopback::start(sender, errors.clone()) {
+                Ok(stream) => return Ok(ActiveCaptureStream {
+                    stream: Some(Box::new(stream)),
+                    format: Arc::new(create_format_msg(48000, Stereo as _)),
+                    _encoder_worker: encoder,
+                    errors,
+                }),
+                Err(err) => log::warn!("Using endpoint audio capture: {err:#}"),
+            }
+        }
         let (device, config) = get_device()?;
         let sp = sp.clone();
         // Sample rate must be one of 8000, 12000, 16000, 24000, or 48000.

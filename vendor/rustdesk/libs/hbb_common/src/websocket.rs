@@ -158,7 +158,11 @@ impl WsFramedStream {
             .map_err(|e| Error::new(ErrorKind::Other, e))?;
         let connector =
             Self::get_connector(&tls_type, danger_accept_invalid_cert.unwrap_or(false))?;
-        let result = if let Some(proxy_conf) = proxy_conf {
+        #[cfg(target_os = "macos")]
+        let bind_lan = crate::tcp::has_lan_interface();
+        #[cfg(not(target_os = "macos"))]
+        let bind_lan = false;
+        let result = if proxy_conf.is_some() || bind_lan {
             let host = request.uri().host().ok_or_else(|| {
                 Error::new(ErrorKind::InvalidInput, "Invalid WebSocket URL: no host")
             })?;
@@ -175,20 +179,17 @@ impl WsFramedStream {
                 })?;
             let target = format!("{host}:{port}");
             timeout(Duration::from_millis(ms_timeout), async {
-                let stream = crate::tcp::FramedStream::connect(
-                    target.as_str(),
-                    local_addr,
-                    proxy_conf,
-                    ms_timeout,
-                )
-                .await?;
+                let stream = match proxy_conf {
+                    Some(conf) => crate::tcp::FramedStream::connect(target.as_str(), local_addr, conf, ms_timeout).await?,
+                    None => crate::tcp::FramedStream::new(target.as_str(), local_addr, ms_timeout).await?,
+                };
                 let addr = stream.1;
                 let mut stream = stream.0.into_inner();
                 if cfg!(any(target_os = "macos", target_os = "ios"))
                     && url.starts_with("wss://")
                     && matches!(tls_type, TlsType::NativeTls)
-                    && url::Url::parse(&proxy_conf.proxy)
-                        .is_ok_and(|url| matches!(url.scheme(), "http" | "https"))
+                    && proxy_conf.is_some_and(|conf| url::Url::parse(&conf.proxy)
+                        .is_ok_and(|url| matches!(url.scheme(), "http" | "https")))
                 {
                     stream = DynTcpStream(Box::new(FlushBeforeRead(stream)));
                 }

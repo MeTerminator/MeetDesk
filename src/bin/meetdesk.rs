@@ -16,6 +16,9 @@ mod elevation;
 #[path = "meetdesk/credentials.rs"]
 mod credentials;
 
+#[path = "../account_http.rs"]
+mod account_http;
+
 use anyhow::{anyhow, bail, Context, Result};
 use credentials::{Credentials, LoginIdentity, SavedLogin};
 use meetdesk::{protocol::*, random_key};
@@ -36,6 +39,8 @@ struct SignedIn {
     username: String,
     server: String,
     welcome: Welcome,
+    client: Client,
+    route: ConnectionRoute,
 }
 
 struct Host {
@@ -47,7 +52,6 @@ struct Host {
 struct Panel {
     install: String,
     hostname: String,
-    client: Client,
     engine: PathBuf,
     ca: Option<String>,
     host: Mutex<Option<Host>>,
@@ -110,19 +114,9 @@ fn run() -> Result<()> {
             portable,
         )?,
     };
-    let mut client = Client::builder()
-        .no_proxy()
-        .timeout(Duration::from_secs(5))
-        .redirect(reqwest::redirect::Policy::none());
-    let ca = if let Some(path) = ca {
-        let path = path.canonicalize()?;
-        for cert in reqwest::Certificate::from_pem_bundle(&fs::read(&path)?)? {
-            client = client.add_root_certificate(cert);
-        }
-        Some(path.to_str().context("无法读取 CA 路径")?.to_owned())
-    } else {
-        None
-    };
+    let ca = ca.map(|path| -> Result<String> {
+        Ok(path.canonicalize()?.to_str().context("无法读取 CA 路径")?.to_owned())
+    }).transpose()?;
     let current = std::env::current_exe()?;
     let engine = engine.unwrap_or_else(|| {
         #[cfg(windows)]
@@ -142,7 +136,6 @@ fn run() -> Result<()> {
     let panel = Arc::new(Panel {
         install,
         hostname: hostname(),
-        client: client.build()?,
         engine,
         ca,
         host: Mutex::new(None),
@@ -251,10 +244,13 @@ impl Panel {
         active.as_ref().map(|h| h.account.clone())
     }
 
-    fn profile(&self, welcome: &Welcome) -> NativeProfile {
+    fn profile(&self, welcome: &Welcome, route: &ConnectionRoute) -> NativeProfile {
+        let mut network = welcome.transport.clone();
+        network.force_relay |= route.proxy.is_some();
         NativeProfile {
             id: peer_id(&welcome.device_id),
-            network: welcome.transport.clone(),
+            network,
+            route: route.clone(),
             ca: self.ca.clone(),
         }
     }
@@ -265,6 +261,7 @@ impl Panel {
         username: String,
         password: String,
         remember: bool,
+        route: ConnectionRoute,
     ) -> Result<()> {
         let server = url(server)?;
         let mut active = self.host.lock().await;
@@ -287,8 +284,10 @@ impl Panel {
         } else {
             password
         };
+        let client = account_http::build(&server, route.proxy.as_deref(), route.interface.as_deref(),
+            route.lan_address, self.ca.as_deref(), Duration::from_secs(5))?;
         let welcome: Welcome = checked(
-            self.client
+            client
                 .post(format!("{server}/v1/login"))
                 .json(&Login {
                     username: username.clone(),
@@ -313,7 +312,7 @@ impl Panel {
             bail!("服务器返回无效设备身份");
         }
         let settings = NativeHost {
-            profile: self.profile(&welcome),
+            profile: self.profile(&welcome, &route),
             server: server.clone(),
             token: welcome.token.clone(),
         };
@@ -323,6 +322,8 @@ impl Panel {
                 username: username.clone(),
                 server: server.clone(),
                 welcome,
+                client,
+                route,
             },
             child,
             _input: input,
@@ -382,7 +383,7 @@ impl Panel {
     }
 
     fn api(&self, user: &SignedIn, method: Method, path: &str) -> reqwest::RequestBuilder {
-        self.client
+        user.client
             .request(method, format!("{}/v1/{path}", user.server))
             .bearer_auth(&user.welcome.token)
     }
@@ -447,7 +448,7 @@ impl Panel {
             .spawn(
                 "viewer",
                 &NativeViewerLaunch {
-                    profile: self.profile(&user.welcome),
+                    profile: self.profile(&user.welcome, &user.route),
                     target: format!("m{target_peer}"),
                     target_name,
                     tool: mode,
@@ -554,6 +555,7 @@ struct Snapshot {
 
 enum Action {
     Login {
+        route: ConnectionRoute,
         server: String,
         username: String,
         password: String,
@@ -628,8 +630,8 @@ impl Panel {
                 server,
                 username,
                 password,
-                remember,
-            } => return self.login(&server, username, password, remember).await,
+                remember, route,
+            } => return self.login(&server, username, password, remember, route).await,
             Action::Logout => {
                 self.logout().await;
                 return Ok(());

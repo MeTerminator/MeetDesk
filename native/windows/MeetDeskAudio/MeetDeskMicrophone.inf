@@ -1,0 +1,195 @@
+[Version]
+Signature   = "$Windows NT$"
+Class       = MEDIA
+Provider    = %ProviderName%
+ClassGUID   = {4d36e96c-e325-11ce-bfc1-08002be10318}
+DriverVer   = 12/01/2026,1.0.0.0
+CatalogFile = MeetDeskMicrophone.cat
+PnpLockDown = 1
+
+[SourceDisksNames]
+222="MeetDeskMicrophone Driver Disk","",222
+
+[SourceDisksFiles]
+MeetDeskMicrophone.sys=222
+
+[Manufacturer]
+%MfgName%=MeetDeskMicrophone,NTamd64.10.0...22000
+
+[MeetDeskMicrophone.NTamd64.10.0...22000]
+%MeetDeskMicrophone_SA.DeviceDesc%=MeetDeskMicrophone_SA, ROOT\MeetDeskMicrophone
+
+[DestinationDirs]
+MeetDeskMicrophone_SA.CopyList=13 ; 13=Package's DriverStore directory
+
+;======================================================
+; MeetDeskMicrophone_SA
+;======================================================
+[MeetDeskMicrophone_SA.CopyList]
+MeetDeskMicrophone.sys
+
+[MeetDeskMicrophone_SA.AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,MeetDeskMicrophone.sys
+
+;
+; For demo only, please review these power management settings for your architecture. 
+;
+HKR,PowerSettings,SingleComponentMultiFxStates,3,1,0,0,0  ; Turn on multi Fx support.
+HKR,PowerSettings,ConservationIdleTime,3,3,0,0,0          ; 3 seconds for idle power management when on battery
+HKR,PowerSettings,PerformanceIdleTime,3,3,0,0,0           ; 3 seconds for idle power management when on AC power
+HKR,PowerSettings,IdlePowerState,3,3,0,0,0                ; go to D3 for idle power management
+
+HKR,Drivers,SubClasses,,"wave,midi,mixer"
+
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\midi\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+
+HKR,Drivers\wave\wdmaud.drv,Description,,%MeetDeskMicrophone_SA.DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%MeetDeskMicrophone_SA.DeviceDesc%
+
+;======================================================
+; capture interfaces: mic array (internal: front)
+;======================================================
+[MeetDeskMicrophone.I.WaveMicArray1]
+AddReg=MeetDeskMicrophone.I.WaveMicArray1.AddReg
+[MeetDeskMicrophone.I.WaveMicArray1.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%MeetDeskMicrophone.WaveMicArray1.szPname%
+
+[MeetDeskMicrophone.I.TopologyMicArray1]
+AddReg=MeetDeskMicrophone.I.TopologyMicArray1.AddReg
+
+[MeetDeskMicrophone.I.TopologyMicArray1.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%MeetDeskMicrophone.TopologyMicArray1.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+;======================================================
+; render interfaces: speaker (internal)
+;======================================================
+[MeetDeskMicrophone.I.WaveSpeaker]
+AddReg=MeetDeskMicrophone.I.WaveSpeaker.AddReg
+
+[MeetDeskMicrophone.I.WaveSpeaker.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%MeetDeskMicrophone.WaveSpeaker.szPname%
+
+[MeetDeskMicrophone.I.TopologySpeaker]
+AddReg=MeetDeskMicrophone.I.TopologySpeaker.AddReg
+
+[MeetDeskMicrophone.I.TopologySpeaker.AddReg]
+; Reserve the microphone injection sink for explicitly routed playback.
+HKR,EP\0,"{F3E80BEF-1723-4FF2-BCC4-7F83DC5E46D4},3",0x00010001,0x00000107
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%MeetDeskMicrophone.TopologySpeaker.szPname%
+
+HKR,EP\0,%PKEY_AudioEndpoint_Association%,,%KSNODETYPE_ANY%
+
+; The following lines opt-in to pull mode.
+HKR,EP\0,%PKEY_AudioEndpoint_Supports_EventDriven_Mode%,0x00010001,0x1
+
+;======================================================
+; MeetDeskMicrophone_SA
+;======================================================
+[MeetDeskMicrophone_SA.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration, WDMAUDIO.Registration
+CopyFiles=MeetDeskMicrophone_SA.CopyList
+AddReg=MeetDeskMicrophone_SA.AddReg
+
+[MeetDeskMicrophone_SA.NT.Interfaces]
+;
+; Interfaces for speaker (internal) render endpoint.
+;
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_WaveSpeaker%, MeetDeskMicrophone.I.WaveSpeaker
+AddInterface=%KSCATEGORY_RENDER%, %KSNAME_WaveSpeaker%, MeetDeskMicrophone.I.WaveSpeaker
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveSpeaker%, MeetDeskMicrophone.I.WaveSpeaker
+AddInterface=%KSCATEGORY_AUDIO%, %KSNAME_TopologySpeaker%, MeetDeskMicrophone.I.TopologySpeaker
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologySpeaker%, MeetDeskMicrophone.I.TopologySpeaker
+
+;
+; Interfaces for microphone array 1 (internal: front) capture endpoint.
+;
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_WaveMicArray1%, MeetDeskMicrophone.I.WaveMicArray1
+AddInterface=%KSCATEGORY_REALTIME%, %KSNAME_WaveMicArray1%, MeetDeskMicrophone.I.WaveMicArray1
+AddInterface=%KSCATEGORY_CAPTURE%,  %KSNAME_WaveMicArray1%, MeetDeskMicrophone.I.WaveMicArray1
+AddInterface=%KSCATEGORY_AUDIO%,    %KSNAME_TopologyMicArray1%, MeetDeskMicrophone.I.TopologyMicArray1
+AddInterface=%KSCATEGORY_TOPOLOGY%, %KSNAME_TopologyMicArray1%, MeetDeskMicrophone.I.TopologyMicArray1
+
+[MeetDeskMicrophone_SA.NT.Services]
+AddService=MeetDeskMicrophone,0x00000002,MeetDeskMicrophone_Service_Inst
+
+[MeetDeskMicrophone_Service_Inst]
+DisplayName=%MeetDeskMicrophone.SvcDesc%
+ServiceType=1
+StartType=3
+ErrorControl=1
+ServiceBinary=%13%\MeetDeskMicrophone.sys
+
+[MeetDeskMicrophone_SA.NT.HW]
+AddReg = AUDIOHW.AddReg
+
+[AUDIOHW.AddReg]
+; FILE_DEVICE_SOUND
+HKR,,DeviceType,0x10001,0x0000001D
+; SDDL_DEVOBJ_SYS_ALL_ADM_RWX_WORLD_RWX_RES_RWX
+HKR,,Security,,"D:P(A;;GA;;;SY)(A;;GRGWGX;;;BA)(A;;GRGWGX;;;WD)(A;;GRGWGX;;;RC)"
+
+
+;======================================================
+; WDF
+;======================================================
+[MeetDeskMicrophone_SA.NT.Wdf]
+KmdfService = MeetDeskMicrophone, MeetDeskMicrophone_SA_WdfSect
+[MeetDeskMicrophone_SA_WdfSect]
+KmdfLibraryVersion = 1.15
+
+;======================================================
+; COMMON
+;======================================================
+[Strings]
+
+;Non-localizable
+
+KSNAME_WaveSpeaker="WaveSpeaker"
+KSNAME_TopologySpeaker="TopologySpeaker"
+
+KSNAME_WaveMicArray1="WaveMicArray1"
+KSNAME_TopologyMicArray1="TopologyMicArray1"
+
+Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_CAPTURE="{65E8773D-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_REALTIME ="{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
+KSCATEGORY_TOPOLOGY = "{DDA54A40-1E4C-11D1-A050-405705C10000}"
+
+KSNODETYPE_ANY   = "{00000000-0000-0000-0000-000000000000}"
+
+PKEY_AudioEndpoint_Association               = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},2"
+PKEY_AudioEndpoint_Supports_EventDriven_Mode = "{1DA5D803-D492-4EDD-8C23-E0C0FFEE7F0E},7"
+
+;Localizable
+
+ProviderName = "MeetDesk"
+MfgName      = "MeetDesk"
+MsCopyRight  = "MeetDesk"
+
+MeetDeskMicrophone_SA.DeviceDesc="MeetDesk Streaming Microphone"
+MeetDeskMicrophone.SvcDesc="MeetDesk Streaming Microphone"
+
+;; friendly names
+MeetDeskMicrophone.WaveSpeaker.szPname="MeetDesk Streaming Microphone"
+MeetDeskMicrophone.TopologySpeaker.szPname="MeetDesk Streaming Microphone"
+
+MeetDeskMicrophone.WaveMicArray1.szPname="MeetDesk Streaming Microphone"
+MeetDeskMicrophone.TopologyMicArray1.szPname="MeetDesk Streaming Microphone"
+
+MicArray1CustomName= "MeetDesk Streaming Microphone"
+
