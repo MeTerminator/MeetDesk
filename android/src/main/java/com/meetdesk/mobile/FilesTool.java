@@ -141,10 +141,11 @@ final class FilesTool implements DesktopSession.Tool {
     private final LinearLayout browser, recordPage;
     private TransferHistory.Position sentPosition;
     private String sentDirectory;
+    private android.view.View sentQueueOrigin;
     private boolean recordReturnsToBrowser, historyFromQueue, choosingDestination;
     private final Button useDirectory;
     private Boolean pendingMediaChoice;
-    private Button pauseQueue, cancelQueue, viewReceived;
+    private Button pauseQueue, cancelQueue, viewReceived, viewSent;
     private TextView queueContents, transferName, transferAmount;
     private LinearLayout transferCard;
     private ProgressBar transferProgress;
@@ -159,7 +160,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final Button batch, batchStatus;
     private FileLocation downloadBatch;
     private int batchTotal;
-    private int batchSaved;
+    private int batchSaved, uploaded;
     private AlertDialog uploadPrompt, exitPrompt;
     private boolean readingSelections, paused;
     private int selectionGeneration;
@@ -373,7 +374,8 @@ final class FilesTool implements DesktopSession.Tool {
         showBrowser(initial.browsing);
         sentPosition = initial.sentPosition;
         sentDirectory = initial.sentDirectory;
-        if (initial.receivedPosition != null) showReceived(initial.receivedPosition);
+        if (readingSelections) showQueue();
+        else if (initial.receivedPosition != null) showReceived(initial.receivedPosition);
         showDirectoryLoading(initial.path);
         path.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -499,6 +501,8 @@ final class FilesTool implements DesktopSession.Tool {
                 ui.toolStatus("正在读取目录，请稍后再试");
                 return;
             }
+            sentQueueOrigin = historyFromQueue ? (recordReturnsToBrowser ? browser : landing) : null;
+            historyFromQueue = false;
             showBrowser(true);
             sentPosition = position;
             sentDirectory = target;
@@ -604,6 +608,11 @@ final class FilesTool implements DesktopSession.Tool {
             historyFromQueue = true;
             showReceived(null);
         });
+        viewSent = ui.button("查看已发送文件", () -> {
+            historyFromQueue = true;
+            showSent(null);
+        });
+        controls.addView(viewSent, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(viewReceived, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(pauseQueue, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(cancelQueue, new LinearLayout.LayoutParams(0, -2, 1));
@@ -679,6 +688,7 @@ final class FilesTool implements DesktopSession.Tool {
         if (batchTotal > 0) batchStatus.setText(batchSummary + " · 查看传输");
         if (count == 0) paused = false;
         if (queueContents == null) return;
+        viewSent.setVisibility(count == 0 && uploaded > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
         boolean showReceived = count == 0 && batchSaved > 0;
         viewReceived.setVisibility(showReceived ? android.view.View.VISIBLE : android.view.View.GONE);
         int activeControls = count > 0 ? android.view.View.VISIBLE : android.view.View.GONE;
@@ -714,7 +724,8 @@ final class FilesTool implements DesktopSession.Tool {
             boolean completed = count == 0 && batchSaved == batchTotal;
             lines.add(completed ? "下载完成 · " + batchSummary : batchSummary);
         }
-        if (count == 0 && batchTotal == 0) lines.add("暂无进行中的传输");
+        if (uploaded > 0) lines.add("本次已发送 " + uploaded + " 项");
+        if (count == 0 && batchTotal == 0 && uploaded == 0) lines.add("暂无进行中的传输");
         if (!transferFailures.isEmpty()) {
             lines.add("本次连接失败的文件 · " + transferFailures.size());
             for (int i = 0; i < failedRows.getChildCount(); i++)
@@ -1012,6 +1023,9 @@ final class FilesTool implements DesktopSession.Tool {
             revealDirectory = revealFile = null;
             showBrowser(false);
             showSent(restore);
+            historyFromQueue = sentQueueOrigin != null;
+            recordReturnsToBrowser = sentQueueOrigin == browser;
+            sentQueueOrigin = null;
             return true;
         }
         if (choosingDestination || previousVisits.isEmpty()) showBrowser(false);
@@ -1841,6 +1855,7 @@ final class FilesTool implements DesktopSession.Tool {
             if (j.upload) {
                 forgetUpload(j);
                 history.recordSent(j.name, j.size, initial.path);
+                ui.runOnUiThread(() -> uploaded++);
                 finish(j, "上传完成 · " + j.name);
                 refreshDirectory();
                 return;
