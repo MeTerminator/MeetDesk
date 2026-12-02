@@ -644,14 +644,15 @@ final class DesktopSession implements AutoCloseable {
 
     private synchronized void display(int left, int top, int w, int h) throws IOException {
         if (w < 1 || h < 1 || w > 16384 || h > 16384) throw new IOException("不支持的屏幕尺寸");
-        if (softwareDecode && (w != width || h != height)) {
+        boolean sizeChanged = w != width || h != height;
+        if (softwareDecode && sizeChanged) {
             SupportedDecoding next = decoderAbilities(true, w, h);
             if (!next.equals(decoding)) {
                 decoding = next;
                 configure(OptionMessage.newBuilder().setSupportedDecoding(next));
             }
         }
-        if (decoder != null && (w != width || h != height)) {
+        if (decoder != null && sizeChanged) {
             releaseDecoder();
             wire.send(
                     Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
@@ -660,6 +661,7 @@ final class DesktopSession implements AutoCloseable {
         y = top;
         width = w;
         height = h;
+        if (ready && sizeChanged && !preview && rustDeskBudgetKbps() > 0) configure(qualityOptions());
         ui.display(w, h);
         if (cursor != null) cursor.display(w, h, !embeddedCursor || streaming);
     }
@@ -685,6 +687,7 @@ final class DesktopSession implements AutoCloseable {
             embeddedCursor = d.getCursorEmbedded();
             display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
             ready = true;
+            if (!preview && rustDeskBudgetKbps() > 0) configure(qualityOptions());
             if (softwareDecode) configure(OptionMessage.newBuilder().setSupportedDecoding(decoding));
             updateDisplayFps(previousFps);
             if (supportsWindowsUnlock()) ui.windowsSignInReady();
@@ -1616,8 +1619,13 @@ final class DesktopSession implements AutoCloseable {
         transmit(Message.newBuilder().setMisc(Misc.newBuilder().setMeetdeskStreamProfile(profile)).build());
     }
 
+    private int rustDeskBudgetKbps() {
+        return automaticBitrate() ? videoProfile.fixedKbps : customKbps;
+    }
+
     private OptionMessage.Builder qualityOptions() {
-        if (automaticBitrate()) {
+        int budget = rustDeskBudgetKbps();
+        if (budget == 0 || width <= 0 || height <= 0) {
             return OptionMessage.newBuilder()
                     .setCustomImageQuality(videoProfile.quality << 8)
                     .setImageQuality(videoProfile.quality == 0 ? ImageQuality.Balanced : ImageQuality.NotSet);
@@ -1625,7 +1633,7 @@ final class DesktopSession implements AutoCloseable {
         // RustDesk expresses target bitrate as an approximate encoder quality ratio.
         long pixels = Math.max(400000L, (long) width * height);
         int quality =
-                (int) Math.max(10, Math.min(2000, Math.round(customKbps * 50000.0 / pixels)));
+                (int) Math.max(10, Math.min(2000, Math.round(budget * 50000.0 / pixels)));
         return OptionMessage.newBuilder().setCustomImageQuality(quality << 8);
     }
 
@@ -1642,7 +1650,8 @@ final class DesktopSession implements AutoCloseable {
                 + " · 目标 "
                 + (streaming ? targetFps() : rustDeskFps())
                 + " FPS · "
-                + formatBitrate(bitrateKbps())
+                + (streaming ? formatBitrate(bitrateKbps()) : rustDeskBudgetKbps() > 0
+                        ? "参考码率 " + formatBitrate(rustDeskBudgetKbps()) : "自动码率")
                 + "\n" + measuredVideo
                 + (streaming && sunshine != null ? "\n" + sunshine.frames.summary() : "")
                 + (streaming && sunshine != null ? "\nSunshine 码流色彩采样 " + (sunshine.stream444 ? "4:4:4" : "4:2:0") : "")
