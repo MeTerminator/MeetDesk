@@ -202,7 +202,17 @@ final class FilesTool implements DesktopSession.Tool {
         forward = ui.button("前进", () -> revisit(nextVisits));
         nav.addView(back, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(forward, new LinearLayout.LayoutParams(0, -2, 1));
-        go = ui.button("前往", () -> browse(path.getText().toString()));
+        go = ui.button("前往", () -> {
+            ui.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(path.getWindowToken(), 0);
+            browse(path.getText().toString());
+        });
+        path.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        path.setOnEditorActionListener((field, action, event) -> {
+            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
+            if (go.isEnabled()) go.performClick();
+            return true;
+        });
         nav.addView(go, new LinearLayout.LayoutParams(0, -2, 1));
         up = ui.button("上级", () -> browse(parentDirectory(directory, separator)));
         nav.addView(up, new LinearLayout.LayoutParams(0, -2, 1));
@@ -852,6 +862,14 @@ final class FilesTool implements DesktopSession.Tool {
         if (closed || browser.getVisibility() != android.view.View.VISIBLE) return false;
         if (searchRow.getVisibility() == android.view.View.VISIBLE) {
             setSearchOpen(false);
+            return true;
+        }
+        if (haveDirectory && !loadingDirectory && !directory.contentEquals(path.getText())) {
+            path.setText(directory);
+            path.setSelection(path.length());
+            path.setError(null);
+            ui.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(path.getWindowToken(), 0);
             return true;
         }
         if (choosingDestination || previousVisits.isEmpty()) showBrowser(false);
