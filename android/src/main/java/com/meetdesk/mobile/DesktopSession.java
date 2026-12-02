@@ -893,7 +893,7 @@ final class DesktopSession implements AutoCloseable {
                     if (!streaming)
                         decode(
                                 mime,
-                                frame.getData(),
+                                frame.getData().asReadOnlyByteBuffer(),
                                 frame.getKey(),
                                 frame.getPts() * 1000,
                                 width,
@@ -906,7 +906,7 @@ final class DesktopSession implements AutoCloseable {
 
     private boolean decode(
             String mime,
-            ByteString payload,
+            ByteBuffer payload,
             boolean key,
             long pts,
             int w,
@@ -973,10 +973,11 @@ final class DesktopSession implements AutoCloseable {
         }
         if (isClosed()) return false;
         ByteBuffer buffer = decoder.getInputBuffer(index);
-        if (buffer == null || payload.size() > buffer.capacity()) throw new IOException("解码缓冲区不足");
-        buffer.put(payload.asReadOnlyByteBuffer());
-        decoder.queueInputBuffer(index, 0, payload.size(), pts, 0);
-        videoBytes += payload.size();
+        int length = payload.remaining();
+        if (buffer == null || length > buffer.capacity()) throw new IOException("解码缓冲区不足");
+        buffer.put(payload);
+        decoder.queueInputBuffer(index, 0, length, pts, 0);
+        videoBytes += length;
         inputFrames++;
         if (!sampling) {
             sampling = true;
@@ -1090,7 +1091,7 @@ final class DesktopSession implements AutoCloseable {
             }
             if (!decode(
                     hevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC,
-                    ByteString.copyFrom(data),
+                    ByteBuffer.wrap(data),
                     key,
                     pts,
                     w,
@@ -1124,9 +1125,9 @@ final class DesktopSession implements AutoCloseable {
     }
 
     // AVC uses separate SPS/PPS buffers. HEVC takes VPS, SPS and PPS in a single buffer.
-    private static boolean codecParameters(MediaFormat format, ByteString packet, boolean hevc) {
+    private static boolean codecParameters(MediaFormat format, ByteBuffer packet, boolean hevc) {
         ByteBuffer[] sets = new ByteBuffer[hevc ? 3 : 2];
-        ByteBuffer data = packet.asReadOnlyByteBuffer();
+        ByteBuffer data = packet.slice();
         int payload = -1, zeros = 0;
         for (int i = 0; i <= data.limit(); i++) {
             int value = i == data.limit() ? -1 : data.get(i) & 255;
@@ -1548,6 +1549,7 @@ final class DesktopSession implements AutoCloseable {
                 + bitrateMbps()
                 + " Mbps"
                 + "\n" + measuredVideo
+                + (streaming && sunshine != null ? "\n" + sunshine.frames.summary() : "")
                 + (streaming && sunshine != null ? "\nSunshine 码流色彩采样 " + (sunshine.stream444 ? "4:4:4" : "4:2:0") : "")
                 + (streaming && sunshine != null ? "\n" + sunshine.dynamicRange(preferHdr && hdrDisplay) : "")
                 + (preferHdr && !hdrDisplay ? "\n当前手机屏幕未报告 HDR10 支持" : "")

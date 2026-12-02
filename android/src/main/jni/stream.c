@@ -50,7 +50,7 @@ static int frame(PDECODE_UNIT unit) {
     }
     jboolean ok = JNI_FALSE;
     if (offset == unit->fullLength) {
-        ok = (*env)->CallBooleanMethod(env, receiver, frame_method, bytes,
+        ok = (*env)->CallBooleanMethod(env, receiver, frame_method, bytes, (jint)unit->frameNumber,
                 (jlong)unit->presentationTimeUs, unit->frameType == FRAME_TYPE_IDR,
                 (video_format & VIDEO_FORMAT_MASK_H265) != 0,
                 (video_format & VIDEO_FORMAT_MASK_YUV444) != 0,
@@ -125,7 +125,7 @@ JNIEXPORT jint JNICALL Java_com_meetdesk_mobile_SunshineStream_startNative(
     events.rumble = rumble;
     events.connectionTerminated = terminated;
     jclass cls = (*env)->GetObjectClass(env, self);
-    frame_method = (*env)->GetMethodID(env, cls, "frame", "([BJZZZZZII)Z");
+    frame_method = (*env)->GetMethodID(env, cls, "frame", "([BIJZZZZZII)Z");
     ended_method = (*env)->GetMethodID(env, cls, "terminated", "(I)V");
     rumble_method = (*env)->GetMethodID(env, cls, "rumble", "(III)V");
     receiver = (*env)->NewGlobalRef(env, self);

@@ -14,6 +14,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 final class StreamRelay implements AutoCloseable {
     private static final int LIMIT = 16384;
     private static final int OPEN = 0, DATA = 1, FIN = 2, RESET = 3, DATAGRAM = 4, BATCH = 5;
+    // Only the desktop session's wire reader forwards inbound datagrams.
+    private final byte[] inboundBytes = new byte[LIMIT];
+    private final DatagramPacket inboundPacket = new DatagramPacket(inboundBytes, 0);
     private final Wire wire;
     private final int round;
     private final ExecutorService workers = Executors.newCachedThreadPool();
@@ -170,13 +173,14 @@ final class StreamRelay implements AutoCloseable {
             if (socket == null || endpoint == null || id != 0 || (kind == BATCH && offset != 9))
                 return;
             try {
+                inboundPacket.setSocketAddress(endpoint);
                 for (int count = 0; b.hasRemaining() && count < 8; count++) {
                     if (kind == BATCH && b.remaining() < 2) return;
                     int len = kind == BATCH ? b.getShort() & 65535 : b.remaining();
                     if (len > LIMIT || len > b.remaining()) return;
-                    byte[] datagram = new byte[len];
-                    b.get(datagram);
-                    socket.send(new DatagramPacket(datagram, len, endpoint));
+                    b.get(inboundBytes, 0, len);
+                    inboundPacket.setLength(len);
+                    socket.send(inboundPacket);
                 }
             } catch (IOException ignored) {
             }

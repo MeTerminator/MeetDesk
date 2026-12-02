@@ -33,6 +33,28 @@ final class SunshineStream implements AutoCloseable {
     volatile boolean stream10bit, hostHdr;
     volatile int outputTransfer;
 
+    final FrameSequence frames = new FrameSequence();
+
+    static final class FrameSequence {
+        private int last;
+        private long received, missing;
+
+        synchronized void record(int number) {
+            if (received != 0) {
+                // Signed subtraction preserves small forward steps across a 32-bit wrap.
+                int advance = number - last;
+                if (advance <= 0) return;
+                missing += advance - 1;
+            }
+            last = number;
+            received++;
+        }
+
+        synchronized String summary() {
+            return "本次串流 · 收到 " + received + " 帧 · 解码前帧号缺口 " + missing + " 帧";
+        }
+    }
+
     private volatile boolean requestedMain10;
 
     String dynamicRange(boolean explainHdr) {
@@ -251,7 +273,8 @@ final class SunshineStream implements AutoCloseable {
         }
     }
 
-    private boolean frame(byte[] data, long pts, boolean key, boolean hevc, boolean yuv444, boolean tenBit, boolean hdr, int w, int h) {
+    private boolean frame(byte[] data, int number, long pts, boolean key, boolean hevc, boolean yuv444, boolean tenBit, boolean hdr, int w, int h) {
+        frames.record(number);
         stream10bit = tenBit;
         hostHdr = hdr;
         stream444 = yuv444;
