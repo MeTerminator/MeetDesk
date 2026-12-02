@@ -1525,9 +1525,12 @@ namespace video {
     }
   }
 
-  int pacing_budget_kbps(int negotiated_kbps) {
+  pacing_profile_t pacing_profile(const config_t &negotiated) {
     const auto profile = read_managed_profile();
-    return profile.bitrate > 0 ? profile.bitrate : negotiated_kbps;
+    if (profile.fps > 0) {
+      return {profile.bitrate, profile.fps};
+    }
+    return {negotiated.bitrate, negotiated.framerate};
   }
 
   int64_t video_bitrate_from_budget(int64_t bitrate_kbps, int audio_kbps) {

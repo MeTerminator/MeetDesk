@@ -710,12 +710,13 @@ namespace video {
    */
   void set_meetdesk_profile(int fps, int bitrate_kbps, int width = 0, int height = 0, int hdr = 0, int color = 0);
 
-  /**
-   * @brief Return the latest transport budget for pacing video datagrams.
-   * @param negotiated_kbps Initial encoder bitrate before any live feedback.
-   * @return Kilobits per second available to the stream.
-   */
-  int pacing_budget_kbps(int negotiated_kbps);
+  struct pacing_profile_t {
+    int bitrate_kbps;
+    int fps;
+  };
+
+  /** @brief Read the bitrate and frame deadline from the same managed profile. */
+  pacing_profile_t pacing_profile(const config_t &negotiated);
 
   /**
    * @brief Subtract transport and audio overhead from a client bitrate budget.

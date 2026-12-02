@@ -1657,8 +1657,9 @@ namespace stream {
         // Spread ordinary frames over the frame interval. Twofold headroom
         // covers FEC and size variation. Bound the pacing delay for an IDR so
         // a single oversized frame cannot stall the broadcast worker.
+        const auto profile = video::pacing_profile(session->config.monitor);
         const auto pacing = video::packet_pacing(blocksize, payload.size(), fecPercentage,
-          video::pacing_budget_kbps(session->config.monitor.bitrate), session->config.monitor.framerate);
+          profile.bitrate_kbps, profile.fps);
         const auto send_batch_size = pacing.batch;
 
         // Don't ignore the last ratecontrol group of the previous frame

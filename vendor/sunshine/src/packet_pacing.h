@@ -22,7 +22,7 @@ namespace video {
    * @param frame_bytes Encoded frame size before parity.
    * @param fec_percent Parity overhead relative to the data packets.
    * @param kbps Current stream budget.
-   * @param fps Negotiated frame rate.
+   * @param fps Current stream frame rate.
    * @return Packet interval and up to one millisecond of packets per batch.
    */
   constexpr packet_pacing_t packet_pacing(std::size_t packet_bytes, std::size_t frame_bytes, int fec_percent, int kbps, int fps) {
