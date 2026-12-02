@@ -1119,36 +1119,67 @@ final class FilesTool implements DesktopSession.Tool {
         source.setSingleLine();
         source.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         source.setTextColor(0xff536273);
-        page.addView(source);
+        LinearLayout scope = new LinearLayout(ui);
+        scope.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        page.addView(scope);
+        scope.addView(source, new LinearLayout.LayoutParams(0, -2, 1));
+        CheckBox selectedOnly = new CheckBox(ui);
+        selectedOnly.setText("只看已选");
+        scope.addView(selectedOnly);
+
         ListView list = new ListView(ui);
         list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
-        String[] names = candidates.stream().map(FileEntry::getName).toArray(String[]::new);
-        list.setAdapter(new ArrayAdapter<String>(ui, android.R.layout.simple_list_item_multiple_choice, names) {
+        ArrayAdapter<FileEntry> rows = new ArrayAdapter<FileEntry>(ui, android.R.layout.simple_list_item_multiple_choice) {
             @Override public android.view.View getView(int position, android.view.View recycled,
                                                        android.view.ViewGroup parent) {
-                CheckedTextView row = (CheckedTextView) super.getView(position, recycled, parent);
-                row.setSingleLine();
-                row.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                CheckedTextView row = (CheckedTextView) recycled;
+                if (row == null) {
+                    row = (CheckedTextView) ui.getLayoutInflater().inflate(
+                            android.R.layout.simple_list_item_multiple_choice, parent, false);
+                    row.setSingleLine();
+                    row.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                }
+                row.setText(getItem(position).getName());
                 return row;
             }
-        });
-        for (int i = 0; i < names.length; i++)
-            if (initial.checkedDownloads.contains(names[i])) list.setItemChecked(i, true);
+        };
+        list.setAdapter(rows);
         page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        Set<String> checked = new HashSet<>();
+        for (FileEntry entry : candidates)
+            if (initial.checkedDownloads.contains(entry.getName())) checked.add(entry.getName());
 
         LinearLayout actions = new LinearLayout(ui);
         page.addView(actions);
         Button all = new Button(ui);
         Button save = ui.button("选择保存目录", () -> {
             destination.downloads.clear();
-            for (int i = 0; i < candidates.size(); i++)
-                if (list.isItemChecked(i)) destination.downloads.add(candidates.get(i));
+            for (FileEntry entry : candidates)
+                if (checked.contains(entry.getName())) destination.downloads.add(entry);
             if (!destination.downloads.isEmpty()) ui.chooseDownloadFolder(destination);
         });
         class Selection {
             long bytes;
+            int first, top;
+
+            void reload() {
+                list.clearChoices();
+                rows.setNotifyOnChange(false);
+                rows.clear();
+                for (FileEntry entry : candidates) {
+                    if (selectedOnly.isChecked() && !checked.contains(entry.getName())) continue;
+                    rows.add(entry);
+                }
+                rows.notifyDataSetChanged();
+                for (int i = 0; i < rows.getCount(); i++)
+                    if (checked.contains(rows.getItem(i).getName())) list.setItemChecked(i, true);
+                update();
+            }
+
             void update() {
-                int count = list.getCheckedItemCount();
+                int count = checked.size();
+                selectedOnly.setEnabled(count > 0);
+                all.setVisibility(selectedOnly.isChecked() ? android.view.View.GONE : android.view.View.VISIBLE);
                 all.setText(count == candidates.size() ? "取消全选" : "全选");
                 String size = android.text.format.Formatter.formatShortFileSize(ui, bytes);
                 save.setText(count == 0 ? "选择保存目录 · 0" : "选择保存目录 · " + count + "项 · " + size);
@@ -1156,25 +1187,42 @@ final class FilesTool implements DesktopSession.Tool {
             }
         }
         Selection selection = new Selection();
-        for (int i = 0; i < candidates.size(); i++)
-            if (list.isItemChecked(i)) selection.bytes += candidates.get(i).getSize();
-        all.setOnClickListener(v -> {
-            boolean select = list.getCheckedItemCount() != candidates.size();
-            selection.bytes = 0;
-            for (int i = 0; i < candidates.size(); i++) {
-                list.setItemChecked(i, select);
-                if (select) selection.bytes += candidates.get(i).getSize();
+        for (FileEntry entry : candidates)
+            if (checked.contains(entry.getName())) selection.bytes += entry.getSize();
+        selectedOnly.setOnCheckedChangeListener((button, enabled) -> {
+            if (enabled) {
+                selection.first = list.getFirstVisiblePosition();
+                selection.top = list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop() - list.getPaddingTop();
             }
-            selection.update();
+            selection.reload();
+            list.setSelectionFromTop(enabled ? 0 : selection.first, enabled ? 0 : selection.top);
+        });
+        all.setOnClickListener(v -> {
+            boolean select = checked.size() != candidates.size();
+            checked.clear();
+            selection.bytes = 0;
+            if (select) for (FileEntry entry : candidates) {
+                checked.add(entry.getName());
+                selection.bytes += entry.getSize();
+            }
+            selection.reload();
         });
         list.setOnItemClickListener((parent, view, position, id) -> {
-            long size = candidates.get(position).getSize();
-            selection.bytes += list.isItemChecked(position) ? size : -size;
-            selection.update();
+            FileEntry entry = rows.getItem(position);
+            if (list.isItemChecked(position)) {
+                checked.add(entry.getName());
+                selection.bytes += entry.getSize();
+            } else {
+                checked.remove(entry.getName());
+                selection.bytes -= entry.getSize();
+            }
+            if (selectedOnly.isChecked() && checked.isEmpty()) selectedOnly.setChecked(false);
+            else if (selectedOnly.isChecked()) selection.reload();
+            else selection.update();
         });
         actions.addView(all, new LinearLayout.LayoutParams(-2, -2));
         actions.addView(save, new LinearLayout.LayoutParams(0, -2, 1));
-        selection.update();
+        selection.reload();
     }
 
     private void startDownload(String full, FileEntry entry, Uri folder, DownloadPart previous, boolean chooseSaveLocation) {
