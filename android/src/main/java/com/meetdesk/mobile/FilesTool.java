@@ -47,7 +47,8 @@ final class FilesTool implements DesktopSession.Tool {
     private String query = "";
     private String revealDirectory, revealFile;
     private int sortOrder;
-    private final EditText path;
+    private final EditText path, searchField;
+    private final LinearLayout searchRow;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
     private volatile Wire wire;
     private String directory = "", separator = "/";
@@ -235,7 +236,7 @@ final class FilesTool implements DesktopSession.Tool {
             if (available()) chooseUpload.accept(location(directory), true);
         });
         transfers.addView(media);
-        filter = ui.button("筛选文件", this::filterDialog);
+        filter = ui.button("筛选文件", () -> setSearchOpen(true));
         transfers.addView(filter);
         sort = ui.button("排序", () -> new AlertDialog.Builder(ui)
                 .setTitle("目录排序")
@@ -251,6 +252,26 @@ final class FilesTool implements DesktopSession.Tool {
         transfers.addView(sort);
         hidden = ui.button("显示隐藏项", () -> browse(directory, !showHidden));
         transfers.addView(hidden);
+        searchRow = new LinearLayout(ui);
+        searchRow.setVisibility(android.view.View.GONE);
+        browser.addView(searchRow);
+        searchField = new EditText(ui);
+        searchField.setSingleLine();
+        searchField.setHint("筛选当前目录");
+        searchField.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        searchRow.addView(searchField, new LinearLayout.LayoutParams(0, -2, 1));
+        searchRow.addView(ui.button("清除", () -> searchField.setText("")));
+        searchRow.addView(ui.button("收起", () -> setSearchOpen(false)));
+        searchField.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                String value = s.toString().trim();
+                if (query.equals(value)) return;
+                query = value;
+                updateMatches(true);
+            }
+            public void afterTextChanged(android.text.Editable s) {}
+        });
         LinearLayout records = new LinearLayout(ui);
         records.setOrientation(LinearLayout.VERTICAL);
         TextView recordsTitle = new TextView(ui);
@@ -358,6 +379,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private void showBrowser(boolean show) {
+        if (!show) setSearchOpen(false);
         selectingDownloads = false;
         recordPage.removeAllViews();
         queueContents = null;
@@ -369,6 +391,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private LinearLayout openRecordPage(String title) {
+        setSearchOpen(false);
         queueContents = null;
         landing.setVisibility(android.view.View.GONE);
         browser.setVisibility(android.view.View.GONE);
@@ -795,6 +818,10 @@ final class FilesTool implements DesktopSession.Tool {
             return true;
         }
         if (closed || browser.getVisibility() != android.view.View.VISIBLE) return false;
+        if (searchRow.getVisibility() == android.view.View.VISIBLE) {
+            setSearchOpen(false);
+            return true;
+        }
         if (previousVisits.isEmpty()) showBrowser(false);
         else revisit(previousVisits);
         return true;
@@ -807,6 +834,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void requestDirectory(String target, boolean includeHidden, DirectoryVisit visit) {
         if (wire == null || loadingDirectory || closed) return;
+        setSearchOpen(false);
         departure = haveDirectory ? new DirectoryVisit(this) : null;
         returningTo = visit;
         requestedHidden = includeHidden;
@@ -914,49 +942,19 @@ final class FilesTool implements DesktopSession.Tool {
         listed.sort(Comparator.comparing((FileEntry entry) -> entry.getEntryTypeValue() >= 4).thenComparing(order));
     }
 
-    private void filterDialog() {
-        EditText field = new EditText(ui);
-        field.setSingleLine();
-        field.setHint("输入当前目录中的文件或文件夹名称");
-        field.setText(query);
-        field.selectAll();
-        LinearLayout form = new LinearLayout(ui);
-        form.setOrientation(LinearLayout.VERTICAL);
-        form.setPadding(ui.dp(20), 0, ui.dp(20), 0);
-        form.addView(field);
-        TextView count = new TextView(ui);
-        form.addView(count);
-        Runnable preview = () -> {
-            String needle = field.getText().toString().trim().toLowerCase(Locale.ROOT);
-            int total = 0;
-            for (FileEntry entry : listed) if (matchesName(entry, needle)) total++;
-            count.setText("匹配 " + total + " 项，共 " + listed.size() + " 项");
-        };
-        field.addTextChangedListener(new android.text.TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
-            public void onTextChanged(CharSequence s, int start, int before, int count) { preview.run(); }
-            public void afterTextChanged(android.text.Editable s) {}
-        });
-        preview.run();
-        AlertDialog dialog = new AlertDialog.Builder(ui)
-                .setTitle("筛选当前目录")
-                .setView(form)
-                .setPositiveButton("筛选", (d, w) -> {
-                    query = field.getText().toString().trim();
-                    updateMatches(true);
-                })
-                .setNeutralButton("清除", (d, w) -> {
-                    query = "";
-                    updateMatches(true);
-                })
-                .setNegativeButton("取消", null)
-                .show();
-        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
-        field.setOnEditorActionListener((v, actionId, event) -> {
-            if (actionId != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
-            return true;
-        });
+    private void setSearchOpen(boolean open) {
+        if (!open && searchRow.getVisibility() != android.view.View.VISIBLE) return;
+        android.view.inputmethod.InputMethodManager keyboard =
+                ui.getSystemService(android.view.inputmethod.InputMethodManager.class);
+        if (open) {
+            searchRow.setVisibility(android.view.View.VISIBLE);
+            searchField.requestFocus();
+            searchField.setSelection(searchField.length());
+            keyboard.showSoftInput(searchField, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        } else {
+            keyboard.hideSoftInputFromWindow(searchField.getWindowToken(), 0);
+            searchRow.setVisibility(android.view.View.GONE);
+        }
     }
 
     private static boolean matchesName(FileEntry entry, String needle) {
@@ -964,6 +962,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private void updateMatches(boolean resetScroll) {
+        if (!searchField.getText().toString().trim().equals(query)) searchField.setText(query);
         matches.clear();
         String needle = query.toLowerCase(Locale.ROOT);
         for (FileEntry entry : listed)
