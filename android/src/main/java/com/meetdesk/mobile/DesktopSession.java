@@ -158,7 +158,7 @@ final class DesktopSession implements AutoCloseable {
     String launchApp;
 
     enum VideoProfile {
-        LOW_BANDWIDTH_TEXT("弱网文字 · 10 FPS · 500 kbps", 10, 40, 1600, 500),
+        LOW_BANDWIDTH_TEXT("弱网文字 · 10 FPS · 500 kbps", 10, 40, 1920, 500),
         VERY_LOW_BANDWIDTH("极弱网 · 15 FPS · 500 kbps", 15, 10, 640, 500),
         LOW_BANDWIDTH("弱网 · 20 FPS", 20, 15, 960, 1000),
         BALANCED("均衡 · 30 FPS", 30, 0),
@@ -1640,6 +1640,10 @@ final class DesktopSession implements AutoCloseable {
     }
 
     void setProfile(VideoProfile profile) {
+        if (profile == videoProfile) {
+            if (profile.fixedKbps > 0 && !automaticBitrate()) bitrateMbps(0);
+            return;
+        }
         videoProfile = profile;
         if (profile.fixedKbps > 0) customMbps = 0;
         ui.fps(targetFps());

@@ -56,7 +56,7 @@ public class InteroperabilityTest {
         DesktopSession.VideoProfile weak = DesktopSession.VideoProfile.LOW_BANDWIDTH;
         DesktopSession.VideoProfile text = DesktopSession.VideoProfile.LOW_BANDWIDTH_TEXT;
         assertEquals(500, text.defaultKbps(2560, 1440, 10, true));
-        assertEquals(1600, text.longEdge);
+        assertEquals(1920, text.longEdge);
         assertEquals(10, text.framesPerSecond(PeerInfo.getDefaultInstance(), 0));
         assertEquals(500, DesktopSession.VideoProfile.VERY_LOW_BANDWIDTH.defaultKbps(2560, 1440, 15, false));
         assertEquals(1000, weak.defaultKbps(2560, 1440, 20, true));
