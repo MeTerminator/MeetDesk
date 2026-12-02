@@ -30,6 +30,7 @@ struct Sample {
     decode_ms: Option<f64>, assembly_ms: Option<f64>, host_processing_ms: Option<f64>,
     codec: Option<f64>, paint_fps: Option<f64>, yuv444: Option<bool>, hardware_decode: Option<bool>,
     hardware_encode: Option<bool>, target_fps: Option<f64>, capture_fps: Option<f64>, encode_fps: Option<f64>,
+    relay_video_bytes: Option<u64>, relay_queue_drop_bytes: Option<u64>,
     width: Option<u32>, height: Option<u32>, requested_kbps: Option<u32>,
 }
 
@@ -91,7 +92,7 @@ impl Endpoint {
         })();
         if let Err(e) = result { hbb_common::log::warn!("Session diagnostic write failed: {e}"); }
     }
-    pub(crate) fn poll(&mut self) -> Option<Message> {
+    pub(crate) fn poll(&mut self, relay_bytes: Option<(u64, u64)>) -> Option<Message> {
         if !self.due(if self.enabled || self.remote { 1000 } else { 3000 }) { return None; }
         self.last = Some(Instant::now());
         self.enabled = self.active_here();
@@ -102,7 +103,8 @@ impl Endpoint {
             let mut next = || fields.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0);
             let mode = crate::meetdesk_moonlight::video_mode();
             let paint = PAINT_TENTHS.load(Ordering::Relaxed);
-            Sample { output_fps:next(), mbps:next(), rtt_ms:next(), lost_frames_pct:next(),
+            let (received, dropped) = relay_bytes.unzip();
+            Sample { relay_video_bytes: received, relay_queue_drop_bytes: dropped, output_fps:next(), mbps:next(), rtt_ms:next(), lost_frames_pct:next(),
                 decode_ms:next(), assembly_ms:next(), host_processing_ms:next(), codec:next(),
                 yuv444:mode.map(|m| m.1), hardware_decode:mode.and_then(|m| m.2),
                 hardware_encode:mode.and_then(|m| m.3), paint_fps:(paint != u32::MAX).then_some(paint as f64 / 10.0),
@@ -125,6 +127,9 @@ impl Endpoint {
             self.record(&peer, "controller");
             let mut sample = Sample::default();
             if let Some(host) = host {
+                let (received, rejected) = host.video_queue_bytes();
+                sample.relay_video_bytes = Some(received);
+                sample.relay_queue_drop_bytes = Some(rejected);
                 if let Some([target, capture, encoded]) = host.debug_frames() {
                     sample.target_fps = Some(target);
                     sample.capture_fps = Some(capture);
@@ -167,7 +172,7 @@ mod tests {
     fn exchange(viewer: &mut Endpoint, host: &mut Endpoint) {
         viewer.last = None;
         host.last = None;
-        let msg = payload(viewer.poll().unwrap());
+        let msg = payload(viewer.poll(Some((8192, 128))).unwrap());
         let reply = payload(host.respond(&msg, None).unwrap());
         viewer.receive(&reply);
         viewer.receive(&reply); // replay must not duplicate a sample
@@ -193,6 +198,8 @@ mod tests {
             assert_eq!(snapshot, fs::read_to_string(&host_log).unwrap());
             assert!(snapshot.contains("\"source\":\"controller\""));
             assert!(snapshot.contains("\"source\":\"host\""));
+            assert!(snapshot.contains("\"relay_video_bytes\":8192"));
+            assert!(snapshot.contains("\"relay_queue_drop_bytes\":128"));
             fs::remove_file(flag).unwrap();
             exchange(&mut viewer, &mut host);
             let sizes = (fs::metadata(&viewer_log).unwrap().len(), fs::metadata(&host_log).unwrap().len());

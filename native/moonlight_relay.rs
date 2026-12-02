@@ -3,7 +3,7 @@ use std::{
     future::Future,
     io,
     net::{IpAddr, Ipv4Addr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{atomic::{AtomicU64, Ordering::Relaxed}, Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -137,10 +137,17 @@ pub(super) fn payload(msg: &Message) -> Option<&[u8]> {
     None
 }
 
+#[derive(Default)]
+struct VideoQueueStats {
+    received: AtomicU64,
+    rejected: AtomicU64,
+}
+
 #[derive(Clone)]
 struct Output {
     id: u32,
     sender: Sender,
+    video_queue: Arc<VideoQueueStats>,
 }
 
 impl Output {
@@ -151,8 +158,11 @@ impl Output {
     }
 
     fn video(&self, kind: u8, body: &[u8]) -> io::Result<()> {
+        let bytes = body.len() as u64;
+        self.video_queue.received.fetch_add(bytes, Relaxed);
         // Leave a slot for control traffic during a burst of video.
         if self.sender.capacity() <= 1 && !self.sender.is_closed() {
+            self.video_queue.rejected.fetch_add(bytes, Relaxed);
             return Ok(());
         }
         match self.sender.try_reserve() {
@@ -163,7 +173,10 @@ impl Output {
                 });
                 Ok(())
             }
-            Err(mpsc::error::TrySendError::Full(_)) => Ok(()),
+            Err(mpsc::error::TrySendError::Full(_)) => {
+                self.video_queue.rejected.fetch_add(bytes, Relaxed);
+                Ok(())
+            }
             Err(mpsc::error::TrySendError::Closed(_)) => Err(io::ErrorKind::BrokenPipe.into()),
         }
     }
@@ -203,7 +216,7 @@ impl Relay {
             SocketAddr::new(LOOPBACK, port),
             false,
             false,
-            Output { id, sender },
+            Output { id, sender, video_queue: Default::default() },
         )
         .await
     }
@@ -214,7 +227,7 @@ impl Relay {
         sender: Sender,
         batch_video: bool,
     ) -> io::Result<Self> {
-        Self::open(address, true, batch_video, Output { id, sender }).await
+        Self::open(address, true, batch_video, Output { id, sender, video_queue: Default::default() }).await
     }
 
     async fn open(
@@ -255,12 +268,18 @@ impl Relay {
             }
         }
         for offset in UDP {
-            let socket = if host {
+            let socket = if host && offset == UDP[0] {
+                // A high-bitrate frame arrives in bursts even over loopback.
+                hbb_common::udp::bind_udp(SocketAddr::new(address.ip(), 0), false, 2 * 1024 * 1024)?
+            } else if host {
                 UdpSocket::bind((address.ip(), 0)).await?
             } else {
                 UdpSocket::bind(endpoint(address, offset)).await?
             };
-            let (send, receive) = mpsc::channel(64);
+            // A large video frame can arrive from the tunnel in one burst.
+            // The loopback writer drains it concurrently with the next tunnel read.
+            let capacity = if !host && offset == UDP[0] { 256 } else { 64 };
+            let (send, receive) = mpsc::channel(capacity);
             relay.datagrams.insert(offset, send);
             relay.sockets.push(tokio::spawn(forward_udp(
                 socket,
@@ -272,6 +291,11 @@ impl Relay {
             )));
         }
         Ok(relay)
+    }
+
+    pub(super) fn video_queue_bytes(&self) -> (u64, u64) {
+        let stats = &self.output.video_queue;
+        (stats.received.load(Relaxed), stats.rejected.load(Relaxed))
     }
 
     pub(super) fn receive(&self, bytes: &[u8]) {
@@ -286,8 +310,15 @@ impl Relay {
                 return;
             }
             if let Some(send) = self.datagrams.get(&frame.offset) {
+                let video = self.host.is_none() && frame.offset == UDP[0];
+                let len = frame.body.len() as u64;
+                if video {
+                    self.output.video_queue.received.fetch_add(len, Relaxed);
+                }
                 if let Ok(slot) = send.try_reserve() {
                     slot.send((frame.kind, frame.body.to_vec()));
+                } else if video {
+                    self.output.video_queue.rejected.fetch_add(len, Relaxed);
                 }
             }
             return;
@@ -476,11 +507,13 @@ mod tests {
     #[test]
     fn congestion_sheds_video_and_preserves_control() {
         let (sender, mut queue) = mpsc::channel(2);
-        let output = Output { id: 1, sender };
+        let output = Output { id: 1, sender, video_queue: Default::default() };
         output.video(DATAGRAM, b"first").unwrap();
         for _ in 0..256 {
             output.video(VIDEO_BATCH, &[0, 1, 42]).unwrap();
         }
+        assert_eq!(output.video_queue.received.load(Relaxed), 5 + 256 * 3);
+        assert_eq!(output.video_queue.rejected.load(Relaxed), 256 * 3);
         output.try_send(RESET, 3, 0, &[]);
         let mut video = queue.try_recv().unwrap();
         assert_eq!(

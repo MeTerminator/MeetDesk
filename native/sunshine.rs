@@ -125,6 +125,10 @@ impl Host {
         Some([number("target=")?, number("capture_fps=")?, number("encode_fps=")?])
     }
 
+    pub(super) fn video_queue_bytes(&self) -> (u64, u64) {
+        self.relay.video_queue_bytes()
+    }
+
     pub(super) fn offer(&self) -> MeetdeskStreamOffer {
         self.offer.clone()
     }

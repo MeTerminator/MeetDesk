@@ -77,6 +77,11 @@ fn new_socket(addr: SocketAddr, reuse: bool, buf_size: usize) -> Result<Socket, 
     Ok(socket)
 }
 
+/// Bind a nonblocking datagram socket with a best-effort receive buffer size.
+pub fn bind_udp(addr: SocketAddr, reuse: bool, buf_size: usize) -> std::io::Result<UdpSocket> {
+    UdpSocket::from_std(new_socket(addr, reuse, buf_size)?.into_udp_socket())
+}
+
 impl FramedSocket {
     pub async fn new<T: ToSocketAddrs>(addr: T) -> ResultType<Self> {
         Self::new_reuse(addr, false, 0).await
@@ -92,7 +97,7 @@ impl FramedSocket {
             .next()
             .context("could not resolve to any address")?;
         Ok(Self::Direct(UdpFramed::new(
-            UdpSocket::from_std(new_socket(addr, reuse, buf_size)?.into_udp_socket())?,
+            bind_udp(addr, reuse, buf_size)?,
             BytesCodec::new(),
         )))
     }

@@ -396,7 +396,8 @@ impl Round {
     }
 
     pub(crate) fn debug_poll(&mut self) -> Option<Message> {
-        if self.supported { self.diagnostics.poll() } else { None }
+        if !self.supported { return None; }
+        self.diagnostics.poll(self.relay.as_ref().map(|relay| relay.video_queue_bytes()))
     }
 
     pub(crate) fn set_capabilities(&mut self, supported: bool, live_display: bool) {
