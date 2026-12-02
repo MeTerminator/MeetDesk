@@ -2,6 +2,15 @@ package com.meetdesk.mobile;
 
 import android.widget.*;
 import android.content.Context;
+import android.content.ContentResolver;
+import android.database.Cursor;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.provider.MediaStore;
+import android.provider.OpenableColumns;
+import android.view.LayoutInflater;
+import android.view.View;
+import android.view.ViewGroup;
 import android.content.SharedPreferences;
 import android.text.format.Formatter;
 
@@ -29,32 +38,52 @@ final class TransferHistory {
         }
     }
 
-    void recordReceived(String remoteName, long size, android.net.Uri file, android.net.Uri grant) {
+    void recordReceived(String remoteName, long size, Uri file, Uri grant) {
+        ContentResolver resolver = context.getContentResolver();
         String name = remoteName;
-        try (android.database.Cursor cursor = context.getContentResolver().query(file,
-                new String[] {android.provider.OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-            if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) name = cursor.getString(0);
+        String folder = "";
+        boolean mediaFile = android.os.Build.VERSION.SDK_INT >= 29
+                && MediaStore.AUTHORITY.equals(file.getAuthority());
+        String[] columns = mediaFile
+                ? new String[]{OpenableColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH}
+                : new String[]{OpenableColumns.DISPLAY_NAME};
+        try (Cursor cursor = resolver.query(file, columns, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                if (!cursor.isNull(0)) name = cursor.getString(0);
+                if (mediaFile && cursor.getColumnCount() > 1 && !cursor.isNull(1)) folder = cursor.getString(1);
+            }
         } catch (RuntimeException ignored) {
-            // The provider can finish writing before its metadata is available.
+            // The provider may finish writing before its metadata is available.
+        }
+        if (folder.isEmpty() && grant != null && !file.equals(grant) && DocumentsContract.isTreeUri(grant)) {
+            try {
+                Uri parent = DocumentsContract.buildDocumentUriUsingTree(grant, DocumentsContract.getTreeDocumentId(grant));
+                try (Cursor cursor = resolver.query(parent, new String[]{OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                    if (cursor != null && cursor.moveToFirst() && !cursor.isNull(0)) folder = cursor.getString(0);
+                }
+            } catch (RuntimeException ignored) {
+                // A provider can grant write access without exposing the folder name.
+            }
         }
         try {
-            if (grant != null) context.getContentResolver().takePersistableUriPermission(grant,
+            if (grant != null) resolver.takePersistableUriPermission(grant,
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } catch (SecurityException ignored) {
             // Some providers only grant access for the current task.
         }
-        record(false, name, size, file.toString());
+        record(false, name, size, file.toString(), folder);
     }
 
     void recordSent(String name, long size, String directory) {
-        record(true, name, size, directory);
+        record(true, name, size, directory, "");
     }
 
-    private void record(boolean sent, String name, long size, String location) {
+    private void record(boolean sent, String name, long size, String location, String folder) {
         synchronized (TransferHistory.class) {
             JSONArray previous = read(), next = new JSONArray();
             JSONArray item = new JSONArray().put(sent).put(name).put(size).put(System.currentTimeMillis());
             if (location != null) item.put(location);
+            if (!folder.isEmpty()) item.put(folder);
             next.put(item);
             for (int i = 0; i < Math.min(99, previous.length()); i++) next.put(previous.opt(i));
             prefs.edit().putString(key, next.toString()).apply();
@@ -62,7 +91,7 @@ final class TransferHistory {
     }
 
     void bindCounts(android.widget.Button sent, android.widget.Button received) {
-        Runnable refresh = () -> {
+        watch(sent, () -> {
             JSONArray log = read();
             int uploads = 0, downloads = 0;
             for (int i = 0; i < log.length(); i++) {
@@ -73,7 +102,10 @@ final class TransferHistory {
             }
             sent.setText("已发送 · " + uploads);
             received.setText("已接收 · " + downloads);
-        };
+        });
+    }
+
+    private void watch(View view, Runnable refresh) {
         SharedPreferences.OnSharedPreferenceChangeListener listener = (store, changed) -> {
             if (key.equals(changed)) refresh.run();
         };
@@ -86,42 +118,51 @@ final class TransferHistory {
                 prefs.unregisterOnSharedPreferenceChangeListener(listener);
             }
         };
-        sent.addOnAttachStateChangeListener(binding);
-        if (sent.isAttachedToWindow()) binding.onViewAttachedToWindow(sent);
+        view.addOnAttachStateChangeListener(binding);
+        if (view.isAttachedToWindow()) binding.onViewAttachedToWindow(view);
     }
 
     void show(LinearLayout page, boolean sent, java.util.function.BiConsumer<String, String> open) {
-        JSONArray log = read();
-        java.util.ArrayList<String> rows = new java.util.ArrayList<>();
-        java.util.ArrayList<JSONArray> records = new java.util.ArrayList<>();
-        for (int i = 0; i < log.length(); i++) {
-            JSONArray entry = log.optJSONArray(i);
-            if (entry == null || entry.optBoolean(0) != sent) continue;
-            String location = entry.optString(4);
-            records.add(entry);
-            rows.add(
-                    entry.optString(1)
-                            + "\n"
-                            + Formatter.formatShortFileSize(context, entry.optLong(2))
-                            + " · "
-                            + DateFormat.getDateTimeInstance().format(new Date(entry.optLong(3)))
-                            + (sent && !location.isEmpty() ? "\n" + location : ""));
-        }
-        if (rows.isEmpty()) {
-            TextView empty = new TextView(context);
-            empty.setText("暂无传输记录");
-            page.addView(empty);
-            return;
-        }
+        DateFormat date = DateFormat.getDateTimeInstance();
+        ArrayAdapter<JSONArray> rows = new ArrayAdapter<JSONArray>(context, R.layout.transfer_history_row) {
+            @Override public View getView(int position, View view, ViewGroup parent) {
+                if (view == null) view = LayoutInflater.from(context).inflate(R.layout.transfer_history_row, parent, false);
+                JSONArray entry = getItem(position);
+                TextView name = view.findViewById(android.R.id.text1);
+                name.setText(entry.optString(1));
+                TextView details = view.findViewById(android.R.id.text2);
+                details.setText(Formatter.formatShortFileSize(context, entry.optLong(2))
+                        + " · " + date.format(new Date(entry.optLong(3))));
+                String folder = entry.optString(sent ? 4 : 5);
+                TextView path = view.findViewById(R.id.history_folder);
+                path.setVisibility(folder.isEmpty() ? View.GONE : View.VISIBLE);
+                path.setText(folder.isEmpty() ? "" : (sent ? "电脑目录 · " : "保存位置 · ") + folder);
+                return view;
+            }
+        };
+        TextView empty = new TextView(context);
+        empty.setText("暂无传输记录");
+        page.addView(empty);
         ListView list = new ListView(context);
-        list.setAdapter(new ArrayAdapter<>(context, android.R.layout.simple_list_item_1, rows));
+        list.setAdapter(rows);
         page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        list.setEmptyView(empty);
         list.setOnItemClickListener((parent, view, position, id) -> {
-            JSONArray record = records.get(position);
+            JSONArray record = rows.getItem(position);
             String file = record.optString(4);
-            if (file.isEmpty()) android.widget.Toast.makeText(context, "此记录未保存文件位置",
-                    android.widget.Toast.LENGTH_SHORT).show();
+            if (file.isEmpty()) Toast.makeText(context, "此记录未保存文件位置", Toast.LENGTH_SHORT).show();
             else open.accept(file, record.optString(1));
+        });
+        watch(list, () -> {
+            rows.setNotifyOnChange(false);
+            rows.clear();
+            JSONArray log = read();
+            for (int i = 0; i < log.length(); i++) {
+                JSONArray entry = log.optJSONArray(i);
+                if (entry == null || entry.optBoolean(0) != sent) continue;
+                rows.add(entry);
+            }
+            rows.notifyDataSetChanged();
         });
     }
 }
