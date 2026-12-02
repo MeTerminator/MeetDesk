@@ -273,7 +273,7 @@ final class SunshineStream implements AutoCloseable {
         }
     }
 
-    private boolean frame(byte[] data, int number, long pts, boolean key, boolean hevc, boolean yuv444, boolean tenBit, boolean hdr, int w, int h) {
+    private boolean frame(ByteBuffer data, int number, long pts, boolean key, boolean hevc, boolean yuv444, boolean tenBit, boolean hdr, int w, int h) {
         frames.record(number);
         stream10bit = tenBit;
         hostHdr = hdr;

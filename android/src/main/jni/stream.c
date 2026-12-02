@@ -12,6 +12,10 @@ static pthread_key_t attached;
 static jobject receiver;
 static jmethodID frame_method, ended_method, rumble_method;
 static int video_format, video_width, video_height;
+// VideoDec serializes frame submissions. The Java callback copies the encoded
+// bytes to MediaCodec before returning, while Moonlight still owns the entries.
+static uint8_t *frame_buffer;
+static size_t frame_capacity;
 
 static void detach(void *unused) { (*vm)->DetachCurrentThread(vm); }
 
@@ -40,22 +44,37 @@ static int setup(int format, int width, int height, int rate, void *context, int
 static int frame(PDECODE_UNIT unit) {
     JNIEnv *env = environment();
     if (!env || !receiver || unit->fullLength <= 0 || unit->fullLength > 16*1024*1024) return DR_NEED_IDR;
-    jbyteArray bytes = (*env)->NewByteArray(env, unit->fullLength);
+    PLENTRY first = unit->bufferList;
+    if (!first || !first->data) return DR_NEED_IDR;
+    void *data = first->data;
+    if (!first->next) {
+        if (first->length != unit->fullLength) return DR_NEED_IDR;
+    } else {
+        if ((size_t)unit->fullLength > frame_capacity) {
+            size_t capacity = 4096;
+            while (capacity < (size_t)unit->fullLength) capacity *= 2;
+            uint8_t *larger = realloc(frame_buffer, capacity);
+            if (!larger) return DR_NEED_IDR;
+            frame_buffer = larger;
+            frame_capacity = capacity;
+        }
+        int offset = 0;
+        for (PLENTRY part = first; part; part = part->next) {
+            if (!part->data || part->length < 0 || part->length > unit->fullLength - offset)
+                return DR_NEED_IDR;
+            memcpy(frame_buffer + offset, part->data, part->length);
+            offset += part->length;
+        }
+        if (offset != unit->fullLength) return DR_NEED_IDR;
+        data = frame_buffer;
+    }
+    jobject bytes = (*env)->NewDirectByteBuffer(env, data, unit->fullLength);
     if (!bytes) { (*env)->ExceptionClear(env); return DR_NEED_IDR; }
-    int offset = 0;
-    for (PLENTRY part = unit->bufferList; part; part = part->next) {
-        if (part->length < 0 || part->length > unit->fullLength - offset) break;
-        (*env)->SetByteArrayRegion(env, bytes, offset, part->length, (const jbyte *)part->data);
-        offset += part->length;
-    }
-    jboolean ok = JNI_FALSE;
-    if (offset == unit->fullLength) {
-        ok = (*env)->CallBooleanMethod(env, receiver, frame_method, bytes, (jint)unit->frameNumber,
-                (jlong)unit->presentationTimeUs, unit->frameType == FRAME_TYPE_IDR,
-                (video_format & VIDEO_FORMAT_MASK_H265) != 0,
-                (video_format & VIDEO_FORMAT_MASK_YUV444) != 0,
-                (video_format & VIDEO_FORMAT_MASK_10BIT) != 0, unit->hdrActive, video_width, video_height);
-    }
+    jboolean ok = (*env)->CallBooleanMethod(env, receiver, frame_method, bytes, (jint)unit->frameNumber,
+            (jlong)unit->presentationTimeUs, unit->frameType == FRAME_TYPE_IDR,
+            (video_format & VIDEO_FORMAT_MASK_H265) != 0,
+            (video_format & VIDEO_FORMAT_MASK_YUV444) != 0,
+            (video_format & VIDEO_FORMAT_MASK_10BIT) != 0, unit->hdrActive, video_width, video_height);
     (*env)->DeleteLocalRef(env, bytes);
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
@@ -125,7 +144,7 @@ JNIEXPORT jint JNICALL Java_com_meetdesk_mobile_SunshineStream_startNative(
     events.rumble = rumble;
     events.connectionTerminated = terminated;
     jclass cls = (*env)->GetObjectClass(env, self);
-    frame_method = (*env)->GetMethodID(env, cls, "frame", "([BIJZZZZZII)Z");
+    frame_method = (*env)->GetMethodID(env, cls, "frame", "(Ljava/nio/ByteBuffer;IJZZZZZII)Z");
     ended_method = (*env)->GetMethodID(env, cls, "terminated", "(I)V");
     rumble_method = (*env)->GetMethodID(env, cls, "rumble", "(III)V");
     receiver = (*env)->NewGlobalRef(env, self);
@@ -138,6 +157,9 @@ JNIEXPORT jint JNICALL Java_com_meetdesk_mobile_SunshineStream_startNative(
 
 JNIEXPORT void JNICALL Java_com_meetdesk_mobile_SunshineStream_finishNative(JNIEnv *env, jclass cls, jboolean started) {
     if (started) LiStopConnection();
+    free(frame_buffer);
+    frame_buffer = NULL;
+    frame_capacity = 0;
     if (receiver) (*env)->DeleteGlobalRef(env, receiver);
     receiver = NULL;
 }

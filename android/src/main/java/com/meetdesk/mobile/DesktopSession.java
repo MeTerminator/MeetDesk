@@ -1089,7 +1089,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     synchronized boolean streamFrame(
-            SunshineStream source, byte[] data, long pts, boolean key, boolean hevc, int w, int h) {
+            SunshineStream source, ByteBuffer data, long pts, boolean key, boolean hevc, int w, int h) {
         if (sunshine != source || isClosed() || w < 2 || h < 2 || w > 4096 || h > 4096)
             return false;
         try {
@@ -1099,7 +1099,7 @@ final class DesktopSession implements AutoCloseable {
             }
             if (!decode(
                     hevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC,
-                    ByteBuffer.wrap(data),
+                    data,
                     key,
                     pts,
                     w,
