@@ -933,25 +933,66 @@ final class FilesTool implements DesktopSession.Tool {
         public android.view.View getView(int position, android.view.View recycled, android.view.ViewGroup parent) {
             FileEntry entry = getItem(position);
             boolean folder = entry.getEntryTypeValue() < 4;
-            String label = (folder ? "▸  " : "↓  ") + entry.getName();
-            Runnable open = () -> {
+            DirectoryRow row = recycled == null ? new DirectoryRow() : (DirectoryRow) recycled;
+            row.bind(entry, folder);
+            return row;
+        }
+    }
+
+    private final class DirectoryRow extends LinearLayout {
+        final TextView name = new TextView(ui);
+        final TextView detail = new TextView(ui);
+        final ImageView icon = new ImageView(ui);
+        final ImageButton more = new ImageButton(ui);
+
+        DirectoryRow() {
+            super(ui);
+            setGravity(android.view.Gravity.CENTER_VERTICAL);
+            setPadding(ui.dp(12), 0, ui.dp(4), 0);
+            setMinimumHeight(ui.dp(60));
+            android.util.TypedValue ripple = new android.util.TypedValue();
+            ui.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+            setBackgroundResource(ripple.resourceId);
+            addView(icon, new LayoutParams(ui.dp(24), ui.dp(24)));
+            LinearLayout labels = new LinearLayout(ui);
+            labels.setOrientation(VERTICAL);
+            labels.setPadding(ui.dp(12), ui.dp(4), ui.dp(4), ui.dp(4));
+            addView(labels, new LayoutParams(0, -2, 1));
+            name.setTextSize(16);
+            name.setTextColor(0xff202936);
+            name.setSingleLine();
+            name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            labels.addView(name);
+            detail.setTextSize(13);
+            detail.setTextColor(0xff536273);
+            labels.addView(detail);
+            more.setImageResource(R.drawable.device_tool_more);
+            more.setColorFilter(0xff536273);
+            more.setPadding(ui.dp(13), ui.dp(13), ui.dp(13), ui.dp(13));
+            more.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            more.setBackgroundResource(ripple.resourceId);
+            addView(more, new LayoutParams(ui.dp(48), ui.dp(48)));
+        }
+
+        void bind(FileEntry entry, boolean folder) {
+            boolean drive = entry.getEntryType() == FileType.DirDrive;
+            name.setText(entry.getName());
+            detail.setText(folder ? (drive ? "磁盘" : "文件夹")
+                    : android.text.format.Formatter.formatShortFileSize(ui, entry.getSize()) + " · 点按下载");
+            icon.setImageResource(folder ? R.drawable.device_tool_files : android.R.drawable.stat_sys_download);
+            icon.setColorFilter(folder ? 0xff275edf : 0xff536273);
+            setOnClickListener(v -> {
                 if (folder) browse(entryPath(entry));
                 else download(entryPath(entry), entry);
-            };
-            Button button = (Button) recycled;
-            if (button == null) {
-                button = ui.button(label, open);
-                button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
-            } else {
-                button.setText(label);
-                button.setOnClickListener(v -> open.run());
-            }
-            button.setOnLongClickListener(entry.getEntryType() == FileType.DirDrive ? null : v -> {
+            });
+            more.setVisibility(drive ? GONE : VISIBLE);
+            more.setContentDescription(entry.getName() + " · 更多操作");
+            more.setOnClickListener(v -> itemMenu(entry));
+            setOnLongClickListener(drive ? null : v -> {
                 itemMenu(entry);
                 return true;
             });
-            button.setLongClickable(entry.getEntryType() != FileType.DirDrive);
-            return button;
+            setLongClickable(!drive);
         }
     }
 

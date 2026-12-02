@@ -26,6 +26,9 @@ final class ScreenKeyLayout extends FrameLayout {
     private final Map<View, PointF> grabs = new HashMap<>();
     private final Map<View, Integer> defaultSizes = new HashMap<>();
     private final Map<View, Integer> draftSizes = new HashMap<>();
+    private final Set<View> lockable = new HashSet<>();
+    private final Map<View, Boolean> draftLocks = new HashMap<>();
+    private final Runnable releaseKeys;
     private final Set<View> moved = new HashSet<>();
     private static final int[] SIZES = {75, 100, 125, 150, 200};
     private AlertDialog sizeDialog;
@@ -33,16 +36,26 @@ final class ScreenKeyLayout extends FrameLayout {
     private boolean landscape;
     private boolean reset;
 
-    ScreenKeyLayout(Context context, SharedPreferences prefs, String profilePrefix) {
+    ScreenKeyLayout(Context context, SharedPreferences prefs, String profilePrefix, Runnable releaseKeys) {
         super(context);
         this.prefs = prefs;
         this.profilePrefix = profilePrefix;
+        this.releaseKeys = releaseKeys;
     }
 
     void addKey(int slot, View key, LayoutParams layout) {
         slots.put(key, slot);
         defaultSizes.put(key, layout.width);
         addView(key, layout);
+    }
+
+    void allowLock(View key) {
+        lockable.add(key);
+    }
+
+    boolean locksOnTap(View key) {
+        Boolean edited = draftLocks.get(key);
+        return edited != null ? edited : !reset && prefs.getBoolean(prefix(key) + "lock", false);
     }
 
     private String prefix(View key) {
@@ -59,12 +72,14 @@ final class ScreenKeyLayout extends FrameLayout {
         int width = MeasureSpec.getSize(widthSpec), height = MeasureSpec.getSize(heightSpec);
         boolean wide = width > height;
         if (wide != landscape) {
+            releaseKeys.run();
             if (sizeDialog != null) sizeDialog.dismiss();
-            if (controls != null && (reset || !draft.isEmpty() || !draftSizes.isEmpty()))
+            if (controls != null && (reset || !draft.isEmpty() || !draftSizes.isEmpty() || !draftLocks.isEmpty()))
                 android.widget.Toast.makeText(getContext(), "已切换布局，未保存的调整已撤销",
                         android.widget.Toast.LENGTH_SHORT).show();
             draft.clear();
             draftSizes.clear();
+            draftLocks.clear();
             grabs.clear();
             moved.clear();
             reset = false;
@@ -98,7 +113,7 @@ final class ScreenKeyLayout extends FrameLayout {
     void beginEdit() {
         if (controls != null) return;
         setClickable(true);
-        android.widget.Toast.makeText(getContext(), "拖动按键调整位置，轻点调整大小",
+        android.widget.Toast.makeText(getContext(), "拖动按键调整位置，轻点设置大小和按压方式",
                 android.widget.Toast.LENGTH_SHORT).show();
         controls = new LinearLayout(getContext());
         addView(controls, new LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT,
@@ -106,6 +121,7 @@ final class ScreenKeyLayout extends FrameLayout {
         command("重置", () -> {
             draft.clear();
             draftSizes.clear();
+            draftLocks.clear();
             reset = true;
             requestLayout();
         });
@@ -125,6 +141,9 @@ final class ScreenKeyLayout extends FrameLayout {
             SharedPreferences.Editor editor = prefs.edit();
             for (View key : slots.keySet()) {
                 String prefix = prefix(key);
+                Boolean lock = draftLocks.get(key);
+                if (lock != null) editor.putBoolean(prefix + "lock", lock);
+                else if (reset) editor.remove(prefix + "lock");
                 Integer size = draftSizes.get(key);
                 if (size != null) editor.putInt(prefix + "size", size);
                 else if (reset) editor.remove(prefix + "size");
@@ -142,6 +161,7 @@ final class ScreenKeyLayout extends FrameLayout {
         setClickable(false);
         draft.clear();
         draftSizes.clear();
+        draftLocks.clear();
         moved.clear();
         grabs.clear();
         reset = false;
@@ -194,14 +214,20 @@ final class ScreenKeyLayout extends FrameLayout {
             labels[i] = SIZES[i] + "%";
             if (SIZES[i] == sizePercent(key)) selected = i;
         }
-        sizeDialog = new AlertDialog.Builder(getContext())
+        AlertDialog.Builder builder = new AlertDialog.Builder(getContext())
                 .setTitle(key.getContentDescription() + " · 按键大小")
                 .setSingleChoiceItems(labels, selected, (dialog, index) -> {
                     draftSizes.put(key, SIZES[index]);
                     requestLayout();
                     dialog.dismiss();
                 })
-                .setNegativeButton("取消", null).create();
+                .setNegativeButton("取消", null);
+        if (lockable.contains(key)) {
+            boolean lock = locksOnTap(key);
+            builder.setNeutralButton(lock ? "改为按住生效" : "改为点按锁定",
+                    (dialog, which) -> draftLocks.put(key, !lock));
+        }
+        sizeDialog = builder.create();
         sizeDialog.setOnDismissListener(dialog -> sizeDialog = null);
         sizeDialog.show();
     }

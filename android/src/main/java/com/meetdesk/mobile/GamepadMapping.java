@@ -265,7 +265,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
             releaseDeviceKeys(-1);
             return;
         }
-        overlay = new ScreenKeyLayout(ui, prefs, layoutPrefix(currentLayout()));
+        overlay = new ScreenKeyLayout(ui, prefs, layoutPrefix(currentLayout()), () -> releaseDeviceKeys(-1));
         overlay.setMotionEventSplittingEnabled(true);
         canvas.addView(overlay, new android.widget.FrameLayout.LayoutParams(-1, -1));
         if (swipePadEnabled()) {
@@ -385,11 +385,27 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
             }
         }
         final android.view.View.OnTouchListener mouseAction = mouse;
+        if (mouseAction == null) overlay.allowLock(key);
         key.setOnTouchListener(
                 (v, event) -> {
                     if (overlay != null && overlay.drag(key, event)) return true;
                     if (mouseAction != null) return mouseAction.onTouch(v, event);
                     int action = event.getActionMasked();
+                    if (overlay != null && overlay.locksOnTap(key)) {
+                        if (action == MotionEvent.ACTION_DOWN) armedLocks.add(slot);
+                        if (action == MotionEvent.ACTION_UP && armedLocks.remove(slot)) {
+                            long id = ((long) -1 << 32) | slot;
+                            change(-1, slot, slot, !held.containsKey(id));
+                            if (held.containsKey(id)) {
+                                lockedViews.put(id, key);
+                                shape.setColor(0xff1765ac);
+                            }
+                        } else if (action == MotionEvent.ACTION_CANCEL) {
+                            armedLocks.remove(slot);
+                            change(-1, slot, slot, false);
+                        }
+                        return true;
+                    }
                     if (action == MotionEvent.ACTION_DOWN) {
                         change(-1, slot, slot, true);
                         key.setAlpha(.6f);
@@ -554,7 +570,13 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
         } else if (!down) release(id);
     }
 
+    private final java.util.Set<Integer> armedLocks = new java.util.HashSet<>();
+    private final java.util.Map<Long, android.widget.TextView> lockedViews = new java.util.HashMap<>();
+
     private void release(long id) {
+        android.widget.TextView key = lockedViews.remove(id);
+        if (key != null)
+            ((android.graphics.drawable.GradientDrawable) key.getBackground()).setColor(0x99515c6a);
         Integer target = held.remove(id);
         if (target != null && !held.containsValue(target)) send(target, false);
     }
@@ -595,6 +617,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     }
 
     private void releaseMappedKeys() {
+        armedLocks.clear();
         for (long id : new java.util.ArrayList<>(held.keySet())) release(id);
     }
 
@@ -617,6 +640,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     }
 
     private void releaseDeviceKeys(int device) {
+        if (device == -1) armedLocks.clear();
         for (long id : new java.util.ArrayList<>(held.keySet()))
             if ((int) (id >> 32) == device) release(id);
     }
