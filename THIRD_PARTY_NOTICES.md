@@ -24,7 +24,7 @@ RustDesk、Sunshine、Moonlight 及其相关组件的固定提交见[内置源�
 | --- | --- |
 | Qt 6 | macOS、Windows、Linux 桌面界面和 Moonlight Qt。实际许可取决于部署的 Qt 模块和所采用的授权方式。见 [Qt 官方许可说明](https://www.qt.io/development/open-source-lgpl-obligations)。 |
 | FFmpeg | Sunshine 编码和 Moonlight 解码。适用条款随构建配置与启用组件而变化。Sunshine 的构建依赖版本见[构建脚本](tools/build-streaming.sh)。参阅 [FFmpeg 官方许可说明](https://ffmpeg.org/legal.html)。 |
-| Android 依赖 | 协议使用 Protobuf Java Lite，连接使用 TweetNaCl Java、Bouncy Castle 和 Java-WebSocket，文件压缩使用 zstd-jni，终端界面使用 xterm.js。Android GameStream 库静态链接 Moonlight Android 随附的 OpenSSL libcrypto（Apache-2.0），其固定归档和 SHA-256 见 [Android 构建配置](android/build.gradle)。 |
+| Android 依赖 | 协议使用 Protobuf Java Lite，连接使用 TweetNaCl Java、Bouncy Castle 和 Java-WebSocket，接收消息以 libsodium 1.0.22（ISC）完成原生认证解密，文件压缩使用 zstd-jni，终端界面使用 xterm.js。Android GameStream 库静态链接 Moonlight Android 随附的 OpenSSL libcrypto（Apache-2.0），其固定归档和 SHA-256 见 [Android 构建配置](android/build.gradle)。 |
 | Rust、vcpkg、npm 生态依赖 | 精确版本和来源见 [MeetDesk Cargo.lock](Cargo.lock)、[RustDesk Cargo.lock](vendor/rustdesk/Cargo.lock)、[RustDesk Server Cargo.lock](vendor/rustdesk-server/Cargo.lock)、[vcpkg 清单](vendor/rustdesk/vcpkg.json)和 [Sunshine npm 锁文件](vendor/sunshine/package-lock.json)。各依赖的许可证以相应版本随附的声明为准。 |
 
 构建目标、平台与选项决定最终安装包实际包含哪些依赖。核对发布包时，应以该构建产物为准，随包提供适用的版权声明、许可证文本和许可证要求提供的对应源码或获取方式。

@@ -17,7 +17,7 @@ android {
     sourceSets.main.java.srcDir 'build/generated/wire'
 }
 
-configurations { protocolCompiler; terminalAssets }
+configurations { protocolCompiler; terminalAssets; sodiumArchive }
 def os = System.getProperty('os.name').toLowerCase()
 def arch = System.getProperty('os.arch') == 'aarch64' ? 'aarch_64' : 'x86_64'
 def classifier = os.contains('mac') ? "osx-${arch}" : os.contains('win') ? 'windows-x86_64' : "linux-${arch}"
@@ -28,6 +28,7 @@ dependencies {
     terminalAssets 'org.webjars.npm:xterm__xterm:5.5.0@jar'
     implementation 'com.github.luben:zstd-jni:1.5.7-4@aar'
     implementation 'org.java-websocket:Java-WebSocket:1.6.0'
+    sodiumArchive 'io.github.ronickg:sodium:1.0.22-2@aar'
     implementation 'org.purejava:tweetnacl-java:1.1.2'
     implementation 'org.bouncycastle:bcprov-jdk18on:1.85'
 }
@@ -95,6 +96,23 @@ tasks.register('prepareMoonlightCrypto') {
         }
     }
 }
+// Only link the minimal static library. The AAR also contains full and shared builds.
+tasks.register('prepareWireCrypto', Sync) {
+    def archive = configurations.sodiumArchive
+    inputs.files(archive)
+    from({
+        def aar = archive.singleFile
+        def digest = java.security.MessageDigest.getInstance('SHA-256').digest(aar.bytes).encodeHex().toString()
+        if (digest != '15829d139889b55aa608906ba6f8673736e4e9469e44760d867282db2d497565')
+            throw new GradleException('Unexpected libsodium archive checksum')
+        zipTree(aar)
+    }) {
+        include 'prefab/modules/sodium-minimal-static/include/**', 'prefab/modules/sodium-minimal-static/libs/**/*.a'
+        eachFile { path = path.substring('prefab/modules/sodium-minimal-static/'.length()) }
+        includeEmptyDirs = false
+    }
+    into layout.buildDirectory.dir('wire-crypto')
+}
 tasks.configureEach {
-    if (name.startsWith('configureNdkBuild') || name == 'preBuild') dependsOn 'prepareMoonlightCrypto'
+    if (name.startsWith('configureNdkBuild') || name == 'preBuild') dependsOn 'prepareMoonlightCrypto', 'prepareWireCrypto'
 }

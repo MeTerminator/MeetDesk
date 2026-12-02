@@ -39,7 +39,8 @@ final class Wire implements Closeable {
 
     private InputStream input;
     private OutputStream output;
-    private TweetNaclFast.SecretBox tx, rx;
+    private TweetNaclFast.SecretBox tx;
+    private WireSecretBox rx;
     private long sent, received;
 
     void connect(String address, int defaultPort, int timeout) throws Exception {
@@ -177,8 +178,8 @@ final class Wire implements Closeable {
                                         .setSymmetricValue(ByteString.copyFrom(sealed))
                                         .setKxVersion(1))
                         .build());
-        tx = subkey(master, 1, advertised, local.getPublicKey(), remote);
-        rx = subkey(master, 2, advertised, local.getPublicKey(), remote);
+        tx = new TweetNaclFast.SecretBox(subkey(master, 1, advertised, local.getPublicKey(), remote));
+        rx = new WireSecretBox(subkey(master, 2, advertised, local.getPublicKey(), remote));
     }
 
     void acceptHandshake(String id, TweetNaclFast.Signature.KeyPair signing) throws Exception {
@@ -206,11 +207,11 @@ final class Wire implements Closeable {
                 new TweetNaclFast.Box(remote, local.getSecretKey())
                         .open(key.getSymmetricValue().toByteArray(), new byte[24]);
         if (master == null || master.length != 32) throw new IOException("握手验证失败");
-        tx = subkey(master, 2, 1, remote, local.getPublicKey());
-        rx = subkey(master, 1, 1, remote, local.getPublicKey());
+        tx = new TweetNaclFast.SecretBox(subkey(master, 2, 1, remote, local.getPublicKey()));
+        rx = new WireSecretBox(subkey(master, 1, 1, remote, local.getPublicKey()));
     }
 
-    private static TweetNaclFast.SecretBox subkey(
+    private static byte[] subkey(
             byte[] master, int direction, int version, byte[] local, byte[] remote) {
         Blake2bDigest hash = new Blake2bDigest(master, 32, null, null);
         byte[] transcript =
@@ -226,7 +227,7 @@ final class Wire implements Closeable {
         hash.update(transcript, 0, transcript.length);
         byte[] key = new byte[32];
         hash.doFinal(key, 0);
-        return new TweetNaclFast.SecretBox(key);
+        return key;
     }
 
     static RelayResponse requestRelay(Wire signal, String target, String key, ConnType type)

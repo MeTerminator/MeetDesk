@@ -178,6 +178,35 @@ public class InteroperabilityTest {
     }
 
     @Test
+    public void receivedSecretBoxAuthenticatesBeforeReturningPlaintext() {
+        byte[] key = new byte[32];
+        byte[] nonce = new byte[24];
+        java.util.Random random = new java.util.Random(101);
+        random.nextBytes(key);
+        random.nextBytes(nonce);
+        TweetNaclFast.SecretBox sender = new TweetNaclFast.SecretBox(key);
+        WireSecretBox receiver = new WireSecretBox(key);
+        for (int size : new int[]{0, 1, 16, 1392, 11000, 70000}) {
+            byte[] plain = new byte[size];
+            random.nextBytes(plain);
+            random.nextBytes(nonce);
+            byte[] sealed = sender.box(plain, 0, size, nonce);
+            assertArrayEquals(plain, receiver.open(sealed, nonce));
+            nonce[0] ^= 1;
+            assertNull(receiver.open(sealed, nonce));
+            nonce[0] ^= 1;
+            sealed[0] ^= 1;
+            assertNull(receiver.open(sealed, nonce));
+            if (size > 0) {
+                sealed[0] ^= 1;
+                sealed[sealed.length - 1] ^= 1;
+                assertNull(receiver.open(sealed, nonce));
+            }
+        }
+        assertNull(receiver.open(new byte[15], nonce));
+    }
+
+    @Test
     public void encryptedFramesRoundTrip() throws Exception {
         TweetNaclFast.Signature.KeyPair signing = TweetNaclFast.Signature.keyPair();
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());

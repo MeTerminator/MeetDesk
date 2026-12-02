@@ -26,3 +26,16 @@ LOCAL_STATIC_LIBRARIES := meetdesk_crypto
 LOCAL_LDLIBS := -llog -latomic
 LOCAL_LDFLAGS += -Wl,--exclude-libs,ALL
 include $(BUILD_SHARED_LIBRARY)
+
+include $(CLEAR_VARS)
+LOCAL_MODULE := sodium_minimal
+LOCAL_SRC_FILES := ../../../build/wire-crypto/libs/android.$(TARGET_ARCH_ABI)/libsodium-minimal-static.a
+LOCAL_EXPORT_C_INCLUDES := $(LOCAL_PATH)/../../../build/wire-crypto/include
+include $(PREBUILT_STATIC_LIBRARY)
+
+include $(CLEAR_VARS)
+LOCAL_MODULE := meetdesk_secretbox
+LOCAL_SRC_FILES := secretbox.c
+LOCAL_STATIC_LIBRARIES := sodium_minimal
+LOCAL_LDFLAGS := -Wl,--exclude-libs,ALL
+include $(BUILD_SHARED_LIBRARY)
