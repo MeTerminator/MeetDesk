@@ -84,6 +84,7 @@ final class DesktopSession implements AutoCloseable {
     volatile int currentDisplay, displayCount;
     volatile boolean muted;
     private boolean preview;
+    private volatile boolean coveredByFiles;
     boolean autoLock;
     volatile boolean hostMuted, hostMuteAvailable, blockedInput;
     volatile PeerInfo peerInfo = PeerInfo.getDefaultInstance();
@@ -687,7 +688,8 @@ final class DesktopSession implements AutoCloseable {
             embeddedCursor = d.getCursorEmbedded();
             display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
             ready = true;
-            if (!preview && rustDeskBudgetKbps() > 0) configure(qualityOptions());
+            if (coveredByFiles) configure(qualityOptions().setCustomFps(rustDeskFps()));
+            else if (!preview && rustDeskBudgetKbps() > 0) configure(qualityOptions());
             if (softwareDecode) configure(OptionMessage.newBuilder().setSupportedDecoding(decoding));
             updateDisplayFps(previousFps);
             if (supportsWindowsUnlock()) ui.windowsSignInReady();
@@ -1137,6 +1139,7 @@ final class DesktopSession implements AutoCloseable {
                     source)) return false;
             if (!streaming) {
                 streaming = true;
+                if (coveredByFiles) updateCoveredStream();
                 ui.kernelChanged();
                 if (cursor != null) cursor.display(width, height, true);
                 streamIssue = "";
@@ -1598,6 +1601,19 @@ final class DesktopSession implements AutoCloseable {
         if (!hasRequestedSize()) requestStream();
     }
 
+    synchronized void coverWithFilePage(boolean covered) {
+        if (coveredByFiles == covered || isClosed()) return;
+        coveredByFiles = covered;
+        configure(qualityOptions().setCustomFps(rustDeskFps()));
+        updateCoveredStream();
+    }
+
+    private void updateCoveredStream() {
+        // Keep the live connection. Older hosts can only change rates by reconnecting.
+        if (streaming && sunshine != null && peerInfo.getMeetdeskLiveDisplay()
+                && bitrateKbps() >= sunshine.minLiveKbps) updateStreamProfile(false);
+    }
+
     private void updateStreamProfile(boolean sizeChanged) {
         if (sunshine == null) return;
         if (!streaming || !peerInfo.getMeetdeskLiveDisplay() || bitrateKbps() < sunshine.minLiveKbps
@@ -1606,7 +1622,8 @@ final class DesktopSession implements AutoCloseable {
             return;
         }
         MeetdeskStreamProfile.Builder profile = MeetdeskStreamProfile.newBuilder()
-                .setId(streamRound).setFps(targetFps()).setBitrateKbps(bitrateKbps());
+                .setId(streamRound).setFps(coveredByFiles ? 5 : targetFps())
+                .setBitrateKbps(coveredByFiles ? sunshine.minLiveKbps : bitrateKbps());
         if (sizeChanged) {
             liveStreamSize = streamSize();
             resizingStream = true;
@@ -1620,6 +1637,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private int rustDeskBudgetKbps() {
+        if (coveredByFiles) return 500;
         return automaticBitrate() ? videoProfile.fixedKbps : customKbps;
     }
 
@@ -1732,7 +1750,7 @@ final class DesktopSession implements AutoCloseable {
 
     private int rustDeskFps() {
         // The compatibility host ignores custom rates above video_qos::MAX_FPS.
-        return Math.min(144, targetFps());
+        return coveredByFiles ? 5 : Math.min(144, targetFps());
     }
 
     private boolean updateDisplayFps(int previousFps) {

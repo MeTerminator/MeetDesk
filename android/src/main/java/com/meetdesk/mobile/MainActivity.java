@@ -1443,6 +1443,7 @@ public final class MainActivity extends Activity {
 
     private void attachFilePage() {
         if (session == null) page.setVisibility(View.INVISIBLE);
+        else session.coverWithFilePage(true);
         page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         page.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         addContentView(filePage, new ViewGroup.LayoutParams(-1, -1));
@@ -1512,6 +1513,7 @@ public final class MainActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     if (returnFileLocation != null) resumeFileBrowser();
                     else {
+                        if (session != null && !pickingFile) session.coverWithFilePage(false);
                         if (foreground && session == null) {
                             returnToDevice = location.device;
                             refresh();
