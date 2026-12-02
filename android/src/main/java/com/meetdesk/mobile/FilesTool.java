@@ -138,6 +138,8 @@ final class FilesTool implements DesktopSession.Tool {
 
     private final LinearLayout landing;
     private final LinearLayout browser, recordPage;
+    private TransferHistory.Position sentPosition;
+    private String sentDirectory;
     private boolean recordReturnsToBrowser, choosingDestination;
     private final Button useDirectory;
     private Boolean pendingMediaChoice;
@@ -297,15 +299,7 @@ final class FilesTool implements DesktopSession.Tool {
             if (photosOnly != null) startUpload(photosOnly);
         });
         queueButton = ui.button("传输中 · 0", this::showQueue);
-        Button sent = ui.button("已发送", () -> history.show(openRecordPage("已发送"), true, null, (target, name, position) -> {
-            if (loadingDirectory) ui.toolStatus("正在读取目录，请稍后再试");
-            else {
-                showBrowser(true);
-                revealDirectory = target;
-                revealFile = name;
-                browse(target, showHidden || name.startsWith("."));
-            }
-        }));
+        Button sent = ui.button("已发送", () -> showSent(null));
         Button received = ui.button("已接收", () -> showReceived(null));
         for (Button button : new Button[] {queueButton, received, sent}) {
             button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
@@ -340,6 +334,8 @@ final class FilesTool implements DesktopSession.Tool {
         useDirectory.setVisibility(android.view.View.GONE);
         browser.addView(useDirectory);
         showBrowser(initial.browsing);
+        sentPosition = initial.sentPosition;
+        sentDirectory = initial.sentDirectory;
         if (initial.receivedPosition != null) showReceived(initial.receivedPosition);
         showDirectoryLoading(initial.path);
         path.addTextChangedListener(new android.text.TextWatcher() {
@@ -416,7 +412,11 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private void showBrowser(boolean show) {
-        if (!show) setSearchOpen(false);
+        if (!show) {
+            setSearchOpen(false);
+            sentPosition = null;
+            sentDirectory = null;
+        }
         recordPage.removeAllViews();
         queueContents = null;
         pendingMediaChoice = null;
@@ -446,11 +446,28 @@ final class FilesTool implements DesktopSession.Tool {
     private FileLocation location(String source) {
         FileLocation location = new FileLocation(initial.device, initial.name, source);
         location.receiveDirectory = initial.receiveDirectory;
+        location.sentPosition = sentPosition;
+        location.sentDirectory = sentDirectory;
         location.browsing = browser.getVisibility() == android.view.View.VISIBLE;
         location.previous.addAll(previousVisits);
         location.forward.addAll(nextVisits);
         if (haveDirectory && directory.equals(source)) location.current = new DirectoryVisit(this);
         return location;
+    }
+
+    private void showSent(TransferHistory.Position restore) {
+        history.show(openRecordPage("已发送"), true, restore, (target, name, position) -> {
+            if (loadingDirectory) {
+                ui.toolStatus("正在读取目录，请稍后再试");
+                return;
+            }
+            showBrowser(true);
+            sentPosition = position;
+            sentDirectory = target;
+            revealDirectory = target;
+            revealFile = name;
+            browse(target, showHidden || name.startsWith("."));
+        });
     }
 
     private void showReceived(TransferHistory.Position restore) {
@@ -843,6 +860,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void directoryFailed(String reason) {
         if (closed) return;
+        if (revealDirectory != null && sentPosition != null) sentDirectory = directory;
         revealDirectory = revealFile = null;
         departure = returningTo = null;
         String failed = path.getText().toString();
@@ -884,6 +902,14 @@ final class FilesTool implements DesktopSession.Tool {
             path.setError(null);
             ui.getSystemService(android.view.inputmethod.InputMethodManager.class)
                     .hideSoftInputFromWindow(path.getWindowToken(), 0);
+            return true;
+        }
+        if (sentPosition != null && (revealDirectory != null || directory.equals(sentDirectory)
+                || (separator.equals("\\") && directory.equalsIgnoreCase(sentDirectory)) || previousVisits.isEmpty())) {
+            TransferHistory.Position restore = sentPosition;
+            revealDirectory = revealFile = null;
+            showBrowser(false);
+            showSent(restore);
             return true;
         }
         if (choosingDestination || previousVisits.isEmpty()) showBrowser(false);
