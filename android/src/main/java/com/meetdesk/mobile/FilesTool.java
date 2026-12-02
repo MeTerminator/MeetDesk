@@ -539,7 +539,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private void showQueue() {
-        openRecordPage("传输中");
+        openRecordPage("传输队列");
         ScrollView scroll = new ScrollView(ui);
         LinearLayout items = new LinearLayout(ui);
         items.setOrientation(LinearLayout.VERTICAL);
@@ -681,10 +681,9 @@ final class FilesTool implements DesktopSession.Tool {
         if (queueContents == null) return;
         boolean showReceived = count == 0 && batchSaved > 0;
         viewReceived.setVisibility(showReceived ? android.view.View.VISIBLE : android.view.View.GONE);
-        pauseQueue.setVisibility(showReceived ? android.view.View.GONE : android.view.View.VISIBLE);
-        cancelQueue.setVisibility(showReceived ? android.view.View.GONE : android.view.View.VISIBLE);
-        pauseQueue.setEnabled(count > 0);
-        cancelQueue.setEnabled(count > 0);
+        int activeControls = count > 0 ? android.view.View.VISIBLE : android.view.View.GONE;
+        pauseQueue.setVisibility(activeControls);
+        cancelQueue.setVisibility(activeControls);
         pauseQueue.setText(paused ? "全部继续" : "全部暂停");
         ArrayList<String> lines = new ArrayList<>();
         Transfer displayed = current != null ? current : retry;
@@ -711,7 +710,10 @@ final class FilesTool implements DesktopSession.Tool {
             lines.add("断线后，重新连接此设备并下载同一文件可继续传输。");
         if (uploadOffsets && current != null && current.upload && current.received > 0)
             lines.add("断线后，在同一远端目录重新选择原文件，可从主机保留的位置继续发送。");
-        if (batchTotal > 0) lines.add(batchSummary);
+        if (batchTotal > 0) {
+            boolean completed = count == 0 && batchSaved == batchTotal;
+            lines.add(completed ? "下载完成 · " + batchSummary : batchSummary);
+        }
         if (count == 0 && batchTotal == 0) lines.add("暂无进行中的传输");
         if (!transferFailures.isEmpty()) {
             lines.add("本次连接失败的文件 · " + transferFailures.size());
