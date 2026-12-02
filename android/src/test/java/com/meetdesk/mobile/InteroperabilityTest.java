@@ -191,19 +191,23 @@ public class InteroperabilityTest {
             random.nextBytes(plain);
             random.nextBytes(nonce);
             byte[] sealed = sender.box(plain, 0, size, nonce);
-            assertArrayEquals(plain, receiver.open(sealed, nonce));
+            assertArrayEquals(plain, receiver.open(sealed, sealed.length, nonce));
+            byte[] larger = java.util.Arrays.copyOf(sealed, sealed.length + 100);
+            larger[sealed.length] = 42;
+            assertArrayEquals(plain, receiver.open(larger, sealed.length, nonce));
+            assertNull(receiver.open(larger, sealed.length - 1, nonce));
             nonce[0] ^= 1;
-            assertNull(receiver.open(sealed, nonce));
+            assertNull(receiver.open(sealed, sealed.length, nonce));
             nonce[0] ^= 1;
             sealed[0] ^= 1;
-            assertNull(receiver.open(sealed, nonce));
+            assertNull(receiver.open(sealed, sealed.length, nonce));
             if (size > 0) {
                 sealed[0] ^= 1;
                 sealed[sealed.length - 1] ^= 1;
-                assertNull(receiver.open(sealed, nonce));
+                assertNull(receiver.open(sealed, sealed.length, nonce));
             }
         }
-        assertNull(receiver.open(new byte[15], nonce));
+        assertNull(receiver.open(new byte[15], 15, nonce));
     }
 
     @Test
@@ -213,23 +217,28 @@ public class InteroperabilityTest {
                 Wire client =
                         new Wire(new Socket(listener.getInetAddress(), listener.getLocalPort()));
                 Wire server = new Wire(listener.accept())) {
+            int[] sizes = {11000, 70000, 1392, 11000};
             FutureTask<Void> host =
                     new FutureTask<>(
                             () -> {
                                 server.acceptHandshake("peer", signing);
-                                server.send(Message.parseFrom(server.read()));
+                                for (int ignored : sizes) server.send(server.readMessage());
                                 return null;
                             });
             new Thread(host).start();
             client.handshake("peer", signing.getPublicKey());
-            Message packet =
-                    Message.newBuilder()
-                            .setAudioFrame(
-                                    AudioFrame.newBuilder()
-                                            .setData(ByteString.copyFrom(new byte[70000])))
-                            .build();
-            client.send(packet);
-            assertEquals(packet, Message.parseFrom(client.read()));
+            ByteString first = null;
+            for (int i = 0; i < sizes.length; i++) {
+                byte[] content = new byte[sizes[i]];
+                java.util.Arrays.fill(content, (byte) (i + 1));
+                Message packet = Message.newBuilder().setAudioFrame(AudioFrame.newBuilder()
+                        .setData(ByteString.copyFrom(content))).build();
+                client.send(packet);
+                Message received = client.readMessage();
+                assertEquals(packet, received);
+                if (i == 0) first = received.getAudioFrame().getData();
+            }
+            assertEquals(1, first.byteAt(first.size() - 1));
             host.get(5, TimeUnit.SECONDS);
         }
     }

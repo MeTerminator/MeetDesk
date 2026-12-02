@@ -37,7 +37,8 @@ final class Wire implements Closeable {
         streams();
     }
 
-    private InputStream input;
+    private DataInputStream input;
+    private byte[] ciphertextBuffer;
     private OutputStream output;
     private TweetNaclFast.SecretBox tx;
     private WireSecretBox rx;
@@ -66,7 +67,7 @@ final class Wire implements Closeable {
     private void streams() throws IOException {
         socket.setTcpNoDelay(true);
         socket.setSoTimeout(12000);
-        input = new BufferedInputStream(socket.getInputStream());
+        input = new DataInputStream(new BufferedInputStream(socket.getInputStream()));
         output = new BufferedOutputStream(socket.getOutputStream());
     }
 
@@ -113,10 +114,27 @@ final class Wire implements Closeable {
 
     byte[] read() throws IOException {
         for (; ; ) {
-            byte[] data = ws == null ? tcpFrame() : ws.receive(readTimeout);
-            if (data.length == 0) continue;
+            byte[] data;
+            int length;
+            if (ws == null) {
+                length = tcpFrameLength();
+                if (length == 0) continue;
+                // Only ciphertext is reused. The decoded message can retain its plaintext.
+                if (rx != null && length <= 64 * 1024) {
+                    if (ciphertextBuffer == null || ciphertextBuffer.length < length)
+                        ciphertextBuffer = new byte[Math.max(1024, Integer.highestOneBit(length - 1) * 2)];
+                    data = ciphertextBuffer;
+                } else {
+                    data = new byte[length];
+                }
+                input.readFully(data, 0, length);
+            } else {
+                data = ws.receive(readTimeout);
+                length = data.length;
+                if (length == 0) continue;
+            }
             if (rx == null) return data;
-            data = rx.open(data, nonce(++received));
+            data = rx.open(data, length, nonce(++received));
             if (data == null) throw new IOException("会话数据校验失败");
             return data;
         }
@@ -132,7 +150,7 @@ final class Wire implements Closeable {
         return message;
     }
 
-    private byte[] tcpFrame() throws IOException {
+    private int tcpFrameLength() throws IOException {
         int head = input.read();
         if (head < 0) throw new EOFException("远端已断开");
         int extra = head & 3;
@@ -143,9 +161,7 @@ final class Wire implements Closeable {
         }
         int n = head >>> 2;
         if (n > 16 * 1024 * 1024) throw new IOException("画面数据过大");
-        byte[] data = new byte[n];
-        new DataInputStream(input).readFully(data);
-        return data;
+        return n;
     }
 
     static IdPk identity(String target, byte[] key, byte[] signed) throws Exception {

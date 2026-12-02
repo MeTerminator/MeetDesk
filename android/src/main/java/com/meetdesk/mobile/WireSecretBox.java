@@ -24,9 +24,9 @@ final class WireSecretBox {
         fallback = nativeAvailable ? null : new TweetNaclFast.SecretBox(key);
     }
 
-    byte[] open(byte[] ciphertext, byte[] nonce) {
-        return nativeAvailable ? openNative(ciphertext, nonce, key) : fallback.open(ciphertext, nonce);
+    byte[] open(byte[] ciphertext, int length, byte[] nonce) {
+        return nativeAvailable ? openNative(ciphertext, length, nonce, key) : fallback.open(ciphertext, 0, length, nonce);
     }
 
-    private static native byte[] openNative(byte[] ciphertext, byte[] nonce, byte[] key);
+    private static native byte[] openNative(byte[] ciphertext, int length, byte[] nonce, byte[] key);
 }

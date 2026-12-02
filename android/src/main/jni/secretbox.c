@@ -6,10 +6,9 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
 }
 
 JNIEXPORT jbyteArray JNICALL Java_com_meetdesk_mobile_WireSecretBox_openNative(
-        JNIEnv *env, jclass cls, jbyteArray ciphertext, jbyteArray nonce, jbyteArray key) {
+        JNIEnv *env, jclass cls, jbyteArray ciphertext, jint size, jbyteArray nonce, jbyteArray key) {
     unsigned char n[crypto_secretbox_NONCEBYTES], k[crypto_secretbox_KEYBYTES];
-    jsize size = (*env)->GetArrayLength(env, ciphertext);
-    if (size < (jsize)crypto_secretbox_MACBYTES ||
+    if (size < (jsize)crypto_secretbox_MACBYTES || size > (*env)->GetArrayLength(env, ciphertext) ||
             (*env)->GetArrayLength(env, nonce) != sizeof(n) ||
             (*env)->GetArrayLength(env, key) != sizeof(k)) return NULL;
 
