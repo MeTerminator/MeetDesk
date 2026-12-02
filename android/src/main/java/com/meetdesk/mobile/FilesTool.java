@@ -1148,6 +1148,15 @@ final class FilesTool implements DesktopSession.Tool {
         selectedOnly.setText("只看已选");
         scope.addView(selectedOnly);
 
+        EditText search = new EditText(ui);
+        search.setSingleLine();
+        search.setHint("按文件名筛选");
+        search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        boolean restoring = !initial.checkedDownloads.isEmpty();
+        if (restoring) search.setText(initial.downloadFilter);
+        page.setFocusableInTouchMode(true);
+        page.requestFocus();
+        page.addView(search);
         ListView list = new ListView(ui);
         list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
         ArrayAdapter<FileEntry> rows = new ArrayAdapter<FileEntry>(ui, android.R.layout.simple_list_item_multiple_choice) {
@@ -1166,6 +1175,11 @@ final class FilesTool implements DesktopSession.Tool {
         };
         list.setAdapter(rows);
         page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        TextView noMatches = new TextView(ui);
+        noMatches.setText("没有匹配的文件");
+        noMatches.setGravity(android.view.Gravity.CENTER);
+        page.addView(noMatches, new LinearLayout.LayoutParams(-1, 0, 1));
+        list.setEmptyView(noMatches);
         Set<String> checked = new HashSet<>();
         for (FileEntry entry : candidates)
             if (initial.checkedDownloads.contains(entry.getName())) checked.add(entry.getName());
@@ -1174,6 +1188,8 @@ final class FilesTool implements DesktopSession.Tool {
         page.addView(actions);
         Button all = new Button(ui);
         Button save = ui.button("选择保存目录", () -> {
+            destination.downloadFilter = search.getText().toString();
+            destination.reviewSelectedDownloads = selectedOnly.isChecked();
             destination.downloads.clear();
             for (FileEntry entry : candidates)
                 if (checked.contains(entry.getName())) destination.downloads.add(entry);
@@ -1187,8 +1203,10 @@ final class FilesTool implements DesktopSession.Tool {
                 list.clearChoices();
                 rows.setNotifyOnChange(false);
                 rows.clear();
+                String needle = search.getText().toString().trim().toLowerCase(Locale.ROOT);
                 for (FileEntry entry : candidates) {
-                    if (selectedOnly.isChecked() && !checked.contains(entry.getName())) continue;
+                    boolean include = selectedOnly.isChecked() ? checked.contains(entry.getName()) : matchesName(entry, needle);
+                    if (!include) continue;
                     rows.add(entry);
                 }
                 rows.notifyDataSetChanged();
@@ -1201,7 +1219,10 @@ final class FilesTool implements DesktopSession.Tool {
                 int count = checked.size();
                 selectedOnly.setEnabled(count > 0);
                 all.setVisibility(selectedOnly.isChecked() ? android.view.View.GONE : android.view.View.VISIBLE);
-                all.setText(count == candidates.size() ? "取消全选" : "全选");
+                boolean filtered = !search.getText().toString().trim().isEmpty();
+                boolean everyVisible = rows.getCount() > 0 && list.getCheckedItemCount() == rows.getCount();
+                all.setEnabled(rows.getCount() > 0);
+                all.setText(filtered ? (everyVisible ? "取消选中匹配项" : "全选匹配项") : (everyVisible ? "取消全选" : "全选"));
                 String size = android.text.format.Formatter.formatShortFileSize(ui, bytes);
                 save.setText(count == 0 ? "选择保存目录 · 0" : "选择保存目录 · " + count + "项 · " + size);
                 save.setEnabled(count > 0);
@@ -1215,16 +1236,18 @@ final class FilesTool implements DesktopSession.Tool {
                 selection.first = list.getFirstVisiblePosition();
                 selection.top = list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop() - list.getPaddingTop();
             }
+            if (enabled) ui.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(search.getWindowToken(), 0);
+            search.setVisibility(enabled ? android.view.View.GONE : android.view.View.VISIBLE);
             selection.reload();
             list.setSelectionFromTop(enabled ? 0 : selection.first, enabled ? 0 : selection.top);
         });
         all.setOnClickListener(v -> {
-            boolean select = checked.size() != candidates.size();
-            checked.clear();
-            selection.bytes = 0;
-            if (select) for (FileEntry entry : candidates) {
-                checked.add(entry.getName());
-                selection.bytes += entry.getSize();
+            boolean select = list.getCheckedItemCount() != rows.getCount();
+            for (int i = 0; i < rows.getCount(); i++) {
+                FileEntry entry = rows.getItem(i);
+                if (select && checked.add(entry.getName())) selection.bytes += entry.getSize();
+                if (!select && checked.remove(entry.getName())) selection.bytes -= entry.getSize();
             }
             selection.reload();
         });
@@ -1243,7 +1266,16 @@ final class FilesTool implements DesktopSession.Tool {
         });
         actions.addView(all, new LinearLayout.LayoutParams(-2, -2));
         actions.addView(save, new LinearLayout.LayoutParams(0, -2, 1));
-        selection.reload();
+        search.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                selection.reload();
+                list.setSelection(0);
+            }
+            public void afterTextChanged(android.text.Editable s) {}
+        });
+        if (restoring && initial.reviewSelectedDownloads && !checked.isEmpty()) selectedOnly.setChecked(true);
+        else selection.reload();
     }
 
     private void startDownload(String full, FileEntry entry, Uri folder, DownloadPart previous, boolean chooseSaveLocation) {

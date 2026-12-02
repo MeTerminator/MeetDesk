@@ -1408,7 +1408,7 @@ public final class MainActivity extends Activity {
         panel.setFocusableInTouchMode(true);
         panel.setPadding(dp(16), dp(10), dp(16), dp(8));
         if (Build.VERSION.SDK_INT >= 35) panel.setOnApplyWindowInsetsListener((v, insets) -> {
-            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
             v.setPadding(dp(16) + bars.left, dp(10) + bars.top, dp(16) + bars.right, dp(8) + bars.bottom);
             return insets;
         });
