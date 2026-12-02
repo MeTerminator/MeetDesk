@@ -232,7 +232,7 @@ final class TerminalTool implements DesktopSession.Tool {
         actions.addView(disconnect, new LinearLayout.LayoutParams(0, -2, 1));
     }
 
-    void adaptControls(LinearLayout panel, LinearLayout body, LinearLayout actions) {
+    void adaptControls(LinearLayout panel, LinearLayout body, LinearLayout actions, LinearLayout header) {
         android.widget.Button compactMenu = ui.button("终端操作", () -> {
             java.util.ArrayList<android.widget.Button> items = new java.util.ArrayList<>();
             for (LinearLayout group : new LinearLayout[] {keys, controlKeys, actions})
@@ -259,8 +259,12 @@ final class TerminalTool implements DesktopSession.Tool {
         }
         compactBar.addView(compactKeys);
         compactBar.addView(compactMenu);
-        compactBar.setVisibility(android.view.View.GONE);
-        body.addView(compactBar, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout sidebar = new LinearLayout(ui);
+        sidebar.setOrientation(LinearLayout.VERTICAL);
+        sidebar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        sidebar.addView(compactBar);
+        sidebar.setVisibility(android.view.View.GONE);
+        body.addView(sidebar, new LinearLayout.LayoutParams(ui.dp(200), -1));
         panel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             boolean compact = b - t < ui.dp(230) && r - l > ui.dp(420);
             if (compact == (body.getOrientation() == LinearLayout.HORIZONTAL)) return;
@@ -270,7 +274,9 @@ final class TerminalTool implements DesktopSession.Tool {
             shortcuts.setVisibility(compact ? android.view.View.GONE : android.view.View.VISIBLE);
             controlKeys.setVisibility(compact || closed ? android.view.View.GONE : android.view.View.VISIBLE);
             actions.setVisibility(compact ? android.view.View.GONE : android.view.View.VISIBLE);
-            compactBar.setVisibility(compact ? android.view.View.VISIBLE : android.view.View.GONE);
+            ((LinearLayout) header.getParent()).removeView(header);
+            (compact ? sidebar : panel).addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
+            sidebar.setVisibility(compact ? android.view.View.VISIBLE : android.view.View.GONE);
         });
     }
 

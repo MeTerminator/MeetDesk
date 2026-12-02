@@ -1273,12 +1273,30 @@ public final class MainActivity extends Activity {
         }
         Dialog dialog = new Dialog(this);
         String title = terminal ? "远程终端" : "端口映射";
+        if (terminal) {
+            dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+            dialog.getWindow().setBackgroundDrawable(rounded(Color.WHITE, 10));
+        }
         dialog.setTitle(title + " · " + name);
         LinearLayout panel = new LinearLayout(this);
         panel.setPadding(dp(12), dp(8), dp(12), dp(8));
         panel.setOrientation(LinearLayout.VERTICAL);
         TextView status = label("正在连接…", 14, false);
-        panel.addView(status);
+        LinearLayout terminalHeader = terminal ? new LinearLayout(this) : null;
+        if (terminal) {
+            TextView host = label(title + " · " + name, 15, true);
+            host.setSingleLine();
+            host.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            terminalHeader.setGravity(Gravity.CENTER_VERTICAL);
+            terminalHeader.addView(host, new LinearLayout.LayoutParams(0, -2, 1));
+            status.setMaxWidth(dp(160));
+            status.setMaxLines(2);
+            status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            terminalHeader.addView(status);
+            panel.addView(terminalHeader);
+        } else {
+            panel.addView(status);
+        }
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         panel.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -1346,7 +1364,7 @@ public final class MainActivity extends Activity {
             }), new LinearLayout.LayoutParams(0, -2, 1));
             ((TerminalTool) controller).addDisconnectButton(actions, dialog::dismiss);
             panel.addView(actions);
-            ((TerminalTool) controller).adaptControls(panel, body, actions);
+            ((TerminalTool) controller).adaptControls(panel, body, actions, terminalHeader);
         } else if (tunnel) {
             tunnelDialogs.put(id, dialog);
             LinearLayout actions = new LinearLayout(this);
