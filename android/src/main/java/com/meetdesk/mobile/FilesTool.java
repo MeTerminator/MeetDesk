@@ -138,7 +138,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private final LinearLayout landing;
     private final LinearLayout browser, recordPage;
-    private boolean selectingDownloads;
+    private boolean selectingDownloads, choosingDestination;
     private final Button useDirectory;
     private Button pendingPicker, pauseQueue, cancelQueue;
     private TextView queueContents, transferName, transferAmount;
@@ -146,6 +146,7 @@ final class FilesTool implements DesktopSession.Tool {
     private ProgressBar transferProgress;
     private final Button destination;
     private final FileLocation initial;
+    private final java.util.function.BiConsumer<FileLocation, Boolean> chooseUpload;
     private final TransferHistory history;
     private final Button queueButton, upload, create, media;
     private final ArrayDeque<Map.Entry<Uri, String>> waiting = new ArrayDeque<>();
@@ -162,6 +163,7 @@ final class FilesTool implements DesktopSession.Tool {
             FileLocation initial,
             TransferHistory history) {
         this.initial = initial;
+        this.chooseUpload = chooseUpload;
         previousVisits.addAll(initial.previous);
         nextVisits.addAll(initial.forward);
         returningTo = initial.current;
@@ -293,8 +295,8 @@ final class FilesTool implements DesktopSession.Tool {
         LinearLayout.LayoutParams locationRow = new LinearLayout.LayoutParams(-1, -2);
         locationRow.topMargin = ui.dp(16);
         landing.addView(destination, locationRow);
-        Button photos = ui.button("发照片或视频", () -> startUpload(media));
-        Button filesButton = ui.button("发送文件", () -> startUpload(upload));
+        Button photos = ui.button("发照片或视频", () -> startUpload(true));
+        Button filesButton = ui.button("发送文件", () -> startUpload(false));
         Button downloads = ui.button("从电脑下载", () -> showBrowser(true));
         int[] icons = {android.R.drawable.ic_menu_gallery, R.drawable.device_tool_files, android.R.drawable.stat_sys_download};
         int index = 0;
@@ -311,11 +313,11 @@ final class FilesTool implements DesktopSession.Tool {
             actions.addView(action, cell);
         }
         useDirectory = ui.button("使用此目录", () -> {
+            initial.receiveDirectory = directory;
             Button picker = pendingPicker;
             showBrowser(false);
             if (picker != null) picker.performClick();
         });
-        browser.addView(useDirectory);
         queueButton = ui.button("传输中 · 0", this::showQueue);
         Button sent = ui.button("已发送", () -> history.show(openRecordPage("已发送"), true, (target, name) -> {
             if (loadingDirectory) ui.toolStatus("正在读取目录，请稍后再试");
@@ -359,6 +361,8 @@ final class FilesTool implements DesktopSession.Tool {
         contents.addView(empty);
         entries.setEmptyView(empty);
         entries.setAdapter(rows);
+        useDirectory.setVisibility(android.view.View.GONE);
+        browser.addView(useDirectory);
         showBrowser(initial.browsing);
         showDirectoryLoading(initial.path);
         path.addTextChangedListener(new android.text.TextWatcher() {
@@ -370,16 +374,29 @@ final class FilesTool implements DesktopSession.Tool {
         });
     }
 
-    private void startUpload(Button picker) {
-        if (picker.isEnabled()) picker.performClick();
-        else chooseDestination(picker);
+    private void startUpload(boolean photos) {
+        if (initial.receiveDirectory == null) chooseDestination(photos ? media : upload);
+        else if (available()) chooseUpload.accept(location(initial.receiveDirectory), photos);
     }
 
     private void chooseDestination(Button picker) {
         showBrowser(true);
         pendingPicker = picker;
+        setChoosingDestination(true);
         useDirectory.setText(picker == null ? "使用此接收目录" : "发送到此目录");
-        useDirectory.setVisibility(android.view.View.VISIBLE);
+        if (initial.receiveDirectory != null && !initial.receiveDirectory.equals(directory))
+            browse(initial.receiveDirectory);
+    }
+
+    private void setChoosingDestination(boolean choosing) {
+        if (choosingDestination == choosing) return;
+        choosingDestination = choosing;
+        int actions = choosing ? android.view.View.GONE : android.view.View.VISIBLE;
+        upload.setVisibility(actions);
+        media.setVisibility(actions);
+        batch.setVisibility(actions);
+        useDirectory.setVisibility(choosing ? android.view.View.VISIBLE : android.view.View.GONE);
+        updateMatches(true);
     }
 
     private void showBrowser(boolean show) {
@@ -389,7 +406,7 @@ final class FilesTool implements DesktopSession.Tool {
         queueContents = null;
         pendingPicker = null;
         recordPage.setVisibility(android.view.View.GONE);
-        useDirectory.setVisibility(android.view.View.GONE);
+        setChoosingDestination(false);
         browser.setVisibility(show ? android.view.View.VISIBLE : android.view.View.GONE);
         landing.setVisibility(show ? android.view.View.GONE : android.view.View.VISIBLE);
     }
@@ -412,6 +429,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private FileLocation location(String source) {
         FileLocation location = new FileLocation(initial.device, initial.name, source);
+        location.receiveDirectory = initial.receiveDirectory;
         location.browsing = browser.getVisibility() == android.view.View.VISIBLE;
         location.previous.addAll(previousVisits);
         location.forward.addAll(nextVisits);
@@ -764,7 +782,7 @@ final class FilesTool implements DesktopSession.Tool {
     private void displayDirectoryState() {
         boolean editing = !loadingDirectory && !directory.contentEquals(path.getText());
         boolean confirmed = haveDirectory && !loadingDirectory && !editing;
-        destination.setText(haveDirectory ? "电脑接收目录  ·  " + directory : "选择电脑接收目录");
+        destination.setText(initial.receiveDirectory == null ? "选择电脑接收目录" : "电脑接收目录  ·  " + initial.receiveDirectory);
         path.setEnabled(!loadingDirectory);
         go.setEnabled(!loadingDirectory);
         back.setEnabled(!loadingDirectory && !previousVisits.isEmpty());
@@ -782,6 +800,7 @@ final class FilesTool implements DesktopSession.Tool {
         if (loadingDirectory) empty.setText("正在读取目录…");
         else if (editing) empty.setText("点「前往」打开此路径");
         else if (!haveDirectory) empty.setText("目录读取失败，请输入路径重试");
+        else if (choosingDestination) empty.setText(query.isEmpty() ? "没有子文件夹" : "没有匹配的子文件夹");
         else empty.setText(query.isEmpty() ? "目录为空" : "没有匹配「" + query + "」的文件或文件夹");
     }
 
@@ -832,7 +851,7 @@ final class FilesTool implements DesktopSession.Tool {
             setSearchOpen(false);
             return true;
         }
-        if (previousVisits.isEmpty()) showBrowser(false);
+        if (choosingDestination || previousVisits.isEmpty()) showBrowser(false);
         else revisit(previousVisits);
         return true;
     }
@@ -914,6 +933,10 @@ final class FilesTool implements DesktopSession.Tool {
         departure = returningTo = null;
         showHidden = requestedHidden;
         directory = dir.getPath();
+        if (initial.receiveDirectory == null && !choosingDestination && !directory.isEmpty()
+                && (initial.path.isEmpty() ? !haveDirectory : directory.equalsIgnoreCase(initial.path))
+                && !(separator.equals("\\") && directory.equals("/")))
+            initial.receiveDirectory = directory;
         haveDirectory = true;
         listed.clear();
         for (FileEntry item : dir.getEntriesList())
@@ -976,9 +999,9 @@ final class FilesTool implements DesktopSession.Tool {
         matches.clear();
         String needle = query.toLowerCase(Locale.ROOT);
         for (FileEntry entry : listed)
-            if (matchesName(entry, needle))
+            if ((!choosingDestination || entry.getEntryTypeValue() < 4) && matchesName(entry, needle))
                 matches.add(entry);
-        filter.setText(query.isEmpty() ? "筛选文件" : "筛选 · " + matches.size());
+        filter.setText(query.isEmpty() ? (choosingDestination ? "筛选文件夹" : "筛选文件") : "筛选 · " + matches.size());
         rows.notifyDataSetChanged();
         displayDirectoryState();
         if (resetScroll) entries.setSelection(0);
@@ -1052,14 +1075,15 @@ final class FilesTool implements DesktopSession.Tool {
                 if (folder) browse(entryPath(entry));
                 else download(entryPath(entry), entry, false);
             });
-            more.setVisibility(drive ? GONE : VISIBLE);
+            boolean canManage = !drive && !choosingDestination;
+            more.setVisibility(canManage ? VISIBLE : GONE);
             more.setContentDescription(entry.getName() + " · 更多操作");
             more.setOnClickListener(v -> itemMenu(entry));
-            setOnLongClickListener(drive ? null : v -> {
+            setOnLongClickListener(!canManage ? null : v -> {
                 itemMenu(entry);
                 return true;
             });
-            setLongClickable(!drive);
+            setLongClickable(canManage);
         }
     }
 
