@@ -46,6 +46,7 @@ final class SessionMenu {
             SharedPreferences prefs,
             DesktopSession session,
             String[] actions,
+            java.util.function.Supplier<String> touchRequirement,
             IntConsumer choose) {
         String key = session.control ? "controlMenuPins" : "viewMenuPins";
         int[] first = firstActions(session.control);
@@ -96,7 +97,7 @@ final class SessionMenu {
                                                                 .putStringSet(key, next)
                                                                 .apply();
                                                         sheet.dismiss();
-                                                        show(ui, prefs, session, actions, choose);
+                                                        show(ui, prefs, session, actions, touchRequirement, choose);
                                                     })
                                             .create();
                             edit.show();
@@ -117,10 +118,10 @@ final class SessionMenu {
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         for (int i : first)
-            if (pins.contains(String.valueOf(i))) addShortcut(ui, quick, action(ui, sheet, actions, choose, i));
+            if (pins.contains(String.valueOf(i))) addShortcut(ui, quick, action(ui, sheet, actions, choose, i, touchRequirement));
         for (int i = 0; i < actions.length; i++)
             if (!defaults.contains(String.valueOf(i)) && pins.contains(String.valueOf(i)))
-                addShortcut(ui, quick, action(ui, sheet, actions, choose, i));
+                addShortcut(ui, quick, action(ui, sheet, actions, choose, i, touchRequirement));
 
         String[] groups = {"操作方式", "会话设置", "工具与连接"};
         for (int group = 0; group < (session.control ? groups.length : 1); group++) {
@@ -137,7 +138,7 @@ final class SessionMenu {
                     tools.addView(label);
                     firstInGroup = false;
                 }
-                Button button = action(ui, sheet, actions, choose, i);
+                Button button = action(ui, sheet, actions, choose, i, touchRequirement);
                 button.setTextColor(0xff202a36);
                 button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
                 tools.addView(button);
@@ -177,13 +178,20 @@ final class SessionMenu {
     }
 
     private static Button action(
-            MainActivity ui, Dialog sheet, String[] labels, IntConsumer choose, int i) {
+            MainActivity ui, Dialog sheet, String[] labels, IntConsumer choose, int i, java.util.function.Supplier<String> touchRequirement) {
         Button button = ui.button(
                 labels[i],
                 () -> {
+                    if (i == 12 && !touchRequirement.get().isEmpty()) return;
                     sheet.dismiss();
                     choose.accept(i);
                 });
+        if (i == 12) ui.kernelMenu.watch(button, () -> {
+            String reason = touchRequirement.get();
+            button.setEnabled(reason.isEmpty());
+            button.setAlpha(reason.isEmpty() ? 1f : .55f);
+            button.setText(reason.isEmpty() ? labels[i] : labels[i] + "（" + reason + "）");
+        });
         button.setStateListAnimator(null);
         return button;
     }

@@ -720,7 +720,7 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
                 session.msgbox("error", "打开工具失败", &error.to_string(), "", false);
             }
         }
-        Request::Kernel { moonlight } if tool == Mode::Control => moonlight::select(moonlight),
+        Request::Kernel { moonlight } if tool.supports_desktop_video() => moonlight::select(moonlight),
         Request::Hdr { enabled } if tool == Mode::Control => {
             session.set_option("meetdesk-hdr".into(), if enabled { "Y" } else { "" }.into());
         }
@@ -741,7 +741,7 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             session.save_image_quality(quality)
         }
         Request::Bitrate { mbps, custom } if matches!(tool, Mode::Control | Mode::View) => {
-            let mbps = mbps.min(moonlight::MAX_VIDEO_MBPS);
+            let mbps = mbps.min(crate::meetdesk_video_profile::MAX_VIDEO_MBPS);
             if custom && mbps > 0 {
                 session.set_option("meetdesk-bitrate-mbps".into(), mbps.to_string());
                 session.set_option("meetdesk-bitrate-preset".into(), "custom".into());
@@ -763,7 +763,7 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
                         Some((display.width.max(1) as u32, display.height.max(1) as u32))
                     })
                     .unwrap_or((1920, 1080));
-                session.save_custom_image_quality(moonlight::VideoProfile::rustdesk_quality(
+                session.save_custom_image_quality(crate::meetdesk_video_profile::VideoProfile::rustdesk_quality(
                     mbps, width, height,
                 ));
             }
@@ -773,12 +773,12 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
                 use crate::client::{Data, Interface};
                 session.set_option("custom-fps".into(), "host".into());
                 let mut lc = session.lc.write().unwrap();
-                let rate = moonlight::VideoProfile::for_peer(&lc).fps;
+                let rate = crate::meetdesk_video_profile::VideoProfile::for_peer(&lc).fps;
                 let msg = lc.set_custom_fps(rate as i32, false);
                 drop(lc);
                 session.send(Data::Message(msg));
             } else {
-                session.set_custom_fps(fps.clamp(5, moonlight::MAX_VIDEO_FPS) as i32);
+                session.set_custom_fps(fps.clamp(5, crate::meetdesk_video_profile::MAX_VIDEO_FPS) as i32);
             }
         }
         Request::Toggle { option }
@@ -963,7 +963,7 @@ pub(crate) fn run(
         .unwrap_or(100)
         .min(100);
     crate::client::set_audio_volume_percent(saved_volume);
-    let profile = moonlight::VideoProfile::from_options(&session.get_image_quality(), |key| {
+    let profile = crate::meetdesk_video_profile::VideoProfile::from_options(&session.get_image_quality(), |key| {
         session.get_option(key.into())
     });
     let preset = session.get_option("meetdesk-bitrate-preset".into());
@@ -978,7 +978,7 @@ pub(crate) fn run(
         } else {
             20
         })
-        .min(moonlight::MAX_VIDEO_MBPS);
+        .min(crate::meetdesk_video_profile::MAX_VIDEO_MBPS);
     session.event(
         json!({"event":"options", "volume":saved_volume, "quality":session.get_image_quality(),
         "autoLock":session.get_toggle_option("lock-after-session-end".into()), "targetMbps":profile.mbps, "targetFps":session.get_option("custom-fps".into()).parse::<u32>().unwrap_or(0), "version":crate::VERSION,

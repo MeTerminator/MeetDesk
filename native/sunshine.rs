@@ -134,8 +134,8 @@ impl Host {
         profile: &MeetdeskStreamProfile,
         display: Option<&str>,
     ) -> io::Result<()> {
-        if !(5..=crate::meetdesk_moonlight::MAX_VIDEO_FPS).contains(&profile.fps)
-            || !(1000..=crate::meetdesk_moonlight::MAX_VIDEO_MBPS * 1000)
+        if !(5..=crate::meetdesk_video_profile::MAX_VIDEO_FPS).contains(&profile.fps)
+            || !(1000..=crate::meetdesk_video_profile::MAX_VIDEO_MBPS * 1000)
                 .contains(&profile.bitrate_kbps)
         {
             return Ok(());

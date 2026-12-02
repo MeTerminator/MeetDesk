@@ -13,7 +13,9 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 qt_standard_project_setup()
 
-qt_add_executable(meetdesk WIN32 MACOSX_BUNDLE MeetDesk.cpp SessionWindow.cpp TerminalScreen.cpp Style.cpp)
+qt_add_executable(meetdesk WIN32 MACOSX_BUNDLE
+    MeetDesk.cpp Style.cpp SessionWindow.cpp RemoteWindow.cpp FileWindow.cpp
+    TunnelWindow.cpp TerminalWindow.cpp TerminalScreen.cpp)
 set(vterm "${CMAKE_CURRENT_SOURCE_DIR}/../../vendor/libvterm-0.3.3")
 file(GLOB vterm_sources CONFIGURE_DEPENDS "${vterm}/src/*.c")
 add_library(meetdesk_vterm STATIC ${vterm_sources})

@@ -73,6 +73,12 @@ pub enum Mode {
     Terminal,
 }
 
+impl Mode {
+    pub fn supports_desktop_video(self) -> bool {
+        matches!(self, Self::Control | Self::View)
+    }
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct Start {
     pub target: String,

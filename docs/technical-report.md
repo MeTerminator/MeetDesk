@@ -1,20 +1,22 @@
 # MeetDesk 远控链路技术报告
 
-MeetDesk 由设备控制台、Rust 账号服务、基于 RustDesk 构建的原生会话程序和自托管的 `hbbs`／`hbbr` 组成。macOS 和 Windows 使用同一套 Qt Widgets 设备控制台。控制台通过子进程管道向 Rust 核心发出账号和设备请求。Rust 核心管理登录状态、设备身份、会话授权及会话进程的生命周期。完整控制会话可通过内置 Sunshine 和 Moonlight 传输屏幕、声音和输入，RustDesk 会话进程通过匿名管道将事件和画面交给 Qt 会话窗口，并读取键鼠、显示器、文件及端口映射指令。
+MeetDesk 由设备控制台、Rust 账号服务、基于 RustDesk 构建的原生会话程序和自托管的 `hbbs`／`hbbr` 组成。macOS、Windows 和 Linux 使用同一套 Qt Widgets 设备控制台。控制台通过子进程管道向 Rust 核心发出账号和设备请求。Rust 核心管理登录状态、设备身份、会话授权及会话进程的生命周期。完整控制会话可通过内置 Sunshine 和 Moonlight 传输屏幕、声音和输入，RustDesk 会话进程通过匿名管道将事件和画面交给 Qt 会话窗口，并读取键鼠、显示器、文件及端口映射指令。
 
 ## 1. 版本与模块
 
 | 模块 | 责任 | 代码入口 |
 | --- | --- | --- |
-| `meetdesk` | 设备控制台、设置与会话入口 | [Qt 控制台](../desktop/qt/MeetDesk.cpp)、[Qt 会话窗口](../desktop/qt/SessionWindow.cpp)、[Linux egui](../src/bin/meetdesk/ui.rs) |
+| `meetdesk` | 设备控制台、设置与会话入口 | [Qt 控制台](../desktop/qt/MeetDesk.cpp)、[Qt 会话窗口](../desktop/qt/SessionWindow.cpp)、[远控窗口](../desktop/qt/RemoteWindow.cpp) |
 | `meetdesk-core` | HTTPS 登录、设备状态、启动与回收原生会话进程 | [客户端核心](../src/bin/meetdesk.rs)、[桌面进程接口](../src/bin/meetdesk/bridge.rs) |
-| `meetdesk-server` | TLS 终止、账号、设备注册、在线状态与会话授权 | [服务入口](../src/bin/meetdesk-server.rs)、[账号与设备逻辑](../src/broker.rs) |
+| `meetdesk-server` | TLS 终止、账号、设备注册、在线状态与会话授权 | [服务入口](../src/bin/meetdesk-server.rs)、[路由与共享状态](../src/broker.rs)、[认证](../src/broker/auth.rs)、[设备](../src/broker/devices.rs)、[会话](../src/broker/sessions.rs) |
 | `meetdesk-rustdesk.exe`（Windows 便携版），`meetdesk-native`（macOS、Linux） | 取用授权、接入 RustDesk 被控端和原生会话窗口 | [原生接入](../native/session.rs)、[构建时补丁](../tools/overlay.py) |
 | `meetdesk-sunshine.exe`、`meetdesk-moonlight.exe`（Windows 便携版） | 分别负责被控端串流和控制端播放，由会话引擎按需启动 | [被控端](../native/sunshine.rs)、[控制端](../native/moonlight.rs) |
 | `hbbs` | RustDesk 设备 ID 与公钥登记、对端发现、打洞协调 | [信令服务](../vendor/rustdesk-server/src/rendezvous_server.rs) |
 | `hbbr` | 按 RustDesk 中继标识配对和转发数据 | [中继服务](../vendor/rustdesk-server/src/relay_server.rs) |
 
 客户端核心固定使用 `817ba32b25c4930cd0b8ca7a89aa59b9d4cc94e2`，服务端固定使用 `680b60395ecf99a76f74a1d934e453bb6e5e0aa2`。客户端、服务端和两套 `hbb_common` 随项目纳入 [vendor](../vendor/README.md)，可根据记录的提交独立审阅。构建从本地源码生成暂存副本，再应用 MeetDesk 适配。
+
+两种内核的专属功能、平台差异及菜单禁用条件见[远控内核功能对照](remote-kernels.md)。
 
 ## 2. 设备自注册与授权
 
@@ -46,7 +48,7 @@ sequenceDiagram
 
 可审阅 [账号网络路由](../src/broker.rs)、[授权快照与进程启动](../native/session.rs) 和 [RustDesk 登录边界补丁](../tools/overlay.py)。
 
-完整控制会话通过授权后，控制端可请求内置串流。被控端为该会话启动 Sunshine，生成临时 TLS 证书和会话凭据。TLS、RTSP 和媒体数据均通过已授权的加密连接转发。Moonlight 在后台解码，通过进程管道把画面送入 MeetDesk 的同一个视频区域。MeetDesk 显示首帧后暂停 RustDesk 视频发送，保留音频、键鼠、显示器操作和授权校验。切换内核或显示器时使用同一个远控窗口和控制中心。断开会话或撤销授权会关闭会话通道和两端辅助进程。[控制端进程管理](../native/moonlight.rs) [被控端进程管理](../native/sunshine.rs)
+控制或仅观看会话通过授权后，客户端均可请求内置视频串流。被控端为该会话启动 Sunshine，生成临时 TLS 证书和会话凭据。TLS、RTSP 和媒体数据均通过已授权的加密连接转发。Moonlight 在后台解码，通过进程管道把画面送入 MeetDesk 的同一个视频区域。MeetDesk 显示首帧后暂停 RustDesk 视频发送，保留音频、键鼠、显示器操作和授权校验。切换内核或显示器时使用同一个远控窗口和控制中心。断开会话或撤销授权会关闭会话通道和两端辅助进程。[控制端进程管理](../native/moonlight.rs) [被控端进程管理](../native/sunshine.rs)
 
 ## 3. 屏幕采集
 

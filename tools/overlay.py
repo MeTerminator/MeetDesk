@@ -72,13 +72,14 @@ replace("Cargo.lock", ' "termios 0.3.3",\n "tiny-skia",', ' "tempfile",\n "termi
 write("src/account_http.rs", "use hbb_common::anyhow;\n" + (root / "src/account_http.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_debug.rs", (root / "native/session_debug.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_sunshine.rs", (root / "native/sunshine.rs").read_text(encoding="utf-8"))
+write("src/meetdesk_video_profile.rs", (root / "native/video_profile.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight.rs", (root / "native/moonlight.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight_relay.rs", (root / "native/moonlight_relay.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_streaming_paths.rs", '#![allow(dead_code)]\n' + (root / "src/streaming_paths.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_protocol.rs", '#![allow(dead_code)]\n' + (root / "src/protocol.rs").read_text(encoding="utf-8"))
 (source / "src/bin").mkdir(exist_ok=True)
 write("src/bin/meetdesk-native.rs", "#![cfg_attr(windows, windows_subsystem = \"windows\")]\nfn main() -> hbb_common::ResultType<()> { librustdesk::meetdesk_session::run() }\n")
-replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod account_http;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_debug;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[cfg(any(target_os = \"macos\", target_os = \"linux\", windows))]\nmod meetdesk_qt_session;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
+replace("src/lib.rs", "mod kcp_stream;\n", "mod kcp_stream;\nmod account_http;\nmod meetdesk_file_locations;\nmod meetdesk_paths;\nmod meetdesk_video_profile;\nmod meetdesk_moonlight;\nmod meetdesk_moonlight_relay;\nmod meetdesk_sunshine;\nmod meetdesk_debug;\nmod meetdesk_streaming_paths;\nmod meetdesk_protocol;\n#[cfg(any(target_os = \"macos\", target_os = \"linux\", windows))]\nmod meetdesk_qt_session;\n#[doc(hidden)]\npub mod meetdesk_session;\n")
 replace(
     "libs/hbb_common/src/config.rs",
     "    pub fn path<P: AsRef<Path>>(p: P) -> PathBuf {",
@@ -323,14 +324,14 @@ for method, mode in [("transfer_file", "Files"), ("tunnel", "Tunnel")]:
 replace(
     "src/client/io_loop.rs",
     "        if custom_fps < 5 || custom_fps > 120 {",
-    """        let max_fps = if crate::meetdesk_session::active() { crate::meetdesk_moonlight::MAX_VIDEO_FPS as usize } else { 120 };
+    """        let max_fps = if crate::meetdesk_session::active() { crate::meetdesk_video_profile::MAX_VIDEO_FPS as usize } else { 120 };
         if custom_fps < 5 || custom_fps > max_fps {""",
 )
 
 replace(
     "src/server/video_qos.rs",
     "pub const MAX_FPS: u32 = 144;",
-    "pub const MAX_FPS: u32 = crate::meetdesk_moonlight::MAX_VIDEO_FPS;",
+    "pub const MAX_FPS: u32 = crate::meetdesk_video_profile::MAX_VIDEO_FPS;",
 )
 
 replace("libs/hbb_common/src/config.rs",
@@ -353,7 +354,7 @@ replace(
     '        #[cfg(not(target_os = "android"))]\n        {\n            pi.hostname',
     '''        self.meetdesk_stream_supported = self.is_remote() && self.stream.is_secured()
             && self.meetdesk_grant.as_ref().is_some_and(|grant| {
-                grant.mode == crate::meetdesk_protocol::Mode::Control
+                grant.mode.supports_desktop_video()
                     && crate::meetdesk_session::grant_live(&grant.id)
             })
             && crate::meetdesk_streaming_paths::sunshine().is_some();
@@ -410,7 +411,7 @@ replace(
                         if secure != meetdesk_secure_desktop {
                             meetdesk_secure_desktop = secure;
                             if secure {
-                                stream_start.abort_all();
+                                stream_start.shutdown().await;
                                 stream_host.take();
                                 conn.inner.moonlight_active.store(false, std::sync::atomic::Ordering::Relaxed);
                                 conn.refresh_video_display(None);
@@ -476,7 +477,7 @@ replace(
                                                 continue;
                                             }
                                             Some(misc::Union::MeetdeskSessionDebug(packet)) => {
-                                                if stream_authorized() {
+                                                if stream_authorized() && conn.meetdesk_grant.as_ref().is_some_and(|grant| grant.mode == crate::meetdesk_protocol::Mode::Control) {
                                                     if let Some(reply) = diagnostics.respond(packet, stream_host.as_mut()) {
                                                         if conn.stream.send(&reply).await.is_err() { break; }
                                                     }
@@ -636,7 +637,7 @@ replace(
     '''                let mut peer_gone = false;
                 let mut kernel_round = if self.handler.is_default() && is_secured {
                     let profile = self.handler.lc.read().ok().map(|lc| {
-                        crate::meetdesk_moonlight::VideoProfile::for_peer(&lc)
+                        crate::meetdesk_video_profile::VideoProfile::for_peer(&lc)
                     });
                     profile.and_then(|profile| crate::meetdesk_moonlight::Round::begin(round, profile))
                 } else {
@@ -695,7 +696,7 @@ replace(
                         }
                         _ = kernel_timer.tick(), if kernel_round.is_some() => {
                             let profile = self.handler.lc.read().ok().map(|lc| {
-                                crate::meetdesk_moonlight::VideoProfile::for_peer(&lc)
+                                crate::meetdesk_video_profile::VideoProfile::for_peer(&lc)
                             });
                             if let Some(request) = kernel_round.as_mut().and_then(|round| {
                                 profile.and_then(|profile| round.update_profile(profile))
@@ -792,7 +793,7 @@ replace(
                         if crate::meetdesk_session::active() && self.handler.is_default() {
                             let fps_message = {
                                 let mut lc = self.handler.lc.write().unwrap();
-                                crate::meetdesk_moonlight::VideoProfile::host_fps_message(&mut lc)
+                                crate::meetdesk_video_profile::VideoProfile::host_fps_message(&mut lc)
                             };
                             if let Some(msg) = fps_message {
                                 if peer.send(&msg).await.is_err() { return false; }
@@ -814,18 +815,18 @@ replace(
                         if crate::meetdesk_session::active() && self.handler.is_default() {
                             let fps_message = {
                                 let mut lc = self.handler.lc.write().unwrap();
-                                crate::meetdesk_moonlight::VideoProfile::host_fps_message(&mut lc)
+                                crate::meetdesk_video_profile::VideoProfile::host_fps_message(&mut lc)
                             };
                             if let Some(msg) = fps_message {
                                 if peer.send(&msg).await.is_err() { return false; }
                             }
                         }
                         let profile = self.handler.lc.read().ok().map(|lc| {
-                            crate::meetdesk_moonlight::VideoProfile::for_peer(&lc)
+                            crate::meetdesk_video_profile::VideoProfile::for_peer(&lc)
                         });
                         if let Some(profile) = profile.filter(|profile| profile.mbps != 0 && s.width > 0 && s.height > 0) {
                             self.handler.save_custom_image_quality(
-                                crate::meetdesk_moonlight::VideoProfile::rustdesk_quality(
+                                crate::meetdesk_video_profile::VideoProfile::rustdesk_quality(
                                     profile.mbps, s.width as u32, s.height as u32,
                                 ),
                             );
@@ -979,6 +980,7 @@ replace(
         var moonlight_reason = kernel_status == "client-missing" ? "本机缺少内置 Moonlight 组件"
             : kernel_status == "host-unavailable" ? "被控端无法启动 MeetDesk 内置串流，当前使用 RustDesk"
             : kernel_status == "failed" ? "Moonlight 连接失败，已回退至 RustDesk"
+            : kernel_status == "secure-desktop" ? "安全桌面使用 RustDesk"
             : kernel_status == "relay-ports-busy" ? "本机串流端口不可用，已保留 RustDesk"
             : "";
         var custom_mbps = getCustomBitrateMbps();''',
@@ -996,7 +998,12 @@ replace(
                         </button>
                         {moonlight_reason ? <div .control-heading>{moonlight_reason}</div> : ""}
                         {using_moonlight ? <div .control-heading>正在使用 Moonlight 串流</div> : ""}
-                        <div .control-heading>RustDesk 码率</div>''',
+                        <div .control-heading>码率</div>''',
+)
+replace(
+    quality_menu,
+    '<button #hdr-placeholder disabled>HDR</button>',
+    '<button #hdr-placeholder disabled>HDR（请在 Qt 控制会话使用 Moonlight）</button>',
 )
 replace(
     quality_menu,

@@ -1,0 +1,23 @@
+# RustDesk 与 Moonlight + Sunshine 的功能差异
+
+此表描述 MeetDesk 客户端当前接入的功能。Moonlight 在控制端解码，Sunshine 在被控端采集和编码。切换串流后，RustDesk 会话继续承载授权、工具和部分输入指令。
+
+| 功能 | RustDesk 画面 | Moonlight + Sunshine 画面 | 菜单或回退行为 |
+| --- | --- | --- | --- |
+| HDR 视频 | 当前画面路径为 SDR | 可协商 HDR，取决于主机、编码和解码能力 | Qt 与 Android 在 RustDesk 下禁用 HDR 并标明所需内核。Qt 的 HDR 码流经色调映射后显示，Android 可协商 HDR10。 |
+| 桌面端强制 Moonlight 软件解码 | 该开关不参与 RustDesk 解码 | 可以指定 Moonlight 使用软件解码 | Qt 在 RustDesk 下禁用该项，使用 Moonlight 的控制和观看会话均可用。Android 的“解码方式”控制两条路径，保持可选。 |
+| Android 的 Sunshine 色彩采样偏好 | 此设置不参与 RustDesk 协商 | 可以请求 4:4:4，实际格式由双方协商 | Android 在 RustDesk 下禁用该项。Qt 的“真彩”对两种内核都生效，Moonlight 启用 HDR 时沿用原有色彩限制。 |
+| Android 原生多点触控 | 提供鼠标模拟和本地缩放 | 串流和主机均支持时转发各触点 | “平板多点触控”在操作列表和已固定的快捷栏中都显示限制原因。已进入平板模式时允许退出。 |
+| Android 原生手柄与震动 | 可用手柄到键盘的映射 | 可直传最多四个手柄并接收主机反馈，需主机支持 | 原生透传自动协商，外设页报告状态。手柄键盘映射在两种内核下都可操作。 |
+| Windows 安全桌面 | 已授权会话可回退到此画面路径，实际可见性取决于主机权限 | 同一窗口临时通过 RustDesk 显示 | 主机报告进入安全桌面后暂停 Sunshine。离开后重新协商，Moonlight 首帧就绪时接回画面。 |
+| Android 的 VP8 / VP9 视频 | 可在本机解码器支持时协商 | 当前接入使用 H.264 / HEVC | 自动协商，界面没有逐个编解码器的开关。 |
+| Qt 仅观看会话 | 支持 | 支持，需要被控端也支持观看授权串流 | Qt 观看窗口可切换内核，Android 通过同一主机能力协商。观看授权不开放键鼠、触控、手柄或会话工具。 |
+
+码率、目标帧率、显示器切换和连接诊断在两种画面路径都有实现。文件、终端和端口映射通过独立授权会话运行，切换视频内核不会禁用这些工具。桌面收到 Moonlight 首帧就绪状态、Android 成功解码首帧后才开放串流专属选项。首帧前和回退后，这些选项均显示禁用原因。
+
+## 代码入口
+
+- [共享的视频参数、帧率上限与码率换算](../native/video_profile.rs)
+- [桌面内核状态解释](../desktop/qt/VideoKernel.h) 和 [Qt 菜单绑定](../desktop/qt/RemoteWindow.cpp)
+- [桌面视频协商](../native/moonlight.rs) 和 [Qt 指令处理](../native/qt_session.rs)
+- [Android 会话与能力判断](../android/src/main/java/com/meetdesk/mobile/DesktopSession.java)、[动态菜单](../android/src/main/java/com/meetdesk/mobile/KernelMenu.java) 和 [Sunshine 协商](../android/src/main/java/com/meetdesk/mobile/SunshineStream.java)

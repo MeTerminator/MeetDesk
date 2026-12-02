@@ -65,6 +65,7 @@ public final class MainActivity extends Activity {
 
     private Runnable reconnectDesktop;
     private DesktopSession microphonePermission;
+    final KernelMenu kernelMenu = new KernelMenu();
     private Runnable refreshMicrophone, refreshNetwork;
     private android.content.ClipboardManager clipboard;
     private String lastClip;
@@ -215,23 +216,6 @@ public final class MainActivity extends Activity {
             prefs.edit().putString("install", key).apply();
         }
         return key;
-    }
-
-    static final class FileLocation {
-        final String device, name, path;
-        final java.util.ArrayDeque<android.net.Uri> selections = new java.util.ArrayDeque<>();
-
-        final java.util.ArrayDeque<hbb.MessageOuterClass.FileEntry> downloads = new java.util.ArrayDeque<>();
-        android.net.Uri downloadFolder;
-        final java.util.ArrayDeque<FilesTool.DirectoryVisit> previous = new java.util.ArrayDeque<>();
-        final java.util.ArrayDeque<FilesTool.DirectoryVisit> forward = new java.util.ArrayDeque<>();
-        FilesTool.DirectoryVisit current;
-
-        FileLocation(String device, String name, String path) {
-            this.device = device;
-            this.name = name;
-            this.path = path;
-        }
     }
 
     private FileLocation returnFileLocation;
@@ -1496,6 +1480,8 @@ public final class MainActivity extends Activity {
                                 });
                             }
 
+                            public void kernelChanged() { main.post(kernelMenu::refresh); }
+
                             public void gamepadsReady() {
                                 main.post(() -> {
                                     if (page == canvas.getParent() && gamepad != null) gamepad.connectDevices();
@@ -1554,6 +1540,7 @@ public final class MainActivity extends Activity {
                                             if (page == canvas.getParent()) {
                                                 note.setText(s);
                                                 if (refreshNetwork != null) refreshNetwork.run();
+                                                kernelMenu.refresh();
                                             }
                                         });
                             }
@@ -1818,63 +1805,9 @@ public final class MainActivity extends Activity {
     private void peripherals() {
         GamepadMapping mapping = gamepad;
         if (mapping == null) return;
-        android.hardware.input.InputManager manager = getSystemService(android.hardware.input.InputManager.class);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("外设")
-                .setMessage("")
-                .setPositiveButton("手柄键盘映射", (d, w) -> {
-                    if (gamepad == mapping) mapping.settings();
-                })
-                .setNegativeButton("关闭", null)
-                .create();
-        Runnable update = () -> dialog.setMessage(peripheralSummary(manager) + "\n\n" + mapping.status());
-        android.hardware.input.InputManager.InputDeviceListener devices =
-                new android.hardware.input.InputManager.InputDeviceListener() {
-                    public void onInputDeviceAdded(int id) { update.run(); }
-                    public void onInputDeviceRemoved(int id) { update.run(); }
-                    public void onInputDeviceChanged(int id) { update.run(); }
-                };
-        View owner = page;
-        View.OnAttachStateChangeListener lifetime = new View.OnAttachStateChangeListener() {
-            public void onViewAttachedToWindow(View v) {}
-            public void onViewDetachedFromWindow(View v) { dialog.dismiss(); }
-        };
-        dialog.setOnDismissListener(d -> {
-            manager.unregisterInputDeviceListener(devices);
-            owner.removeOnAttachStateChangeListener(lifetime);
+        PeripheralDialog.show(this, page, main, mapping, () -> {
+            if (gamepad == mapping) mapping.settings();
         });
-        dialog.show();
-        owner.addOnAttachStateChangeListener(lifetime);
-        manager.registerInputDeviceListener(devices, main);
-        update.run();
-    }
-
-    private String peripheralSummary(android.hardware.input.InputManager manager) {
-        java.util.List<String> pads = new java.util.ArrayList<>();
-        java.util.List<String> keyboards = new java.util.ArrayList<>();
-        java.util.List<String> mice = new java.util.ArrayList<>();
-        java.util.List<String> others = new java.util.ArrayList<>();
-        for (int id : manager.getInputDeviceIds()) {
-            InputDevice dev = manager.getInputDevice(id);
-            if (dev == null || dev.isVirtual() || (Build.VERSION.SDK_INT >= 29 && !dev.isExternal()))
-                continue;
-            boolean pad = dev.supportsSource(InputDevice.SOURCE_GAMEPAD)
-                    || dev.supportsSource(InputDevice.SOURCE_JOYSTICK);
-            boolean keyboard = dev.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
-            boolean mouse = dev.supportsSource(InputDevice.SOURCE_MOUSE)
-                    || dev.supportsSource(InputDevice.SOURCE_TOUCHPAD);
-            if (pad) pads.add(dev.getName());
-            if (keyboard) keyboards.add(dev.getName());
-            if (mouse) mice.add(dev.getName());
-            if (!pad && !keyboard && !mouse) others.add(dev.getName());
-        }
-        String summary = peripheralLine("手柄", pads) + "\n" + peripheralLine("键盘", keyboards)
-                + "\n" + peripheralLine("鼠标", mice);
-        return others.isEmpty() ? summary : summary + "\n" + peripheralLine("其他", others);
-    }
-
-    private static String peripheralLine(String label, java.util.List<String> names) {
-        return label + " · " + (names.isEmpty() ? "未连接" : String.join("、", names));
     }
 
     private final java.util.ArrayList<Dialog> desktopDialogs = new java.util.ArrayList<>();
@@ -1909,23 +1842,33 @@ public final class MainActivity extends Activity {
     }
 
     private void options(String title, String[] items, java.util.function.IntConsumer selection) {
+        options(title, items, null, selection);
+    }
+
+    private void options(String title, String[] items, java.util.function.IntFunction<String> reason,
+            java.util.function.IntConsumer selection) {
         Runnable parent = optionsParent;
         DesktopSession owner = session;
         Runnable back = () -> {
             if (parent != null && owner != null && owner == session) parent.run();
         };
         AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(title);
-        builder.setItems(items, (dialog, index) -> {
+        android.content.DialogInterface.OnClickListener click = (dialog, index) -> {
+            if (reason != null && !reason.apply(index).isEmpty()) return;
             if (parent == null) selection.accept(index);
             else if (session == owner) {
-                Runnable reopen = () -> withOptionsParent(parent, () -> options(title, items, selection));
+                Runnable reopen = () -> withOptionsParent(parent, () -> options(title, items, reason, selection));
                 withOptionsParent(reopen, () -> selection.accept(index));
             }
-        });
+        };
+        KernelMenu.Options adapter = reason == null ? null : new KernelMenu.Options(this, items, reason);
+        if (adapter == null) builder.setItems(items, click);
+        else builder.setAdapter(adapter, click);
         if (parent != null) builder.setNeutralButton("返回", (d, w) -> back.run());
         AlertDialog menu = builder.create();
         if (parent != null) menu.setOnCancelListener(d -> back.run());
         menu.show();
+        if (adapter != null) kernelMenu.watch(menu.getListView(), adapter::refresh);
         if (owner != null) trackDesktopDialog(menu);
         Window window = menu.getWindow();
         window.setGravity(Gravity.BOTTOM);
@@ -1975,6 +1918,7 @@ public final class MainActivity extends Activity {
             items[items.length - 1] = "启动 Windows 应用";
         }
         SessionMenu.show(this, prefs, active, items,
+                () -> pointer.tablet ? "" : active.touchRequirement(),
                 index -> withOptionsParent(() -> sessionOptions(active, id, name, pointer, canvas), () -> {
                     if (session != active) return;
                     if (index == (active.control ? 20 : 7)) {
@@ -2253,6 +2197,7 @@ public final class MainActivity extends Activity {
         options(
                 "显示",
                 items,
+                index -> index == 6 || index == 7 ? active.streamRequirement() : "",
                 index -> {
                     if (index == 0) {
                         DesktopSession.VideoProfile[] profiles =
@@ -2278,9 +2223,8 @@ public final class MainActivity extends Activity {
                             title += " · 主机未提供 Sunshine";
                         options(
                                 title,
-                                active.peerInfo.getMeetdeskEmbeddedStream()
-                                        ? new String[] {"使用 RustDesk", "连接 Sunshine"}
-                                        : new String[] {"使用 RustDesk"},
+                                new String[] {"使用 RustDesk", "连接 Sunshine"},
+                                n -> n == 1 ? active.streamStartRequirement() : "",
                                 n -> active.selectKernel(n == 1));
                     } else if (index == 3) {
                         int[] rates = {0, 8, 14, 30};
@@ -2323,24 +2267,20 @@ public final class MainActivity extends Activity {
                         trackDesktopDialog(dialog);
                     } else if (index == 5) {
                         decoderOptions(active);
-                    } else if (index == 6) {
-                        trackDesktopDialog(withDisplayBack(new AlertDialog.Builder(this)
-                                .setTitle("Sunshine 色彩采样")
-                                .setSingleChoiceItems(new String[] {"标准（4:2:0）", "优先真彩（双方支持时使用 4:4:4）"},
-                                        active.trueColor ? 1 : 0, (dialog, choice) -> {
-                                            dialog.dismiss();
-                                            prefs.edit().putBoolean("sunshineTrueColor", choice == 1).apply();
-                                            active.setTrueColor(choice == 1);
-                                        }), active).show());
-                    } else if (index == 7) {
-                        trackDesktopDialog(withDisplayBack(new AlertDialog.Builder(this)
-                                .setTitle("Sunshine 动态范围")
-                                .setSingleChoiceItems(new String[] {"标准（SDR）", "优先 HDR10（设备和主机支持时）"},
-                                        active.preferHdr ? 1 : 0, (dialog, choice) -> {
-                                            dialog.dismiss();
-                                            prefs.edit().putBoolean("sunshineHdr", choice == 1).apply();
-                                            active.setPreferHdr(choice == 1);
-                                        }), active).show());
+                    } else if (index == 6 || index == 7) {
+                        boolean hdr = index == 7;
+                        boolean preferred = hdr ? active.preferHdr : active.trueColor;
+                        String[] choices = hdr
+                                ? new String[]{"标准（SDR）", "优先 HDR10（设备和主机支持时）"}
+                                : new String[]{"标准（4:2:0）", "优先真彩（双方支持时使用 4:4:4）"};
+                        choices[preferred ? 1 : 0] += " · 当前";
+                        options(hdr ? "Sunshine 动态范围" : "Sunshine 色彩采样", choices,
+                                choice -> active.streamRequirement(), choice -> {
+                                    boolean enabled = choice == 1;
+                                    prefs.edit().putBoolean(hdr ? "sunshineHdr" : "sunshineTrueColor", enabled).apply();
+                                    if (hdr) active.setPreferHdr(enabled);
+                                    else active.setTrueColor(enabled);
+                                });
                     } else if (index == 9) {
                         if (!active.virtualScreens) {
                             Toast.makeText(this, "被控端未提供虚拟显示屏", Toast.LENGTH_SHORT).show();

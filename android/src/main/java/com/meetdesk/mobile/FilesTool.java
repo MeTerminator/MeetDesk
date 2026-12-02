@@ -130,7 +130,7 @@ final class FilesTool implements DesktopSession.Tool {
         }
     }
 
-    private final MainActivity.FileLocation initial;
+    private final FileLocation initial;
     private final TransferHistory history;
     private final Button queueButton, upload, create, media;
     private final ArrayDeque<Map.Entry<Uri, String>> waiting = new ArrayDeque<>();
@@ -143,8 +143,8 @@ final class FilesTool implements DesktopSession.Tool {
     FilesTool(
             MainActivity ui,
             LinearLayout body,
-            java.util.function.BiConsumer<MainActivity.FileLocation, Boolean> chooseUpload,
-            MainActivity.FileLocation initial,
+            java.util.function.BiConsumer<FileLocation, Boolean> chooseUpload,
+            FileLocation initial,
             TransferHistory history) {
         this.initial = initial;
         previousVisits.addAll(initial.previous);
@@ -260,8 +260,8 @@ final class FilesTool implements DesktopSession.Tool {
         });
     }
 
-    private MainActivity.FileLocation location(String source) {
-        MainActivity.FileLocation location = new MainActivity.FileLocation(initial.device, initial.name, source);
+    private FileLocation location(String source) {
+        FileLocation location = new FileLocation(initial.device, initial.name, source);
         location.previous.addAll(previousVisits);
         location.forward.addAll(nextVisits);
         if (haveDirectory && directory.equals(source)) location.current = new DirectoryVisit(this);
@@ -859,7 +859,7 @@ final class FilesTool implements DesktopSession.Tool {
                     ((AlertDialog) d).getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(any);
                 })
                 .setPositiveButton("选择保存目录", (d, w) -> {
-                    MainActivity.FileLocation destination = location(source);
+                    FileLocation destination = location(source);
                     for (int i = 0; i < selected.length; i++)
                         if (selected[i]) destination.downloads.add(candidates.get(i));
                     ui.chooseDownloadFolder(destination);

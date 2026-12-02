@@ -179,8 +179,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
 
     boolean tablet(boolean enabled) {
-        SunshineStream stream = session.sunshine;
-        if (enabled && (stream == null || !stream.supportsTouch())) return false;
+        if (enabled && !session.touchRequirement().isEmpty()) return false;
         trackpad(false);
         tablet = enabled;
         viewport.localGestures = !enabled;

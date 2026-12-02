@@ -572,7 +572,7 @@ pub(crate) fn viewer_target_name() -> &'static str {
 
 pub(crate) fn can_use_moonlight() -> bool {
     viewer()
-        .is_some_and(|viewer| viewer.grant.mode == Mode::Control && viewer.tool == Mode::Control)
+        .is_some_and(|viewer| viewer.grant.mode == viewer.tool && viewer.tool.supports_desktop_video())
 }
 
 fn stop_helpers() {

@@ -64,10 +64,6 @@ struct Panel {
 }
 
 fn main() -> Result<()> {
-    run()
-}
-
-fn run() -> Result<()> {
     let mut flags = std::env::args_os().skip(1);
     #[cfg(windows)]
     let mut portable = std::env::current_exe()?
@@ -86,7 +82,6 @@ fn run() -> Result<()> {
                 engine = Some(PathBuf::from(flags.next().context("缺少原生引擎路径")?))
             }
             Some("--ca") => ca = Some(PathBuf::from(flags.next().context("缺少 CA 文件")?)),
-            Some("--no-browser") => {}
             Some("--moonlight" | "--sunshine") => bail!("请从 MeetDesk 的设备列表发起远程连接"),
             #[cfg(windows)]
             Some("--portable") => portable = true,

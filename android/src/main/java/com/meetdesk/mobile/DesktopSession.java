@@ -48,6 +48,7 @@ final class DesktopSession implements AutoCloseable {
         default void screensChanged(boolean switched) {}
         default void firstFrame() {}
         default void voiceChanged() {}
+        default void kernelChanged() {}
         default void gamepadsReady() {}
         default void hostMuteResult(String message) {}
         default void windowsSignInReady() {}
@@ -120,6 +121,25 @@ final class DesktopSession implements AutoCloseable {
     private volatile int rtt;
     boolean forceRelay;
     private volatile String streamIssue = "";
+
+    String streamRequirement() {
+        return streaming ? "" : "需使用 Moonlight + Sunshine";
+    }
+
+    synchronized String streamStartRequirement() {
+        if (!ready || tool != null || isClosed()) return "等待桌面会话就绪";
+        if (!peerInfo.getMeetdeskEmbeddedStream()) return "主机未提供 Sunshine";
+        if (secureDesktop) return "安全桌面使用 RustDesk";
+        if (decoding.getAbilityH264() == 0 && decoding.getAbilityH265() == 0)
+            return "本机缺少 H.264 或 HEVC 解码器";
+        return "";
+    }
+
+    String touchRequirement() {
+        if (!streaming) return streamRequirement();
+        SunshineStream current = sunshine;
+        return current != null && current.supportsTouch() ? "" : "被控端未提供原生触控";
+    }
 
     String kernel() {
         return streaming ? "Sunshine" : "RustDesk";
@@ -728,8 +748,14 @@ final class DesktopSession implements AutoCloseable {
             }
             if (misc.hasMeetdeskSecureDesktop()) {
                 secureDesktop = misc.getMeetdeskSecureDesktop();
-                if (secureDesktop) stopStream();
-                else requestStream();
+                ui.kernelChanged();
+                if (secureDesktop) {
+                    stopStream();
+                    streamIssue = "Windows 安全桌面 · 由 RustDesk 显示";
+                } else {
+                    streamIssue = "";
+                    requestStream();
+                }
             }
             if (ready && tool == null && !preview && msg.getMisc().hasAudioFormat()) {
                 AudioFormat format = msg.getMisc().getAudioFormat();
@@ -956,13 +982,7 @@ final class DesktopSession implements AutoCloseable {
 
     private void requestStreamOffer() {
         stopStream();
-        if (isClosed()
-                || !ready
-                || !useSunshine
-                || (decoding.getAbilityH264() == 0 && decoding.getAbilityH265() == 0)
-                || secureDesktop
-                || tool != null
-                || !peerInfo.getMeetdeskEmbeddedStream()) return;
+        if (!useSunshine || !streamStartRequirement().isEmpty()) return;
         int round = ++streamRound;
         streamIssue = "正在启动 Sunshine";
         transmit(
@@ -985,6 +1005,7 @@ final class DesktopSession implements AutoCloseable {
         if (old != null) old.close();
         if (streaming) {
             streaming = false;
+            ui.kernelChanged();
             if (cursor != null) cursor.display(width, height, !embeddedCursor);
             releaseDecoder();
             transmit(
@@ -1058,6 +1079,7 @@ final class DesktopSession implements AutoCloseable {
                     source)) return false;
             if (!streaming) {
                 streaming = true;
+                ui.kernelChanged();
                 if (cursor != null) cursor.display(width, height, true);
                 streamIssue = "";
                 transmit(
