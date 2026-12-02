@@ -159,10 +159,19 @@ final class SunshineStream implements AutoCloseable {
         String problem = "";
         try {
             java.util.Map<String, String> info = request("serverinfo");
-            java.util.Map<String, String> apps = request("applist");
-            if (!"Desktop".equals(apps.get("AppTitle"))) throw new IOException("缺少桌面串流入口");
             if (info.get("appversion") == null) throw new IOException("串流主机未报告版本");
-            int app = Integer.parseInt(apps.get("ID"));
+            int app = 0;
+            try {
+                app = Integer.parseInt(info.get("meetdeskDesktopAppId"));
+            } catch (NumberFormatException ignored) {
+                // Older hosts advertise the desktop only in their application list.
+            }
+            if (app <= 0) {
+                java.util.Map<String, String> apps = request("applist");
+                if (!"Desktop".equals(apps.get("AppTitle"))) throw new IOException("缺少桌面串流入口");
+                app = Integer.parseInt(apps.get("ID"));
+                if (app <= 0) throw new IOException("无效的桌面串流入口");
+            }
             int running = Integer.parseInt(info.getOrDefault("currentgame", "0"));
             if (running != 0 && running != app) throw new IOException("主机正在串流其他应用");
             byte[] key = new byte[16], iv = new byte[16];

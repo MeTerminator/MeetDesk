@@ -1237,6 +1237,14 @@ namespace nvhttp {
     // Only include the MAC address for requests sent from paired clients over HTTPS.
     // For HTTP requests, use a placeholder MAC address that Moonlight knows to ignore.
     if constexpr (std::is_same_v<SunshineHTTPS, T>) {
+      if (std::getenv("MEETDESK_SUNSHINE_SESSION")) {
+        for (const auto &app : proc::proc.get_apps()) {
+          if (app.name == "Desktop") {
+            tree.put("root.meetdeskDesktopAppId", app.id);
+            break;
+          }
+        }
+      }
       tree.put("root.mac", platf::get_mac_address(net::addr_to_normalized_string(local_endpoint.address())));
     } else {
       tree.put("root.mac", "00:00:00:00:00:00");

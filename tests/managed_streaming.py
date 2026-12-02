@@ -75,7 +75,10 @@ def test_sunshine(executable):
                     assert request("/pair", [token])[0] == 404
                     status, content = request("/applist", [token])
                     assert status == 200 and xml.fromstring(content).findtext("App/AppTitle") == "Desktop"
-                    assert request("/serverinfo?uniqueid=test", [token])[0] == 200
+                    desktop_id = xml.fromstring(content).findtext("App/ID")
+                    status, info = request("/serverinfo?uniqueid=test", [token])
+                    assert status == 200 and int(desktop_id) > 0
+                    assert xml.fromstring(info).findtext("meetdeskDesktopAppId") == desktop_id
                     for port in (base_port, base_port + 1):
                         with socket.socket() as client:
                             client.settimeout(0.2)

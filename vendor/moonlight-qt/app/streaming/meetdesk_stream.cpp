@@ -489,16 +489,18 @@ int runMeetDeskStream(int argc, char* argv[])
     try {
         NvHTTP http(NvAddress(QStringLiteral("127.0.0.1"), port), port - 5, certificate, false);
         const QString info = http.getServerInfo(NvHTTP::NVLL_ERROR, false);
-        const auto apps = http.getAppList();
-        int desktop = 0;
-        for (const auto& entry : apps) {
-            if (entry.name == "Desktop") {
-                desktop = entry.id;
-                break;
+        int desktop = NvHTTP::getXmlString(info, "meetdeskDesktopAppId").toInt();
+        if (desktop <= 0) {
+            const auto apps = http.getAppList();
+            for (const auto& entry : apps) {
+                if (entry.name == "Desktop") {
+                    desktop = entry.id;
+                    break;
+                }
             }
         }
         const int running = NvHTTP::getCurrentGame(info);
-        if (desktop == 0 || (running != 0 && running != desktop)) {
+        if (desktop <= 0 || (running != 0 && running != desktop)) {
             return 1;
         }
 
