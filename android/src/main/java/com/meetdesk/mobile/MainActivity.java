@@ -2383,7 +2383,7 @@ public final class MainActivity extends Activity {
                         DesktopSession.VideoProfile[] profiles =
                                 DesktopSession.VideoProfile.values();
                         String[] titles = new String[profiles.length];
-                        for (int i = 0; i < titles.length; i++) titles[i] = profiles[i].title;
+                        for (int i = 0; i < titles.length; i++) titles[i] = active.profileChoice(profiles[i]);
                         trackDesktopDialog(withDisplayBack(new AlertDialog.Builder(this)
                                 .setTitle("画质与帧率")
                                 .setSingleChoiceItems(

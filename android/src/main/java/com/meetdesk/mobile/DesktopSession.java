@@ -1007,7 +1007,11 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private android.util.Size streamSize() {
-        int longest = videoProfile.longEdge;
+        return streamSize(videoProfile);
+    }
+
+    private android.util.Size streamSize(VideoProfile profile) {
+        int longest = profile.longEdge;
         double scale = Math.min(1, Math.min((double) longest / Math.max(width, height),
                 Math.sqrt(3840.0 * 2160 / ((double) width * height))));
         return new android.util.Size(Math.max(2, (int) (width * scale) & ~1),
@@ -1703,6 +1707,18 @@ final class DesktopSession implements AutoCloseable {
 
     int targetFps() {
         return preview ? 8 : videoProfile.framesPerSecond(peerInfo, currentDisplay);
+    }
+
+    String profileChoice(VideoProfile profile) {
+        if (!streaming || width <= 0 || height <= 0) return profile.title;
+        android.util.Size size = streamSize(profile);
+        int fps = profile.framesPerSecond(peerInfo, currentDisplay);
+        int kbps = profile.fixedKbps > 0 || automaticBitrate()
+                ? profile.defaultKbps(width, height, fps, lanDirect && useSunshine && !preview)
+                : customKbps;
+        return profile.title.split(" · ", 2)[0] + " · " + (profile.fps == 0 ? fps : profile.fps)
+                + " FPS\n目标 " + size.getWidth() + " × " + size.getHeight() + " · "
+                + formatBitrate(kbps) + (profile.fps > fps ? " · 主机限 " + fps + " FPS" : "");
     }
 
     private int rustDeskFps() {
