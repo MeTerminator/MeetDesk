@@ -23,7 +23,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final MainActivity ui;
     private final ListView entries;
     private final TextView empty;
-    private final Button filter, sort, hidden, go, up, back, forward;
+    private final Button filter, directoryMenu, go, up, back, forward;
     private final ArrayDeque<DirectoryVisit> previousVisits = new ArrayDeque<>();
     private final ArrayDeque<DirectoryVisit> nextVisits = new ArrayDeque<>();
     private DirectoryVisit departure, returningTo;
@@ -140,7 +140,8 @@ final class FilesTool implements DesktopSession.Tool {
     private final LinearLayout browser, recordPage;
     private boolean selectingDownloads, choosingDestination;
     private final Button useDirectory;
-    private Button pendingPicker, pauseQueue, cancelQueue;
+    private Boolean pendingMediaChoice;
+    private Button pauseQueue, cancelQueue;
     private TextView queueContents, transferName, transferAmount;
     private LinearLayout transferCard;
     private ProgressBar transferProgress;
@@ -148,7 +149,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final FileLocation initial;
     private final java.util.function.BiConsumer<FileLocation, Boolean> chooseUpload;
     private final TransferHistory history;
-    private final Button queueButton, upload, create, media;
+    private final Button queueButton, upload;
     private final ArrayDeque<Map.Entry<Uri, String>> waiting = new ArrayDeque<>();
     private final List<String> transferFailures = new ArrayList<>();
     private final Button batch;
@@ -222,51 +223,13 @@ final class FilesTool implements DesktopSession.Tool {
         nav.addView(upload, new LinearLayout.LayoutParams(0, -2, 1));
         for (int i = 0; i < nav.getChildCount(); i++)
             nav.getChildAt(i).setPadding(ui.dp(2), 0, ui.dp(2), 0);
-        create =
-                ui.button(
-                        "新建目录",
-                        () ->
-                                nameDialog(
-                                        "新建目录",
-                                        "",
-                                        name ->
-                                                action(
-                                                        FileAction.newBuilder()
-                                                                .setCreate(
-                                                                        FileDirCreate.newBuilder()
-                                                                                .setId(
-                                                                                        next
-                                                                                                .incrementAndGet())
-                                                                                .setPath(
-                                                                                        child(
-                                                                                                name))))));
         LinearLayout transfers = new LinearLayout(ui);
-        HorizontalScrollView shortcuts = new HorizontalScrollView(ui);
-        shortcuts.addView(transfers);
-        browser.addView(shortcuts);
+        browser.addView(transfers);
         batch = ui.button("多选下载", this::selectDownloads);
-        transfers.addView(batch);
-        transfers.addView(create);
-        media = ui.button("照片与视频", () -> {
-            if (available()) chooseUpload.accept(location(directory), true);
-        });
-        transfers.addView(media);
         filter = ui.button("筛选文件", () -> setSearchOpen(true));
-        transfers.addView(filter);
-        sort = ui.button("排序", () -> new AlertDialog.Builder(ui)
-                .setTitle("目录排序")
-                .setSingleChoiceItems(new String[] {"名称 A–Z", "名称 Z–A", "最近修改", "文件从大到小"},
-                        sortOrder, (dialog, which) -> {
-                            sortOrder = which;
-                            sortEntries();
-                            updateMatches(true);
-                            dialog.dismiss();
-                        })
-                .setNegativeButton("取消", null)
-                .show());
-        transfers.addView(sort);
-        hidden = ui.button("显示隐藏项", () -> browse(directory, !showHidden));
-        transfers.addView(hidden);
+        directoryMenu = ui.button("更多操作", this::showDirectoryMenu);
+        for (Button button : new Button[]{batch, filter, directoryMenu})
+            transfers.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
         searchRow = new LinearLayout(ui);
         searchRow.setVisibility(android.view.View.GONE);
         browser.addView(searchRow);
@@ -323,9 +286,9 @@ final class FilesTool implements DesktopSession.Tool {
         }
         useDirectory = ui.button("使用此目录", () -> {
             initial.receiveDirectory = directory;
-            Button picker = pendingPicker;
+            Boolean photosOnly = pendingMediaChoice;
             showBrowser(false);
-            if (picker != null) picker.performClick();
+            if (photosOnly != null) startUpload(photosOnly);
         });
         queueButton = ui.button("传输中 · 0", this::showQueue);
         Button sent = ui.button("已发送", () -> history.show(openRecordPage("已发送"), true, (target, name) -> {
@@ -383,16 +346,56 @@ final class FilesTool implements DesktopSession.Tool {
         });
     }
 
+    private void showDirectoryMenu() {
+        PopupMenu menu = new PopupMenu(ui, directoryMenu);
+        menu.getMenu().add("刷新目录").setOnMenuItemClickListener(item -> {
+            refreshDirectory();
+            return true;
+        });
+        menu.getMenu().add("排序").setOnMenuItemClickListener(item -> {
+            chooseSortOrder();
+            return true;
+        });
+        menu.getMenu().add(showHidden ? "不显示隐藏项" : "显示隐藏项").setOnMenuItemClickListener(item -> {
+            browse(directory, !showHidden);
+            return true;
+        });
+        menu.getMenu().add("新建目录").setEnabled(useDirectory.isEnabled()).setOnMenuItemClickListener(item -> {
+            nameDialog("新建目录", "", name -> action(FileAction.newBuilder().setCreate(
+                    FileDirCreate.newBuilder().setId(next.incrementAndGet()).setPath(child(name)))));
+            return true;
+        });
+        if (!choosingDestination)
+            menu.getMenu().add("照片与视频").setEnabled(upload.isEnabled()).setOnMenuItemClickListener(item -> {
+                if (available()) chooseUpload.accept(location(directory), true);
+                return true;
+            });
+        menu.show();
+    }
+
+    private void chooseSortOrder() {
+        new AlertDialog.Builder(ui)
+                .setTitle("目录排序")
+                .setSingleChoiceItems(new String[] {"名称 A–Z", "名称 Z–A", "最近修改", "文件从大到小"},
+                        sortOrder, (dialog, which) -> {
+                            sortOrder = which;
+                            sortEntries();
+                            updateMatches(true);
+                            dialog.dismiss();
+                        })
+                .setNegativeButton("取消", null).show();
+    }
+
     private void startUpload(boolean photos) {
-        if (initial.receiveDirectory == null) chooseDestination(photos ? media : upload);
+        if (initial.receiveDirectory == null) chooseDestination(photos);
         else if (available()) chooseUpload.accept(location(initial.receiveDirectory), photos);
     }
 
-    private void chooseDestination(Button picker) {
+    private void chooseDestination(Boolean photosOnly) {
         showBrowser(true);
-        pendingPicker = picker;
+        pendingMediaChoice = photosOnly;
         setChoosingDestination(true);
-        useDirectory.setText(picker == null ? "使用此接收目录" : "发送到此目录");
+        useDirectory.setText(photosOnly == null ? "使用此接收目录" : "发送到此目录");
         if (initial.receiveDirectory != null && !initial.receiveDirectory.equals(directory))
             browse(initial.receiveDirectory);
     }
@@ -402,7 +405,6 @@ final class FilesTool implements DesktopSession.Tool {
         choosingDestination = choosing;
         int actions = choosing ? android.view.View.GONE : android.view.View.VISIBLE;
         upload.setVisibility(actions);
-        media.setVisibility(actions);
         batch.setVisibility(actions);
         useDirectory.setVisibility(choosing ? android.view.View.VISIBLE : android.view.View.GONE);
         updateMatches(true);
@@ -413,7 +415,7 @@ final class FilesTool implements DesktopSession.Tool {
         selectingDownloads = false;
         recordPage.removeAllViews();
         queueContents = null;
-        pendingPicker = null;
+        pendingMediaChoice = null;
         recordPage.setVisibility(android.view.View.GONE);
         setChoosingDestination(false);
         browser.setVisibility(show ? android.view.View.VISIBLE : android.view.View.GONE);
@@ -629,8 +631,6 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void setDirectoryWritable(boolean enabled) {
         upload.setEnabled(enabled);
-        create.setEnabled(enabled);
-        media.setEnabled(enabled);
         useDirectory.setEnabled(enabled);
     }
 
@@ -803,9 +803,7 @@ final class FilesTool implements DesktopSession.Tool {
         up.setEnabled(!loadingDirectory && haveDirectory);
         batch.setEnabled(confirmed && matches.stream().anyMatch(e -> e.getEntryTypeValue() >= 4 && validName(e.getName())));
         filter.setEnabled(confirmed);
-        sort.setEnabled(confirmed);
-        hidden.setEnabled(confirmed);
-        hidden.setText(showHidden ? "不显示隐藏项" : "显示隐藏项");
+        directoryMenu.setEnabled(confirmed);
         setDirectoryWritable(confirmed && (!separator.equals("\\") || !directory.equals("/")));
         boolean showRows = confirmed && !matches.isEmpty();
         entries.setVisibility(showRows ? android.view.View.VISIBLE : android.view.View.GONE);
