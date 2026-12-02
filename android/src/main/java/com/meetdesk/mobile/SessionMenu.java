@@ -10,6 +10,8 @@ import android.widget.Button;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.TextView;
 
 import java.util.HashSet;
@@ -131,41 +133,65 @@ final class SessionMenu {
                 addShortcut(ui, quick, action(ui, sheet, actions, choose, i, touchRequirement));
 
         String[] groups = {"操作方式", "会话设置", "工具与连接"};
-        for (int group = 0; group < (session.control ? groups.length : 1); group++) {
-            boolean firstInGroup = true;
-            for (int i = 0; i < actions.length; i++) {
-                if (pins.contains(pinKey(i)) || (session.control && groupFor(i) != group)) continue;
-                if (firstInGroup && session.control) {
-                    TextView label = new TextView(ui);
-                    label.setText(groups[group]);
-                    if (android.os.Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
-                    label.setTextSize(13);
-                    label.setTextColor(0xff526273);
-                    label.setPadding(pad, pad, pad, pad / 3);
-                    tools.addView(label);
-                    firstInGroup = false;
-                }
+        int[][] order = session.control ? new int[][]{
+                {5, 12, 13, 20, 18, 9, 21, 22, 23, 24},
+                {0, 1, 2, 3, 4, 6, 7, 14, MICROPHONE},
+                {16, 17, 19, 8, 25, 10, 11}
+        } : new int[][]{{0, 1, 2, 3, 4, 5, 6, 7}};
+        RadioGroup sections = new RadioGroup(ui);
+        sections.setOrientation(LinearLayout.HORIZONTAL);
+        int selectedGroup = prefs.getInt("controlMenuGroup", 0);
+        int firstGroup = -1;
+        for (int group = 0; group < order.length; group++) {
+            LinearLayout section = new LinearLayout(ui);
+            section.setOrientation(LinearLayout.VERTICAL);
+            for (int i : order[group]) {
+                if (i >= actions.length || pins.contains(pinKey(i))) continue;
                 Button button = action(ui, sheet, actions, choose, i, touchRequirement);
                 button.setTextColor(0xff202a36);
                 button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-                tools.addView(button);
+                section.addView(button);
             }
+            if (section.getChildCount() == 0) continue;
+            tools.addView(section);
+            if (!session.control) continue;
+            if (firstGroup == -1) firstGroup = group;
+            RadioButton tab = new RadioButton(ui);
+            tab.setId(android.view.View.generateViewId());
+            tab.setTag(group);
+            tab.setText(groups[group]);
+            tab.setTextSize(14);
+            tab.setGravity(Gravity.CENTER);
+            tab.setButtonDrawable(null);
+            tab.setPadding(0, 0, 0, 0);
+            tab.setMinHeight(ui.dp(48));
+            android.content.res.ColorStateList ink = new android.content.res.ColorStateList(
+                    new int[][]{new int[]{android.R.attr.state_checked}, new int[]{}},
+                    new int[]{0xff225bc7, 0xff526273});
+            tab.setTextColor(ink);
+            sections.addView(tab, new RadioGroup.LayoutParams(0, -2, 1));
+            tab.setOnCheckedChangeListener((view, checked) -> {
+                section.setVisibility(checked ? android.view.View.VISIBLE : android.view.View.GONE);
+                tab.setTypeface(android.graphics.Typeface.DEFAULT, checked
+                        ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+                if (checked) scroll.scrollTo(0, 0);
+            });
+            section.setVisibility(android.view.View.GONE);
+        }
+        if (firstGroup >= 0) {
+            panel.addView(sections, panel.indexOfChild(scroll));
+            RadioButton current = sections.findViewWithTag(selectedGroup);
+            if (current == null) current = sections.findViewWithTag(firstGroup);
+            sections.check(current.getId());
+            sections.setOnCheckedChangeListener((group, id) -> {
+                RadioButton selected = group.findViewById(id);
+                if (selected != null) prefs.edit().putInt("controlMenuGroup", (int) selected.getTag()).apply();
+            });
         }
         sheet.setContentView(panel);
         sheet.getWindow().setGravity(Gravity.BOTTOM);
         ui.showToolDialog(sheet, .67f);
         ui.trackDesktopDialog(sheet);
-    }
-
-    private static int groupFor(int index) {
-        switch (index) {
-            case 5: case 9: case 12: case 13: case 18: case 20: case 21: case 22: case 23: case 24:
-                return 0;
-            case 0: case 1: case 2: case 3: case 4: case 6: case 7: case 14: case MICROPHONE:
-                return 1;
-            default:
-                return 2;
-        }
     }
 
     private static void addShortcut(MainActivity ui, LinearLayout row, Button button) {
