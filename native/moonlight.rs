@@ -51,13 +51,35 @@ struct State {
     stopped: bool,
 }
 
+#[derive(Default)]
+struct StreamStats {
+    sequence: u64,
+    sample: String,
+    updated: Option<Instant>,
+}
+
+impl StreamStats {
+    fn record(&mut self, sample: &str) {
+        self.sequence = self.sequence.wrapping_add(1);
+        self.sample.clear();
+        self.sample.push_str(sample);
+        self.updated = Some(Instant::now());
+    }
+
+    fn current_at(&self, now: Instant) -> Option<&str> {
+        // Moonlight normally reports once per second, but stops reporting without decoded frames.
+        self.updated.filter(|time| now.duration_since(*time) < Duration::from_secs(3))
+            .map(|_| self.sample.as_str())
+    }
+}
+
 struct Stream {
     child: Child,
     live_500: Arc<AtomicBool>,
     started: Instant,
     event: Arc<AtomicU8>,
     video_mode: Arc<AtomicU8>,
-    stats: Arc<Mutex<(u64, String)>>,
+    stats: Arc<Mutex<StreamStats>>,
 }
 
 impl Stream {
@@ -100,7 +122,7 @@ impl Stream {
         let live_500 = Arc::new(AtomicBool::new(false));
         let event = Arc::new(AtomicU8::new(WAITING));
         let video_mode = Arc::new(AtomicU8::new(0));
-        let stats = Arc::new(Mutex::new((0, String::new())));
+        let stats = Arc::new(Mutex::new(StreamStats::default()));
         if let Some(stdout) = child.stdout.take() {
             let live_500 = live_500.clone();
             let event = event.clone();
@@ -145,7 +167,7 @@ impl Drop for Stream {
 fn read_output(
     stdout: impl Read,
     event: &AtomicU8,
-    stats: &Mutex<(u64, String)>,
+    stats: &Mutex<StreamStats>,
     video_mode: &AtomicU8,
     live_500: &AtomicBool,
     mut present: impl FnMut(u32, u32, &mut Vec<u8>) -> bool,
@@ -192,8 +214,7 @@ fn read_output(
                     .all(|field| field.parse::<f64>().is_ok_and(f64::is_finite))
             {
                 if let Ok(mut stats) = stats.lock() {
-                    stats.0 = stats.0.wrapping_add(1);
-                    stats.1 = sample.to_owned();
+                    stats.record(sample);
                 }
             }
         } else {
@@ -485,7 +506,9 @@ impl Round {
                         if let Some(display) = self.display {
                             self.latency.requested_kbps = self.profile.bitrate_kbps(self.profile.size(display.stream_size()));
                         }
-                        self.latency.observe(stats.0, &stats.1, self.profile.fps);
+                        if let Some(sample) = stats.current_at(Instant::now()) {
+                            self.latency.observe(stats.sequence, sample, self.profile.fps);
+                        }
                     }
                 }
             }
@@ -801,7 +824,7 @@ pub(crate) fn detailed_stats() -> String {
                 .stats
                 .lock()
                 .ok()
-                .map(|stats| stats.1.clone())
+                .and_then(|stats| stats.current_at(Instant::now()).map(str::to_owned))
         })
         .unwrap_or_default()
 }
@@ -824,6 +847,19 @@ pub(crate) fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_statistics_expire_until_the_next_report() {
+        let mut stats = StreamStats::default();
+        assert_eq!(stats.current_at(Instant::now()), None);
+        stats.record("60.0 392.0");
+        let reported = stats.updated.unwrap();
+        assert_eq!(stats.current_at(reported + Duration::from_secs(2)), Some("60.0 392.0"));
+        assert_eq!(stats.current_at(reported + Duration::from_secs(3)), None);
+        stats.record("19.9 380.0");
+        assert_eq!(stats.current_at(Instant::now()), Some("19.9 380.0"));
+        assert_eq!(stats.sequence, 2);
+    }
 
     #[test]
     fn isolated_loss_and_duplicate_samples_do_not_lower_quality() {
@@ -916,7 +952,7 @@ mod tests {
         let event = AtomicU8::new(WAITING);
         let video_mode = AtomicU8::new(0);
         let live_500 = AtomicBool::new(false);
-        let stats = Mutex::new((0, String::new()));
+        let stats = Mutex::new(StreamStats::default());
         let header = b"MEETDESK_FRAME 1 1\n";
         let incomplete = [header.as_slice(), &[1, 2]].concat();
         read_output(
@@ -962,7 +998,7 @@ mod tests {
         assert!(live_500.load(Ordering::Acquire));
         assert_eq!(video_mode.load(Ordering::Acquire), 63);
         assert_eq!(
-            stats.lock().unwrap().1,
+            stats.lock().unwrap().sample,
             "240.0 499.75 20 1.5 3.0 4.1 8.2 265"
         );
     }
@@ -1011,7 +1047,7 @@ mod tests {
                 started: Instant::now(),
                 event: event.clone(),
                 video_mode: Arc::new(AtomicU8::new(0)),
-                stats: Arc::new(Mutex::new((0, String::new()))),
+                stats: Arc::new(Mutex::new(StreamStats::default())),
             }),
             failed: false,
             unavailable: "",
