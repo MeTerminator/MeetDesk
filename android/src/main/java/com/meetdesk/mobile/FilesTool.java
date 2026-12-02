@@ -931,7 +931,7 @@ final class FilesTool implements DesktopSession.Tool {
         back.setEnabled(!loadingDirectory && !previousVisits.isEmpty());
         forward.setEnabled(!loadingDirectory && !nextVisits.isEmpty());
         up.setEnabled(!loadingDirectory && haveDirectory);
-        batch.setEnabled(confirmed && matches.stream().anyMatch(e -> e.getEntryTypeValue() >= 4 && validName(e.getName())));
+        batch.setEnabled(confirmed && listed.stream().anyMatch(e -> e.getEntryTypeValue() >= 4 && validName(e.getName())));
         filter.setEnabled(confirmed);
         directoryMenu.setEnabled(confirmed);
         setDirectoryWritable(confirmed && (!separator.equals("\\") || !directory.equals("/")));
@@ -1343,7 +1343,7 @@ final class FilesTool implements DesktopSession.Tool {
     private void selectDownloads() {
         if (!available()) return;
         List<FileEntry> candidates = new ArrayList<>();
-        for (FileEntry e : matches)
+        for (FileEntry e : listed)
             if (e.getEntryTypeValue() >= 4 && validName(e.getName())) candidates.add(e);
         FileLocation destination = location(directory);
         LinearLayout page = openRecordPage("选择要下载的文件");
@@ -1365,13 +1365,20 @@ final class FilesTool implements DesktopSession.Tool {
         search.setSingleLine();
         search.setHint("按文件名筛选");
         boolean restoring = !initial.checkedDownloads.isEmpty();
-        if (restoring) search.setText(initial.downloadFilter);
+        search.setText(restoring ? initial.downloadFilter : query);
         page.setFocusableInTouchMode(true);
         page.requestFocus();
         LinearLayout picker = new LinearLayout(ui);
         picker.setOrientation(LinearLayout.VERTICAL);
         page.addView(picker, new LinearLayout.LayoutParams(-1, 0, 1));
-        picker.addView(search);
+        LinearLayout filterBar = new LinearLayout(ui);
+        picker.addView(filterBar);
+        filterBar.addView(search, new LinearLayout.LayoutParams(0, -2, 1));
+        Button clearFilter = ui.button("清除", () -> {
+            search.setText("");
+            search.requestFocus();
+        });
+        filterBar.addView(clearFilter);
         ListView list = new ListView(ui);
         list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
         ArrayAdapter<FileEntry> rows = new ArrayAdapter<FileEntry>(ui, 0) {
@@ -1424,7 +1431,7 @@ final class FilesTool implements DesktopSession.Tool {
         });
         TextView summary = new TextView(ui);
         if (publicDownloads) page.addView(summary, page.indexOfChild(actions));
-        arrangeFilterResults(picker, search, search, results, title, scope, actions, summary);
+        arrangeFilterResults(picker, filterBar, search, results, title, scope, actions, summary);
         class Selection {
             long bytes;
             int first, top;
@@ -1450,6 +1457,7 @@ final class FilesTool implements DesktopSession.Tool {
                 selectedOnly.setEnabled(count > 0);
                 all.setVisibility(selectedOnly.isChecked() ? android.view.View.GONE : android.view.View.VISIBLE);
                 boolean filtered = !search.getText().toString().trim().isEmpty();
+                clearFilter.setVisibility(search.length() == 0 ? android.view.View.GONE : android.view.View.VISIBLE);
                 boolean everyVisible = rows.getCount() > 0 && list.getCheckedItemCount() == rows.getCount();
                 all.setEnabled(rows.getCount() > 0);
                 all.setText(filtered ? (everyVisible ? "取消选中匹配项" : "全选匹配项") : (everyVisible ? "取消全选" : "全选"));
@@ -1471,7 +1479,7 @@ final class FilesTool implements DesktopSession.Tool {
             }
             if (enabled) ui.getSystemService(android.view.inputmethod.InputMethodManager.class)
                     .hideSoftInputFromWindow(search.getWindowToken(), 0);
-            search.setVisibility(enabled ? android.view.View.GONE : android.view.View.VISIBLE);
+            filterBar.setVisibility(enabled ? android.view.View.GONE : android.view.View.VISIBLE);
             selection.reload();
             list.setSelectionFromTop(enabled ? 0 : selection.first, enabled ? 0 : selection.top);
         });
