@@ -107,7 +107,7 @@ final class FilesTool implements DesktopSession.Tool {
         boolean preservePart;
         DownloadPart part;
         volatile boolean stopped;
-        boolean uploadPaused, resumeUpload;
+        boolean uploadPaused, resumeUpload, needsUploadName;
         long uploadModified;
         String recoveryKey, recoveryValue;
 
@@ -160,6 +160,7 @@ final class FilesTool implements DesktopSession.Tool {
     private int batchSaved;
     private AlertDialog uploadPrompt;
     private boolean readingSelections, paused;
+    private int selectionGeneration;
     private Transfer retry;
     private final List<Uri> selections;
 
@@ -560,6 +561,7 @@ final class FilesTool implements DesktopSession.Tool {
                     .setPositiveButton("全部取消", (d, which) -> {
                         paused = false;
                         discardRetry();
+                        selectionGeneration++;
                         readingSelections = false;
                         initial.selections.clear();
                         waiting.clear();
@@ -667,7 +669,13 @@ final class FilesTool implements DesktopSession.Tool {
         Button button = ui.button(title, () -> {
             if (closed || !available() || transferFailures.remove(item) == null) return;
             failedRows.removeView(failedRows.findViewWithTag(item));
-            if (item.upload) {
+            if (item.needsUploadName) {
+                initial.selections.add(item.uploadSource);
+                readingSelections = true;
+                renderQueue();
+                int generation = ++selectionGeneration;
+                task(() -> readSelections(Collections.singletonList(item.uploadSource), generation));
+            } else if (item.upload) {
                 waiting.addLast(new AbstractMap.SimpleImmutableEntry<>(item.uploadSource, item.name));
                 nextTransfer();
             } else {
@@ -985,7 +993,7 @@ final class FilesTool implements DesktopSession.Tool {
                 FileAction.newBuilder()
                         .setReadDir(
                                 ReadDir.newBuilder().setPath(initial.path).setIncludeHidden(requestedHidden)));
-        if (!selections.isEmpty()) task(this::readSelections);
+        if (!selections.isEmpty()) task(() -> readSelections(selections, 0));
         else if (initial.downloadFolder != null) ui.runOnUiThread(this::nextTransfer);
     }
 
@@ -1374,23 +1382,38 @@ final class FilesTool implements DesktopSession.Tool {
                 });
     }
 
-    private void readSelections() {
+    private void readSelections(List<Uri> sources, int generation) {
         List<Map.Entry<Uri, String>> selected = new ArrayList<>();
-        for (Uri uri : selections) {
+        Map<Transfer, String> failed = new LinkedHashMap<>();
+        for (int index = 0; index < sources.size(); index++) {
             if (closed) return;
+            Uri uri = sources.get(index);
+            String reason;
             try (Cursor c = ui.getContentResolver().query(
                     uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
-                if (c != null && c.moveToFirst() && validName(c.getString(0)))
-                    selected.add(new AbstractMap.SimpleImmutableEntry<>(uri, c.getString(0)));
-            } catch (RuntimeException ignored) {
-                // A provider may revoke a selection while the file session reconnects.
+                String name = c != null && c.moveToFirst() ? c.getString(0) : null;
+                if (validName(name)) {
+                    selected.add(new AbstractMap.SimpleImmutableEntry<>(uri, name));
+                    continue;
+                }
+                reason = name == null ? "无法读取文件名" : "文件名不可用于传输";
+            } catch (SecurityException denied) {
+                reason = "文件读取权限已失效";
+            } catch (RuntimeException unavailable) {
+                reason = "文件提供方不可用";
             }
+            String label = uri.getLastPathSegment();
+            if (label != null) label = label.substring(label.lastIndexOf('/') + 1);
+            if (!validName(label)) label = "所选文件 " + (index + 1);
+            Transfer item = new Transfer(next.incrementAndGet(), label, true);
+            item.uploadSource = uri;
+            item.needsUploadName = true;
+            failed.put(item, label + " · " + reason);
         }
         ui.runOnUiThread(() -> {
-            if (closed) return;
-            if (!readingSelections) return;
-            int skipped = selections.size() - selected.size();
-            if (skipped > 0) Toast.makeText(ui, skipped + " 个文件不可用", Toast.LENGTH_SHORT).show();
+            if (closed || !readingSelections || generation != selectionGeneration) return;
+            for (Map.Entry<Transfer, String> failure : failed.entrySet())
+                recordFailure(failure.getKey(), failure.getValue());
             initial.selections.clear();
             readingSelections = false;
             waiting.addAll(selected);
@@ -1801,11 +1824,13 @@ final class FilesTool implements DesktopSession.Tool {
     private void failTransfer(Transfer j, String reason) {
         if (j.stopped) return;
         String detail = j.name + " · " + (reason == null || reason.trim().isEmpty() ? "未知错误" : reason);
-        ui.runOnUiThread(() -> {
-            if (closed || transferFailures.putIfAbsent(j, detail) != null) return;
-            if (queueContents != null) addFailedRow(j, detail);
-        });
+        ui.runOnUiThread(() -> recordFailure(j, detail));
         finish(j, "传输失败 · " + detail);
+    }
+
+    private void recordFailure(Transfer item, String detail) {
+        if (closed || transferFailures.putIfAbsent(item, detail) != null) return;
+        if (queueContents != null) addFailedRow(item, detail);
     }
 
     private void cancel(Transfer j, boolean userCanceled, String reason) {
