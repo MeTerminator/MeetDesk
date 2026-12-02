@@ -1312,6 +1312,7 @@ final class FilesTool implements DesktopSession.Tool {
             if (e.getEntryTypeValue() >= 4 && validName(e.getName())) candidates.add(e);
         FileLocation destination = location(directory);
         LinearLayout page = openRecordPage("选择要下载的文件");
+        android.view.View title = page.getChildAt(0);
         TextView source = new TextView(ui);
         source.setText("电脑目录  " + directory);
         source.setSingleLine();
@@ -1328,12 +1329,17 @@ final class FilesTool implements DesktopSession.Tool {
         EditText search = new EditText(ui);
         search.setSingleLine();
         search.setHint("按文件名筛选");
-        search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+        search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         boolean restoring = !initial.checkedDownloads.isEmpty();
         if (restoring) search.setText(initial.downloadFilter);
         page.setFocusableInTouchMode(true);
         page.requestFocus();
-        page.addView(search);
+        LinearLayout picker = new LinearLayout(ui);
+        picker.setOrientation(LinearLayout.VERTICAL);
+        page.addView(picker, new LinearLayout.LayoutParams(-1, 0, 1));
+        picker.addView(search);
         ListView list = new ListView(ui);
         list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
         ArrayAdapter<FileEntry> rows = new ArrayAdapter<FileEntry>(ui, 0) {
@@ -1345,11 +1351,13 @@ final class FilesTool implements DesktopSession.Tool {
             }
         };
         list.setAdapter(rows);
-        page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        FrameLayout results = new FrameLayout(ui);
+        picker.addView(results, new LinearLayout.LayoutParams(-1, 0, 1));
+        results.addView(list);
         TextView noMatches = new TextView(ui);
         noMatches.setText("没有匹配的文件");
         noMatches.setGravity(android.view.Gravity.CENTER);
-        page.addView(noMatches, new LinearLayout.LayoutParams(-1, 0, 1));
+        results.addView(noMatches);
         list.setEmptyView(noMatches);
         Set<String> checked = new HashSet<>();
         for (FileEntry entry : candidates)
@@ -1384,6 +1392,28 @@ final class FilesTool implements DesktopSession.Tool {
         });
         TextView summary = new TextView(ui);
         if (publicDownloads) page.addView(summary, page.indexOfChild(actions));
+        if (Build.VERSION.SDK_INT >= 30) {
+            picker.setOnApplyWindowInsetsListener((v, insets) -> {
+                boolean compact = ui.getResources().getConfiguration().orientation
+                        == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                        && insets.isVisible(android.view.WindowInsets.Type.ime());
+                int orientation = compact ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
+                if (picker.getOrientation() != orientation) {
+                    picker.setOrientation(orientation);
+                    search.setLayoutParams(compact ? new LinearLayout.LayoutParams(0, -2, 1)
+                            : new LinearLayout.LayoutParams(-1, -2));
+                    results.setLayoutParams(compact ? new LinearLayout.LayoutParams(0, -1, 2)
+                            : new LinearLayout.LayoutParams(-1, 0, 1));
+                    int visibility = compact ? android.view.View.GONE : android.view.View.VISIBLE;
+                    title.setVisibility(visibility);
+                    scope.setVisibility(visibility);
+                    actions.setVisibility(visibility);
+                    summary.setVisibility(visibility);
+                }
+                return insets;
+            });
+            picker.requestApplyInsets();
+        }
         class Selection {
             long bytes;
             int first, top;
