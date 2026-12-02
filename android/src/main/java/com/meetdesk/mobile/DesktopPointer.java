@@ -243,7 +243,8 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
 
                             @Override
                             public void onLongPress(MotionEvent event) {
-                                if (!secondTap) click(2, event.getMetaState());
+                                if (secondTap) beginDrag(event.getMetaState());
+                                else click(2, event.getMetaState());
                             }
 
                             @Override
@@ -331,8 +332,8 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         }
         // A second finger can turn a pending double tap into a two-finger scroll.
         if (action == MotionEvent.ACTION_POINTER_DOWN) secondTap = false;
-        // Windows maximizes a title bar on the second down. Wait for movement
-        // before deciding whether to send one held button or two complete clicks.
+        // Windows maximizes a title bar on the second down. Commit the double
+        // click only on release, after ruling out both a hold and a drag.
         if (secondTap) {
             if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
                 int meta = event.getMetaState();
@@ -357,13 +358,18 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         return true;
     }
 
+    private void beginDrag(int meta) {
+        if (dragging) return;
+        dragging = true;
+        session.pointer(0, cursorX, cursorY, meta);
+        updateButtons(meta);
+    }
+
     private void dragTo(float x, float y, int meta) {
         float dx = x - dragX, dy = y - dragY;
         if (!dragging) {
             if (Math.hypot(dx, dy) <= touchSlop) return;
-            dragging = true;
-            session.pointer(0, cursorX, cursorY, meta);
-            updateButtons(meta);
+            beginDrag(meta);
         }
         if (dx != 0 || dy != 0) moveCursor(pointerView, dx, dy, meta);
         dragX = x;
