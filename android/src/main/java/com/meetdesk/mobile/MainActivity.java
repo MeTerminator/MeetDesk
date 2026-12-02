@@ -2258,28 +2258,23 @@ public final class MainActivity extends Activity {
         content.setPadding(dp(24), 0, dp(24), 0);
         EditText rate = new EditText(this);
         rate.setSingleLine(true);
-        rate.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        rate.setText(String.valueOf(Math.max(1, active.bitrateKbps() / 1000)));
+        rate.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
+        rate.setText(java.math.BigDecimal.valueOf(active.bitrateKbps(), 3).stripTrailingZeros().toPlainString());
         rate.selectAll();
         content.addView(rate);
         TextView estimate = label("", 14, false);
         content.addView(estimate);
         AlertDialog dialog = withDisplayBack(new AlertDialog.Builder(this)
-                .setTitle("目标码率 · 1–150 Mbps")
+                .setTitle("目标码率 · 0.5–500 Mbps")
                 .setView(content)
-                .setPositiveButton("应用", (d, w) -> active.bitrateMbps(Integer.parseInt(rate.getText().toString())))
+                .setPositiveButton("应用", (d, w) -> active.setBitrateKbps(DesktopSession.parseCustomMbps(rate.getText().toString())))
                 .setNegativeButton("取消", null), active).show();
         trackDesktopDialog(dialog);
         Runnable update = () -> {
-            int mbps;
-            try {
-                mbps = Integer.parseInt(rate.getText().toString());
-            } catch (NumberFormatException invalid) {
-                mbps = 0;
-            }
-            boolean valid = mbps >= 1 && mbps <= 150;
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(valid);
-            estimate.setText(valid ? "预计视频流量 · " + hourlyVideoUsage(mbps) : "请输入 1 至 150 之间的整数");
+            int kbps = DesktopSession.parseCustomMbps(rate.getText().toString());
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(kbps > 0);
+            estimate.setText(kbps > 0 ? "预计视频流量 · " + hourlyVideoUsage(kbps / 1000.0)
+                    : "请输入 0.5 至 500 Mbps，最多三位小数");
         };
         rate.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}

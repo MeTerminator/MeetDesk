@@ -122,7 +122,7 @@ final class DesktopSession implements AutoCloseable {
     private volatile boolean streaming;
     private volatile JSONObject ownedDisplays = new JSONObject();
     volatile boolean virtualScreens, privacyAvailable, privacy, extended;
-    private volatile int customMbps;
+    private volatile int customKbps;
     private volatile int rtt;
     boolean forceRelay;
     private boolean streamFailed;
@@ -1540,7 +1540,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     int bitrateKbps() {
-        return customMbps > 0 ? customMbps * 1000 : defaultBitrateKbps();
+        return customKbps > 0 ? customKbps : defaultBitrateKbps();
     }
 
     int defaultBitrateKbps() {
@@ -1560,12 +1560,23 @@ final class DesktopSession implements AutoCloseable {
     }
 
     boolean automaticBitrate() {
-        return customMbps == 0;
+        return customKbps == 0;
     }
 
-    synchronized void bitrateMbps(int rate) {
-        if (rate < 0 || rate > 150) throw new IllegalArgumentException("bitrate out of range");
-        customMbps = rate;
+    static int parseCustomMbps(String input) {
+        String value = input.trim().replace(',', '.');
+        if (!value.matches("[0-9]{0,3}(?:\\.[0-9]{1,3})?") || value.isEmpty()) return -1;
+        int kbps = new java.math.BigDecimal(value).movePointRight(3).intValueExact();
+        return kbps >= 500 && kbps <= 500_000 ? kbps : -1;
+    }
+
+    void bitrateMbps(int rate) {
+        setBitrateKbps(Math.multiplyExact(rate, 1000));
+    }
+
+    synchronized void setBitrateKbps(int rate) {
+        if (rate != 0 && (rate < 500 || rate > 500_000)) throw new IllegalArgumentException("bitrate out of range");
+        customKbps = rate;
         updateStreamProfile(false);
         configure(qualityOptions());
     }
@@ -1610,7 +1621,7 @@ final class DesktopSession implements AutoCloseable {
         // RustDesk expresses target bitrate as an approximate encoder quality ratio.
         long pixels = Math.max(400000L, (long) width * height);
         int quality =
-                (int) Math.max(10, Math.min(2000, Math.round(customMbps * 50000000.0 / pixels)));
+                (int) Math.max(10, Math.min(2000, Math.round(customKbps * 50000.0 / pixels)));
         return OptionMessage.newBuilder().setCustomImageQuality(quality << 8);
     }
 
@@ -1714,7 +1725,7 @@ final class DesktopSession implements AutoCloseable {
         }
         android.util.Size previousSize = sunshine == null ? null : streamSize();
         videoProfile = profile;
-        if (profile.fixedKbps > 0) customMbps = 0;
+        if (profile.fixedKbps > 0) customKbps = 0;
         ui.fps(targetFps());
         if (previousSize != null) updateStreamProfile(!previousSize.equals(streamSize()));
         configure(qualityOptions().setCustomFps(rustDeskFps()));

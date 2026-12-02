@@ -78,6 +78,16 @@ public class InteroperabilityTest {
     }
 
     @Test
+    public void customMegabitsPreserveKilobitPrecisionAndBounds() {
+        assertEquals(500, DesktopSession.parseCustomMbps(".5"));
+        assertEquals(501, DesktopSession.parseCustomMbps("0,501"));
+        assertEquals(150001, DesktopSession.parseCustomMbps("150.001"));
+        assertEquals(500000, DesktopSession.parseCustomMbps("500"));
+        for (String invalid : new String[]{"", ".", "0", "-1", "0.499", "500.001", "1e2", "0.5001"})
+            assertEquals(-1, DesktopSession.parseCustomMbps(invalid));
+    }
+
+    @Test
     public void automaticLanBitrateScalesWithStreamSizeAndEffectiveFps() {
         DesktopSession.VideoProfile high = DesktopSession.VideoProfile.HIGH;
         DesktopSession.VideoProfile weak = DesktopSession.VideoProfile.LOW_BANDWIDTH;
