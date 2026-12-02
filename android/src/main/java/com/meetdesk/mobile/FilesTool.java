@@ -61,8 +61,8 @@ final class FilesTool implements DesktopSession.Tool {
     private final java.util.concurrent.atomic.AtomicInteger next =
             new java.util.concurrent.atomic.AtomicInteger();
 
-    /** Stack controls on phones and share a row when the dialog has enough width. */
-    private static final class FileControls extends LinearLayout {
+    /** Stack on narrow pages and share the available width on wide pages. */
+    static final class FileControls extends LinearLayout {
         private final int wideWidth;
 
         FileControls(MainActivity ui) {
@@ -232,9 +232,7 @@ final class FilesTool implements DesktopSession.Tool {
         LinearLayout transfers = new LinearLayout(ui);
         HorizontalScrollView shortcuts = new HorizontalScrollView(ui);
         shortcuts.addView(transfers);
-        FileControls operations = new FileControls(ui);
-        browser.addView(operations);
-        operations.addView(shortcuts);
+        browser.addView(shortcuts);
         batch = ui.button("多选下载", this::selectDownloads);
         transfers.addView(batch);
         transfers.addView(create);
@@ -1061,6 +1059,13 @@ final class FilesTool implements DesktopSession.Tool {
             more.setScaleType(ImageView.ScaleType.FIT_CENTER);
             more.setBackgroundResource(ripple.resourceId);
             addView(more, new LayoutParams(ui.dp(48), ui.dp(48)));
+        }
+
+        @Override
+        protected void onMeasure(int width, int height) {
+            int minimum = ui.dp(MeasureSpec.getSize(width) >= ui.dp(640) ? 48 : 60);
+            if (getMinimumHeight() != minimum) setMinimumHeight(minimum);
+            super.onMeasure(width, height);
         }
 
         void bind(FileEntry entry, boolean folder) {

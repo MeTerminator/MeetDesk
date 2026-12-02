@@ -1426,10 +1426,13 @@ public final class MainActivity extends Activity {
         device.setEllipsize(android.text.TextUtils.TruncateAt.END);
         device.setMaxWidth(dp(140));
         header.addView(device);
-        panel.addView(header);
+        FilesTool.FileControls heading = new FilesTool.FileControls(this);
+        heading.setGravity(Gravity.CENTER_VERTICAL);
+        heading.addView(header);
         TextView status = label("正在连接…", 14, false);
         status.setPadding(0, dp(6), 0, dp(8));
-        panel.addView(status);
+        heading.addView(status);
+        panel.addView(heading);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         panel.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
