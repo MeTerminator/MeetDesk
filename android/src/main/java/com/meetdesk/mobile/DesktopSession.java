@@ -1677,7 +1677,7 @@ final class DesktopSession implements AutoCloseable {
                 + (preferHdr && !hdrDisplay ? "\n当前手机屏幕未报告 HDR10 支持" : "")
                 + (decoderComponent.isEmpty() ? "" : "\n解码器 " + decoderComponent)
                 + (decoderNotice.isEmpty() ? "" : "\n" + decoderNotice)
-                + (rtt > 0 ? "\n往返延迟 " + rtt + " ms" : "")
+                + (rtt > 0 ? "\n控制连接往返延迟 " + rtt + " ms" : "")
                 + (streamIssue.isEmpty() ? "" : "\n" + streamIssue);
     }
 

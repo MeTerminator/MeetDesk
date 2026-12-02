@@ -40,13 +40,20 @@ final class SunshineStream implements AutoCloseable {
         private int last;
         private long received, missing;
 
-        synchronized void record(int number) {
+        private final int[] hostTenthsMs = new int[60];
+        private final long[] assemblyUs = new long[60];
+        private int nextSample;
+
+        synchronized void record(int number, int hostTime, long assemblyTime) {
             if (received != 0) {
                 // Signed subtraction preserves small forward steps across a 32-bit wrap.
                 int advance = number - last;
                 if (advance <= 0) return;
                 missing += advance - 1;
             }
+            hostTenthsMs[nextSample] = hostTime;
+            assemblyUs[nextSample] = assemblyTime;
+            nextSample = (nextSample + 1) % assemblyUs.length;
             last = number;
             received++;
         }
@@ -54,7 +61,27 @@ final class SunshineStream implements AutoCloseable {
         synchronized long receivedCount() { return received; }
 
         synchronized String summary() {
-            return "本次串流 · 收到 " + received + " 帧 · 解码前帧号缺口 " + missing + " 帧";
+            String counts = "本次串流 · 收到 " + received + " 帧 · 解码前帧号缺口 " + missing + " 帧";
+            int samples = (int) Math.min(received, assemblyUs.length);
+            if (samples == 0) return counts;
+            double hostSum = 0, assemblySum = 0;
+            int hosts = 0, assemblies = 0;
+            for (int i = 0; i < samples; i++) {
+                if (hostTenthsMs[i] > 0) {
+                    hostSum += hostTenthsMs[i];
+                    hosts++;
+                }
+                if (assemblyUs[i] >= 0) {
+                    assemblySum += assemblyUs[i];
+                    assemblies++;
+                }
+            }
+            return counts + "\n最近 " + samples + " 帧均值 · 主机处理 "
+                    + averageMs(hostSum / 10, hosts) + " · 手机组帧 " + averageMs(assemblySum / 1000, assemblies);
+        }
+
+        private static String averageMs(double totalMs, int samples) {
+            return samples == 0 ? "暂无数据" : String.format(java.util.Locale.ROOT, "%.1f ms", totalMs / samples);
         }
     }
 
@@ -277,8 +304,8 @@ final class SunshineStream implements AutoCloseable {
         }
     }
 
-    private boolean frame(ByteBuffer data, int number, long pts, boolean key, boolean hevc, boolean yuv444, boolean tenBit, boolean hdr, int w, int h) {
-        frames.record(number);
+    private boolean frame(ByteBuffer data, int number, long pts, boolean key, boolean hevc, boolean yuv444, boolean tenBit, boolean hdr, int w, int h, int hostTenthsMs, long assemblyUs) {
+        frames.record(number, hostTenthsMs, assemblyUs);
         stream10bit = tenBit;
         hostHdr = hdr;
         stream444 = yuv444;

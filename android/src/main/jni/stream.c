@@ -74,7 +74,10 @@ static int frame(PDECODE_UNIT unit) {
             (jlong)unit->presentationTimeUs, unit->frameType == FRAME_TYPE_IDR,
             (video_format & VIDEO_FORMAT_MASK_H265) != 0,
             (video_format & VIDEO_FORMAT_MASK_YUV444) != 0,
-            (video_format & VIDEO_FORMAT_MASK_10BIT) != 0, unit->hdrActive, video_width, video_height);
+            (video_format & VIDEO_FORMAT_MASK_10BIT) != 0, unit->hdrActive, video_width, video_height,
+            (jint)unit->frameHostProcessingLatency,
+            unit->enqueueTimeUs >= unit->receiveTimeUs
+                    ? (jlong)(unit->enqueueTimeUs - unit->receiveTimeUs) : (jlong)-1);
     (*env)->DeleteLocalRef(env, bytes);
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);
@@ -144,7 +147,7 @@ JNIEXPORT jint JNICALL Java_com_meetdesk_mobile_SunshineStream_startNative(
     events.rumble = rumble;
     events.connectionTerminated = terminated;
     jclass cls = (*env)->GetObjectClass(env, self);
-    frame_method = (*env)->GetMethodID(env, cls, "frame", "(Ljava/nio/ByteBuffer;IJZZZZZII)Z");
+    frame_method = (*env)->GetMethodID(env, cls, "frame", "(Ljava/nio/ByteBuffer;IJZZZZZIIIJ)Z");
     ended_method = (*env)->GetMethodID(env, cls, "terminated", "(I)V");
     rumble_method = (*env)->GetMethodID(env, cls, "rumble", "(III)V");
     receiver = (*env)->NewGlobalRef(env, self);
