@@ -22,6 +22,7 @@
 #include <QIcon>
 #include <QImage>
 #include <QInputDialog>
+#include <QInputMethod>
 #include <QInputMethodEvent>
 #include <QJsonArray>
 #include <QJsonObject>
@@ -174,7 +175,7 @@ public:
     reloadKeyboard();
     setFocusPolicy(view ? Qt::NoFocus : Qt::StrongFocus);
     setMouseTracking(!view);
-    setAttribute(Qt::WA_InputMethodEnabled, !view);
+    updateInputMethod();
     setAttribute(Qt::WA_OpaquePaintEvent);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   }
@@ -190,9 +191,13 @@ public:
   {
     windowsPeer = platform.compare("Windows", Qt::CaseInsensitive) == 0;
     macPeer = platform == "Mac OS" || platform.compare("macOS", Qt::CaseInsensitive) == 0;
-#ifdef Q_OS_WIN
-    setAttribute(Qt::WA_InputMethodEnabled, !viewOnly && !macPeer);
-#endif
+    updateInputMethod();
+  }
+
+  void setLocalImeDisabled(bool disabled)
+  {
+    localImeDisabled = disabled;
+    updateInputMethod();
   }
 
   void setRemoteGeometry(const QJsonObject& geometry)
@@ -275,7 +280,7 @@ protected:
 
   void inputMethodEvent(QInputMethodEvent* event) override
   {
-    if (!viewOnly && !event->commitString().isEmpty())
+    if (testAttribute(Qt::WA_InputMethodEnabled) && !event->commitString().isEmpty())
       send({ { "action", "text" }, { "text", event->commitString() } });
   }
 
@@ -324,6 +329,23 @@ protected:
 
 private:
   bool viewOnly;
+  bool localImeDisabled = false;
+
+  void updateInputMethod()
+  {
+    bool enabled = !viewOnly && !localImeDisabled;
+#ifdef Q_OS_WIN
+    enabled = enabled && !macPeer;
+#endif
+    if (testAttribute(Qt::WA_InputMethodEnabled) == enabled) return;
+    setAttribute(Qt::WA_InputMethodEnabled, enabled);
+    if (hasFocus()) {
+      auto* input = QGuiApplication::inputMethod();
+      if (!enabled) input->reset();
+      input->update(Qt::ImEnabled);
+    }
+  }
+
   bool windowsPeer = false;
   KeyboardPreferences keyboard;
   QList<QKeyCombination> localChords;
@@ -494,7 +516,7 @@ private:
     const auto name = down ? mappedKey(keyName(event->key())) : pressed.value(physical);
     const auto typed = event->text();
     const bool shortcut = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
-    const bool composed = !shortcut && std::any_of(typed.cbegin(), typed.cend(),
+    const bool composed = !localImeDisabled && !shortcut && std::any_of(typed.cbegin(), typed.cend(),
       [](QChar ch) { return ch.unicode() > 127; });
     if (name.isEmpty() || (down && composed)) {
       if (down && !event->text().isEmpty())
@@ -699,6 +721,17 @@ public:
 #endif
     layout->addWidget(status);
     screen = new Screen(viewOnly, [this](QJsonObject action) { send(action); });
+    if (!viewOnly) {
+      auto* disableIme = more->addAction("远控窗口禁用输入法");
+      disableIme->setCheckable(true);
+      const auto setting = QStringLiteral("session/disableLocalIme");
+      disableIme->setChecked(QSettings("MeetDesk", "MeetDesk").value(setting, false).toBool());
+      screen->setLocalImeDisabled(disableIme->isChecked());
+      connect(disableIme, &QAction::toggled, this, [this, setting](bool disabled) {
+        screen->setLocalImeDisabled(disabled);
+        QSettings("MeetDesk", "MeetDesk").setValue(setting, disabled);
+      });
+    }
     sessionToast = new QLabel(screen);
     sessionToast->setAttribute(Qt::WA_TransparentForMouseEvents);
     sessionToast->setStyleSheet("background:#18222e;color:white;padding:7px 16px;border-radius:8px;");
