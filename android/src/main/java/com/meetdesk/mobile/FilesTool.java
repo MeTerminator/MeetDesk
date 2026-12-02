@@ -98,7 +98,8 @@ final class FilesTool implements DesktopSession.Tool {
         final int id;
         final String name;
         final boolean upload;
-        Uri folder, uploadSource;
+        FileLocation batchLocation;
+        Uri uploadSource;
         File temp;
         OutputStream out;
         volatile long size, received;
@@ -156,7 +157,8 @@ final class FilesTool implements DesktopSession.Tool {
     private final Map<Transfer, String> transferFailures = new LinkedHashMap<>();
     private LinearLayout failedRows;
     private final Button batch, batchStatus;
-    private final int batchTotal;
+    private FileLocation downloadBatch;
+    private int batchTotal;
     private int batchSaved;
     private AlertDialog uploadPrompt, exitPrompt;
     private boolean readingSelections, paused;
@@ -171,7 +173,8 @@ final class FilesTool implements DesktopSession.Tool {
             FileLocation initial,
             TransferHistory history) {
         this.initial = initial;
-        batchTotal = initial.downloadFolder == null ? 0 : initial.downloads.size();
+        downloadBatch = initial;
+        batchTotal = initial.downloadFolder == null ? 0 : downloadBatch.downloads.size();
         this.chooseUpload = chooseUpload;
         previousVisits.addAll(initial.previous);
         nextVisits.addAll(initial.forward);
@@ -565,7 +568,7 @@ final class FilesTool implements DesktopSession.Tool {
                         readingSelections = false;
                         initial.selections.clear();
                         waiting.clear();
-                        initial.downloads.clear();
+                        downloadBatch.downloads.clear();
                         stopCurrent(false);
                         renderQueue();
                     }).show();
@@ -615,7 +618,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private int pendingTransfers() {
-        return waiting.size() + initial.downloads.size() + (job == null ? 0 : 1)
+        return waiting.size() + downloadBatch.downloads.size() + (job == null ? 0 : 1)
                 + (retry == null ? 0 : 1) + (readingSelections ? initial.selections.size() : 0);
     }
 
@@ -666,7 +669,7 @@ final class FilesTool implements DesktopSession.Tool {
         else if (paused && current == null) lines.add("队列已暂停");
         if (readingSelections) lines.add("正在读取所选文件…");
         for (Map.Entry<Uri, String> item : waiting) lines.add("等待发送 · " + item.getValue());
-        for (FileEntry entry : initial.downloads) lines.add("等待接收 · " + entry.getName());
+        for (FileEntry entry : downloadBatch.downloads) lines.add("等待接收 · " + entry.getName());
         Transfer download = current != null ? current : retry;
         if (downloadOffsets && download != null && !download.upload && download.received > 0)
             lines.add("断线后，重新连接此设备并下载同一文件可继续传输。");
@@ -698,7 +701,7 @@ final class FilesTool implements DesktopSession.Tool {
                 waiting.addLast(new AbstractMap.SimpleImmutableEntry<>(item.uploadSource, item.name));
                 nextTransfer();
             } else {
-                startDownload(item.remotePath, item.download, item.folder, null, item.chooseSaveLocation);
+                startDownload(item.remotePath, item.download, item.batchLocation, null, item.chooseSaveLocation);
             }
         });
         button.setTag(item);
@@ -847,7 +850,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private boolean available() {
-        if (wire == null || job != null || retry != null || paused || readingSelections || !waiting.isEmpty() || !initial.downloads.isEmpty()) {
+        if (wire == null || job != null || retry != null || paused || readingSelections || !waiting.isEmpty() || !downloadBatch.downloads.isEmpty()) {
             ui.toolStatus("请等待当前操作结束");
             return false;
         }
@@ -1286,14 +1289,32 @@ final class FilesTool implements DesktopSession.Tool {
         LinearLayout actions = new LinearLayout(ui);
         page.addView(actions);
         Button all = new Button(ui);
-        Button save = ui.button("选择保存目录", () -> {
+        boolean publicDownloads = Build.VERSION.SDK_INT >= 29;
+        Runnable collect = () -> {
             destination.downloadFilter = search.getText().toString();
             destination.reviewSelectedDownloads = selectedOnly.isChecked();
             destination.downloads.clear();
             for (FileEntry entry : candidates)
                 if (checked.contains(entry.getName())) destination.downloads.add(entry);
+        };
+        Button save = ui.button("选择保存目录", () -> {
+            collect.run();
             if (!destination.downloads.isEmpty()) ui.chooseDownloadFolder(destination);
         });
+        Button download = ui.button("下载到手机", () -> {
+            if (!available()) return;
+            collect.run();
+            if (destination.downloads.isEmpty()) return;
+            downloadBatch = destination;
+            batchTotal = destination.downloads.size();
+            batchSaved = 0;
+            batchStatus.setVisibility(android.view.View.VISIBLE);
+            showBrowser(true);
+            showQueue();
+            nextTransfer();
+        });
+        TextView summary = new TextView(ui);
+        if (publicDownloads) page.addView(summary, page.indexOfChild(actions));
         class Selection {
             long bytes;
             int first, top;
@@ -1323,7 +1344,10 @@ final class FilesTool implements DesktopSession.Tool {
                 all.setEnabled(rows.getCount() > 0);
                 all.setText(filtered ? (everyVisible ? "取消选中匹配项" : "全选匹配项") : (everyVisible ? "取消全选" : "全选"));
                 String size = android.text.format.Formatter.formatShortFileSize(ui, bytes);
-                save.setText(count == 0 ? "选择保存目录 · 0" : "选择保存目录 · " + count + "项 · " + size);
+                if (publicDownloads) {
+                    summary.setText("已选 " + count + " 项 · " + size + "   保存到 Download/MeetDesk");
+                    download.setEnabled(count > 0);
+                } else save.setText(count == 0 ? "选择保存目录 · 0" : "选择保存目录 · " + count + "项 · " + size);
                 save.setEnabled(count > 0);
             }
         }
@@ -1365,6 +1389,7 @@ final class FilesTool implements DesktopSession.Tool {
         });
         actions.addView(all, new LinearLayout.LayoutParams(-2, -2));
         actions.addView(save, new LinearLayout.LayoutParams(0, -2, 1));
+        if (publicDownloads) actions.addView(download, new LinearLayout.LayoutParams(0, -2, 1));
         search.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             public void onTextChanged(CharSequence s, int start, int before, int count) {
@@ -1377,9 +1402,9 @@ final class FilesTool implements DesktopSession.Tool {
         else selection.reload();
     }
 
-    private void startDownload(String full, FileEntry entry, Uri folder, DownloadPart previous, boolean chooseSaveLocation) {
+    private void startDownload(String full, FileEntry entry, FileLocation batchLocation, DownloadPart previous, boolean chooseSaveLocation) {
         Transfer j = new Transfer(next.incrementAndGet(), entry.getName(), false);
-        j.folder = folder;
+        j.batchLocation = batchLocation;
         j.chooseSaveLocation = chooseSaveLocation;
         j.part = previous == null ? new DownloadPart() : previous;
         j.download = entry;
@@ -1449,14 +1474,14 @@ final class FilesTool implements DesktopSession.Tool {
         if (job == null && retry != null) {
             Transfer item = retry;
             retry = null;
-            startDownload(item.remotePath, item.download, item.folder, item.preservePart ? item.part : null, item.chooseSaveLocation);
+            startDownload(item.remotePath, item.download, item.batchLocation, item.preservePart ? item.part : null, item.chooseSaveLocation);
             return;
         }
-        if (job == null && !initial.downloads.isEmpty()) {
-            FileEntry entry = initial.downloads.removeFirst();
-            String prefix = initial.path.endsWith(separator) || initial.path.endsWith("/")
-                    ? initial.path : initial.path + separator;
-            startDownload(prefix + entry.getName(), entry, initial.downloadFolder, null, false);
+        if (job == null && !downloadBatch.downloads.isEmpty()) {
+            FileEntry entry = downloadBatch.downloads.removeFirst();
+            String source = downloadBatch.path;
+            String prefix = source.endsWith(separator) || source.endsWith("/") ? source : source + separator;
+            startDownload(prefix + entry.getName(), entry, downloadBatch, null, false);
             return;
         }
         if (job == null && !waiting.isEmpty()) {
@@ -1707,11 +1732,12 @@ final class FilesTool implements DesktopSession.Tool {
                 failTransfer(j, "接收长度不完整");
                 return;
             }
-            if (j.folder != null) {
+            Uri folder = j.batchLocation == null ? null : j.batchLocation.downloadFolder;
+            if (folder != null) {
                 try {
-                    Uri saved = saveInFolder(j);
-                    history.recordReceived(j.name, j.size, saved, j.folder);
-                    ui.runOnUiThread(() -> batchSaved++);
+                    Uri saved = saveInFolder(j, folder);
+                    history.recordReceived(j.name, j.size, saved, folder);
+                    recordBatchSave(j);
                     finish(j, "已保存 · " + j.name);
                 } catch (IOException | RuntimeException e) {
                     failTransfer(j, e.getMessage());
@@ -1724,11 +1750,16 @@ final class FilesTool implements DesktopSession.Tool {
                     saved = saveInDownloads(j);
                 } catch (IOException | RuntimeException failure) {
                     if (closed) throw failure;
+                    if (j.batchLocation != null) {
+                        failTransfer(j, "无法写入手机下载目录");
+                        return;
+                    }
                     saved = null;
                     ui.toolStatus("无法写入手机下载目录，请选择保存位置");
                 }
                 if (saved != null) {
                     history.recordReceived(j.name, j.size, saved, null);
+                    recordBatchSave(j);
                     finish(j, "已保存到 Download/MeetDesk · " + j.name);
                     return;
                 }
@@ -1801,9 +1832,9 @@ final class FilesTool implements DesktopSession.Tool {
         }
     }
 
-    private Uri saveInFolder(Transfer j) throws IOException {
+    private Uri saveInFolder(Transfer j, Uri folder) throws IOException {
         android.content.ContentResolver resolver = ui.getContentResolver();
-        Uri parent = DocumentsContract.buildDocumentUriUsingTree(j.folder, DocumentsContract.getTreeDocumentId(j.folder));
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(folder, DocumentsContract.getTreeDocumentId(folder));
         Uri file = DocumentsContract.createDocument(resolver, parent, downloadMime(j.name), j.name);
         if (file == null) throw new IOException("无法创建文件");
         try {
@@ -1828,6 +1859,12 @@ final class FilesTool implements DesktopSession.Tool {
         ui.runOnUiThread(this::renderQueue);
         long percent = Math.round(100.0 * j.received / j.size);
         ui.toolStatus((j.upload ? "正在发送 " : "正在接收 ") + j.name + " · " + percent + "%");
+    }
+
+    private void recordBatchSave(Transfer j) {
+        if (j.batchLocation != null) ui.runOnUiThread(() -> {
+            if (j.batchLocation == downloadBatch) batchSaved++;
+        });
     }
 
     private void finish(Transfer j, String status) {
