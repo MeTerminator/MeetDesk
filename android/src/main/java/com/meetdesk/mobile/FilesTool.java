@@ -141,10 +141,10 @@ final class FilesTool implements DesktopSession.Tool {
     private final LinearLayout browser, recordPage;
     private TransferHistory.Position sentPosition;
     private String sentDirectory;
-    private boolean recordReturnsToBrowser, choosingDestination;
+    private boolean recordReturnsToBrowser, historyFromQueue, choosingDestination;
     private final Button useDirectory;
     private Boolean pendingMediaChoice;
-    private Button pauseQueue, cancelQueue;
+    private Button pauseQueue, cancelQueue, viewReceived;
     private TextView queueContents, transferName, transferAmount;
     private LinearLayout transferCard;
     private ProgressBar transferProgress;
@@ -456,7 +456,8 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private LinearLayout openRecordPage(String title) {
-        recordReturnsToBrowser = browser.getVisibility() == android.view.View.VISIBLE;
+        if (recordPage.getVisibility() != android.view.View.VISIBLE)
+            recordReturnsToBrowser = browser.getVisibility() == android.view.View.VISIBLE;
         setSearchOpen(false);
         queueContents = null;
         landing.setVisibility(android.view.View.GONE);
@@ -508,6 +509,7 @@ final class FilesTool implements DesktopSession.Tool {
     private void openReceived(Uri uri, TransferHistory.Position position) {
         FileLocation resume = location(directory);
         resume.receivedPosition = position;
+        resume.browsing = recordReturnsToBrowser;
         android.view.View records = recordPage.getChildAt(0);
         task(() -> {
             String mime;
@@ -590,6 +592,11 @@ final class FilesTool implements DesktopSession.Tool {
                         renderQueue();
                     }).show();
         });
+        viewReceived = ui.button("查看已接收文件", () -> {
+            historyFromQueue = true;
+            showReceived(null);
+        });
+        controls.addView(viewReceived, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(pauseQueue, new LinearLayout.LayoutParams(0, -2, 1));
         controls.addView(cancelQueue, new LinearLayout.LayoutParams(0, -2, 1));
         renderQueue();
@@ -664,6 +671,10 @@ final class FilesTool implements DesktopSession.Tool {
         if (batchTotal > 0) batchStatus.setText(batchSummary + " · 查看传输");
         if (count == 0) paused = false;
         if (queueContents == null) return;
+        boolean showReceived = count == 0 && batchSaved > 0;
+        viewReceived.setVisibility(showReceived ? android.view.View.VISIBLE : android.view.View.GONE);
+        pauseQueue.setVisibility(showReceived ? android.view.View.GONE : android.view.View.VISIBLE);
+        cancelQueue.setVisibility(showReceived ? android.view.View.GONE : android.view.View.VISIBLE);
         pauseQueue.setEnabled(count > 0);
         cancelQueue.setEnabled(count > 0);
         pauseQueue.setText(paused ? "全部继续" : "全部暂停");
@@ -966,7 +977,10 @@ final class FilesTool implements DesktopSession.Tool {
 
     boolean navigateBack() {
         if (recordPage.getVisibility() == android.view.View.VISIBLE) {
-            showBrowser(recordReturnsToBrowser);
+            if (historyFromQueue) {
+                historyFromQueue = false;
+                showQueue();
+            } else showBrowser(recordReturnsToBrowser);
             return true;
         }
         if (closed || browser.getVisibility() != android.view.View.VISIBLE) return false;
