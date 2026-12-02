@@ -101,3 +101,16 @@ UDP 发包批次根据当前码率、帧大小与 FEC 开销计算，受帧周�
 小米 14 使用同一个新版 Windows 测试主机。在控制会话中，Android 的 HTTPS 操作记录依次为 `serverinfo`、`launch`，随后网络状态页显示局域网直连、Sunshine HEVC、2560 × 1440，解码器为 `c2.qti.hevc.decoder`。Windows Sunshine 日志也记录了客户端连接和 HEVC AMF 编码器启动。
 
 已测试的 Windows x64 Sunshine 程序 SHA-256 为 `7e14d5f1a9ba8d426fd2da24377fd2a1504eea57792a914bb91474e7311f22b4`。组件更新包 `dist/MeetDesk-Windows-x64-Sunshine-881622e.zip` 的 SHA-256 为 `a9f287c0af5d1bf843328187bf83d3a0cd9ffe2039d02fe0ac2a1f2019367fb6`，包内使用 MeetDesk Windows 便携版的路径 `streaming/sunshine/meetdesk-sunshine.exe`。
+
+### 小米 14 验证过的 Windows x64 组件
+
+2026-12-03 在 MeT-ASUS 独立运行测试主机，小米 14 直连，1440p HEVC、目标 500 Mbps 时实际呈现 33.3 FPS。与日常主机的对比及帧号缺口见 [Android 真机测试报告](android-uu-comparison.md#小米-14-搭配新版-windows-主机的高码率复测)。
+
+组件包 `dist/MeetDesk-Windows-x64-streaming-trial-20261203.zip` 适用于已有的 Windows x64 安装。停止主机后，按包内相对路径更新以下两个文件。已将包内文件与测试主机上的程序逐一校验。
+
+| 包内路径 | SHA-256 |
+| --- | --- |
+| `meetdesk-rustdesk.exe` | `20e32ec2f3a0062a493d43e1141a6b2af33c1670b3d676b426d7d126593569bf` |
+| `streaming/sunshine/meetdesk-sunshine.exe` | `f8973e5a16684dfa335a3b9f5e9612335998daefabbb141a2ff256b74e180333` |
+
+ZIP 的 SHA-256 为 `a44a4c5e7e1cbbf2c4adacbfda32f34f2de564336ddac7b724b00895b5aac42a`。
