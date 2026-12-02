@@ -158,7 +158,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final Button batch, batchStatus;
     private final int batchTotal;
     private int batchSaved;
-    private AlertDialog uploadPrompt;
+    private AlertDialog uploadPrompt, exitPrompt;
     private boolean readingSelections, paused;
     private int selectionGeneration;
     private Transfer retry;
@@ -614,12 +614,31 @@ final class FilesTool implements DesktopSession.Tool {
         });
     }
 
+    private int pendingTransfers() {
+        return waiting.size() + initial.downloads.size() + (job == null ? 0 : 1)
+                + (retry == null ? 0 : 1) + (readingSelections ? initial.selections.size() : 0);
+    }
+
+    void requestExit(Runnable exit) {
+        if (exitPrompt != null || closed) return;
+        if (pendingTransfers() == 0) {
+            exit.run();
+            return;
+        }
+        exitPrompt = new AlertDialog.Builder(ui)
+                .setTitle("退出文件传输？")
+                .setMessage("退出后，当前传输会中断，等待中的文件也会移出队列。")
+                .setNegativeButton("留在此页", null)
+                .setPositiveButton("退出传输", (dialog, which) -> exit.run())
+                .create();
+        exitPrompt.setOnDismissListener(dialog -> exitPrompt = null);
+        exitPrompt.show();
+    }
+
     private void renderQueue() {
         if (closed) return;
         Transfer current = job;
-        int count = waiting.size() + initial.downloads.size() + (current == null ? 0 : 1);
-        if (retry != null) count++;
-        if (readingSelections) count += initial.selections.size();
+        int count = pendingTransfers();
         queueButton.setText("传输中 · " + count + (transferFailures.isEmpty() ? "" : " · 失败 " + transferFailures.size()));
         String batchSummary = "本批已保存 " + batchSaved + " / " + batchTotal + " 项";
         if (batchTotal > 0) batchStatus.setText(batchSummary + " · 查看传输");
@@ -1874,6 +1893,7 @@ final class FilesTool implements DesktopSession.Tool {
         if (current != null) current.setUploadPaused(false);
 
         ui.runOnUiThread(() -> {
+            if (exitPrompt != null) exitPrompt.dismiss();
             if (uploadPrompt != null) uploadPrompt.dismiss();
             if (files.isShutdown()) return;
             Transfer interrupted = job != null ? job : retry;

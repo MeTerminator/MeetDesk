@@ -1475,7 +1475,7 @@ public final class MainActivity extends Activity {
     }
 
     private void backFromFiles() {
-        if (fileBrowser != null && !fileBrowser.navigateBack()) toolSession.close();
+        if (fileBrowser != null && !fileBrowser.navigateBack()) fileBrowser.requestExit(toolSession::close);
     }
 
     private void closeTunnelDialogs() {
