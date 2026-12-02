@@ -233,13 +233,26 @@ final class TerminalTool implements DesktopSession.Tool {
     }
 
     void adaptControls(LinearLayout panel, LinearLayout body, LinearLayout actions, LinearLayout header) {
-        android.widget.Button compactMenu = ui.button("终端操作", () -> {
+        LinearLayout sidebar = new LinearLayout(ui);
+        sidebar.setOrientation(LinearLayout.VERTICAL);
+        sidebar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        LinearLayout expanded = new LinearLayout(ui);
+        expanded.setOrientation(LinearLayout.VERTICAL);
+        sidebar.addView(expanded);
+        android.widget.Button expand = new android.widget.Button(ui);
+        expand.setText("展开");
+        expand.setContentDescription("展开终端工具栏");
+        expand.setPadding(0, 0, 0, 0);
+        expand.setOnClickListener(v -> setSidebarCollapsed(sidebar, expanded, expand, false));
+        expand.setVisibility(android.view.View.GONE);
+        sidebar.addView(expand, new LinearLayout.LayoutParams(-1, -2));
+        android.widget.Button compactMenu = ui.button("操作", () -> {
             java.util.ArrayList<android.widget.Button> items = new java.util.ArrayList<>();
             for (LinearLayout group : new LinearLayout[] {keys, controlKeys, actions})
                 for (int i = 0; i < group.getChildCount(); i++)
                     items.add((android.widget.Button) group.getChildAt(i));
             String[] labels = new String[items.size()];
-            for (int i = 0; i < labels.length; i++) labels[i] = items.get(i).getText().toString();
+            for (int i = 0; i < items.size(); i++) labels[i] = items.get(i).getText().toString();
             new android.app.AlertDialog.Builder(ui)
                     .setTitle("终端操作")
                     .setItems(labels, (dialog, index) -> items.get(index).performClick())
@@ -258,11 +271,15 @@ final class TerminalTool implements DesktopSession.Tool {
             compactKeys.addView(key, new LinearLayout.LayoutParams(ui.dp(52), -2));
         }
         compactBar.addView(compactKeys);
-        compactBar.addView(compactMenu);
-        LinearLayout sidebar = new LinearLayout(ui);
-        sidebar.setOrientation(LinearLayout.VERTICAL);
-        sidebar.setGravity(android.view.Gravity.CENTER_VERTICAL);
-        sidebar.addView(compactBar);
+        compactMenu.setContentDescription("终端操作");
+        android.widget.Button collapse = ui.button("收起", () -> setSidebarCollapsed(sidebar, expanded, expand, true));
+        collapse.setContentDescription("收起终端工具栏");
+        for (android.widget.Button option : new android.widget.Button[]{compactMenu, collapse}) {
+            option.setPadding(0, 0, 0, 0);
+            option.setSingleLine();
+            compactBar.addView(option, new LinearLayout.LayoutParams(ui.dp(48), -2));
+        }
+        expanded.addView(compactBar);
         sidebar.setVisibility(android.view.View.GONE);
         body.addView(sidebar, new LinearLayout.LayoutParams(ui.dp(200), -1));
         panel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -275,9 +292,19 @@ final class TerminalTool implements DesktopSession.Tool {
             controlKeys.setVisibility(compact || closed ? android.view.View.GONE : android.view.View.VISIBLE);
             actions.setVisibility(compact ? android.view.View.GONE : android.view.View.VISIBLE);
             ((LinearLayout) header.getParent()).removeView(header);
-            (compact ? sidebar : panel).addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
+            if (!compact) setSidebarCollapsed(sidebar, expanded, expand, false);
+            (compact ? expanded : panel).addView(header, 0, new LinearLayout.LayoutParams(-1, -2));
             sidebar.setVisibility(compact ? android.view.View.VISIBLE : android.view.View.GONE);
         });
+    }
+
+    private void setSidebarCollapsed(LinearLayout sidebar, LinearLayout expanded, android.widget.Button expand,
+                                     boolean collapsed) {
+        expanded.setVisibility(collapsed ? android.view.View.GONE : android.view.View.VISIBLE);
+        expand.setVisibility(collapsed ? android.view.View.VISIBLE : android.view.View.GONE);
+        LinearLayout.LayoutParams size = (LinearLayout.LayoutParams) sidebar.getLayoutParams();
+        size.width = ui.dp(collapsed ? 48 : 200);
+        sidebar.setLayoutParams(size);
     }
 
     // Let xterm process navigation and shortcuts, and the IME handle composed text.
