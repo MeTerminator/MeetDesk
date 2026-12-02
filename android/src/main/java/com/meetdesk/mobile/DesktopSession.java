@@ -110,6 +110,7 @@ final class DesktopSession implements AutoCloseable {
     private boolean embeddedCursor;
     private Surface videoSurface;
     private int decoderWidth, decoderHeight;
+    private volatile String outputSize = "";
     volatile SunshineStream sunshine;
     private int streamRound;
     private int portRetries;
@@ -264,10 +265,9 @@ final class DesktopSession implements AutoCloseable {
         String stats =
                 String.format(
                         java.util.Locale.ROOT,
-                        "%s · %d×%d · %.1f FPS · %.1f Mbps · %s",
+                        "%s · %s · %.1f FPS · %.1f Mbps · %s",
                         route,
-                        width,
-                        height,
+                        outputSize.isEmpty() ? "等待画面尺寸" : outputSize,
                         fps,
                         mbps,
                         kernel() + " " + codecName);
@@ -1205,10 +1205,23 @@ final class DesktopSession implements AutoCloseable {
         try {
             while (!stopOutput && !isClosed()) {
                 int index = codec.dequeueOutputBuffer(info, 10000);
-                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && source != null && source.stream10bit) {
+                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     MediaFormat format = codec.getOutputFormat();
-                    source.outputTransfer = format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)
-                            ? format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) : 0;
+                    int w = format.getInteger(MediaFormat.KEY_WIDTH);
+                    int h = format.getInteger(MediaFormat.KEY_HEIGHT);
+                    if (format.containsKey("crop-left") && format.containsKey("crop-right")
+                            && format.containsKey("crop-top") && format.containsKey("crop-bottom")) {
+                        int visibleWidth = format.getInteger("crop-right") - format.getInteger("crop-left") + 1;
+                        int visibleHeight = format.getInteger("crop-bottom") - format.getInteger("crop-top") + 1;
+                        if (visibleWidth > 0 && visibleWidth <= w && visibleHeight > 0 && visibleHeight <= h) {
+                            w = visibleWidth;
+                            h = visibleHeight;
+                        }
+                    }
+                    outputSize = w + " × " + h;
+                    if (source != null && source.stream10bit)
+                        source.outputTransfer = format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)
+                                ? format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) : 0;
                 }
                 if (index < 0) continue;
                 long now = System.nanoTime();
@@ -1254,6 +1267,7 @@ final class DesktopSession implements AutoCloseable {
             }
         }
         outputThread = null;
+        outputSize = "";
         codecName = "";
         decoderComponent = "";
         if (decoder != null) {
@@ -1567,8 +1581,7 @@ final class DesktopSession implements AutoCloseable {
                 + width
                 + " × "
                 + height
-                + (streaming && (decoderWidth != width || decoderHeight != height)
-                        ? " · 串流 " + decoderWidth + " × " + decoderHeight : "")
+                + (outputSize.isEmpty() ? "" : " · 串流 " + outputSize)
                 + " · 目标 "
                 + (streaming ? targetFps() : rustDeskFps())
                 + " FPS · "
