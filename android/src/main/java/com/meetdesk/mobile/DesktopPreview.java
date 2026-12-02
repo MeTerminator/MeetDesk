@@ -20,7 +20,7 @@ final class DesktopPreview extends FrameLayout implements SurfaceHolder.Callback
     private boolean dismissed, retryRequired;
     private final android.graphics.Rect visible = new android.graphics.Rect();
     private final Runnable releaseOffscreen = () -> {
-        if (!getLocalVisibleRect(visible)) stop();
+        if (!canPreview()) stop();
     };
     private int generation;
     private int remoteWidth, remoteHeight;
@@ -65,13 +65,23 @@ final class DesktopPreview extends FrameLayout implements SurfaceHolder.Callback
         viewportChanged();
     }
 
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        viewportChanged();
+    }
+
+    private boolean canPreview() {
+        return hasWindowFocus() && getLocalVisibleRect(visible);
+    }
+
     void viewportChanged() {
         if (dismissed) return;
         removeCallbacks(releaseOffscreen);
-        if (getLocalVisibleRect(visible)) {
+        if (canPreview()) {
             if (!retryRequired) start(video.getHolder());
         } else if (session != null) {
-            // A short scroll past the edge should not renegotiate the viewing grant.
+            // Avoid reconnecting after a brief scroll or window focus transition.
             postDelayed(releaseOffscreen, 400);
         }
     }
