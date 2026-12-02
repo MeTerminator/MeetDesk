@@ -317,11 +317,13 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             return true;
         }
         if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_UP
-                || (action == MotionEvent.ACTION_POINTER_DOWN && secondTap)) {
+                || (action == MotionEvent.ACTION_POINTER_DOWN && dragging)) {
             // Once a finger leaves a scroll, the remaining contact must not move the cursor.
             cancelGesture();
             return true;
         }
+        // A second finger can turn a pending double tap into a two-finger scroll.
+        if (action == MotionEvent.ACTION_POINTER_DOWN) secondTap = false;
         // Windows maximizes a title bar on the second down. Wait for movement
         // before deciding whether to send one held button or two complete clicks.
         if (secondTap) {
