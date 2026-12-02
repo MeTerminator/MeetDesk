@@ -1247,6 +1247,50 @@ final class FilesTool implements DesktopSession.Tool {
         startDownload(full, entry, null, null, chooseSaveLocation);
     }
 
+    private final class DownloadChoice extends LinearLayout implements Checkable {
+        final CheckBox mark = new CheckBox(ui);
+        final TextView name = new TextView(ui);
+        final TextView size = new TextView(ui);
+
+        DownloadChoice() {
+            super(ui);
+            setGravity(android.view.Gravity.CENTER_VERTICAL);
+            setMinimumHeight(ui.dp(48));
+            setPadding(ui.dp(8), 0, ui.dp(12), 0);
+            mark.setClickable(false);
+            mark.setFocusable(false);
+            for (android.view.View child : new android.view.View[]{mark, name, size})
+                child.setImportantForAccessibility(IMPORTANT_FOR_ACCESSIBILITY_NO);
+            addView(mark);
+            name.setTextSize(16);
+            name.setTextColor(0xff202936);
+            name.setSingleLine();
+            name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            addView(name, new LayoutParams(0, -2, 1));
+            size.setTextSize(13);
+            size.setTextColor(0xff536273);
+            size.setPaddingRelative(ui.dp(8), 0, 0, 0);
+            addView(size);
+        }
+
+        void bind(FileEntry entry) {
+            name.setText(entry.getName());
+            size.setText(android.text.format.Formatter.formatShortFileSize(ui, entry.getSize()));
+            setContentDescription(entry.getName() + " · " + size.getText());
+        }
+
+        @Override public void setChecked(boolean checked) { mark.setChecked(checked); }
+        @Override public boolean isChecked() { return mark.isChecked(); }
+        @Override public void toggle() { setChecked(!isChecked()); }
+
+        @Override public void onInitializeAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo info) {
+            super.onInitializeAccessibilityNodeInfo(info);
+            info.setClassName(CheckBox.class.getName());
+            info.setCheckable(true);
+            info.setChecked(isChecked());
+        }
+    }
+
     private void selectDownloads() {
         if (!available()) return;
         List<FileEntry> candidates = new ArrayList<>();
@@ -1278,17 +1322,11 @@ final class FilesTool implements DesktopSession.Tool {
         page.addView(search);
         ListView list = new ListView(ui);
         list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
-        ArrayAdapter<FileEntry> rows = new ArrayAdapter<FileEntry>(ui, android.R.layout.simple_list_item_multiple_choice) {
+        ArrayAdapter<FileEntry> rows = new ArrayAdapter<FileEntry>(ui, 0) {
             @Override public android.view.View getView(int position, android.view.View recycled,
                                                        android.view.ViewGroup parent) {
-                CheckedTextView row = (CheckedTextView) recycled;
-                if (row == null) {
-                    row = (CheckedTextView) ui.getLayoutInflater().inflate(
-                            android.R.layout.simple_list_item_multiple_choice, parent, false);
-                    row.setSingleLine();
-                    row.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
-                }
-                row.setText(getItem(position).getName());
+                DownloadChoice row = recycled == null ? new DownloadChoice() : (DownloadChoice) recycled;
+                row.bind(getItem(position));
                 return row;
             }
         };
