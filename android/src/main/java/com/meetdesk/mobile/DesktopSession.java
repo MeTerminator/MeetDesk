@@ -262,22 +262,18 @@ final class DesktopSession implements AutoCloseable {
         long interval = now - sampleStart;
         if (interval < 2000) return;
         double fps = (frames - previousFrames) * 1000.0 / interval;
-        double mbps = (bytes - previousBytes) * 0.008 / interval;
+        String bitrate = sampledVideoBitrate(bytes - previousBytes, interval);
         double inputFps = (received - previousInputFrames) * 1000.0 / interval;
         measuredVideo = String.format(java.util.Locale.ROOT,
-                "送入解码器 %.1f FPS · 实际呈现 %.1f FPS\n视频数据 %.1f Mbps", inputFps, fps, mbps);
-        String stats =
-                String.format(
-                        java.util.Locale.ROOT,
-                        "%s · %s · %.1f FPS · %.1f Mbps · %s",
-                        route,
-                        outputSize.isEmpty() ? "等待画面尺寸" : outputSize,
-                        fps,
-                        mbps,
-                        kernel() + " " + codecName);
-        ui.status(decoderNotice.isEmpty() ? stats : decoderNotice);
+                "送入解码器 %.1f FPS · 实际呈现 %.1f FPS\n视频数据 %s", inputFps, fps, bitrate);
+        String sample = String.format(java.util.Locale.ROOT, "%s · %s · %.1f FPS · ", route,
+                outputSize.isEmpty() ? "等待画面尺寸" : outputSize, fps);
+        String codec = " · " + kernel() + " " + codecName;
+        ui.status(decoderNotice.isEmpty() ? sample + bitrate + codec : decoderNotice);
         if (android.util.Log.isLoggable("MeetDeskVideo", android.util.Log.DEBUG)) {
-            android.util.Log.d("MeetDeskVideo", stats);
+            double mbps = (bytes - previousBytes) * 0.008 / interval;
+            android.util.Log.d("MeetDeskVideo", sample
+                    + String.format(java.util.Locale.ROOT, "%.6f Mbps", mbps) + codec);
             android.util.Log.d(
                     "MeetDeskVideo",
                     String.format(
@@ -1549,6 +1545,14 @@ final class DesktopSession implements AutoCloseable {
 
     int defaultBitrateKbps() {
         return videoProfile.defaultKbps(width, height, targetFps(), lanDirect && useSunshine && !preview);
+    }
+
+    static String sampledVideoBitrate(long bytes, long milliseconds) {
+        if (bytes == 0) return "0 kbps";
+        double kbps = bytes * 8.0 / milliseconds;
+        if (kbps < 1) return "<1 kbps";
+        if (kbps < 1000) return Math.round(kbps) + " kbps";
+        return String.format(java.util.Locale.ROOT, "%.1f Mbps", kbps / 1000);
     }
 
     static String formatBitrate(int kbps) {

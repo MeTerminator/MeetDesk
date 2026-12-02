@@ -76,11 +76,12 @@ def main():
         shell("setprop", tag, previous)
 
     samples = []
-    pattern = r"^\s*([\d.]+).*?MeetDeskVideo:\s*(.*?) · (\d+×\d+) · ([\d.]+) FPS · ([\d.]+) Mbps"
+    pattern = r"^\s*([\d.]+).*?MeetDeskVideo:\s*(.*?) · (\d+\s*×\s*\d+) · ([\d.]+) FPS · ([\d.]+) Mbps"
     for line in logs.splitlines():
         match = re.search(pattern, line)
         if match and float(match[1]) >= start + 2:
-            samples.append(match.groups())
+            timestamp, route, size, fps, mbps = match.groups()
+            samples.append((timestamp, route, size.replace(" ", ""), fps, mbps))
     if not samples:
         raise SystemExit("No video statistics. Open a remote desktop or viewing session and retry.")
     if len({(s[1], s[2]) for s in samples}) != 1:

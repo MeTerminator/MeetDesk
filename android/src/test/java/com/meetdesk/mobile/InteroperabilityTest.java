@@ -68,6 +68,16 @@ public class InteroperabilityTest {
     }
 
     @Test
+    public void videoSampleDistinguishesIdleFromSmallPayloads() {
+        assertEquals("0 kbps", DesktopSession.sampledVideoBitrate(0, 2000));
+        assertEquals("<1 kbps", DesktopSession.sampledVideoBitrate(1, 2000));
+        assertEquals("1 kbps", DesktopSession.sampledVideoBitrate(250, 2000));
+        assertEquals("42 kbps", DesktopSession.sampledVideoBitrate(15750, 3000));
+        assertEquals("1.0 Mbps", DesktopSession.sampledVideoBitrate(250000, 2000));
+        assertEquals("35.5 Mbps", DesktopSession.sampledVideoBitrate(8875000, 2000));
+    }
+
+    @Test
     public void automaticLanBitrateScalesWithStreamSizeAndEffectiveFps() {
         DesktopSession.VideoProfile high = DesktopSession.VideoProfile.HIGH;
         DesktopSession.VideoProfile weak = DesktopSession.VideoProfile.LOW_BANDWIDTH;
