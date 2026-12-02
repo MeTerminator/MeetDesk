@@ -1,6 +1,8 @@
 package com.meetdesk.mobile;
 
 import com.google.protobuf.ByteString;
+import com.google.protobuf.CodedInputStream;
+import com.google.protobuf.UnsafeByteOperations;
 import com.google.protobuf.MessageLite;
 import com.iwebpp.crypto.TweetNaclFast;
 
@@ -117,6 +119,16 @@ final class Wire implements Closeable {
             if (data == null) throw new IOException("会话数据校验失败");
             return data;
         }
+    }
+
+    Message readMessage() throws IOException {
+        // read() hands off a distinct array per frame. Protobuf byte fields may
+        // retain slices of it, including while an audio packet is queued.
+        CodedInputStream frame = UnsafeByteOperations.unsafeWrap(read()).newCodedInput();
+        frame.enableAliasing(true);
+        Message message = Message.parseFrom(frame);
+        frame.checkLastTagWas(0);
+        return message;
     }
 
     private byte[] tcpFrame() throws IOException {

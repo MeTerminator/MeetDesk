@@ -19,6 +19,23 @@ import java.util.concurrent.*;
 
 public class InteroperabilityTest {
     @Test
+    public void relayPayloadKeepsItsBoundsAndContentsAcrossWireReads() throws Exception {
+        try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
+                Wire sender = new Wire(new Socket(server.getInetAddress(), server.getLocalPort()));
+                Wire receiver = new Wire(server.accept())) {
+            byte[] first = new byte[8192];
+            new java.util.Random(47).nextBytes(first);
+            sender.send(Message.newBuilder().setMisc(Misc.newBuilder()
+                    .setMeetdeskMoonlightRelay(ByteString.copyFrom(first))).build());
+            sender.send(Message.newBuilder().setMisc(Misc.newBuilder()
+                    .setMeetdeskMoonlightRelay(ByteString.copyFromUtf8("next"))).build());
+            ByteString retained = receiver.readMessage().getMisc().getMeetdeskMoonlightRelay();
+            assertEquals("next", receiver.readMessage().getMisc().getMeetdeskMoonlightRelay().toStringUtf8());
+            assertEquals(java.nio.ByteBuffer.wrap(first), retained.asReadOnlyByteBuffer());
+        }
+    }
+
+    @Test
     public void existingDeviceShortcutsKeepTheirOrderWhenPowerToolsAreAdded() {
         java.util.List<DeviceTools.Tool> tools = DeviceTools.readOrder("TUNNEL,VIEW,FILES,WAKE,TERMINAL");
         assertEquals(java.util.Arrays.asList(DeviceTools.Tool.TUNNEL, DeviceTools.Tool.VIEW, DeviceTools.Tool.FILES,

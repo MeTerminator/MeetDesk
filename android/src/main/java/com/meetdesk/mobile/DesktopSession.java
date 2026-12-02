@@ -346,7 +346,7 @@ final class DesktopSession implements AutoCloseable {
             login(grant, null);
             // The Wayland desktop may prompt the host to select a screen before login completes.
             if (mode.equals("control") || mode.equals("view")) wire.setReadTimeout(120_000);
-            while (!isClosed()) handle(Message.parseFrom(wire.read()), surface);
+            while (!isClosed()) handle(wire.readMessage(), surface);
         } catch (Exception e) {
             Exception cause = decodeError != null ? decodeError : e;
             String reason;
@@ -489,7 +489,7 @@ final class DesktopSession implements AutoCloseable {
                                 child.connect(path, grant.getString("target"));
                                 child.login(grant, destination);
                                 while (!child.isClosed())
-                                    child.handle(Message.parseFrom(child.wire.read()), null);
+                                    child.handle(child.wire.readMessage(), null);
                             } catch (Exception e) {
                                 if (!child.isClosed()) reason = e.getMessage();
                             } finally {
