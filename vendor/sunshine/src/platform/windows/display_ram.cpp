@@ -3,10 +3,13 @@
  * @brief Definitions for handling ram.
  */
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdlib>
 
-#include <DirectXPackedVector.h>
+#if !defined(__FLT16_MANT_DIG__)
+  #include <DirectXPackedVector.h>
+#endif
 
 // local includes
 #include "display.h"
@@ -437,7 +440,11 @@ namespace platf::dxgi {
     const float inverse_white = 1.0f / *sdr_white;
     const auto linear = [inverse_white](uint16_t value) {
       // Keep the software conversion in step with convert_linear_base.hlsl.
+#if defined(__FLT16_MANT_DIG__)
+      const float decoded = static_cast<float>(std::bit_cast<_Float16>(value));
+#else
       const float decoded = DirectX::PackedVector::XMConvertHalfToFloat(value);
+#endif
       return std::isfinite(decoded) ? std::max(0.0f, decoded * inverse_white) : 0.0f;
     };
     const auto to_srgb = [](float value) -> uint8_t {

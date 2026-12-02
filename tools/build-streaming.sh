@@ -119,6 +119,9 @@ build_sunshine() {
     elif [[ "$platform" == Linux ]]; then
         platform_options+=(-DCUDA_FAIL_ON_MISSING=OFF
             -DSUNSHINE_SYSTEM_VULKAN_HEADERS=ON -DSUNSHINE_ASSETS_DIR_DEF=../assets)
+    elif [[ "$platform" == MINGW* || "$platform" == MSYS* ]]; then
+        # MeetDesk embeds the host in its portable Windows package.
+        platform_options+=(-DSUNSHINE_PACKAGE_WIX=OFF)
     fi
     BRANCH=meetdesk BUILD_VERSION=2026.914.233613 COMMIT=63d35f702ee9e362e43263742981836ec0710384 \
         cmake -S "$source" -B "$build" -DCMAKE_BUILD_TYPE=Release \

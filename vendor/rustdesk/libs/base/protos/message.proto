@@ -36,6 +36,8 @@ message VideoFrame {
 }
 
 message DisplayInfo {
+  uint32 meetdesk_refresh_rate = 101;
+  uint32 meetdesk_physical_fps_limit = 102;
   sint32 x = 1;
   sint32 y = 2;
   int32 width = 3;
@@ -92,6 +94,7 @@ message LoginRequest {
 
 message Terminal {
   string service_id = 1;  // Service ID for reconnecting to existing session
+  bool meetdesk_resume = 50001;  // Resume the authenticated controller device's terminal group.
 }
 
 message Auth2FA {
@@ -139,6 +142,12 @@ message PeerInfo {
   // NOTE: Only support one-level dictionaries (for peer to update), and the key is of type string.
   string platform_additions = 12;
   WindowsSessions windows_sessions = 13;
+  reserved 50001, 50002, 50003;
+  bool meetdesk_embedded_stream = 50004;
+  bool meetdesk_live_display = 50005;
+  bool meetdesk_shutdown_supported = 50006;
+  bool meetdesk_start_menu_supported = 50007;
+  bool meetdesk_wake_supported = 50008;
 }
 
 message WindowsSession {  
@@ -368,6 +377,7 @@ enum FileType {
 }
 
 message FileEntry {
+  string meetdesk_icon = 100;
   FileType entry_type = 1;
   string name = 2;
   bool is_hidden = 3;
@@ -836,6 +846,36 @@ message MessageQuery {
   int32 switch_display = 1;
 }
 
+message MeetdeskStreamOffer {
+  uint32 port = 1;
+  string certificate = 2;
+  string token = 3;
+  uint32 id = 4;
+  bool live_display = 5;
+  bool gamepad = 6;
+  bool touchscreen = 7;
+}
+
+message MeetdeskStreamRequest {
+  uint32 id = 1;
+  uint32 display = 2;
+  bool hdr = 3;
+  bool batch_video = 4;
+  bool gamepad = 5;
+  bool touchscreen = 6;
+}
+
+message MeetdeskStreamProfile {
+  uint32 id = 1;
+  uint32 fps = 2;
+  uint32 bitrate_kbps = 3;
+  uint32 selected_display = 4;
+  uint32 width = 5;
+  uint32 height = 6;
+  bool hdr = 7;
+  bool true_color = 8;
+}
+
 message Misc {
   oneof union {
     ChatMessage chat_message = 4;
@@ -880,6 +920,19 @@ message Misc {
     // by id again, so the shape just selected is always there to give.
     uint64 request_cursor_data = 39;
     DisplayScale change_display_scale = 40;
+    uint32 meetdesk_embedded_active = 50007;
+    bytes meetdesk_moonlight_relay = 50002;
+    MeetdeskStreamRequest meetdesk_embedded_request = 50005;
+    MeetdeskStreamOffer meetdesk_stream_offer = 50006;
+    MeetdeskStreamProfile meetdesk_stream_profile = 50008;
+    bool meetdesk_secure_desktop = 50009;
+    bool meetdesk_host_mute = 50010;
+    string meetdesk_session_debug = 50011;
+    bool meetdesk_shutdown = 50012;
+    string meetdesk_start_menu_request = 50013;
+    string meetdesk_start_menu_reply = 50014;
+    bytes meetdesk_wake_mac = 50015;
+    bool meetdesk_wake_sent = 50016;
   }
 }
 

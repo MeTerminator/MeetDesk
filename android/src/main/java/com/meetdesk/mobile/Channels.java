@@ -149,7 +149,7 @@ final class Channels implements AutoCloseable {
         final Socket socket;
         final BlockingQueue<ByteString> received = new LinkedBlockingQueue<>();
         boolean ended, started;
-        int sendCredit, remaining = WINDOW;
+        int sendCredit, remaining = WINDOW, drained;
 
         Channel(int id, Socket socket) {
             this.id = id;
@@ -213,16 +213,20 @@ final class Channels implements AutoCloseable {
                     ByteString bytes = received.take();
                     if (bytes.isEmpty()) break;
                     bytes.writeTo(out);
-                    int cost = Math.max(64, bytes.size());
+                    int grant;
                     synchronized (this) {
-                        remaining += cost;
+                        drained += Math.max(64, bytes.size());
+                        if (drained < WINDOW / 2) continue;
+                        grant = drained;
+                        remaining += grant;
+                        drained = 0;
                     }
                     send(
                             PortForwardChannel.newBuilder()
                                     .setWindowUpdate(
                                             PortForwardWindowUpdate.newBuilder()
                                                     .setChannelId(id)
-                                                    .setAdd(cost)));
+                                                    .setAdd(grant)));
                 }
             } catch (Exception ignored) {
             } finally {

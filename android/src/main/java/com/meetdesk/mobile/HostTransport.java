@@ -358,6 +358,8 @@ final class HostTransport implements AutoCloseable {
             PeerInfo info =
                     PeerInfo.newBuilder()
                             .setPlatform("Android")
+                            .setPlatformAdditions("{\"meetdesk_download_offsets\":true}")
+                            .setMeetdeskWakeSupported(input)
                             .setHostname(android.os.Build.MODEL)
                             .setUsername("Android")
                             .setVersion("1.4.7")
@@ -430,10 +432,21 @@ final class HostTransport implements AutoCloseable {
                     HostedTerminal terminal =
                             scope.equals("terminal") ? new HostedTerminal(context, wire) : null) {
                 if (files != null) files.initial(login.getFileTransfer().getDir());
+                boolean wakeAttempted = false;
                 while (live(leaseId)) {
                     Message m = Message.parseFrom(wire.read());
                     if (!live(leaseId)) break;
                     if (m.hasTestDelay() && m.getTestDelay().getFromClient()) wire.send(m);
+                    if (input && !wakeAttempted && m.hasMisc() && m.getMisc().hasMeetdeskWakeMac()) {
+                        wakeAttempted = true;
+                        boolean sent = false;
+                        try {
+                            byte[] mac = m.getMisc().getMeetdeskWakeMac().toByteArray();
+                            WakeOnLan.wake(WakeOnLan.packet(mac));
+                            sent = true;
+                        } catch (IOException | IllegalArgumentException ignored) {}
+                        wire.send(Message.newBuilder().setMisc(Misc.newBuilder().setMeetdeskWakeSent(sent)).build());
+                    }
                     if (input && m.hasKeyEvent() && TouchService.active != null) {
                         TouchService service = TouchService.active;
                         if (service != null) service.key(m.getKeyEvent());

@@ -303,8 +303,16 @@ final class HostedFiles implements AutoCloseable {
                     try {
                         if (!confirm.getSkip()) {
                             Path path = checked(j.base, j.files.get(index).getName());
-                            try (InputStream in = Files.newInputStream(path)) {
-                                if (confirm.getOffsetBlk() != 0) throw new IOException("请从头传输");
+                            try (java.nio.channels.FileChannel channel = java.nio.channels.FileChannel.open(
+                                    path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS);
+                                    InputStream in = java.nio.channels.Channels.newInputStream(channel)) {
+                                long offset = Integer.toUnsignedLong(confirm.getOffsetBlk());
+                                FileEntry offered = j.files.get(index);
+                                if (offset > channel.size()) throw new IOException("下载偏移超出文件大小");
+                                if (offset != 0 && (channel.size() != offered.getSize()
+                                        || Files.getLastModifiedTime(path).toMillis() / 1000 != offered.getModifiedTime()))
+                                    throw new IOException("文件已改变，请重新下载");
+                                channel.position(offset);
                                 byte[] buf = new byte[65536];
                                 int n;
                                 while ((n = in.read(buf)) != -1) {

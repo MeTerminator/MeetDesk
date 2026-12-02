@@ -22,7 +22,12 @@ final class Account {
 
     Account(String address, byte[] privateCa) throws Exception {
         URI uri = new URI(address.trim());
-        if (!"https".equalsIgnoreCase(uri.getScheme())
+        boolean testHttp =
+                "http".equalsIgnoreCase(uri.getScheme())
+                        && uri.getHost() != null
+                        && android.security.NetworkSecurityPolicy.getInstance()
+                                .isCleartextTrafficPermitted(uri.getHost());
+        if ((!"https".equalsIgnoreCase(uri.getScheme()) && !testHttp)
                 || uri.getHost() == null
                 || uri.getUserInfo() != null
                 || uri.getQuery() != null
@@ -49,10 +54,11 @@ final class Account {
     }
 
     String call(String method, String path, JSONObject body) throws Exception {
-        HttpsURLConnection connection =
-                (HttpsURLConnection) new URL(base + "/v1/" + path).openConnection();
+        HttpURLConnection connection =
+                (HttpURLConnection) new URL(base + "/v1/" + path).openConnection();
         try {
-            if (tls != null) connection.setSSLSocketFactory(tls);
+            if (tls != null && connection instanceof HttpsURLConnection)
+                ((HttpsURLConnection) connection).setSSLSocketFactory(tls);
             connection.setInstanceFollowRedirects(false);
             connection.setConnectTimeout(4500);
             connection.setReadTimeout(4500);

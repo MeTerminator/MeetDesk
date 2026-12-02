@@ -2894,10 +2894,12 @@ impl Connection {
             Some(login_request::Union::Terminal(t)) => {
                 let Terminal {
                     service_id,
+                    meetdesk_resume,
                     special_fields: _,
                 } = t;
                 push(b"terminal");
                 push(service_id.as_bytes());
+                push(&[*meetdesk_resume as u8]);
             }
             Some(login_request::Union::PortForward(pf)) => {
                 let PortForward {

@@ -62,6 +62,7 @@ replace(
 
 replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-type = ["rlib"]')
 write("src/meetdesk_qt_session.rs", (root / "native/qt_session.rs").read_text(encoding="utf-8"))
+write("src/meetdesk_start_menu.ps1", (root / "native/windows/start_menu.ps1").read_text(encoding="utf-8"))
 write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_file_location_icons.rs", (root / "native/file_location_icons.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_file_locations.rs", (root / "native/file_locations.rs").read_text(encoding="utf-8"))
@@ -332,54 +333,11 @@ replace(
     "pub const MAX_FPS: u32 = crate::meetdesk_moonlight::MAX_VIDEO_FPS;",
 )
 
-message_proto = "libs/base/protos/message.proto"
-replace(
-    message_proto,
-    "  WindowsSessions windows_sessions = 13;",
-    "  WindowsSessions windows_sessions = 13;\n  reserved 50001, 50002, 50003;\n  bool meetdesk_embedded_stream = 50004;\n  bool meetdesk_live_display = 50005;",
-)
-replace(message_proto, "message DisplayInfo {", "message DisplayInfo {\n  uint32 meetdesk_refresh_rate = 101;\n  uint32 meetdesk_physical_fps_limit = 102;")
 replace("libs/hbb_common/src/config.rs",
         'self.get_string(key, "balanced", vec!["best", "low", "custom"])',
         'self.get_string(key, "low", vec!["balanced", "best", "custom"])')
 replace("libs/hbb_common/src/config.rs", "mp.insert(key.to_owned(), UserDefaultConfig::read(key));",
         'mp.insert(key.to_owned(), if key == keys::OPTION_CUSTOM_FPS { "host".into() } else { UserDefaultConfig::read(key) });')
-replace(
-    message_proto,
-    "message Misc {",
-    """message MeetdeskStreamOffer {
-  uint32 port = 1;
-  string certificate = 2;
-  string token = 3;
-  uint32 id = 4;
-  bool live_display = 5;
-}
-
-message MeetdeskStreamRequest {
-  uint32 id = 1;
-  uint32 display = 2;
-  bool hdr = 3;
-  bool batch_video = 4;
-}
-
-message MeetdeskStreamProfile {
-  uint32 id = 1;
-  uint32 fps = 2;
-  uint32 bitrate_kbps = 3;
-  uint32 selected_display = 4;
-  uint32 width = 5;
-  uint32 height = 6;
-  bool hdr = 7;
-  bool true_color = 8;
-}
-
-message Misc {""",
-)
-replace(
-    message_proto,
-    "    DisplayScale change_display_scale = 40;",
-    "    DisplayScale change_display_scale = 40;\n    uint32 meetdesk_embedded_active = 50007;\n    bytes meetdesk_moonlight_relay = 50002;\n    MeetdeskStreamRequest meetdesk_embedded_request = 50005;\n    MeetdeskStreamOffer meetdesk_stream_offer = 50006;\n    MeetdeskStreamProfile meetdesk_stream_profile = 50008;\n    bool meetdesk_secure_desktop = 50009;\n    bool meetdesk_host_mute = 50010;\n    string meetdesk_session_debug = 50011;",
-)
 replace(
     connection,
     "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,",
@@ -399,8 +357,16 @@ replace(
                     && crate::meetdesk_session::grant_live(&grant.id)
             })
             && crate::meetdesk_streaming_paths::sunshine().is_some();
+        pi.meetdesk_start_menu_supported = cfg!(windows) && self.peer_keyboard_enabled()
+            && self.stream.is_secured() && self.meetdesk_grant.as_ref().is_some_and(|grant|
+                grant.mode == crate::meetdesk_protocol::Mode::Control);
+        pi.meetdesk_wake_supported = self.is_remote() && self.stream.is_secured()
+            && self.meetdesk_grant.as_ref().is_some_and(|grant| grant.mode == crate::meetdesk_protocol::Mode::Control);
         pi.meetdesk_embedded_stream = self.meetdesk_stream_supported;
         pi.meetdesk_live_display = self.meetdesk_stream_supported;
+        pi.meetdesk_shutdown_supported = cfg!(any(windows, target_os = "macos", target_os = "linux"))
+            && self.restart && self.meetdesk_grant.as_ref().is_some_and(|grant|
+                grant.mode == crate::meetdesk_protocol::Mode::Control);
 
         #[cfg(not(target_os = "android"))]
         {
@@ -427,6 +393,8 @@ replace(
         let mut stream_host: Option<crate::meetdesk_sunshine::Host> = None;
         let mut diagnostics = crate::meetdesk_debug::Endpoint::default();
         let mut stream_request_id = 0;
+        let mut wake_attempted = false;
+        let mut start_menu = hbb_common::tokio::task::JoinSet::<String>::new();
         #[cfg(windows)]
         let mut meetdesk_secure_desktop = false;
         let (tx_input, _rx_input) = std_mpsc::channel();""",
@@ -467,6 +435,46 @@ replace(
                                                 crate::meetdesk_session::grant_live(&grant.id)
                                             });
                                         match misc.union.as_ref() {
+                                            Some(misc::Union::MeetdeskWakeMac(mac)) => {
+                                                if !wake_attempted && conn.authorized && conn.is_remote() && conn.stream.is_secured()
+                                                    && conn.meetdesk_grant.as_ref().is_some_and(|g| g.mode == crate::meetdesk_protocol::Mode::Control && crate::meetdesk_session::grant_live(&g.id)) {
+                                                    wake_attempted = true;
+                                                    let mut result = Misc::new();
+                                                    result.set_meetdesk_wake_sent(crate::meetdesk_session::send_wake_packet(mac));
+                                                    let mut reply = Message::new();
+                                                    reply.set_misc(result);
+                                                    if conn.stream.send(&reply).await.is_err() { break; }
+                                                }
+                                                continue;
+                                            }
+                                            Some(misc::Union::MeetdeskStartMenuRequest(request)) => {
+                                                #[cfg(windows)]
+                                                if conn.authorized && conn.peer_keyboard_enabled() && conn.stream.is_secured()
+                                                    && start_menu.is_empty() && !crate::platform::windows::is_logon_screen()
+                                                    && conn.meetdesk_grant.as_ref().is_some_and(|g|
+                                                        g.mode == crate::meetdesk_protocol::Mode::Control && crate::meetdesk_session::grant_live(&g.id))
+                                                    && (request == "list" || (request.len() == 64 && request.bytes().all(|b| b.is_ascii_hexdigit()))) {
+                                                    start_menu.spawn(crate::meetdesk_session::start_menu(request.clone()));
+                                                }
+                                                continue;
+                                            }
+                                            Some(misc::Union::MeetdeskShutdown(on)) => {
+                                                #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                                                if *on && conn.authorized && conn.restart && conn.stream.is_secured()
+                                                    && conn.meetdesk_grant.as_ref().is_some_and(|grant|
+                                                        grant.mode == crate::meetdesk_protocol::Mode::Control
+                                                        && crate::meetdesk_session::grant_live(&grant.id)) {
+                                                    if let Err(error) = system_shutdown::shutdown() {
+                                                        log::warn!("Could not shut down device: {error}");
+                                                        let mut notice = MessageBox::new();
+                                                        notice.text = format!("关机失败 · {error}");
+                                                        let mut reply = Message::new();
+                                                        reply.set_message_box(notice);
+                                                        if conn.stream.send(&reply).await.is_err() { break; }
+                                                    }
+                                                }
+                                                continue;
+                                            }
                                             Some(misc::Union::MeetdeskSessionDebug(packet)) => {
                                                 if stream_authorized() {
                                                     if let Some(reply) = diagnostics.respond(packet, stream_host.as_mut()) {
@@ -495,9 +503,13 @@ replace(
                                                     let id = request.id;
                                                     let hdr = request.hdr;
                                                     let batch_video = request.batch_video;
+                                                    let control = conn.meetdesk_grant.as_ref()
+                                                        .is_some_and(|g| g.mode == crate::meetdesk_protocol::Mode::Control);
+                                                    let gamepad = control && request.gamepad;
+                                                    let touchscreen = control && request.touchscreen;
                                                     stream_start.spawn(async move {
                                                         let result = match display {
-                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, hdr, batch_video, output).await,
+                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, hdr, batch_video, gamepad, touchscreen, output).await,
                                                             None => Err(std::io::Error::other("selected display is unavailable")),
                                                         };
                                                         (id, result)
@@ -544,7 +556,17 @@ replace(
 replace(
     connection,
     "                Some((instant, value)) = rx_video.recv() => {",
-    """                Some(started) = stream_start.join_next(), if !stream_start.is_empty() => {
+    """                Some(result) = start_menu.join_next(), if !start_menu.is_empty() => {
+                    if !conn.meetdesk_grant.as_ref().is_some_and(|g| crate::meetdesk_session::grant_live(&g.id)) { break; }
+                    if let Ok(reply) = result {
+                        let mut misc = Misc::new();
+                        misc.set_meetdesk_start_menu_reply(reply);
+                        let mut message = Message::new();
+                        message.set_misc(misc);
+                        if conn.stream.send(&message).await.is_err() { break; }
+                    }
+                }
+                Some(started) = stream_start.join_next(), if !stream_start.is_empty() => {
                     if !conn.meetdesk_grant.as_ref().is_some_and(|grant| crate::meetdesk_session::grant_live(&grant.id)) {
                         break;
                     }
@@ -1672,7 +1694,6 @@ replace(io_loop, "                    let mut link = msgbox.link;", """         
                     }
                     let mut link = msgbox.link;""")
 
-replace("libs/base/protos/message.proto", "message FileEntry {", "message FileEntry {\n  string meetdesk_icon = 100;")
 replace("src/ui_cm_interface.rs",
         "let result = spawn_blocking(move || fs::read_dir(&path, include_hidden)).await;",
         """let result = spawn_blocking(move || {
@@ -1681,11 +1702,26 @@ replace("src/ui_cm_interface.rs",
         Ok::<_, hbb_common::anyhow::Error>(listing)
     }).await;""")
 
-# Each terminal manager owns the lifetime of its own group of PTYs.
+# Keep legacy PTY lifetimes. An opt-in terminal grant owns one resumable group.
+replace(connection, "    terminal_service_id: String,", "    terminal_service_id: String,\n    meetdesk_terminal_attachment: Option<crate::meetdesk_session::TerminalAttachment>,")
+replace(connection, '            terminal_service_id: "".to_owned(),', '            terminal_service_id: "".to_owned(),\n            meetdesk_terminal_attachment: None,')
 replace(connection, "                    self.terminal_service_id = terminal.service_id;",
         """                    if crate::meetdesk_session::active() {
                         self.terminal_service_id.clear();
                         self.terminal_persistent = false;
+                        if terminal.meetdesk_resume && lr.os_login.username.is_empty() {
+                            if let Some(grant) = self.meetdesk_grant.as_ref() {
+                                if grant.mode == crate::meetdesk_protocol::Mode::Terminal {
+                                    let Some(attachment) = crate::meetdesk_session::TerminalAttachment::acquire(grant) else {
+                                        self.send_login_error("原终端仍在连接，请稍后重试").await;
+                                        return false;
+                                    };
+                                    self.terminal_service_id = attachment.service_id().to_owned();
+                                    self.terminal_persistent = true;
+                                    self.meetdesk_terminal_attachment = Some(attachment);
+                                }
+                            }
+                        }
                     } else {
                         self.terminal_service_id = terminal.service_id;
                     }""")

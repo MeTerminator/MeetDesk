@@ -2136,6 +2136,17 @@ namespace input {
       return;
     }
 
+    // Managed streams carry keyboard and mouse input on the authorized desktop channel.
+    static const bool managed = std::getenv("MEETDESK_SUNSHINE_SESSION") != nullptr;
+    if (managed) {
+      const auto type = util::endian::little(header.magic);
+      const bool controller = config::input.controller && (type == MULTI_CONTROLLER_MAGIC_GEN5 || type == SS_CONTROLLER_ARRIVAL_MAGIC);
+      const bool touchscreen = config::input.mouse && type == SS_TOUCH_MAGIC;
+      if (!controller && !touchscreen) {
+        return;
+      }
+    }
+
     {
       std::lock_guard<std::mutex> lg(input->input_queue_lock);
       input->input_queue.push_back(std::move(input_data));

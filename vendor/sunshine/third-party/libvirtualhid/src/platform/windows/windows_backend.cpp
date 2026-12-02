@@ -2777,8 +2777,17 @@ namespace lvh::detail {
       }
 
       OperationStatus inject_locked(std::string_view operation) override {
+        auto frame = contacts_;
+        for (std::size_t index = 0; index < active_contacts_; ++index) {
+          auto &flags = frame[index].touchInfo.pointerInfo.pointerFlags;
+          // Each submitted contact needs a phase, including fingers held still
+          // while another finger goes down or up.
+          if (!(flags & pointer_edge_triggered_flags)) {
+            flags |= POINTER_FLAG_UPDATE;
+          }
+        }
         return inject_synthetic_pointer_input_locked(
-          contacts_.data(),
+          frame.data(),
           static_cast<UINT32>(active_contacts_),
           operation
         );

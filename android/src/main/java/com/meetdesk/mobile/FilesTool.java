@@ -4,6 +4,7 @@ import android.app.AlertDialog;
 import android.database.Cursor;
 import android.net.Uri;
 import android.provider.OpenableColumns;
+import android.provider.DocumentsContract;
 import android.widget.*;
 
 import com.google.protobuf.ByteString;
@@ -16,7 +17,35 @@ import java.util.concurrent.*;
 
 final class FilesTool implements DesktopSession.Tool {
     private final MainActivity ui;
-    private final LinearLayout entries;
+    private final ListView entries;
+    private final TextView empty;
+    private final Button filter, sort, hidden, go, up, back, forward;
+    private final ArrayDeque<DirectoryVisit> previousVisits = new ArrayDeque<>();
+    private final ArrayDeque<DirectoryVisit> nextVisits = new ArrayDeque<>();
+    private DirectoryVisit departure, returningTo;
+
+    static final class DirectoryVisit {
+        final String path, filter;
+        final boolean hidden;
+        final int order, firstRow, top;
+
+        DirectoryVisit(FilesTool tool) {
+            path = tool.directory;
+            filter = tool.query;
+            hidden = tool.showHidden;
+            order = tool.sortOrder;
+            firstRow = tool.entries.getFirstVisiblePosition();
+            android.view.View first = tool.entries.getChildAt(0);
+            top = first == null ? 0 : first.getTop() - tool.entries.getPaddingTop();
+        }
+    }
+    private boolean showHidden, requestedHidden;
+    private boolean loadingDirectory, haveDirectory, refreshAfterLoad;
+    private final DirectoryRows rows = new DirectoryRows();
+    private final List<FileEntry> listed = new ArrayList<>();
+    private final List<FileEntry> matches = new ArrayList<>();
+    private String query = "";
+    private int sortOrder;
     private final EditText path;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
     private volatile Wire wire;
@@ -26,14 +55,62 @@ final class FilesTool implements DesktopSession.Tool {
     private final java.util.concurrent.atomic.AtomicInteger next =
             new java.util.concurrent.atomic.AtomicInteger();
 
+    /** Stack controls on phones and share a row when the dialog has enough width. */
+    private static final class FileControls extends LinearLayout {
+        private final int wideWidth;
+
+        FileControls(MainActivity ui) {
+            super(ui);
+            wideWidth = ui.dp(640);
+            setOrientation(VERTICAL);
+        }
+
+        @Override
+        protected void onMeasure(int width, int height) {
+            boolean wide = MeasureSpec.getSize(width) >= wideWidth;
+            if (getOrientation() != (wide ? HORIZONTAL : VERTICAL)) {
+                setOrientation(wide ? HORIZONTAL : VERTICAL);
+                for (int i = 0; i < getChildCount(); i++) {
+                    LayoutParams item = (LayoutParams) getChildAt(i).getLayoutParams();
+                    item.width = wide ? 0 : LayoutParams.MATCH_PARENT;
+                    item.weight = wide ? 1 : 0;
+                }
+            }
+            super.onMeasure(width, height);
+        }
+    }
+
+    private boolean downloadOffsets, uploadOffsets;
+    private final android.content.SharedPreferences uploadRecovery;
+
+    private static final class DownloadPart {
+        File file, checkpoint;
+        long size, modified;
+    }
+
     private static final class Transfer {
         final int id;
         final String name;
         final boolean upload;
+        Uri folder;
         File temp;
         OutputStream out;
-        long size, received;
-        boolean sending;
+        volatile long size, received;
+        long nextProgress;
+        boolean sending, finishing;
+        boolean preservePart;
+        DownloadPart part;
+        volatile boolean stopped;
+        boolean uploadPaused, resumeUpload;
+        long uploadModified;
+        String recoveryKey, recoveryValue;
+
+        synchronized void setUploadPaused(boolean value) {
+            uploadPaused = value;
+            if (!value) notifyAll();
+        }
+        FileEntry download;
+        String remotePath;
 
         Transfer(int id, String name, boolean upload) {
             this.id = id;
@@ -45,46 +122,62 @@ final class FilesTool implements DesktopSession.Tool {
             try {
                 if (out != null) out.close();
             } catch (IOException ignored) {
+                if (part != null) part.modified = 0;
             }
+            out = null;
             if (temp != null) temp.delete();
+            if (part != null && !preservePart && part.file != null) part.file.delete();
         }
     }
 
     private final MainActivity.FileLocation initial;
+    private final TransferHistory history;
+    private final Button queueButton, upload, create, media;
+    private final ArrayDeque<Map.Entry<Uri, String>> waiting = new ArrayDeque<>();
+    private final Button batch;
+    private AlertDialog queueDialog, uploadPrompt;
+    private boolean readingSelections, paused;
+    private Transfer retry;
+    private final List<Uri> selections;
 
     FilesTool(
             MainActivity ui,
             LinearLayout body,
-            java.util.function.Consumer<String> chooseUpload,
-            MainActivity.FileLocation initial) {
+            java.util.function.BiConsumer<MainActivity.FileLocation, Boolean> chooseUpload,
+            MainActivity.FileLocation initial,
+            TransferHistory history) {
         this.initial = initial;
+        previousVisits.addAll(initial.previous);
+        nextVisits.addAll(initial.forward);
+        returningTo = initial.current;
+        requestedHidden = returningTo != null && returningTo.hidden;
+        selections = new ArrayList<>(initial.selections);
+        this.history = history;
+        uploadRecovery = ui.getSharedPreferences("upload-recovery", 0);
         this.ui = ui;
         path = new EditText(ui);
         path.setSingleLine();
         path.setHint("远端目录");
-        body.addView(path);
+        FileControls navigation = new FileControls(ui);
+        body.addView(navigation);
+        navigation.addView(path);
         LinearLayout nav = new LinearLayout(ui);
-        body.addView(nav);
-        Button go = ui.button("前往", () -> browse(path.getText().toString()));
-        nav.addView(go);
-        nav.addView(
-                ui.button(
-                        "上级",
-                        () -> {
-                            String dir = directory;
-                            int cut = dir.lastIndexOf(separator);
-                            String parent = cut <= 0 ? separator : dir.substring(0, cut);
-                            if (parent.length() == 2 && parent.endsWith(":")) parent += separator;
-                            browse(parent);
-                        }));
-        nav.addView(
-                ui.button(
-                        "上传",
-                        () -> {
-                            if (!available()) return;
-                            chooseUpload.accept(directory);
-                        }));
-        Button create =
+        navigation.addView(nav);
+        back = ui.button("后退", () -> revisit(previousVisits));
+        forward = ui.button("前进", () -> revisit(nextVisits));
+        nav.addView(back, new LinearLayout.LayoutParams(0, -2, 1));
+        nav.addView(forward, new LinearLayout.LayoutParams(0, -2, 1));
+        go = ui.button("前往", () -> browse(path.getText().toString()));
+        nav.addView(go, new LinearLayout.LayoutParams(0, -2, 1));
+        up = ui.button("上级", () -> browse(parentDirectory(directory, separator)));
+        nav.addView(up, new LinearLayout.LayoutParams(0, -2, 1));
+        upload = ui.button("上传", () -> {
+            if (available()) chooseUpload.accept(location(directory), false);
+        });
+        nav.addView(upload, new LinearLayout.LayoutParams(0, -2, 1));
+        for (int i = 0; i < nav.getChildCount(); i++)
+            nav.getChildAt(i).setPadding(ui.dp(2), 0, ui.dp(2), 0);
+        create =
                 ui.button(
                         "新建目录",
                         () ->
@@ -102,16 +195,232 @@ final class FilesTool implements DesktopSession.Tool {
                                                                                 .setPath(
                                                                                         child(
                                                                                                 name))))));
-        body.addView(create);
-        ScrollView scroll = new ScrollView(ui);
-        body.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        entries = new LinearLayout(ui);
-        entries.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(entries);
+        LinearLayout transfers = new LinearLayout(ui);
+        HorizontalScrollView shortcuts = new HorizontalScrollView(ui);
+        shortcuts.addView(transfers);
+        FileControls operations = new FileControls(ui);
+        body.addView(operations);
+        operations.addView(shortcuts);
+        batch = ui.button("多选下载", this::selectDownloads);
+        transfers.addView(batch);
+        transfers.addView(create);
+        media = ui.button("照片与视频", () -> {
+            if (available()) chooseUpload.accept(location(directory), true);
+        });
+        transfers.addView(media);
+        filter = ui.button("筛选文件", this::filterDialog);
+        transfers.addView(filter);
+        sort = ui.button("排序", () -> new AlertDialog.Builder(ui)
+                .setTitle("目录排序")
+                .setSingleChoiceItems(new String[] {"名称 A–Z", "名称 Z–A", "最近修改", "文件从大到小"},
+                        sortOrder, (dialog, which) -> {
+                            sortOrder = which;
+                            sortEntries();
+                            updateMatches(true);
+                            dialog.dismiss();
+                        })
+                .setNegativeButton("取消", null)
+                .show());
+        transfers.addView(sort);
+        hidden = ui.button("显示隐藏项", () -> browse(directory, !showHidden));
+        transfers.addView(hidden);
+        LinearLayout records = new LinearLayout(ui);
+        operations.addView(records);
+        queueButton = ui.button("传输中 · 0", this::showQueue);
+        Button sent = ui.button("已发送", () -> history.show(true, target -> {
+            if (loadingDirectory) ui.toolStatus("正在读取目录，请稍后再试");
+            else browse(target);
+        }));
+        Button received = ui.button("已接收", () -> history.show(false, location -> {
+            if (available()) openReceived(Uri.parse(location));
+        }));
+        for (Button button : new Button[] {queueButton, received, sent})
+            records.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        history.bindCounts(sent, received);
+        readingSelections = !initial.selections.isEmpty();
+        renderQueue();
+        FrameLayout contents = new FrameLayout(ui);
+        body.addView(contents, new LinearLayout.LayoutParams(-1, 0, 1));
+        entries = new ListView(ui);
+        entries.setDivider(null);
+        contents.addView(entries);
+        empty = new TextView(ui);
+        empty.setGravity(android.view.Gravity.CENTER);
+        empty.setText("正在读取目录…");
+        contents.addView(empty);
+        entries.setEmptyView(empty);
+        entries.setAdapter(rows);
+        showDirectoryLoading(initial.path);
+        path.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                if (!loadingDirectory) displayDirectoryState();
+            }
+            public void afterTextChanged(android.text.Editable s) {}
+        });
+    }
+
+    private MainActivity.FileLocation location(String source) {
+        MainActivity.FileLocation location = new MainActivity.FileLocation(initial.device, initial.name, source);
+        location.previous.addAll(previousVisits);
+        location.forward.addAll(nextVisits);
+        if (haveDirectory && directory.equals(source)) location.current = new DirectoryVisit(this);
+        return location;
+    }
+
+    private void openReceived(Uri uri) {
+        task(() -> {
+            String mime;
+            android.content.ContentResolver resolver = ui.getContentResolver();
+            try (android.content.res.AssetFileDescriptor file = resolver.openAssetFileDescriptor(uri, "r")) {
+                if (file == null) throw new IOException();
+                mime = resolver.getType(uri);
+            } catch (IOException | RuntimeException e) {
+                ui.runOnUiThread(() -> {
+                    if (!closed) ui.toolStatus(e instanceof SecurityException
+                            ? "文件读取权限已失效" : "无法读取文件，请检查文件是否已移动或删除");
+                });
+                return;
+            }
+            ui.runOnUiThread(() -> {
+                if (!closed && available()) ui.openReceived(uri, mime,
+                        location(directory));
+            });
+        });
+    }
+
+    private void showQueue() {
+        queueDialog = new AlertDialog.Builder(ui)
+                .setTitle("传输中")
+                .setNeutralButton("全部暂停", null)
+                .setNegativeButton("全部取消", null)
+                .setMessage("")
+                .setPositiveButton("关闭", null)
+                .create();
+        queueDialog.setOnDismissListener(dialog -> queueDialog = null);
+        queueDialog.show();
+        queueDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+            if (paused) {
+                paused = false;
+                Transfer current = job;
+                if (current != null && current.upload) current.setUploadPaused(false);
+                nextTransfer();
+            } else {
+                paused = true;
+                stopCurrent(true);
+                renderQueue();
+            }
+        });
+        queueDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+            new AlertDialog.Builder(ui).setMessage("取消当前文件及队列中所有待传文件？")
+                    .setNegativeButton("返回", null)
+                    .setPositiveButton("全部取消", (d, which) -> {
+                        paused = false;
+                        discardRetry();
+                        readingSelections = false;
+                        initial.selections.clear();
+                        waiting.clear();
+                        initial.downloads.clear();
+                        stopCurrent(false);
+                        renderQueue();
+                    }).show();
+        });
+        renderQueue();
+    }
+
+    private void stopCurrent(boolean requeue) {
+        Transfer j = job;
+        if (j == null) return;
+        synchronized (j) {
+            if (j.finishing || j.stopped) return;
+            if (requeue && j.upload) {
+                j.setUploadPaused(true);
+                return;
+            }
+            j.preservePart = requeue && downloadOffsets;
+            j.stopped = true;
+            job = null;
+            j.setUploadPaused(false);
+        }
+        if (requeue) retry = j;
+        try {
+            files.execute(() -> {
+                try {
+                    if (!closed) action(FileAction.newBuilder().setCancel(FileTransferCancel.newBuilder().setId(j.id)));
+                } catch (IOException e) {
+                    if (!closed) ui.toolStatus(e.getMessage());
+                } finally {
+                    forgetUpload(j);
+                    j.discard();
+                }
+            });
+        } catch (RejectedExecutionException ignored) {
+            j.discard();
+        }
+    }
+
+    private void discardRetry() {
+        Transfer item = retry;
+        retry = null;
+        if (item != null && item.preservePart) files.execute(() -> {
+            if (item.part.file != null) item.part.file.delete();
+        });
+    }
+
+    private void renderQueue() {
+        if (closed) return;
+        Transfer current = job;
+        int count = waiting.size() + initial.downloads.size() + (current == null ? 0 : 1);
+        if (retry != null) count++;
+        if (readingSelections) count += initial.selections.size();
+        queueButton.setText("传输中 · " + count);
+        if (count == 0) paused = false;
+        if (queueDialog == null) return;
+        queueDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(count > 0);
+        queueDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(count > 0);
+        queueDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText(paused ? "全部继续" : "全部暂停");
+        ArrayList<String> lines = new ArrayList<>();
+        if (current != null) {
+            long size = current.size;
+            String progress = size <= 0 ? "" : " · " + Math.round(100.0 * current.received / size) + "%";
+            lines.add((current.upload ? "发送" : "接收") + progress + "\n" + current.name);
+        }
+        if (retry != null) lines.add("已暂停 · " + retry.name + (retry.preservePart ? "（继续时核对文件并续传）" : "（继续时重新传输此文件）"));
+        else if (paused) lines.add("队列已暂停");
+        if (readingSelections) lines.add("正在读取所选文件…");
+        for (Map.Entry<Uri, String> item : waiting) lines.add("等待发送 · " + item.getValue());
+        for (FileEntry entry : initial.downloads) lines.add("等待接收 · " + entry.getName());
+        Transfer download = current != null ? current : retry;
+        if (downloadOffsets && download != null && !download.upload && download.received > 0)
+            lines.add("断线后，重新连接此设备并下载同一文件可继续传输。");
+        if (uploadOffsets && current != null && current.upload && current.received > 0)
+            lines.add("断线后，在同一远端目录重新选择原文件，可从主机保留的位置继续发送。");
+        queueDialog.setMessage(lines.isEmpty() ? "暂无进行中的传输" : android.text.TextUtils.join("\n\n", lines));
+    }
+
+    static String parentDirectory(String path, String separator) {
+        boolean windows = separator.equals("\\");
+        if (windows && (path.isEmpty() || path.equals("/"))) return "/";
+        String dir = windows ? path.replace('/', '\\') : path;
+        while (dir.endsWith(separator) && dir.length() > 1)
+            dir = dir.substring(0, dir.length() - 1);
+        int cut = dir.lastIndexOf(separator);
+        if (windows && dir.startsWith("\\\\") && dir.indexOf('\\', 2) >= cut) return "/";
+        if (cut < 1) return "/";
+        String parent = dir.substring(0, cut);
+        if (windows && parent.length() == 2 && parent.endsWith(":")) return parent + separator;
+        return parent;
+    }
+
+    private void setDirectoryWritable(boolean enabled) {
+        upload.setEnabled(enabled);
+        create.setEnabled(enabled);
+        media.setEnabled(enabled);
     }
 
     private String child(String name) {
-        return directory + (directory.endsWith(separator) ? "" : separator) + name;
+        String base = separator.equals("\\") ? directory.replace('/', '\\') : directory;
+        return base + (base.endsWith(separator) ? "" : separator) + name;
     }
 
     private interface NamedAction {
@@ -141,13 +450,39 @@ final class FilesTool implements DesktopSession.Tool {
                 .show();
     }
 
-    private void itemMenu(String full, String name, boolean folder) {
+    private void properties(FileEntry entry, String full) {
+        String type;
+        switch (entry.getEntryType()) {
+            case Dir: type = "文件夹"; break;
+            case DirLink: type = "文件夹链接"; break;
+            case FileLink: type = "文件链接"; break;
+            default: type = "文件"; break;
+        }
+        StringBuilder info = new StringBuilder(full).append("\n类型 · ").append(type);
+        if (entry.getIsHidden()) info.append("\n属性 · 隐藏");
+        if (entry.getEntryTypeValue() >= 4)
+            info.append("\n大小 · ").append(java.text.NumberFormat.getIntegerInstance().format(entry.getSize())).append(" 字节");
+        long modified = entry.getModifiedTime();
+        if (modified > 0 && modified <= Long.MAX_VALUE / 1000)
+            info.append("\n修改时间 · ").append(java.text.DateFormat.getDateTimeInstance().format(new Date(modified * 1000)));
+        new AlertDialog.Builder(ui).setTitle(entry.getName()).setMessage(info)
+                .setPositiveButton("关闭", null).show();
+    }
+
+    private void itemMenu(FileEntry entry) {
+        String name = entry.getName();
+        String full = entryPath(entry);
+        boolean folder = entry.getEntryTypeValue() < 4;
         if (!available()) return;
         new AlertDialog.Builder(ui)
                 .setTitle(name)
                 .setItems(
-                        new String[] {"重命名", "删除"},
+                        new String[] {"重命名", "删除", "属性"},
                         (d, which) -> {
+                            if (which == 2) {
+                                properties(entry, full);
+                                return;
+                            }
                             if (which == 0)
                                 nameDialog(
                                         "重命名",
@@ -199,7 +534,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private boolean available() {
-        if (wire == null || job != null) {
+        if (wire == null || job != null || retry != null || paused || readingSelections || !waiting.isEmpty() || !initial.downloads.isEmpty()) {
             ui.toolStatus("请等待当前操作结束");
             return false;
         }
@@ -207,6 +542,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private void task(Work work) {
+        Transfer owner = job;
         if (closed) return;
         try {
             files.execute(
@@ -214,7 +550,8 @@ final class FilesTool implements DesktopSession.Tool {
                         try {
                             if (!closed) work.run();
                         } catch (Exception e) {
-                            cancel();
+                            if (owner != null && owner.stopped) return;
+                            cancel(owner, false);
                             ui.toolStatus(e.getMessage());
                         }
                     });
@@ -226,24 +563,116 @@ final class FilesTool implements DesktopSession.Tool {
         void run() throws Exception;
     }
 
+    private void showDirectoryLoading(String target) {
+        loadingDirectory = true;
+        path.setError(null);
+        path.setText(target);
+        displayDirectoryState();
+    }
+
+    private void displayDirectoryState() {
+        boolean editing = !loadingDirectory && !directory.contentEquals(path.getText());
+        boolean confirmed = haveDirectory && !loadingDirectory && !editing;
+        path.setEnabled(!loadingDirectory);
+        go.setEnabled(!loadingDirectory);
+        back.setEnabled(!loadingDirectory && !previousVisits.isEmpty());
+        forward.setEnabled(!loadingDirectory && !nextVisits.isEmpty());
+        up.setEnabled(!loadingDirectory && haveDirectory);
+        batch.setEnabled(confirmed && matches.stream().anyMatch(e -> e.getEntryTypeValue() >= 4 && validName(e.getName())));
+        filter.setEnabled(confirmed);
+        sort.setEnabled(confirmed);
+        hidden.setEnabled(confirmed);
+        hidden.setText(showHidden ? "不显示隐藏项" : "显示隐藏项");
+        setDirectoryWritable(confirmed && (!separator.equals("\\") || !directory.equals("/")));
+        boolean showRows = confirmed && !matches.isEmpty();
+        entries.setVisibility(showRows ? android.view.View.VISIBLE : android.view.View.GONE);
+        empty.setVisibility(showRows ? android.view.View.GONE : android.view.View.VISIBLE);
+        if (loadingDirectory) empty.setText("正在读取目录…");
+        else if (editing) empty.setText("点「前往」打开此路径");
+        else if (!haveDirectory) empty.setText("目录读取失败，请输入路径重试");
+        else empty.setText(query.isEmpty() ? "目录为空" : "没有匹配「" + query + "」的文件或文件夹");
+    }
+
+    private void finishDirectoryLoad() {
+        if (haveDirectory) path.setText(directory);
+        loadingDirectory = false;
+        displayDirectoryState();
+        if (refreshAfterLoad) {
+            refreshAfterLoad = false;
+            if (haveDirectory) browse(directory);
+        }
+    }
+
+    private void directoryFailed(String reason) {
+        if (closed) return;
+        departure = returningTo = null;
+        String failed = path.getText().toString();
+        finishDirectoryLoad();
+        String message = "无法读取" + (failed.isEmpty() ? "目录" : " " + failed) + " · " + reason;
+        path.setError(message);
+        Toast.makeText(ui, message, Toast.LENGTH_LONG).show();
+    }
+
+    private void refreshDirectory() {
+        ui.runOnUiThread(() -> {
+            if (closed) return;
+            if (loadingDirectory) refreshAfterLoad = true;
+            else if (haveDirectory) browse(directory);
+        });
+    }
+
     private void browse(String target) {
-        if (wire != null)
-            task(
-                    () ->
-                            action(
-                                    FileAction.newBuilder()
-                                            .setReadDir(ReadDir.newBuilder().setPath(target))));
+        browse(target, showHidden);
+    }
+
+    private void browse(String target, boolean includeHidden) {
+        requestDirectory(target, includeHidden, null);
+    }
+
+    boolean navigateBack() {
+        if (closed || previousVisits.isEmpty()) return false;
+        revisit(previousVisits);
+        return true;
+    }
+
+    private void revisit(ArrayDeque<DirectoryVisit> visits) {
+        DirectoryVisit visit = visits.peekLast();
+        if (visit != null) requestDirectory(visit.path, visit.hidden, visit);
+    }
+
+    private void requestDirectory(String target, boolean includeHidden, DirectoryVisit visit) {
+        if (wire == null || loadingDirectory || closed) return;
+        departure = haveDirectory ? new DirectoryVisit(this) : null;
+        returningTo = visit;
+        requestedHidden = includeHidden;
+        showDirectoryLoading(target);
+        task(() -> {
+            try {
+                action(FileAction.newBuilder().setReadDir(ReadDir.newBuilder().setPath(target).setIncludeHidden(includeHidden)));
+            } catch (IOException e) {
+                ui.runOnUiThread(() -> directoryFailed(e.getMessage()));
+            }
+        });
     }
 
     public void connected(Wire w, PeerInfo info) throws IOException {
         wire = w;
+        String platform = info.getPlatform();
+        boolean desktop = "windows".equalsIgnoreCase(platform) || "linux".equalsIgnoreCase(platform)
+                || "macos".equalsIgnoreCase(platform);
+        uploadOffsets = desktop && DesktopSession.versionAtLeast(info.getVersion(), 1, 4, 2);
+        downloadOffsets = desktop && DesktopSession.versionAtLeast(info.getVersion(), 1, 4, 2);
+        if (!downloadOffsets && !info.getPlatformAdditions().isEmpty()) {
+            try { downloadOffsets = new org.json.JSONObject(info.getPlatformAdditions()).optBoolean("meetdesk_download_offsets"); }
+            catch (org.json.JSONException ignored) {}
+        }
         separator = info.getPlatform().equalsIgnoreCase("windows") ? "\\" : "/";
         action(
                 FileAction.newBuilder()
                         .setReadDir(
-                                ReadDir.newBuilder().setPath(initial == null ? "" : initial.path)));
-        if (initial != null && initial.selection != null)
-            ui.runOnUiThread(() -> picked(initial.selection, initial.path));
+                                ReadDir.newBuilder().setPath(initial.path).setIncludeHidden(requestedHidden)));
+        if (!selections.isEmpty()) task(this::readSelections);
+        else if (initial.downloadFolder != null) ui.runOnUiThread(this::nextTransfer);
     }
 
     private void action(FileAction.Builder a) throws IOException {
@@ -256,41 +685,152 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void list(FileDirectory dir) {
         if (closed) return;
+        boolean changed = !directory.equals(dir.getPath());
+        DirectoryVisit restore = returningTo;
+        // Login can deliver the host's home listing before our explicit ReadDir reply.
+        // Only the requested directory can restore the picker return position.
+        if (restore != null && restore == initial.current && !restore.path.equals(dir.getPath())) {
+            if (!separator.equals("\\") || !restore.path.equalsIgnoreCase(dir.getPath())) return;
+        }
+        if (restore != null) {
+            if (restore != initial.current) {
+                boolean backward = previousVisits.peekLast() == restore;
+                (backward ? previousVisits : nextVisits).removeLast();
+                if (departure != null) (backward ? nextVisits : previousVisits).addLast(departure);
+            }
+            sortOrder = restore.order;
+            query = restore.filter;
+        } else if (changed) {
+            query = "";
+            if (departure != null) {
+                if (previousVisits.size() == 64) previousVisits.removeFirst();
+                previousVisits.addLast(departure);
+                nextVisits.clear();
+            }
+        }
+        departure = returningTo = null;
+        showHidden = requestedHidden;
         directory = dir.getPath();
-        path.setText(directory);
-        entries.removeAllViews();
-        List<FileEntry> items = new ArrayList<>(dir.getEntriesList());
-        items.sort(
-                Comparator.comparing((FileEntry e) -> e.getEntryTypeValue() >= 4)
-                        .thenComparing(FileEntry::getName, String.CASE_INSENSITIVE_ORDER));
-        for (FileEntry entry : items) {
-            String name = entry.getName();
-            if (entry.getEntryType() != FileType.DirDrive && !validName(name)) continue;
+        haveDirectory = true;
+        listed.clear();
+        for (FileEntry item : dir.getEntriesList())
+            if (item.getEntryType() == FileType.DirDrive || validName(item.getName())) listed.add(item);
+        sortEntries();
+        updateMatches(changed);
+        finishDirectoryLoad();
+        if (restore != null && !matches.isEmpty())
+            entries.setSelectionFromTop(Math.min(restore.firstRow, matches.size() - 1), restore.top);
+    }
+
+    private void sortEntries() {
+        Comparator<FileEntry> name = Comparator.comparing(FileEntry::getName, String.CASE_INSENSITIVE_ORDER);
+        Comparator<FileEntry> order = name;
+        if (sortOrder == 1) order = name.reversed();
+        else if (sortOrder == 2) order = Comparator.comparingLong(FileEntry::getModifiedTime).reversed().thenComparing(name);
+        else if (sortOrder == 3) order = Comparator.comparingLong(FileEntry::getSize).reversed().thenComparing(name);
+        listed.sort(Comparator.comparing((FileEntry entry) -> entry.getEntryTypeValue() >= 4).thenComparing(order));
+    }
+
+    private void filterDialog() {
+        EditText field = new EditText(ui);
+        field.setSingleLine();
+        field.setHint("输入当前目录中的文件或文件夹名称");
+        field.setText(query);
+        field.selectAll();
+        LinearLayout form = new LinearLayout(ui);
+        form.setOrientation(LinearLayout.VERTICAL);
+        form.setPadding(ui.dp(20), 0, ui.dp(20), 0);
+        form.addView(field);
+        TextView count = new TextView(ui);
+        form.addView(count);
+        Runnable preview = () -> {
+            String needle = field.getText().toString().trim().toLowerCase(Locale.ROOT);
+            int total = 0;
+            for (FileEntry entry : listed) if (matchesName(entry, needle)) total++;
+            count.setText("匹配 " + total + " 项，共 " + listed.size() + " 项");
+        };
+        field.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) { preview.run(); }
+            public void afterTextChanged(android.text.Editable s) {}
+        });
+        preview.run();
+        AlertDialog dialog = new AlertDialog.Builder(ui)
+                .setTitle("筛选当前目录")
+                .setView(form)
+                .setPositiveButton("筛选", (d, w) -> {
+                    query = field.getText().toString().trim();
+                    updateMatches(true);
+                })
+                .setNeutralButton("清除", (d, w) -> {
+                    query = "";
+                    updateMatches(true);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH);
+        field.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId != android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) return false;
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).performClick();
+            return true;
+        });
+    }
+
+    private static boolean matchesName(FileEntry entry, String needle) {
+        return needle.isEmpty() || entry.getName().toLowerCase(Locale.ROOT).contains(needle);
+    }
+
+    private void updateMatches(boolean resetScroll) {
+        matches.clear();
+        String needle = query.toLowerCase(Locale.ROOT);
+        for (FileEntry entry : listed)
+            if (matchesName(entry, needle))
+                matches.add(entry);
+        filter.setText(query.isEmpty() ? "筛选文件" : "筛选 · " + matches.size());
+        rows.notifyDataSetChanged();
+        displayDirectoryState();
+        if (resetScroll) entries.setSelection(0);
+    }
+
+    private String entryPath(FileEntry entry) {
+        String name = entry.getName();
+        if (entry.getEntryType() == FileType.DirDrive)
+            return name.endsWith(separator) ? name : name + separator;
+        return child(name);
+    }
+
+    private final class DirectoryRows extends BaseAdapter {
+        public int getCount() { return matches.size(); }
+        public FileEntry getItem(int position) { return matches.get(position); }
+        public long getItemId(int position) { return position; }
+
+        public android.view.View getView(int position, android.view.View recycled, android.view.ViewGroup parent) {
+            FileEntry entry = getItem(position);
             boolean folder = entry.getEntryTypeValue() < 4;
-            String full =
-                    entry.getEntryType() == FileType.DirDrive
-                            ? name
-                            : directory + (directory.endsWith(separator) ? "" : separator) + name;
-            Button b =
-                    ui.button(
-                            (folder ? "▸  " : "↓  ") + name,
-                            () -> {
-                                if (folder) browse(full);
-                                else download(full, entry);
-                            });
-            if (entry.getEntryType() != FileType.DirDrive)
-                b.setOnLongClickListener(
-                        v -> {
-                            itemMenu(full, name, folder);
-                            return true;
-                        });
-            b.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
-            entries.addView(b);
+            String label = (folder ? "▸  " : "↓  ") + entry.getName();
+            Runnable open = () -> {
+                if (folder) browse(entryPath(entry));
+                else download(entryPath(entry), entry);
+            };
+            Button button = (Button) recycled;
+            if (button == null) {
+                button = ui.button(label, open);
+                button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+            } else {
+                button.setText(label);
+                button.setOnClickListener(v -> open.run());
+            }
+            button.setOnLongClickListener(entry.getEntryType() == FileType.DirDrive ? null : v -> {
+                itemMenu(entry);
+                return true;
+            });
+            button.setLongClickable(entry.getEntryType() != FileType.DirDrive);
+            return button;
         }
     }
 
     static boolean validName(String name) {
-        return !name.isEmpty()
+        return name != null && !name.isEmpty()
                 && !name.equals(".")
                 && !name.equals("..")
                 && !name.contains("/")
@@ -300,14 +840,49 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void download(String full, FileEntry entry) {
         if (!available()) return;
+        startDownload(full, entry, null, null);
+    }
+
+    private void selectDownloads() {
+        if (!available()) return;
+        List<FileEntry> candidates = new ArrayList<>();
+        for (FileEntry e : matches)
+            if (e.getEntryTypeValue() >= 4 && validName(e.getName())) candidates.add(e);
+        String[] names = candidates.stream().map(FileEntry::getName).toArray(String[]::new);
+        boolean[] selected = new boolean[names.length];
+        String source = directory;
+        AlertDialog dialog = new AlertDialog.Builder(ui)
+                .setTitle("选择要下载的文件")
+                .setMultiChoiceItems(names, selected, (d, i, checked) -> {
+                    boolean any = false;
+                    for (boolean picked : selected) any |= picked;
+                    ((AlertDialog) d).getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(any);
+                })
+                .setPositiveButton("选择保存目录", (d, w) -> {
+                    MainActivity.FileLocation destination = location(source);
+                    for (int i = 0; i < selected.length; i++)
+                        if (selected[i]) destination.downloads.add(candidates.get(i));
+                    ui.chooseDownloadFolder(destination);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+    }
+
+    private void startDownload(String full, FileEntry entry, Uri folder, DownloadPart previous) {
         Transfer j = new Transfer(next.incrementAndGet(), entry.getName(), false);
+        j.folder = folder;
+        j.part = previous == null ? new DownloadPart() : previous;
+        j.download = entry;
+        j.remotePath = full;
         j.size = entry.getSize();
         job = j;
+        renderQueue();
         ui.toolStatus("正在接收 " + j.name);
         task(
                 () -> {
-                    j.temp = File.createTempFile("download-", ".part", ui.getCacheDir());
-                    j.out = new BufferedOutputStream(new FileOutputStream(j.temp));
+                    if (j.stopped) return;
+                    if (j.part.file == null) j.part.file = File.createTempFile("download-", ".part", ui.getCacheDir());
                     action(
                             FileAction.newBuilder()
                                     .setSend(
@@ -317,41 +892,76 @@ final class FilesTool implements DesktopSession.Tool {
                 });
     }
 
-    private void picked(Uri uri, String dest) {
-        if (!closed && available()) {
-            String name = null;
-            try (Cursor c =
-                    ui.getContentResolver()
-                            .query(
-                                    uri,
-                                    new String[] {OpenableColumns.DISPLAY_NAME},
-                                    null,
-                                    null,
-                                    null)) {
-                if (c != null && c.moveToFirst()) name = c.getString(0);
+    private void readSelections() {
+        List<Map.Entry<Uri, String>> selected = new ArrayList<>();
+        for (Uri uri : selections) {
+            if (closed) return;
+            try (Cursor c = ui.getContentResolver().query(
+                    uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
+                if (c != null && c.moveToFirst() && validName(c.getString(0)))
+                    selected.add(new AbstractMap.SimpleImmutableEntry<>(uri, c.getString(0)));
+            } catch (RuntimeException ignored) {
+                // A provider may revoke a selection while the file session reconnects.
             }
-            if (name == null || !validName(name)) {
-                ui.toolStatus("文件名无效");
-                return;
-            }
-            Transfer j = new Transfer(next.incrementAndGet(), name, true);
+        }
+        ui.runOnUiThread(() -> {
+            if (closed) return;
+            if (!readingSelections) return;
+            int skipped = selections.size() - selected.size();
+            if (skipped > 0) Toast.makeText(ui, skipped + " 个文件不可用", Toast.LENGTH_SHORT).show();
+            initial.selections.clear();
+            readingSelections = false;
+            waiting.addAll(selected);
+            nextTransfer();
+        });
+    }
+
+    private void nextTransfer() {
+        if (closed) return;
+        if (paused) {
+            renderQueue();
+            return;
+        }
+        if (job == null && retry != null) {
+            Transfer item = retry;
+            retry = null;
+            startDownload(item.remotePath, item.download, item.folder, item.preservePart ? item.part : null);
+            return;
+        }
+        if (job == null && !initial.downloads.isEmpty()) {
+            FileEntry entry = initial.downloads.removeFirst();
+            String prefix = initial.path.endsWith(separator) || initial.path.endsWith("/")
+                    ? initial.path : initial.path + separator;
+            startDownload(prefix + entry.getName(), entry, initial.downloadFolder, null);
+            return;
+        }
+        if (job == null && !waiting.isEmpty()) {
+            Map.Entry<Uri, String> item = waiting.removeFirst();
+            Uri uri = item.getKey();
+            String dest = initial.path;
+            Transfer j = new Transfer(next.incrementAndGet(), item.getValue(), true);
             job = j;
             ui.toolStatus("正在准备 " + j.name);
             task(
                     () -> {
+                        if (j.stopped) return;
                         j.temp = File.createTempFile("upload-", ".part", ui.getCacheDir());
+                        java.security.MessageDigest hash = uploadOffsets
+                                ? java.security.MessageDigest.getInstance("SHA-256") : null;
                         try (InputStream in = ui.getContentResolver().openInputStream(uri);
                                 OutputStream out = new FileOutputStream(j.temp)) {
-                            copy(in, out);
+                            if (in == null) throw new IOException("无法读取所选文件");
+                            copy(hash == null ? in : new java.security.DigestInputStream(in, hash), out, j);
+                            if (!uploadReady(j)) return;
                         }
                         j.size = j.temp.length();
-                        long modified = System.currentTimeMillis() / 1000;
+                        prepareUploadVersion(j, dest, hash);
                         FileEntry file =
                                 FileEntry.newBuilder()
                                         .setEntryType(FileType.File)
                                         .setName(j.name)
                                         .setSize(j.size)
-                                        .setModifiedTime(modified)
+                                        .setModifiedTime(j.uploadModified)
                                         .build();
                         action(
                                 FileAction.newBuilder()
@@ -367,36 +977,108 @@ final class FilesTool implements DesktopSession.Tool {
                                                 FileTransferDigest.newBuilder()
                                                         .setId(j.id)
                                                         .setFileSize(j.size)
-                                                        .setLastModified(modified)));
+                                                        .setIsResume(j.resumeUpload)
+                                                        .setLastModified(j.uploadModified)));
                     });
         }
+        renderQueue();
     }
 
-    private void copy(InputStream in, OutputStream out) throws IOException {
+    private void copy(InputStream in, OutputStream out, Transfer j) throws IOException {
         if (in == null || out == null) throw new IOException("无法访问所选文件");
         byte[] buffer = new byte[65536];
         int n;
         while ((n = in.read(buffer)) != -1) {
             if (closed) throw new IOException("会话已断开");
+            if (j.stopped || (j.upload && !uploadReady(j))) return;
             out.write(buffer, 0, n);
         }
     }
 
-    private void upload(Transfer j, boolean skip) {
+    private boolean uploadReady(Transfer j) throws InterruptedIOException {
+        synchronized (j) {
+            while (j.uploadPaused && job == j && !closed) {
+                try {
+                    j.wait();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("上传已中断");
+                }
+            }
+            return job == j && !closed && !j.stopped;
+        }
+    }
+
+    private void prepareUploadVersion(Transfer j, String directory, java.security.MessageDigest hash) {
+        long now = System.currentTimeMillis() / 1000;
+        j.uploadModified = now;
+        if (hash == null) return;
+        String fingerprint = Base64.getEncoder().encodeToString(hash.digest());
+        String path = separator.equals("\\") ? directory.replace('/', '\\') : directory;
+        String scope = new org.json.JSONArray().put(history.key).put(path).put(j.name).toString();
+        j.recoveryKey = Base64.getEncoder().encodeToString(hash.digest(
+                scope.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        String previous = uploadRecovery.getString(j.recoveryKey, "");
+        int split = previous.lastIndexOf(':');
+        if (split > 0) {
+            try {
+                long timestamp = Long.parseLong(previous.substring(split + 1));
+                // The host identifies the staged version by size and whole seconds.
+                // Distinguish a same-size edit even when both selections occur in one second.
+                if (timestamp > now - TimeUnit.DAYS.toSeconds(2) && timestamp < now + TimeUnit.DAYS.toSeconds(1)) {
+                    j.resumeUpload = fingerprint.equals(previous.substring(0, split));
+                    j.uploadModified = j.resumeUpload ? timestamp : Math.max(now, timestamp + 1);
+                }
+            } catch (NumberFormatException ignored) {}
+        }
+        j.recoveryValue = fingerprint + ":" + j.uploadModified;
+        uploadRecovery.edit().putString(j.recoveryKey, j.recoveryValue).apply();
+    }
+
+    static long resumeOffset(FileTransferDigest digest, long size, long modified, boolean matchingSource) {
+        long offset = digest.getTransferredSize();
+        if (!matchingSource || !digest.getIsIdentical() || digest.getFileNum() != 0
+                || digest.getLastModified() != modified || digest.getFileSize() != size
+                || offset <= 0 || offset > size || offset > 0xffffffffL) return 0;
+        return offset;
+    }
+
+    private void confirmUpload(Transfer j, long offset) {
+        task(() -> {
+            if (job != j || j.stopped) return;
+            action(FileAction.newBuilder().setSendConfirm(FileTransferSendConfirmRequest.newBuilder()
+                    .setId(j.id).setOffsetBlk((int) offset)));
+            upload(j, false, offset);
+        });
+    }
+
+    private void forgetUpload(Transfer j) {
+        if (j.recoveryValue != null && j.recoveryValue.equals(uploadRecovery.getString(j.recoveryKey, "")))
+            uploadRecovery.edit().remove(j.recoveryKey).apply();
+    }
+
+    private void upload(Transfer j, boolean skip, long offset) {
         if (j.sending) return;
         j.sending = true;
         task(
                 () -> {
+                    if (j.stopped) return;
                     if (!skip) {
-                        try (InputStream in = new FileInputStream(j.temp)) {
+                        try (FileInputStream in = new FileInputStream(j.temp)) {
+                            in.getChannel().position(offset);
+                            j.received = offset;
                             byte[] buffer = new byte[65536];
                             int n;
-                            while ((n = in.read(buffer)) != -1 && job == j && !closed)
+                            while ((n = in.read(buffer)) != -1) {
+                                if (!uploadReady(j)) return;
                                 block(j.id, ByteString.copyFrom(buffer, 0, n));
-                            if (job != j || closed) return;
+                                progress(j, n);
+                            }
+                            if (!uploadReady(j)) return;
                             block(j.id, ByteString.EMPTY);
                         }
                     }
+                    if (!uploadReady(j)) return;
                     response(
                             FileResponse.newBuilder()
                                     .setDone(
@@ -416,7 +1098,7 @@ final class FilesTool implements DesktopSession.Tool {
         Transfer j = job;
         if (msg.hasFileAction() && msg.getFileAction().hasSendConfirm()) {
             FileTransferSendConfirmRequest c = msg.getFileAction().getSendConfirm();
-            if (j != null && j.upload && c.getId() == j.id) upload(j, c.getSkip());
+            if (j != null && j.upload && c.getId() == j.id) upload(j, c.getSkip(), 0);
             return;
         }
         if (!msg.hasFileResponse()) return;
@@ -427,94 +1109,208 @@ final class FilesTool implements DesktopSession.Tool {
         }
         if (r.hasError()) {
             if (j != null && r.getError().getId() == j.id) finish(j, r.getError().getError());
+            else if (r.getError().getId() == 0) ui.runOnUiThread(() -> directoryFailed(r.getError().getError()));
             else ui.toolStatus(r.getError().getError());
             return;
         }
         if (j == null) {
-            if (r.hasDone()) browse(directory);
+            if (r.hasDone()) refreshDirectory();
             return;
         }
         if (r.hasDigest() && r.getDigest().getId() == j.id) {
             if (!j.upload) {
-                j.size = r.getDigest().getFileSize();
-                action(
-                        FileAction.newBuilder()
-                                .setSendConfirm(
-                                        FileTransferSendConfirmRequest.newBuilder()
-                                                .setId(j.id)
-                                                .setOffsetBlk(0)));
-            } else
-                ui.runOnUiThread(
-                        () -> {
-                            if (closed || job != j) return;
-                            new AlertDialog.Builder(ui)
-                                    .setMessage("远端已存在 " + j.name + "，覆盖此文件？")
-                                    .setPositiveButton(
-                                            "覆盖",
-                                            (d, w) ->
-                                                    task(
-                                                            () -> {
-                                                                action(
-                                                                        FileAction.newBuilder()
-                                                                                .setSendConfirm(
-                                                                                        FileTransferSendConfirmRequest
-                                                                                                .newBuilder()
-                                                                                                .setId(
-                                                                                                        j.id)
-                                                                                                .setOffsetBlk(
-                                                                                                        0)));
-                                                                upload(j, false);
-                                                            }))
-                                    .setNegativeButton("取消", (d, w) -> task(this::cancel))
-                                    .setOnCancelListener(d -> task(this::cancel))
-                                    .show();
-                        });
+                synchronized (j) {
+                    if (j.stopped || j.out != null) return;
+                    FileTransferDigest digest = r.getDigest();
+                    if (digest.getFileNum() != 0) throw new IOException("文件序号无效");
+                    long offset = openDownload(j, digest.getFileSize(), digest.getLastModified());
+                    action(FileAction.newBuilder().setSendConfirm(FileTransferSendConfirmRequest.newBuilder()
+                            .setId(j.id).setOffsetBlk((int) offset)));
+                }
+            } else {
+                FileTransferDigest digest = r.getDigest();
+                long offset = resumeOffset(digest, j.size, j.uploadModified, j.resumeUpload);
+                ui.runOnUiThread(() -> {
+                    if (closed || job != j || j.stopped) return;
+                    AlertDialog.Builder confirm = new AlertDialog.Builder(ui)
+                            .setNegativeButton("取消", (d, w) -> task(() -> cancel(j, true)))
+                            .setOnCancelListener(d -> task(() -> cancel(j, true)));
+                    if (offset > 0) {
+                        confirm.setMessage("主机已收到 " + offset + " / " + j.size + " 字节。继续发送 " + j.name + "？完成后将覆盖目标目录中已有的同名文件。")
+                                .setPositiveButton("继续发送", (d, w) -> confirmUpload(j, offset))
+                                .setNeutralButton("从头发送", (d, w) -> confirmUpload(j, 0));
+                    } else {
+                        confirm.setMessage("远端已存在 " + j.name + "，覆盖此文件？")
+                                .setPositiveButton("覆盖", (d, w) -> confirmUpload(j, 0));
+                    }
+                    AlertDialog prompt = confirm.create();
+                    if (uploadPrompt != null) uploadPrompt.dismiss();
+                    uploadPrompt = prompt;
+                    prompt.setOnDismissListener(d -> {
+                        if (uploadPrompt == prompt) uploadPrompt = null;
+                    });
+                    prompt.show();
+                });
+            }
         } else if (!j.upload && r.hasBlock() && r.getBlock().getId() == j.id) {
             FileTransferBlock block = r.getBlock();
-            if (block.getFileNum() != 0 || j.out == null) throw new IOException("文件序号无效");
-            byte[] bytes = ToolData.decode(block.getData(), block.getCompressed());
-            if (j.size < 0 || bytes.length > j.size - j.received) throw new IOException("远端文件已改变");
-            j.out.write(bytes);
-            j.received += bytes.length;
+            synchronized (j) {
+                if (j.stopped) return;
+                if (j.out == null) openDownload(j, j.size, 0);
+                if (block.getFileNum() != 0) throw new IOException("文件序号无效");
+                byte[] bytes = ToolData.decode(block.getData(), block.getCompressed());
+                if (j.size < 0 || bytes.length > j.size - j.received) throw new IOException("远端文件已改变");
+                j.out.write(bytes);
+                progress(j, bytes.length);
+            }
         } else if (r.hasDone() && r.getDone().getId() == j.id) {
+            synchronized (j) {
+                if (j.stopped || j.finishing) return;
+                j.finishing = true;
+            }
             if (j.upload) {
+                forgetUpload(j);
+                history.recordSent(j.name, j.size, initial.path);
                 finish(j, "上传完成 · " + j.name);
-                browse(directory);
+                refreshDirectory();
                 return;
             }
+            if (j.out == null) openDownload(j, j.size, 0);
             j.out.close();
             j.out = null;
             if (j.received != j.size) throw new IOException("接收长度不完整");
-            File completed = j.temp;
-            j.temp = null;
+            if (j.folder != null) {
+                try {
+                    Uri saved = saveInFolder(j);
+                    history.recordReceived(j.name, j.size, saved, j.folder);
+                    finish(j, "已保存 · " + j.name);
+                } catch (IOException | RuntimeException e) {
+                    String reason = "保存失败 · " + j.name + " · " + e.getMessage();
+                    finish(j, reason);
+                    ui.runOnUiThread(() -> Toast.makeText(ui, reason, Toast.LENGTH_LONG).show());
+                }
+                return;
+            }
+            File completed = j.part.file;
+            j.part.file = null;
             job = null;
-            ui.runOnUiThread(() -> ui.saveDownload(completed, j.name));
+            ui.runOnUiThread(() -> {
+                renderQueue();
+                ui.saveDownload(completed, j.name, history,
+                        location(directory));
+            });
         }
+    }
+
+    private long openDownload(Transfer j, long size, long modified) throws IOException {
+        if (size < 0 || j.part.file == null) throw new IOException("文件大小或临时文件无效");
+        if (downloadOffsets && modified > 0) {
+            File slot = DownloadCheckpoints.slot(ui.getCacheDir(), history.key, j.remotePath, size, modified);
+            if (j.part.file.length() == 0 && DownloadCheckpoints.claim(slot, j.part.file, size)) {
+                j.part.size = size;
+                j.part.modified = modified;
+                ui.toolStatus("已恢复下载 · " + j.name + " · " + j.part.file.length() + " 字节");
+            }
+            j.part.checkpoint = slot;
+        } else {
+            j.part.checkpoint = null;
+        }
+        long length = j.part.file.length();
+        boolean resume = downloadOffsets && modified > 0 && modified == j.part.modified
+                && size == j.part.size && length > 0 && length <= size && length <= 0xffffffffL;
+        j.out = new BufferedOutputStream(new FileOutputStream(j.part.file, resume));
+        j.received = resume ? length : 0;
+        j.size = j.part.size = size;
+        j.part.modified = modified;
+        return j.received;
+    }
+
+    private Uri saveInFolder(Transfer j) throws IOException {
+        android.content.ContentResolver resolver = ui.getContentResolver();
+        Uri parent = DocumentsContract.buildDocumentUriUsingTree(j.folder, DocumentsContract.getTreeDocumentId(j.folder));
+        String extension = android.webkit.MimeTypeMap.getFileExtensionFromUrl(Uri.encode(j.name));
+        String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase(Locale.ROOT));
+        Uri file = DocumentsContract.createDocument(resolver, parent,
+                mime == null ? "application/octet-stream" : mime, j.name);
+        if (file == null) throw new IOException("无法创建文件");
+        try {
+            try (OutputStream output = resolver.openOutputStream(file, "w");
+                    InputStream input = new FileInputStream(j.part.file)) {
+                if (output == null) throw new IOException("无法写入文件");
+                copy(input, output, j);
+            }
+        } catch (IOException | RuntimeException failure) {
+            try { DocumentsContract.deleteDocument(resolver, file); }
+            catch (IOException | RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        }
+        return file;
+    }
+
+    private void progress(Transfer j, int bytes) {
+        j.received += bytes;
+        long now = android.os.SystemClock.elapsedRealtime();
+        if (now < j.nextProgress || j.size <= 0) return;
+        j.nextProgress = now + 300;
+        ui.runOnUiThread(this::renderQueue);
+        long percent = Math.round(100.0 * j.received / j.size);
+        ui.toolStatus((j.upload ? "正在发送 " : "正在接收 ") + j.name + " · " + percent + "%");
     }
 
     private void finish(Transfer j, String status) {
         j.discard();
-        if (job == j) job = null;
-        ui.toolStatus(status);
+        synchronized (j) {
+            if (job == j) job = null;
+            j.setUploadPaused(false);
+        }
+        if (!j.stopped) ui.toolStatus(status);
+        ui.runOnUiThread(this::nextTransfer);
     }
 
-    private void cancel() {
-        Transfer j = job;
-        if (j != null) {
+    private void cancel(Transfer j, boolean userCanceled) {
+        if (j != null && job == j && !j.stopped) {
             try {
                 action(
                         FileAction.newBuilder()
                                 .setCancel(FileTransferCancel.newBuilder().setId(j.id)));
             } catch (Exception ignored) {
             }
+            if (userCanceled) forgetUpload(j);
             finish(j, "传输已取消");
+        }
+    }
+
+    private void keepInterrupted(Transfer j) {
+        synchronized (j) {
+            DownloadPart part = j.part;
+            if (part == null || part.checkpoint == null || part.file == null || j.finishing) {
+                j.preservePart = false;
+                j.discard();
+                return;
+            }
+            boolean receiving = j.out != null;
+            j.preservePart = true;
+            j.discard();
+            long length = part.file.length();
+            if (part.modified > 0 && length > 0 && (!receiving || length == j.received) && length <= part.size && length <= 0xffffffffL)
+                DownloadCheckpoints.store(part.file, part.checkpoint);
+            part.file.delete();
         }
     }
 
     public void close() {
         closed = true;
-        files.shutdownNow();
-        Transfer j = job;
-        if (j != null) j.discard();
+        Transfer current = job;
+        if (current != null) current.setUploadPaused(false);
+
+        ui.runOnUiThread(() -> {
+            if (queueDialog != null) queueDialog.dismiss();
+            if (uploadPrompt != null) uploadPrompt.dismiss();
+            if (files.isShutdown()) return;
+            Transfer interrupted = job != null ? job : retry;
+            retry = null;
+            if (interrupted != null) files.execute(() -> keepInterrupted(interrupted));
+            files.shutdown();
+        });
     }
 }

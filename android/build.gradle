@@ -63,3 +63,38 @@ tasks.register('installTerminal', Copy) {
     into layout.buildDirectory.dir('generated/assets/terminal')
 }
 tasks.named('preBuild') { dependsOn 'installTerminal' }
+
+// Use the Android OpenSSL archives built by Moonlight with its pinned client release.
+def cryptoRevision = 'b48494cb96bff23d8886c4775cc4f39a1075495d'
+def cryptoDigest = '92820032a6e59306018a30e5600cf6bde5d4ab8b528f396f4a741876a6d34e3d'
+def cryptoDir = layout.buildDirectory.dir('moonlight-crypto')
+tasks.register('prepareMoonlightCrypto') {
+    inputs.property('archiveSha256', cryptoDigest)
+    outputs.dir(cryptoDir)
+    doLast {
+        def cache = new File(gradle.gradleUserHomeDir, "caches/meetdesk/moonlight-${cryptoRevision}.tgz")
+        cache.parentFile.mkdirs()
+        def hash = { file -> java.security.MessageDigest.getInstance('SHA-256').digest(file.bytes).encodeHex().toString() }
+        if (!cache.isFile() || hash(cache) != cryptoDigest) {
+            if (gradle.startParameter.offline) throw new GradleException('Build online once to cache Moonlight Android OpenSSL.')
+            def tmp = File.createTempFile('moonlight-', '.tgz', cache.parentFile)
+            try {
+                new URI("https://codeload.github.com/moonlight-stream/moonlight-android/tar.gz/${cryptoRevision}").toURL().withInputStream { input ->
+                    tmp.withOutputStream { it << input }
+                }
+                if (hash(tmp) != cryptoDigest) throw new GradleException('Moonlight archive checksum mismatch')
+                java.nio.file.Files.move(tmp.toPath(), cache.toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+            } finally { tmp.delete() }
+        }
+        copy {
+            from tarTree(resources.gzip(cache))
+            include '**/jni/moonlight-core/openssl/**'
+            eachFile { path = path.substring(path.indexOf('/openssl/') + 9) }
+            includeEmptyDirs = false
+            into cryptoDir
+        }
+    }
+}
+tasks.configureEach {
+    if (name.startsWith('configureNdkBuild') || name == 'preBuild') dependsOn 'prepareMoonlightCrypto'
+}

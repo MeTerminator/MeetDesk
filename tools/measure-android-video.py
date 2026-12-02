@@ -59,13 +59,16 @@ def main():
                 times = sorted({
                     int(fields[1]) for line in latency.splitlines()
                     if len(fields := line.split()) == 3 and fields[1].isdigit()
-                    and last < int(fields[1]) < 2**63 - 1
+                    and 0 < int(fields[1]) < 2**63 - 1
                 })
                 if times:
-                    last = times[-1]
+                    if last and times[0] > last:
+                        raise SystemExit("SurfaceFlinger history rolled over between samples. Repeat the measurement.")
                     if not first:
-                        presented.extend(times)
-            time.sleep(min(0.8, max(0, deadline - time.monotonic())))
+                        presented.extend(t for t in times if t > last)
+                    last = max(last, times[-1])
+            # Some phones expose only 62 completed frames (about 0.5 s at 120 Hz).
+            time.sleep(min(0.2, max(0, deadline - time.monotonic())))
         logs = subprocess.check_output(
             adb + ["logcat", "-d", "-v", "epoch", "--pid", pid, "-s", "MeetDeskVideo:D"], text=True
         )

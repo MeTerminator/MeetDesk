@@ -19,6 +19,110 @@ import java.util.concurrent.*;
 
 public class InteroperabilityTest {
     @Test
+    public void existingDeviceShortcutsKeepTheirOrderWhenPowerToolsAreAdded() {
+        java.util.List<DeviceTools.Tool> tools = DeviceTools.readOrder("TUNNEL,VIEW,FILES,WAKE,TERMINAL");
+        assertEquals(java.util.Arrays.asList(DeviceTools.Tool.TUNNEL, DeviceTools.Tool.VIEW, DeviceTools.Tool.FILES,
+                DeviceTools.Tool.WAKE, DeviceTools.Tool.TERMINAL, DeviceTools.Tool.RESTART, DeviceTools.Tool.SHUTDOWN), tools);
+        assertTrue(DesktopSession.powerRequest(false).getMisc().getRestartRemoteDevice());
+        assertTrue(DesktopSession.powerRequest(true).getMisc().getMeetdeskShutdown());
+    }
+
+    @Test
+    public void windowsUnlockRequiresAHostWithGuardedLogin() {
+        PeerInfo.Builder host = PeerInfo.newBuilder().setPlatform("Windows");
+        assertFalse(DesktopSession.guardedWindowsLogin(host.setVersion("1.5.0").build()));
+        assertFalse(DesktopSession.guardedWindowsLogin(host.setVersion("unknown").build()));
+        assertTrue(DesktopSession.guardedWindowsLogin(host.setVersion("1.5.1").build()));
+        assertTrue(DesktopSession.guardedWindowsLogin(host.setVersion("1.10.0").build()));
+        assertFalse(DesktopSession.guardedWindowsLogin(host.setPlatform("Android").build()));
+    }
+
+    @Test
+    public void websocketDeliversFinalFramesBeforeReportingClose() throws Exception {
+        WsFrames frames = new WsFrames(java.net.URI.create("ws://localhost"), 100);
+        assertThrows(java.net.SocketTimeoutException.class, () -> frames.receive(1));
+        for (int i = 0; i < 12; i++)
+            frames.onMessage(java.nio.ByteBuffer.wrap(new byte[] {(byte) i}));
+        frames.onClose(1000, "", true);
+        frames.onError(new IOException("late callback"));
+        for (int i = 0; i < 12; i++) assertArrayEquals(new byte[] {(byte) i}, frames.receive(1));
+        assertThrows(java.io.EOFException.class, () -> frames.receive(1));
+        assertThrows(java.io.EOFException.class, () -> frames.receive(1));
+    }
+
+    @Test
+    public void targetFpsFollowsOnlyTheSelectedDisplay() {
+        PeerInfo host = PeerInfo.newBuilder()
+                .addDisplays(DisplayInfo.newBuilder().setMeetdeskRefreshRate(165))
+                .addDisplays(DisplayInfo.newBuilder().setMeetdeskRefreshRate(90))
+                .addDisplays(DisplayInfo.newBuilder().setMeetdeskRefreshRate(360))
+                .addDisplays(DisplayInfo.getDefaultInstance()).build();
+        DesktopSession.VideoProfile follow = DesktopSession.VideoProfile.FOLLOW_DISPLAY;
+        assertEquals(165, follow.framesPerSecond(host, 0));
+        assertEquals(90, follow.framesPerSecond(host, 1));
+        assertEquals(240, follow.framesPerSecond(host, 2));
+        assertEquals(60, follow.framesPerSecond(host, 3));
+        assertEquals(60, follow.framesPerSecond(host, 4));
+        PeerInfo capped = host.toBuilder().setDisplays(0, host.getDisplays(0).toBuilder()
+                .setMeetdeskPhysicalFpsLimit(120)).build();
+        assertEquals(120, follow.framesPerSecond(capped, 0));
+        assertEquals(120, DesktopSession.VideoProfile.FPS240.framesPerSecond(capped, 0));
+        assertEquals(180, DesktopSession.VideoProfile.FPS180.framesPerSecond(host, 1));
+    }
+
+    @Test
+    public void displayTopologyReplacesOnlyTheScreens() {
+        DisplayInfo primary = DisplayInfo.newBuilder().setName("primary").setWidth(2560).build();
+        DisplayInfo secondary = DisplayInfo.newBuilder().setName("external").setX(2560).build();
+        PeerInfo login = PeerInfo.newBuilder().setPlatform("Windows").setMeetdeskEmbeddedStream(true)
+                .setMeetdeskLiveDisplay(true).setMeetdeskStartMenuSupported(true)
+                .setPlatformAdditions("{\"meetdesk_privacy_curtain\":true}").addDisplays(primary).build();
+        PeerInfo topology = PeerInfo.newBuilder().addDisplays(secondary).addDisplays(primary).build();
+        PeerInfo updated = DesktopSession.withDisplayList(login, topology);
+        assertEquals(topology.getDisplaysList(), updated.getDisplaysList());
+        assertEquals(login.toBuilder().clearDisplays().build(), updated.toBuilder().clearDisplays().build());
+        assertEquals(login.toBuilder().clearDisplays().build(),
+                DesktopSession.withDisplayList(updated, PeerInfo.getDefaultInstance()));
+    }
+
+    @Test
+    public void lanSelectionRecognizesLocalPrefixes() throws Exception {
+        byte[] phone = InetAddress.getByName("192.0.2.164").getAddress();
+        byte[] host = InetAddress.getByName("192.0.2.117").getAddress();
+        assertTrue(DesktopSession.sameSubnet(host, phone, 24));
+        assertFalse(DesktopSession.sameSubnet(host, phone, 25));
+        assertFalse(DesktopSession.sameSubnet(InetAddress.getByName("169.254.4.92").getAddress(), phone, 24));
+        assertFalse(DesktopSession.sameSubnet(host, phone, 0));
+        assertFalse(DesktopSession.sameSubnet(new byte[16], phone, 24));
+    }
+
+    @Test
+    public void wakePacketRepeatsOnlyTheSelectedDeviceAddress() {
+        byte[] packet = WakeOnLan.packet("02:11:22:33:44:55");
+        assertEquals(102, packet.length);
+        assertArrayEquals(packet, WakeOnLan.packet(WakeOnLan.macAddress("02-11-22-33-44-55")));
+        assertThrows(IllegalArgumentException.class, () -> WakeOnLan.packet(new byte[5]));
+        assertThrows(IllegalArgumentException.class, () -> WakeOnLan.packet(new byte[6]));
+        assertThrows(IllegalArgumentException.class, () -> WakeOnLan.packet(new byte[]{1, 2, 3, 4, 5, 6}));
+        for (int i = 0; i < 6; i++) assertEquals((byte) 0xff, packet[i]);
+        byte[] address = {2, 17, 34, 51, 68, 85};
+        for (int i = 6; i < packet.length; i++) assertEquals(address[(i-6) % 6], packet[i]);
+        assertThrows(IllegalArgumentException.class, () -> WakeOnLan.packet("ff:ff:ff:ff:ff:ff"));
+    }
+
+    @Test
+    public void parentDirectoryNavigatesDriveListAndFilesystemRoots() {
+        assertEquals("/", FilesTool.parentDirectory("D:\\", "\\"));
+        assertEquals("/", FilesTool.parentDirectory("/", "\\"));
+        assertEquals("D:\\", FilesTool.parentDirectory("D:\\folder\\", "\\"));
+        assertEquals("D:\\folder", FilesTool.parentDirectory("D:/folder/docs", "\\"));
+        assertEquals("/", FilesTool.parentDirectory("\\\\server\\share", "\\"));
+        assertEquals("\\\\server\\share", FilesTool.parentDirectory("\\\\server\\share\\dir", "\\"));
+        assertEquals("/", FilesTool.parentDirectory("/", "/"));
+        assertEquals("/home", FilesTool.parentDirectory("/home/user/", "/"));
+    }
+
+    @Test
     public void encryptedFramesRoundTrip() throws Exception {
         TweetNaclFast.Signature.KeyPair signing = TweetNaclFast.Signature.keyPair();
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
@@ -126,6 +230,42 @@ public class InteroperabilityTest {
         } finally {
             Files.deleteIfExists(destination);
             Files.delete(shared);
+        }
+    }
+
+    @Test
+    public void mappingReturnsCreditInBatchesAndDrainsBeforeEof() throws Exception {
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        try (ServerSocket link = new ServerSocket(0, 1, loopback);
+                Wire client = new Wire(new Socket(loopback, link.getLocalPort()));
+                Wire peer = new Wire(link.accept());
+                Channels channels = new Channels(client, null, s -> {})) {
+            peer.setReadTimeout(3000);
+            int port = channels.map(0, "localhost", 9123);
+            try (Socket app = new Socket(loopback, port)) {
+                app.setSoTimeout(3000);
+                int id = Message.parseFrom(peer.read()).getPortForwardChannel().getOpen().getChannelId();
+                channels.handle(PortForwardChannel.newBuilder().setOpened(PortForwardOpened.newBuilder()
+                        .setChannelId(id).setSuccess(true).setWindow(256 * 1024)).build());
+
+                byte[] expected = new byte[128 * 1024 + 17];
+                new java.util.Random(42).nextBytes(expected);
+                for (int offset = 0; offset < expected.length; offset += 32768) {
+                    ByteString bytes = ByteString.copyFrom(expected, offset, Math.min(32768, expected.length - offset));
+                    channels.handle(PortForwardChannel.newBuilder().setData(PortForwardData.newBuilder()
+                            .setChannelId(id).setData(bytes)).build());
+                }
+                channels.handle(PortForwardChannel.newBuilder().setClose(PortForwardClose.newBuilder()
+                        .setChannelId(id)).build());
+                byte[] received = new byte[expected.length];
+                new java.io.DataInputStream(app.getInputStream()).readFully(received);
+                assertArrayEquals(expected, received);
+                assertEquals(-1, app.getInputStream().read());
+                PortForwardWindowUpdate grant = Message.parseFrom(peer.read()).getPortForwardChannel().getWindowUpdate();
+                assertEquals(id, grant.getChannelId());
+                assertEquals(128 * 1024, grant.getAdd());
+                assertTrue(Message.parseFrom(peer.read()).getPortForwardChannel().hasClose());
+            }
         }
     }
 

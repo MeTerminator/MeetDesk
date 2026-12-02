@@ -2,6 +2,9 @@
 // handle closes, including when the host process exits unexpectedly.
 #include <windows.h>
 #include <swdevice.h>
+#include <cfgmgr32.h>
+#include <initguid.h>
+#include <devpkey.h>
 #include "meetdesk_display_mode.h"
 #include <mmdeviceapi.h>
 #include <endpointvolume.h>
@@ -21,14 +24,14 @@ namespace {
 struct Topology {
     std::vector<DISPLAYCONFIG_PATH_INFO> paths;
     std::vector<DISPLAYCONFIG_MODE_INFO> modes;
-    bool read() {
+    bool read(UINT32 flags = QDC_ONLY_ACTIVE_PATHS) {
         UINT32 n, m;
         LONG rc;
         do {
-            if (GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &n, &m) != ERROR_SUCCESS) return false;
+            if (GetDisplayConfigBufferSizes(flags, &n, &m) != ERROR_SUCCESS) return false;
             paths.resize(n);
             modes.resize(m);
-            rc = QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &n, paths.data(), &m, modes.data(), nullptr);
+            rc = QueryDisplayConfig(flags, &n, paths.data(), &m, modes.data(), nullptr);
         } while (rc == ERROR_INSUFFICIENT_BUFFER);
         if (rc != ERROR_SUCCESS) return false;
         paths.resize(n);
@@ -74,9 +77,103 @@ std::filesystem::path driverInf() {
 bool isAdapter(const DISPLAYCONFIG_PATH_INFO& path, const std::wstring& instance) {
     DISPLAYCONFIG_ADAPTER_NAME adapter{};
     adapter.header = {DISPLAYCONFIG_DEVICE_INFO_GET_ADAPTER_NAME, sizeof(adapter), path.targetInfo.adapterId, 0};
-    if (DisplayConfigGetDeviceInfo(&adapter.header) != ERROR_SUCCESS) return false;
     std::wstring prefix = L"\\\\?\\SWD#MeetDesk#" + instance + L"#";
-    return _wcsnicmp(adapter.adapterDevicePath, prefix.c_str(), prefix.size()) == 0;
+    if (DisplayConfigGetDeviceInfo(&adapter.header) == ERROR_SUCCESS &&
+        _wcsnicmp(adapter.adapterDevicePath, prefix.c_str(), prefix.size()) == 0) return true;
+
+    // On hybrid GPUs the target can report the render GPU as its adapter.
+    // Match the monitor's PnP parent to the exact software device we created.
+    DISPLAYCONFIG_TARGET_DEVICE_NAME target{};
+    target.header = {DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME, sizeof(target),
+        path.targetInfo.adapterId, path.targetInfo.id};
+    if (DisplayConfigGetDeviceInfo(&target.header) != ERROR_SUCCESS || !target.monitorDevicePath[0])
+        return false;
+    wchar_t id[MAX_DEVICE_ID_LEN]{};
+    DEVPROPTYPE type{};
+    ULONG bytes = sizeof(id);
+    if (CM_Get_Device_Interface_PropertyW(target.monitorDevicePath, &DEVPKEY_Device_InstanceId,
+        &type, reinterpret_cast<PBYTE>(id), &bytes, 0) != CR_SUCCESS || type != DEVPROP_TYPE_STRING)
+        return false;
+    DEVINST monitor{}, parent{};
+    if (CM_Locate_DevNodeW(&monitor, id, CM_LOCATE_DEVNODE_NORMAL) != CR_SUCCESS ||
+        CM_Get_Parent(&parent, monitor, 0) != CR_SUCCESS ||
+        CM_Get_Device_IDW(parent, id, MAX_DEVICE_ID_LEN, 0) != CR_SUCCESS) return false;
+    const std::wstring expected = L"SWD\\MeetDesk\\" + instance;
+    return _wcsicmp(id, expected.c_str()) == 0;
+}
+
+bool sharesSource(const Topology& config, const DISPLAYCONFIG_PATH_INFO& selected) {
+    return std::any_of(config.paths.begin(), config.paths.end(), [&](const auto& other) {
+        return &other != &selected && other.sourceInfo.id == selected.sourceInfo.id &&
+            other.sourceInfo.adapterId.HighPart == selected.sourceInfo.adapterId.HighPart &&
+            other.sourceInfo.adapterId.LowPart == selected.sourceInfo.adapterId.LowPart;
+    });
+}
+
+// Windows may have already placed the new monitor in a valid extended desktop.
+// Keep that topology if every prior display retained its source, geometry and refresh rate.
+bool alreadyExtended(const Topology& before, const Topology& now, const DISPLAYCONFIG_PATH_INFO& added) {
+    if (now.paths.size() != before.paths.size() + 1 || added.sourceInfo.modeInfoIdx >= now.modes.size())
+        return false;
+    const auto& extra = now.modes[added.sourceInfo.modeInfoIdx].sourceMode;
+    RECT bounds{extra.position.x, extra.position.y, extra.position.x + LONG(extra.width), extra.position.y + LONG(extra.height)};
+    for (const auto& old : before.paths) {
+        auto found = std::find_if(now.paths.begin(), now.paths.end(), [&](const auto& path) {
+            return path.targetInfo.adapterId.LowPart == old.targetInfo.adapterId.LowPart &&
+                   path.targetInfo.adapterId.HighPart == old.targetInfo.adapterId.HighPart && path.targetInfo.id == old.targetInfo.id;
+        });
+        if (found == now.paths.end() || old.sourceInfo.modeInfoIdx >= before.modes.size() ||
+            found->sourceInfo.modeInfoIdx >= now.modes.size() ||
+            (found->sourceInfo.adapterId.LowPart == added.sourceInfo.adapterId.LowPart &&
+             found->sourceInfo.adapterId.HighPart == added.sourceInfo.adapterId.HighPart && found->sourceInfo.id == added.sourceInfo.id))
+            return false;
+        const auto& previous = before.modes[old.sourceInfo.modeInfoIdx].sourceMode;
+        const auto& current = now.modes[found->sourceInfo.modeInfoIdx].sourceMode;
+        RECT original{current.position.x, current.position.y, current.position.x + LONG(current.width), current.position.y + LONG(current.height)};
+        RECT overlap{};
+        if (previous.position.x != current.position.x || previous.position.y != current.position.y ||
+            previous.width != current.width || previous.height != current.height ||
+            old.targetInfo.rotation != found->targetInfo.rotation ||
+            UINT64(old.targetInfo.refreshRate.Numerator) * found->targetInfo.refreshRate.Denominator !=
+                UINT64(found->targetInfo.refreshRate.Numerator) * old.targetInfo.refreshRate.Denominator ||
+            IntersectRect(&overlap, &bounds, &original)) return false;
+    }
+    return true;
+}
+
+// The legacy CCD view collapses virtual clones into a single source. In the
+// virtual-aware view each target has its own source mode and desktop image.
+bool separateVirtualClone(const Topology& before, const std::wstring& instance) {
+    Topology config;
+    if (!config.read(QDC_ONLY_ACTIVE_PATHS | QDC_VIRTUAL_MODE_AWARE) ||
+        config.paths.size() != before.paths.size() + 1) return false;
+    for (auto& path : config.paths) {
+        if (!(path.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE) || !isAdapter(path, instance)) continue;
+        const auto index = path.sourceInfo.sourceModeInfoIdx;
+        if (index >= config.modes.size() ||
+            config.modes[index].infoType != DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE) return false;
+        for (const auto& other : config.paths) {
+            if (&other == &path) continue;
+            auto otherIndex = (other.flags & DISPLAYCONFIG_PATH_SUPPORT_VIRTUAL_MODE)
+                ? other.sourceInfo.sourceModeInfoIdx : other.sourceInfo.modeInfoIdx;
+            if (otherIndex == index) return false;
+        }
+        LONG right = 0;
+        for (const auto& mode : before.modes)
+            if (mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
+                right = (std::max)(right, mode.sourceMode.position.x + LONG(mode.sourceMode.width));
+        config.modes[index].sourceMode.position = {right, 0};
+        path.targetInfo.desktopModeInfoIdx = DISPLAYCONFIG_PATH_DESKTOP_IMAGE_IDX_INVALID;
+        if (SetDisplayConfig(static_cast<UINT32>(config.paths.size()), config.paths.data(),
+            static_cast<UINT32>(config.modes.size()), config.modes.data(), SDC_APPLY |
+            SDC_USE_SUPPLIED_DISPLAY_CONFIG | SDC_VIRTUAL_MODE_AWARE | SDC_ALLOW_CHANGES) != ERROR_SUCCESS)
+            return false;
+        Topology updated;
+        if (updated.read()) for (const auto& result : updated.paths)
+            if (isAdapter(result, instance)) return alreadyExtended(before, updated, result);
+        return false;
+    }
+    return false;
 }
 
 LONG changeMttVddMode(PCWSTR device, const MeetDeskDisplayMode& preferred) {
@@ -382,8 +479,35 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
                     // pre-arrival paths and modes plus the new independent source.
                     if (path.sourceInfo.modeInfoIdx >= current.modes.size() ||
                         path.targetInfo.modeInfoIdx >= current.modes.size()) break;
+                    if (alreadyExtended(previous, current, path) || separateVirtualClone(previous, instance)) {
+                        state.extra.emplace(serial, SessionDisplays::Extra{handle, instance});
+                        return true;
+                    }
                     Topology extended = previous;
                     auto virtualSource = current.modes[path.sourceInfo.modeInfoIdx];
+                    auto occupied = [&](const DISPLAYCONFIG_PATH_SOURCE_INFO& source) {
+                        return std::any_of(previous.paths.begin(), previous.paths.end(), [&](const auto& old) {
+                            return old.sourceInfo.id == source.id &&
+                                old.sourceInfo.adapterId.LowPart == source.adapterId.LowPart &&
+                                old.sourceInfo.adapterId.HighPart == source.adapterId.HighPart;
+                        });
+                    };
+                    // A monitor can arrive as a clone of the primary. Select an advertised
+                    // unused source for this same target before assigning its own position.
+                    if (occupied(path.sourceInfo)) {
+                        Topology possible;
+                        if (!possible.read(QDC_ALL_PATHS)) break;
+                        auto candidate = std::find_if(possible.paths.begin(), possible.paths.end(), [&](const auto& other) {
+                            return other.targetInfo.id == path.targetInfo.id &&
+                                other.targetInfo.adapterId.LowPart == path.targetInfo.adapterId.LowPart &&
+                                other.targetInfo.adapterId.HighPart == path.targetInfo.adapterId.HighPart &&
+                                !occupied(other.sourceInfo);
+                        });
+                        if (candidate == possible.paths.end()) break;
+                        path.sourceInfo = candidate->sourceInfo;
+                        virtualSource.id = path.sourceInfo.id;
+                        virtualSource.adapterId = path.sourceInfo.adapterId;
+                    }
                     LONG right = 0;
                     for (const auto& mode : previous.modes)
                         if (mode.infoType == DISPLAYCONFIG_MODE_INFO_TYPE_SOURCE)
@@ -461,7 +585,7 @@ extern "C" int meetdesk_extra_name(int owner, unsigned slot, char *out, unsigned
     if (!current.read()) return 0;
     std::wstring sourceName;
     for (const auto& path : current.paths) {
-        if (!isAdapter(path, it->second.instance)) continue;
+        if (!isAdapter(path, it->second.instance) || sharesSource(current, path)) continue;
         DISPLAYCONFIG_SOURCE_DEVICE_NAME source{};
         source.header = {DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, sizeof(source), path.sourceInfo.adapterId, path.sourceInfo.id};
         if (DisplayConfigGetDeviceInfo(&source.header) == ERROR_SUCCESS) sourceName = source.viewGdiDeviceName;
@@ -482,14 +606,53 @@ extern "C" bool meetdesk_extra_remove(int owner, int key) {
     auto it = extra.find(key);
     if (it == extra.end()) return false;
     const auto instance = it->second.instance;
+    Topology before;
+    if (!before.read()) return false;
+    std::vector<std::wstring> independent;
+    for (const auto& entry : extra) {
+        if (entry.first == key) continue;
+        for (const auto& path : before.paths) {
+            if (!sharesSource(before, path) && isAdapter(path, entry.second.instance))
+                independent.push_back(entry.second.instance);
+        }
+    }
+    auto removed = std::find_if(before.paths.begin(), before.paths.end(),
+        [&](const auto& path) { return isAdapter(path, instance); });
     SwDeviceClose(it->second.handle);
     extra.erase(it);
     // SwDeviceClose starts asynchronous PnP removal. Wait for the topology that the reply describes.
-    for (int attempt = 0; attempt < 60; ++attempt) {
+    // The PnP node can vanish before the compositor has finished changing the
+    // surviving paths. Observe a settled independent layout before notifying clients.
+    unsigned stable = 0;
+    for (int attempt = 0; attempt < 100; ++attempt) {
         Topology current;
         if (current.read() && std::none_of(current.paths.begin(), current.paths.end(),
-            [&](const auto& path) { return isAdapter(path, instance); })) break;
+            [&](const auto& path) {
+                return removed != before.paths.end() &&
+                    path.targetInfo.id == removed->targetInfo.id &&
+                    path.targetInfo.adapterId.HighPart == removed->targetInfo.adapterId.HighPart &&
+                    path.targetInfo.adapterId.LowPart == removed->targetInfo.adapterId.LowPart;
+            })) {
+            bool ready = true;
+            for (const auto& sibling : independent) {
+                auto path = std::find_if(current.paths.begin(), current.paths.end(),
+                    [&](const auto& target) { return isAdapter(target, sibling); });
+                if (path == current.paths.end()) { ready = false; break; }
+                if (sharesSource(current, *path)) {
+                    // Windows can mirror a surviving indirect monitor after unplugging
+                    // another one. Keep all other active targets in their current layout.
+                    current.paths.erase(path);
+                    separateVirtualClone(current, sibling);
+                    ready = false;
+                    break;
+                }
+            }
+            stable = ready ? stable + 1 : 0;
+            if (ready && (independent.empty() || stable >= 20)) return true;
+        } else {
+            stable = 0;
+        }
         Sleep(50);
     }
-    return true;
+    return false;
 }

@@ -288,8 +288,13 @@ int main(int argc, char *argv[]) {
     config::video.hevc_mode = 0;
     config::video.av1_mode = 1;
     config::video.nv.two_pass = nvenc::nvenc_two_pass::disabled;
-    config::input.controller = false;
   }
+  // The owning MeetDesk host grants native input only to a control session.
+  const char *gamepad = std::getenv("MEETDESK_GAMEPAD");
+  config::input.controller = gamepad && std::string_view(gamepad) == "1"sv;
+  const char *touchscreen = std::getenv("MEETDESK_TOUCHSCREEN");
+  config::input.mouse = touchscreen && std::string_view(touchscreen) == "1"sv;
+  config::input.keyboard = false;
   config::sunshine.system_tray = false;
   config::stream.lan_encryption_mode = config::ENCRYPTION_MODE_MANDATORY;
   config::stream.wan_encryption_mode = config::ENCRYPTION_MODE_MANDATORY;

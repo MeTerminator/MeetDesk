@@ -1,0 +1,368 @@
+package com.meetdesk.mobile;
+
+import android.util.Xml;
+
+import hbb.MessageOuterClass.MeetdeskStreamOffer;
+
+import org.xmlpull.v1.XmlPullParser;
+
+import java.io.*;
+import java.net.*;
+import java.nio.ByteBuffer;
+import java.security.*;
+import java.security.cert.CertificateFactory;
+import java.security.cert.X509Certificate;
+import java.util.UUID;
+import java.util.concurrent.CountDownLatch;
+
+import javax.net.ssl.*;
+
+/** One Sunshine launch, bound to the token and certificate delivered by the desktop session. */
+final class SunshineStream implements AutoCloseable {
+    static {
+        System.loadLibrary("meetdesk_stream");
+    }
+
+    private static final Object NATIVE_RUN = new Object();
+    private final DesktopSession desktop;
+    private final MeetdeskStreamOffer offer;
+    final StreamRelay relay;
+    private final int width, height, fps, bitrate;
+    private final boolean hevc;
+    final String high444Decoder, hdrDecoder;
+    volatile boolean stream10bit, hostHdr;
+    volatile int outputTransfer;
+
+    String dynamicRange() {
+        if (!stream10bit) return "码流 SDR · 8 位";
+        String transfer = outputTransfer == android.media.MediaFormat.COLOR_TRANSFER_ST2084 ? " · 解码输出 PQ" : "";
+        return "HEVC Main10 · 主机 " + (hostHdr ? "HDR" : "SDR") + transfer;
+    }
+    volatile boolean stream444;
+    private final CountDownLatch end = new CountDownLatch(1);
+    private volatile boolean closed;
+    private final java.util.concurrent.atomic.AtomicReference<String> failure = new java.util.concurrent.atomic.AtomicReference<>();
+    private boolean nativeOwner, connected;
+    private final SSLSocketFactory tls;
+    private final X509Certificate identity;
+
+    SunshineStream(
+            DesktopSession desktop,
+            Wire wire,
+            MeetdeskStreamOffer offer,
+            int width,
+            int height,
+            int fps,
+            int bitrate,
+            boolean hevc)
+            throws Exception {
+        this.desktop = desktop;
+        this.offer = offer;
+        this.width = width;
+        this.height = height;
+        this.fps = fps;
+        this.bitrate = bitrate;
+        this.hevc = hevc;
+        hdrDecoder = hevc ? desktop.hdrDecoder(width, height) : null;
+        high444Decoder = desktop.trueColor ? desktop.high444Decoder(width, height) : null;
+        if (!offer.getToken().matches("[0-9A-Fa-f]{64}") || offer.getCertificate().length() > 4096)
+            throw new IOException("串流授权无效");
+        X509Certificate cert =
+                (X509Certificate)
+                        CertificateFactory.getInstance("X.509")
+                                .generateCertificate(offer.getCertificateBytes().newInput());
+        identity = cert;
+        KeyStore roots = KeyStore.getInstance(KeyStore.getDefaultType());
+        roots.load(null);
+        roots.setCertificateEntry("sunshine", cert);
+        TrustManagerFactory tm =
+                TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+        tm.init(roots);
+        SSLContext ssl = SSLContext.getInstance("TLS");
+        ssl.init(null, tm.getTrustManagers(), null);
+        tls = ssl.getSocketFactory();
+        relay = new StreamRelay(wire, offer.getId(), offer.getPort());
+    }
+
+    void start() {
+        new Thread(this::run, "meetdesk-gamestream").start();
+    }
+
+    private java.util.Map<String, String> request(String path) throws Exception {
+        if (closed) throw new EOFException();
+        URL url =
+                new URL(
+                        "https://127.0.0.1:"
+                                + (offer.getPort() - 5)
+                                + "/"
+                                + path
+                                + (path.contains("?") ? "&" : "?")
+                                + "uniqueid=0123456789ABCDEF&uuid="
+                                + UUID.randomUUID());
+        HttpsURLConnection c = (HttpsURLConnection) url.openConnection(Proxy.NO_PROXY);
+        c.setSSLSocketFactory(tls);
+        // The loopback address identifies the relay. The authenticated offer identifies Sunshine.
+        c.setHostnameVerifier(
+                (host, session) -> {
+                    try {
+                        return "127.0.0.1".equals(host)
+                                && identity.equals(session.getPeerCertificates()[0]);
+                    } catch (SSLPeerUnverifiedException e) {
+                        return false;
+                    }
+                });
+        c.setInstanceFollowRedirects(false);
+        String operation = path.split("\\?", 2)[0];
+        c.setRequestProperty("Connection", "close");
+        android.util.Log.d("MeetDeskStream", operation);
+        c.setRequestProperty("X-MeetDesk-Session", offer.getToken());
+        c.setReadTimeout(operation.equals("launch") || operation.equals("resume") ? 120000 : 12000);
+        c.setConnectTimeout(4000);
+        try (InputStream in = c.getInputStream()) {
+            XmlPullParser xml = Xml.newPullParser();
+            xml.setInput(in, "UTF-8");
+            java.util.Map<String, String> fields = new java.util.HashMap<>();
+            String tag = "";
+            int chars = 0;
+            for (int event = xml.next(); event != XmlPullParser.END_DOCUMENT; event = xml.next()) {
+                if (event == XmlPullParser.START_TAG) {
+                    tag = xml.getName();
+                    if ("root".equals(tag)
+                            && !"200".equals(xml.getAttributeValue(null, "status_code")))
+                        throw new IOException("串流主机拒绝请求");
+                } else if (event == XmlPullParser.TEXT) {
+                    String value = xml.getText();
+                    chars += value.length();
+                    if (chars > 262144) throw new IOException("串流响应过大");
+                    if (!tag.isEmpty()) fields.put(tag, value);
+                } else if (event == XmlPullParser.END_TAG) tag = "";
+            }
+            return fields;
+        } catch (IOException failure) {
+            throw new IOException(operation + " · " + failure.getMessage(), failure);
+        } finally {
+            c.disconnect();
+        }
+    }
+
+    private void run() {
+        String problem = "";
+        try {
+            java.util.Map<String, String> info = request("serverinfo");
+            java.util.Map<String, String> apps = request("applist");
+            if (!"Desktop".equals(apps.get("AppTitle"))) throw new IOException("缺少桌面串流入口");
+            if (info.get("appversion") == null) throw new IOException("串流主机未报告版本");
+            int app = Integer.parseInt(apps.get("ID"));
+            int running = Integer.parseInt(info.getOrDefault("currentgame", "0"));
+            if (running != 0 && running != app) throw new IOException("主机正在串流其他应用");
+            byte[] key = new byte[16], iv = new byte[16];
+            SecureRandom random = new SecureRandom();
+            random.nextBytes(key);
+            int keyId = random.nextInt();
+            ByteBuffer.wrap(iv).putInt(keyId);
+            StringBuilder hex = new StringBuilder(32);
+            for (byte b : key) hex.append(String.format(java.util.Locale.ROOT, "%02x", b));
+            int modes = Integer.parseInt(info.getOrDefault("ServerCodecModeSupport", "1"));
+            int formats = videoFormats(modes, hevc, high444Decoder != null, hdrDecoder != null);
+            String path =
+                    (running == 0 ? "launch" : "resume")
+                            + "?appid="
+                            + app
+                            + "&mode="
+                            + width
+                            + "x"
+                            + height
+                            + "x"
+                            + fps
+                            + "&additionalStates=1&sops=0&rikey="
+                            + hex
+                            + "&rikeyid="
+                            + keyId
+                            + (tenBit(formats) ? "&hdrMode=1" : "")
+                            + "&localAudioPlayMode=1&surroundAudioInfo=196610&remoteControllersBitmap=0&gcmap=0&gcpersist=0&corever=1";
+            String endpoint = request(path).get("sessionUrl0");
+            URI rtsp = new URI(endpoint);
+            if (rtsp.getPort() != offer.getPort() + 21
+                    || !("rtsp".equals(rtsp.getScheme()) || "rtspenc".equals(rtsp.getScheme())))
+                throw new IOException("无效的串流协商地址");
+            endpoint = rtsp.getScheme() + "://127.0.0.1:" + rtsp.getPort();
+            synchronized (NATIVE_RUN) {
+                synchronized (this) {
+                    if (closed) return;
+                    nativeOwner = true;
+                }
+                boolean started = false;
+                try {
+                    int code =
+                            startNative(
+                                    info.get("appversion"),
+                                    info.getOrDefault("GfeVersion", ""),
+                                    modes,
+                                    endpoint,
+                                    width,
+                                    height,
+                                    fps,
+                                    bitrate,
+                                    formats,
+                                    key,
+                                    iv);
+                    if (code != 0) throw new IOException("串流协商失败 (" + code + ")");
+                    started = true;
+                    synchronized (this) {
+                        connected = true;
+                    }
+                    if (supportsGamepad()) desktop.gamepadsReady(this);
+                    end.await();
+                } finally {
+                    synchronized (this) {
+                        nativeOwner = false;
+                        connected = false;
+                    }
+                    inputThread.post(controllers::clear);
+                    finishNative(started);
+                }
+            }
+        } catch (Exception e) {
+            problem = e.getMessage();
+        } finally {
+            relay.close();
+            String cause = failure.get();
+            desktop.streamEnded(this, cause != null ? cause : problem);
+        }
+    }
+
+    private boolean frame(byte[] data, long pts, boolean key, boolean hevc, boolean yuv444, boolean tenBit, boolean hdr, int w, int h) {
+        stream10bit = tenBit;
+        hostHdr = hdr;
+        stream444 = yuv444;
+        return !closed && desktop.streamFrame(this, data, pts, key, hevc, w, h);
+    }
+
+    private void terminated(int reason) {
+        if (!closed) failure.compareAndSet(null, terminationMessage(reason));
+        end.countDown();
+    }
+
+    static String terminationMessage(int reason) {
+        switch (reason) {
+            case 0: return "串流主机已结束 Sunshine";
+            case -100: return "Sunshine 未收到视频数据";
+            case -101: return "Sunshine 未收到完整视频帧";
+            case -102: return "Sunshine 连接提前结束";
+            case -103: return "Sunshine 无法捕获受保护的画面";
+            case -104: return "Sunshine 主机画面转换失败";
+            default: return "Sunshine 连接已中断（" + reason + "）";
+        }
+    }
+
+    void decoderFailed(Exception error) {
+        String detail = error.getMessage();
+        failure.compareAndSet(null, "Sunshine 解码失败" + (detail == null ? "" : " · " + detail));
+        close();
+    }
+
+    synchronized boolean supportsTouch() {
+        return offer.getTouchscreen()
+                && connected
+                && !closed
+                && desktop.control
+                && supportsTouchNative();
+    }
+
+    synchronized void touch(int kind, int id, float x, float y, float pressure) {
+        if (supportsTouch()) touchNative(kind, id, x, y, pressure);
+    }
+
+    private static native boolean supportsTouchNative();
+
+    private static native void touchNative(int kind, int id, float x, float y, float pressure);
+
+    private final android.os.Handler inputThread = new android.os.Handler(android.os.Looper.getMainLooper());
+
+    private void rumble(int player, int low, int high) {
+        ControllerSlots.Pad pad = controllers.player(player);
+        if (pad == null) return;
+        inputThread.post(() -> {
+            if (!supportsGamepad() || controllers.player(player) != pad) return;
+            if (low == 0 && high == 0) {
+                if (pad.stopRumble != null) pad.stopRumble.run();
+                pad.stopRumble = null;
+                return;
+            }
+            android.view.InputDevice device = android.view.InputDevice.getDevice(pad.device);
+            if (device == null) return;
+            android.os.Vibrator vibrator = device.getVibrator();
+            if (!vibrator.hasVibrator()) return;
+            if (android.os.Build.VERSION.SDK_INT >= 31) {
+                android.os.VibratorManager manager = device.getVibratorManager();
+                int[] ids = manager.getVibratorIds();
+                if (ids.length == 2) {
+                    android.os.CombinedVibration.ParallelCombination motors = android.os.CombinedVibration.startParallel();
+                    if (low != 0) motors.addVibrator(ids[0], rumbleEffect(low));
+                    if (high != 0) motors.addVibrator(ids[1], rumbleEffect(high));
+                    manager.vibrate(motors.combine());
+                    pad.stopRumble = manager::cancel;
+                    return;
+                }
+            }
+            vibrator.vibrate(rumbleEffect(Math.max(low, high)));
+            pad.stopRumble = vibrator::cancel;
+        });
+    }
+
+    private static android.os.VibrationEffect rumbleEffect(int magnitude) {
+        int amplitude = Math.max(1, (magnitude + 128) / 257);
+        return android.os.VibrationEffect.createWaveform(new long[] {1000}, new int[] {amplitude}, 0);
+    }
+
+    final ControllerSlots controllers = new ControllerSlots(this::gamepad);
+
+    synchronized boolean supportsGamepad() {
+        return offer.getGamepad() && connected && !closed && desktop.control;
+    }
+
+    private synchronized boolean gamepad(int player, int present, ControllerSlots.Pad pad) {
+        return supportsGamepad()
+                && gamepadNative(
+                                player,
+                                present,
+                                pad.buttons | pad.hat,
+                                pad.lt,
+                                pad.rt,
+                                pad.lx,
+                                pad.ly,
+                                pad.rx,
+                                pad.ry)
+                        == 0;
+    }
+
+    public synchronized void close() {
+        closed = true;
+        if (nativeOwner && !connected) interruptNative();
+        end.countDown();
+        relay.close();
+    }
+
+    static native int videoFormats(int modes, boolean hevc, boolean high444, boolean hdr);
+    static native boolean tenBit(int formats);
+
+    private native int startNative(
+            String version,
+            String gfe,
+            int modes,
+            String url,
+            int width,
+            int height,
+            int fps,
+            int kbps,
+            int formats,
+            byte[] key,
+            byte[] iv);
+
+    private static native void finishNative(boolean started);
+
+    private static native void interruptNative();
+
+    private static native int gamepadNative(
+            int player, int present, int buttons, int lt, int rt, int lx, int ly, int rx, int ry);
+}

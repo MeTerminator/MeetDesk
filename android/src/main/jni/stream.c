@@ -1,0 +1,162 @@
+#include <jni.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+#include "Limelight.h"
+
+/* moonlight-common-c owns one connection per process. The Java runner serializes
+ * starts and retains its receiver until all native callbacks have joined. */
+static JavaVM *vm;
+static pthread_key_t attached;
+static jobject receiver;
+static jmethodID frame_method, ended_method, rumble_method;
+static int video_format, video_width, video_height;
+
+static void detach(void *unused) { (*vm)->DetachCurrentThread(vm); }
+
+JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *machine, void *reserved) {
+    vm = machine;
+    if (pthread_key_create(&attached, detach)) return JNI_ERR;
+    return JNI_VERSION_1_6;
+}
+
+static JNIEnv *environment(void) {
+    JNIEnv *env = NULL;
+    if ((*vm)->GetEnv(vm, (void **) &env, JNI_VERSION_1_6) == JNI_EDETACHED) {
+        if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return NULL;
+        pthread_setspecific(attached, (void *)1);
+    }
+    return env;
+}
+
+static int setup(int format, int width, int height, int rate, void *context, int flags) {
+    video_format = format;
+    video_width = width;
+    video_height = height;
+    return 0;
+}
+
+static int frame(PDECODE_UNIT unit) {
+    JNIEnv *env = environment();
+    if (!env || !receiver || unit->fullLength <= 0 || unit->fullLength > 16*1024*1024) return DR_NEED_IDR;
+    jbyteArray bytes = (*env)->NewByteArray(env, unit->fullLength);
+    if (!bytes) { (*env)->ExceptionClear(env); return DR_NEED_IDR; }
+    int offset = 0;
+    for (PLENTRY part = unit->bufferList; part; part = part->next) {
+        if (part->length < 0 || part->length > unit->fullLength - offset) break;
+        (*env)->SetByteArrayRegion(env, bytes, offset, part->length, (const jbyte *)part->data);
+        offset += part->length;
+    }
+    jboolean ok = JNI_FALSE;
+    if (offset == unit->fullLength) {
+        ok = (*env)->CallBooleanMethod(env, receiver, frame_method, bytes,
+                (jlong)unit->presentationTimeUs, unit->frameType == FRAME_TYPE_IDR,
+                (video_format & VIDEO_FORMAT_MASK_H265) != 0,
+                (video_format & VIDEO_FORMAT_MASK_YUV444) != 0,
+                (video_format & VIDEO_FORMAT_MASK_10BIT) != 0, unit->hdrActive, video_width, video_height);
+    }
+    (*env)->DeleteLocalRef(env, bytes);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+        return DR_NEED_IDR;
+    }
+    return ok ? DR_OK : DR_NEED_IDR;
+}
+
+static void rumble(uint16_t player, uint16_t low, uint16_t high) {
+    JNIEnv *env = environment();
+    if (env && receiver) {
+        (*env)->CallVoidMethod(env, receiver, rumble_method, (jint)player, (jint)low, (jint)high);
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    }
+}
+
+static void terminated(int reason) {
+    JNIEnv *env = environment();
+    if (env && receiver) {
+        (*env)->CallVoidMethod(env, receiver, ended_method, reason);
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+    }
+}
+
+JNIEXPORT jint JNICALL Java_com_meetdesk_mobile_SunshineStream_videoFormats(
+        JNIEnv *env, jclass cls, jint modes, jboolean hevc, jboolean high444, jboolean hdr) {
+    if (hdr && hevc && (modes & SCM_HEVC_MAIN10)) return VIDEO_FORMAT_H265_MAIN10;
+    if (high444 && (modes & SCM_H264_HIGH8_444)) return VIDEO_FORMAT_H264_HIGH8_444;
+    return VIDEO_FORMAT_H264 | (hevc ? VIDEO_FORMAT_H265 : 0);
+}
+
+JNIEXPORT jboolean JNICALL Java_com_meetdesk_mobile_SunshineStream_tenBit(JNIEnv *env, jclass cls, jint formats) {
+    return (formats & VIDEO_FORMAT_MASK_10BIT) != 0;
+}
+
+JNIEXPORT jint JNICALL Java_com_meetdesk_mobile_SunshineStream_startNative(
+        JNIEnv *env, jobject self, jstring version, jstring gfe, jint modes,
+        jstring url, jint width, jint height, jint fps, jint kbps, jint formats,
+        jbyteArray key, jbyteArray iv) {
+    SERVER_INFORMATION host;
+    STREAM_CONFIGURATION config;
+    DECODER_RENDERER_CALLBACKS video;
+    CONNECTION_LISTENER_CALLBACKS events;
+    LiInitializeServerInformation(&host);
+    LiInitializeStreamConfiguration(&config);
+    LiInitializeVideoCallbacks(&video);
+    LiInitializeConnectionCallbacks(&events);
+    host.address = "127.0.0.1";
+    host.serverInfoAppVersion = (*env)->GetStringUTFChars(env, version, NULL);
+    host.serverInfoGfeVersion = (*env)->GetStringUTFChars(env, gfe, NULL);
+    host.rtspSessionUrl = (*env)->GetStringUTFChars(env, url, NULL);
+    host.serverCodecModeSupport = modes;
+    config.width = width;
+    config.height = height;
+    config.fps = fps;
+    config.bitrate = kbps;
+    config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;
+    config.supportedVideoFormats = formats;
+    config.streamingRemotely = STREAM_CFG_LOCAL;
+    config.packetSize = 1392;
+    config.colorSpace = COLORSPACE_REC_709;
+    config.encryptionFlags = ENCFLG_ALL;
+    (*env)->GetByteArrayRegion(env, key, 0, 16, (jbyte *)config.remoteInputAesKey);
+    (*env)->GetByteArrayRegion(env, iv, 0, 16, (jbyte *)config.remoteInputAesIv);
+    video.setup = setup;
+    video.submitDecodeUnit = frame;
+    events.rumble = rumble;
+    events.connectionTerminated = terminated;
+    jclass cls = (*env)->GetObjectClass(env, self);
+    frame_method = (*env)->GetMethodID(env, cls, "frame", "([BJZZZZZII)Z");
+    ended_method = (*env)->GetMethodID(env, cls, "terminated", "(I)V");
+    rumble_method = (*env)->GetMethodID(env, cls, "rumble", "(III)V");
+    receiver = (*env)->NewGlobalRef(env, self);
+    int ret = LiStartConnection(&host, &config, &events, &video, NULL, NULL, 0, NULL, 0);
+    (*env)->ReleaseStringUTFChars(env, version, host.serverInfoAppVersion);
+    (*env)->ReleaseStringUTFChars(env, gfe, host.serverInfoGfeVersion);
+    (*env)->ReleaseStringUTFChars(env, url, host.rtspSessionUrl);
+    return ret;
+}
+
+JNIEXPORT void JNICALL Java_com_meetdesk_mobile_SunshineStream_finishNative(JNIEnv *env, jclass cls, jboolean started) {
+    if (started) LiStopConnection();
+    if (receiver) (*env)->DeleteGlobalRef(env, receiver);
+    receiver = NULL;
+}
+
+JNIEXPORT void JNICALL Java_com_meetdesk_mobile_SunshineStream_interruptNative(JNIEnv *env, jclass cls) {
+    LiInterruptConnection();
+}
+
+JNIEXPORT jint JNICALL Java_com_meetdesk_mobile_SunshineStream_gamepadNative(JNIEnv *env, jclass cls,
+        jint player, jint active, jint buttons, jint lt, jint rt, jint lx, jint ly, jint rx, jint ry) {
+    return LiSendMultiControllerEvent(player, active, buttons, lt, rt, lx, ly, rx, ry);
+}
+
+JNIEXPORT jboolean JNICALL Java_com_meetdesk_mobile_SunshineStream_supportsTouchNative(
+        JNIEnv *env, jclass type) {
+    return (LiGetHostFeatureFlags() & LI_FF_PEN_TOUCH_EVENTS) != 0;
+}
+
+JNIEXPORT void JNICALL Java_com_meetdesk_mobile_SunshineStream_touchNative(
+        JNIEnv *env, jclass type, jint kind, jint id, jfloat x, jfloat y, jfloat pressure) {
+    LiSendTouchEvent(kind, id, x, y, pressure, 0, 0, LI_ROT_UNKNOWN);
+}

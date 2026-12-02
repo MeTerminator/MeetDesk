@@ -93,7 +93,11 @@ final class Wire implements Closeable {
         byte[] data = message.toByteArray();
         if (tx != null) data = tx.box(data, nonce(++sent));
         if (ws != null) {
-            ws.send(data);
+            try {
+                ws.send(data);
+            } catch (org.java_websocket.exceptions.WebsocketNotConnectedException e) {
+                throw new IOException("WebSocket 连接已关闭", e);
+            }
             return;
         }
         int n = data.length;

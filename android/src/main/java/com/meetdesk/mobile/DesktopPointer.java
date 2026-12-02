@@ -1,0 +1,580 @@
+package com.meetdesk.mobile;
+
+import android.hardware.input.InputManager;
+import android.util.SparseIntArray;
+import android.view.GestureDetector;
+import android.view.InputDevice;
+import android.view.MotionEvent;
+import android.view.View;
+
+final class DesktopPointer implements InputManager.InputDeviceListener {
+    private final DesktopSession session;
+    private final SparseIntArray deviceButtons = new SparseIntArray();
+    private final SparseIntArray suppressedButtons = new SparseIntArray();
+    private int padButtons, overlayButtons, pressed;
+    private int overlayGeneration;
+    private boolean activeTouches;
+    private long captureDeadline;
+    private final Runnable requestCapture = this::requestCaptureWhenFocused;
+    private float relativeX, relativeY;
+    private int relativeDevice = Integer.MIN_VALUE;
+
+    boolean supportsCapture() {
+        String platform = session.peerInfo.getPlatform();
+        return session.control && ("Windows".equalsIgnoreCase(platform) || "Mac OS".equalsIgnoreCase(platform)
+                || "macOS".equalsIgnoreCase(platform))
+                && DesktopSession.versionAtLeast(session.peerInfo.getVersion(), 1, 4, 5);
+    }
+
+    void capture() {
+        if (!supportsCapture()) return;
+        captureDeadline = android.os.SystemClock.uptimeMillis() + 1500;
+        viewport.video.post(requestCapture);
+    }
+
+    private void requestCaptureWhenFocused() {
+        View view = viewport.video;
+        view.removeCallbacks(requestCapture);
+        if (android.os.SystemClock.uptimeMillis() >= captureDeadline || view.hasPointerCapture()) return;
+        if (view.hasWindowFocus() && view.requestFocus()) view.requestPointerCapture();
+        // Android can return dialog focus before InputDispatcher accepts capture.
+        view.postDelayed(requestCapture, 80);
+    }
+    private float wheelX, wheelY;
+    private int wheelDevice = Integer.MIN_VALUE, wheelMeta, wheelUnits;
+    private float cursorX = .5f, cursorY = .5f;
+    boolean trackpad, tablet;
+    private GestureDetector gestures;
+    private View gestureOwner, lastTapSource, pointerView;
+    private boolean dragging, directPressed;
+    private int directDevice = Integer.MIN_VALUE, directMeta, touchSlop;
+    private float touchX, touchY, downRawX, downRawY;
+    private final Runnable holdDirect = this::pressDirect;
+    private float dragX, dragY;
+
+    private final DesktopViewport viewport;
+    private android.widget.LinearLayout mousePad;
+
+    boolean mousePadVisible() {
+        return mousePad != null;
+    }
+
+    void toggleMousePad(android.widget.FrameLayout canvas) {
+        if (mousePad != null) {
+            if (gestureOwner == mousePad.getChildAt(0) || lastTapSource == mousePad.getChildAt(0)) cancelGesture();
+            padButtons = 0;
+            updateButtons(0);
+            canvas.removeView(mousePad);
+            mousePad = null;
+            return;
+        }
+        mousePad = new android.widget.LinearLayout(canvas.getContext());
+        mousePad.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.graphics.drawable.GradientDrawable shape =
+                new android.graphics.drawable.GradientDrawable();
+        shape.setColor(0xbb293441);
+        float density = canvas.getResources().getDisplayMetrics().density;
+        shape.setCornerRadius(12 * density);
+        mousePad.setBackground(shape);
+        android.widget.FrameLayout.LayoutParams bounds =
+                new android.widget.FrameLayout.LayoutParams(
+                        Math.round(86 * density),
+                        Math.round(110 * density),
+                        android.view.Gravity.RIGHT | android.view.Gravity.CENTER_VERTICAL);
+        bounds.rightMargin = Math.round(6 * density);
+        canvas.addView(mousePad, bounds);
+        android.widget.TextView pad = new android.widget.TextView(canvas.getContext());
+        pad.setGravity(android.view.Gravity.CENTER);
+        pad.setTextColor(android.graphics.Color.WHITE);
+        pad.setText("触控板");
+        mousePad.addView(pad, new android.widget.LinearLayout.LayoutParams(-1, 0, 1));
+        pad.setOnTouchListener(this::trackpadTouch);
+        android.widget.LinearLayout buttons = new android.widget.LinearLayout(canvas.getContext());
+        mousePad.addView(buttons);
+        for (int i = 0; i < 2; i++) {
+            final int button = i == 0 ? 1 : 2;
+            android.widget.TextView key = new android.widget.TextView(canvas.getContext());
+            key.setText(i == 0 ? "左键" : "右键");
+            key.setTextColor(android.graphics.Color.WHITE);
+            key.setGravity(android.view.Gravity.CENTER);
+            buttons.addView(
+                    key,
+                    new android.widget.LinearLayout.LayoutParams(0, Math.round(40 * density), 1));
+            key.setOnTouchListener(
+                    (v, event) -> {
+                        int action = event.getActionMasked();
+                        if (action == MotionEvent.ACTION_DOWN) padButtons |= button;
+                        else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                            padButtons &= ~button;
+                        updateButtons(event.getMetaState());
+                        return true;
+                    });
+        }
+    }
+
+    void clearOverlayMouse() {
+        overlayGeneration++;
+        overlayButtons = 0;
+        updateButtons(0);
+    }
+
+    // A zero button identifies the two-axis scroll control.
+    View.OnTouchListener overlayMouse(int button, java.util.function.IntSupplier modifiers) {
+        return new View.OnTouchListener() {
+            int finger = -1, generation;
+            float lastX, lastY;
+
+            @Override public boolean onTouch(View key, MotionEvent event) {
+                int action = event.getActionMasked();
+                int meta = event.getMetaState() | modifiers.getAsInt();
+                if (action == MotionEvent.ACTION_DOWN) {
+                    generation = overlayGeneration;
+                    finger = event.getPointerId(0);
+                    lastX = event.getX();
+                    lastY = event.getY();
+                    overlayButtons |= button;
+                    updateButtons(meta);
+                    key.setAlpha(.65f);
+                    return true;
+                }
+                if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP
+                        || (action == MotionEvent.ACTION_POINTER_UP
+                        && event.getPointerId(event.getActionIndex()) == finger)) {
+                    if (generation == overlayGeneration) {
+                        overlayButtons &= ~button;
+                        updateButtons(meta);
+                    }
+                    key.setAlpha(1);
+                    finger = -1;
+                    return true;
+                }
+                int index = event.findPointerIndex(finger);
+                if (action != MotionEvent.ACTION_MOVE || generation != overlayGeneration || index < 0)
+                    return true;
+                float x = event.getX(index), y = event.getY(index);
+                float dx = x - lastX, dy = y - lastY;
+                if (button == 0) {
+                    float step = 32 * key.getResources().getDisplayMetrics().density;
+                    wheel((windowsHost() ? -dx : dx) / step, -dy / step, event.getDeviceId(), meta);
+                } else if (dx != 0 || dy != 0) {
+                    moveCursor(viewport.video, dx, dy, meta);
+                }
+                lastX = x;
+                lastY = y;
+                return true;
+            }
+        };
+    }
+
+    DesktopPointer(DesktopSession session, DesktopViewport viewport) {
+        this.session = session;
+        this.viewport = viewport;
+    }
+
+    void trackpad(boolean enabled) {
+        release();
+        tablet = false;
+        trackpad = enabled;
+        viewport.localGestures = !enabled;
+    }
+
+    boolean tablet(boolean enabled) {
+        SunshineStream stream = session.sunshine;
+        if (enabled && (stream == null || !stream.supportsTouch())) return false;
+        trackpad(false);
+        tablet = enabled;
+        viewport.localGestures = !enabled;
+        return true;
+    }
+
+    private boolean sendTouches(View view, MotionEvent event) {
+        SunshineStream stream = session.sunshine;
+        if (stream == null || !stream.supportsTouch()) {
+            tablet(false);
+            return true;
+        }
+        int kind;
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_POINTER_DOWN:
+                kind = 1;
+                break;
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_POINTER_UP:
+                kind = 2;
+                break;
+            case MotionEvent.ACTION_MOVE:
+                kind = 3;
+                break;
+            case MotionEvent.ACTION_CANCEL:
+                activeTouches = false;
+                stream.touch(7, 0, 0, 0, 0);
+                return true;
+            default:
+                return false;
+        }
+        activeTouches = event.getActionMasked() != MotionEvent.ACTION_UP;
+        for (int i = 0; i < event.getPointerCount(); i++) {
+            if (kind != 3 && i != event.getActionIndex()) continue;
+            float x = Math.max(0, Math.min(1, event.getX(i) / view.getWidth()));
+            float y = Math.max(0, Math.min(1, event.getY(i) / view.getHeight()));
+            stream.touch(kind, event.getPointerId(i), x, y, Math.min(1, event.getPressure(i)));
+        }
+        return true;
+    }
+
+    void attach(View view) {
+        pointerView = view;
+        touchSlop = android.view.ViewConfiguration.get(view.getContext()).getScaledTouchSlop();
+        gestures =
+                new GestureDetector(
+                        view.getContext(),
+                        new GestureDetector.SimpleOnGestureListener() {
+                            @Override
+                            public boolean onDown(MotionEvent event) {
+                                return true;
+                            }
+
+                            @Override
+                            public boolean onSingleTapUp(MotionEvent event) {
+                                click(1);
+                                return true;
+                            }
+
+                            @Override
+                            public void onLongPress(MotionEvent event) {
+                                if (!dragging) click(2);
+                            }
+
+                            @Override
+                            public boolean onDoubleTapEvent(MotionEvent event) {
+                                int action = event.getActionMasked();
+                                if (action == MotionEvent.ACTION_DOWN) {
+                                    dragging = true;
+                                    dragX = event.getX();
+                                    dragY = event.getY();
+                                    session.pointer(0, cursorX, cursorY, event.getMetaState());
+                                    updateButtons(event.getMetaState());
+                                }
+                                return true;
+                            }
+
+                            @Override
+                            public boolean onScroll(
+                                    MotionEvent start, MotionEvent end, float dx, float dy) {
+                                if (end.getPointerCount() > 1) {
+                                    float step =
+                                            24 * view.getResources().getDisplayMetrics().density;
+                                    wheel(-dx / step, -dy / step, end);
+                                } else {
+                                    moveCursor(view, -dx, -dy, end.getMetaState());
+                                }
+                                return true;
+                            }
+                        });
+        gestures.setIsLongpressEnabled(true);
+        InputManager inputs = view.getContext().getSystemService(InputManager.class);
+        android.view.ViewTreeObserver.OnWindowFocusChangeListener windowFocus = focused -> {
+            if (!focused) release();
+            else view.post(requestCapture);
+        };
+        View.OnAttachStateChangeListener lifetime = new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View v) {
+                v.getViewTreeObserver().addOnWindowFocusChangeListener(windowFocus);
+                inputs.registerInputDeviceListener(DesktopPointer.this, null);
+            }
+            public void onViewDetachedFromWindow(View v) {
+                v.getViewTreeObserver().removeOnWindowFocusChangeListener(windowFocus);
+                inputs.unregisterInputDeviceListener(DesktopPointer.this);
+                release();
+                captureDeadline = 0;
+                view.removeCallbacks(requestCapture);
+                suppressedButtons.clear();
+            }
+        };
+        view.addOnAttachStateChangeListener(lifetime);
+        if (view.isAttachedToWindow()) lifetime.onViewAttachedToWindow(view);
+        viewport.captureChanged = captured -> {
+            captureDeadline = 0;
+            view.removeCallbacks(requestCapture);
+            if (!captured) release();
+        };
+        view.setOnCapturedPointerListener(this::captured);
+        view.setOnGenericMotionListener(this::handle);
+        view.setOnTouchListener(this::handle);
+    }
+
+    private void moveCursor(View view, float dx, float dy, int meta) {
+        cursorX = Math.max(0, Math.min(1, cursorX + dx / view.getWidth()));
+        cursorY = Math.max(0, Math.min(1, cursorY + dy / view.getHeight()));
+        session.pointer(0, cursorX, cursorY, meta);
+    }
+
+    private boolean trackpadTouch(View source, MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            if (gestureOwner != null || (lastTapSource != null && lastTapSource != source)) cancelGesture();
+            lastTapSource = null;
+            gestureOwner = source;
+        } else if (source != gestureOwner) {
+            return true;
+        }
+        if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_UP
+                || (action == MotionEvent.ACTION_POINTER_DOWN && dragging)) {
+            // Once a finger leaves a scroll, the remaining contact must not move the cursor.
+            cancelGesture();
+            return true;
+        }
+        // GestureDetector stops reporting scroll after its long-press timeout.
+        // After the second tap, keep the drag until this contact lifts or cancels.
+        if (dragging) {
+            if (action == MotionEvent.ACTION_MOVE) {
+                moveCursor(pointerView, event.getX() - dragX, event.getY() - dragY, event.getMetaState());
+                dragX = event.getX();
+                dragY = event.getY();
+            } else if (action == MotionEvent.ACTION_UP) {
+                cancelGesture();
+            }
+            return true;
+        }
+        gestures.onTouchEvent(event);
+        if (action == MotionEvent.ACTION_UP) {
+            gestureOwner = null;
+            lastTapSource = source;
+        }
+        return true;
+    }
+
+    private void cancelGesture() {
+        gestureOwner = null;
+        lastTapSource = null;
+        dragging = false;
+        if (gestures != null) {
+            long now = android.os.SystemClock.uptimeMillis();
+            MotionEvent cancel = MotionEvent.obtain(now, now, MotionEvent.ACTION_CANCEL, 0, 0, 0);
+            gestures.onTouchEvent(cancel);
+            cancel.recycle();
+        }
+        updateButtons(0);
+    }
+
+    private void updateButtons(int meta) {
+        int state = padButtons | overlayButtons | (dragging || directPressed ? MotionEvent.BUTTON_PRIMARY : 0);
+        for (int i = 0; i < deviceButtons.size(); i++) state |= deviceButtons.valueAt(i);
+        for (int bit = 1; bit <= MotionEvent.BUTTON_FORWARD; bit <<= 1) {
+            if (((pressed ^ state) & bit) != 0)
+                session.pointer((bit << 3) | ((state & bit) != 0 ? 1 : 2), cursorX, cursorY, meta);
+        }
+        pressed = state;
+    }
+
+    private void release() {
+        for (int i = 0; i < deviceButtons.size(); i++) {
+            int id = deviceButtons.keyAt(i);
+            suppressedButtons.put(id, suppressedButtons.get(id) | deviceButtons.valueAt(i));
+        }
+        deviceButtons.clear();
+        overlayGeneration++;
+        overlayButtons = padButtons = 0;
+        clearDirect();
+        cancelGesture();
+        wheelX = wheelY = relativeX = relativeY = 0;
+        if (activeTouches && session.sunshine != null) session.sunshine.touch(7, 0, 0, 0, 0);
+        activeTouches = false;
+    }
+
+    public void onInputDeviceRemoved(int id) {
+        if (id == directDevice) clearDirect();
+        deviceButtons.delete(id);
+        suppressedButtons.delete(id);
+        updateButtons(0);
+    }
+
+    public void onInputDeviceAdded(int id) {}
+    public void onInputDeviceChanged(int id) {}
+
+    private void click(int bit) {
+        if ((pressed & bit) != 0) return;
+        session.pointer(0, cursorX, cursorY);
+        session.pointer((bit << 3) | 1, cursorX, cursorY);
+        session.pointer((bit << 3) | 2, cursorX, cursorY);
+    }
+
+    private boolean windowsHost() {
+        return "windows".equalsIgnoreCase(session.peerInfo.getPlatform());
+    }
+
+    private void wheel(float x, float y, MotionEvent event) {
+        wheel(x, y, event.getDeviceId(), event.getMetaState());
+    }
+
+    private void wheel(float x, float y, int device, int meta) {
+        if (!Float.isFinite(x) || !Float.isFinite(y)) return;
+        int units = windowsHost() ? 120 : 1;
+        if (device != wheelDevice || meta != wheelMeta || units != wheelUnits) {
+            wheelX = wheelY = 0;
+            wheelDevice = device;
+            wheelMeta = meta;
+            wheelUnits = units;
+        }
+        wheelX += x * units;
+        wheelY += y * units;
+        int dx = (int) wheelX, dy = (int) wheelY;
+        if (dx != 0 || dy != 0) {
+            session.scroll(dx, dy, units == 120, meta);
+            wheelX -= dx;
+            wheelY -= dy;
+        }
+    }
+
+    private boolean captured(View view, MotionEvent event) {
+        if (!event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) return false;
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_CANCEL) {
+            release();
+            return true;
+        }
+        int id = event.getDeviceId(), meta = event.getMetaState();
+        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_HOVER_MOVE) {
+            if (relativeDevice != id) {
+                relativeDevice = id;
+                relativeX = relativeY = 0;
+            }
+            for (int i = 0; i < event.getHistorySize(); i++) {
+                relativeX += event.getHistoricalX(i);
+                relativeY += event.getHistoricalY(i);
+            }
+            relativeX += event.getX();
+            relativeY += event.getY();
+            int dx = (int) relativeX, dy = (int) relativeY;
+            if (dx != 0 || dy != 0) session.relativeMouse(dx, dy, meta);
+            relativeX -= dx;
+            relativeY -= dy;
+        } else if (action == MotionEvent.ACTION_SCROLL) {
+            float horizontal = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
+            wheel(windowsHost() ? -horizontal : horizontal, event.getAxisValue(MotionEvent.AXIS_VSCROLL), event);
+        }
+        recordButtons(event, event.getButtonState() & 31);
+        return true;
+    }
+
+    private void recordButtons(MotionEvent event, int state) {
+        int action = event.getActionMasked(), id = event.getDeviceId();
+        int suppressed = suppressedButtons.get(id) & state;
+        if (action == MotionEvent.ACTION_DOWN) suppressed = 0;
+        else if (action == MotionEvent.ACTION_BUTTON_PRESS) suppressed &= ~event.getActionButton();
+        if (suppressed == 0) suppressedButtons.delete(id);
+        else suppressedButtons.put(id, suppressed);
+        int held = state & ~suppressed;
+        if (held == 0) deviceButtons.delete(id);
+        else deviceButtons.put(id, held);
+        updateButtons(event.getMetaState());
+    }
+
+    private void pressDirect() {
+        if (directPressed || directDevice == Integer.MIN_VALUE) return;
+        cursorX = touchX;
+        cursorY = touchY;
+        session.pointer(0, cursorX, cursorY, directMeta);
+        directPressed = true;
+        updateButtons(directMeta);
+    }
+
+    private void clearDirect() {
+        if (pointerView != null) pointerView.removeCallbacks(holdDirect);
+        directDevice = Integer.MIN_VALUE;
+        directPressed = false;
+    }
+
+    private boolean directTouch(MotionEvent event, float x, float y) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) {
+            clearDirect();
+            updateButtons(event.getMetaState());
+            directDevice = event.getDeviceId();
+            directMeta = event.getMetaState();
+            touchX = x;
+            touchY = y;
+            downRawX = event.getRawX();
+            downRawY = event.getRawY();
+            // Let the viewport claim a pinch before committing a remote mouse press.
+            pointerView.postDelayed(holdDirect, android.view.ViewConfiguration.getLongPressTimeout());
+            return true;
+        }
+        if (event.getDeviceId() != directDevice) return true;
+        directMeta = event.getMetaState();
+        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+            if (!directPressed) {
+                float dx = event.getRawX() - downRawX, dy = event.getRawY() - downRawY;
+                if (dx * dx + dy * dy > touchSlop * touchSlop) {
+                    pressDirect();
+                } else if (action == MotionEvent.ACTION_UP) {
+                    touchX = x;
+                    touchY = y;
+                    pressDirect();
+                }
+            }
+            if (directPressed && (x != cursorX || y != cursorY)) {
+                cursorX = x;
+                cursorY = y;
+                session.pointer(0, x, y, directMeta);
+            }
+        }
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            clearDirect();
+            updateButtons(directMeta);
+        }
+        return true;
+    }
+
+    private boolean handle(View view, MotionEvent event) {
+        int action = event.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN && !view.hasFocus()) view.requestFocus();
+        float x = Math.max(0, Math.min(1, event.getX() / view.getWidth()));
+        float y = Math.max(0, Math.min(1, event.getY() / view.getHeight()));
+        boolean mouse = event.isFromSource(InputDevice.SOURCE_MOUSE);
+        if (action == MotionEvent.ACTION_SCROLL) {
+            if (!mouse && !event.isFromSource(InputDevice.SOURCE_TOUCHPAD)) return false;
+            if (mouse) {
+                cursorX = x;
+                cursorY = y;
+            }
+            session.pointer(0, cursorX, cursorY, event.getMetaState());
+            float horizontal = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
+            // The Windows host negates protocol X before sending WM_MOUSEHWHEEL.
+            wheel(windowsHost() ? -horizontal : horizontal,
+                    event.getAxisValue(MotionEvent.AXIS_VSCROLL), event);
+            return true;
+        }
+        if (!mouse && tablet) return sendTouches(view, event);
+        if (!mouse && trackpad) return trackpadTouch(view, event);
+        if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                && (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER || event.getToolType(0) == MotionEvent.TOOL_TYPE_UNKNOWN))
+            return directTouch(event, x, y);
+        if (action == MotionEvent.ACTION_CANCEL) {
+            int id = event.getDeviceId();
+            int held = deviceButtons.get(id);
+            if (held != 0) suppressedButtons.put(id, suppressedButtons.get(id) | held);
+            deviceButtons.delete(id);
+            updateButtons(0);
+            return true;
+        }
+        cursorX = x;
+        cursorY = y;
+        switch (action) {
+            case MotionEvent.ACTION_DOWN:
+            case MotionEvent.ACTION_MOVE:
+            case MotionEvent.ACTION_HOVER_MOVE:
+            case MotionEvent.ACTION_BUTTON_PRESS:
+            case MotionEvent.ACTION_BUTTON_RELEASE:
+            case MotionEvent.ACTION_UP:
+                session.pointer(0, x, y, event.getMetaState());
+                int state = mouse ? event.getButtonState() & 31 : MotionEvent.BUTTON_PRIMARY;
+                if (action == MotionEvent.ACTION_UP || (!mouse && action == MotionEvent.ACTION_HOVER_MOVE)) state = 0;
+                recordButtons(event, state);
+                return true;
+            default:
+                return false;
+        }
+    }
+}

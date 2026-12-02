@@ -14,7 +14,9 @@ import javax.net.ssl.SSLParameters;
 
 final class WsFrames extends WebSocketClient {
     private static final byte[] END = new byte[0];
-    private final BlockingQueue<byte[]> inbound = new ArrayBlockingQueue<>(12);
+    // Reserve one slot for END so a peer close preserves already received frames.
+    private final BlockingQueue<byte[]> inbound = new ArrayBlockingQueue<>(13);
+    private IOException failure;
 
     WsFrames(URI uri, int timeout) {
         super(uri, new Draft_6455(Collections.emptyList(), 16 * 1024 * 1024), null, timeout);
@@ -34,32 +36,43 @@ final class WsFrames extends WebSocketClient {
     }
 
     @Override
-    public void onMessage(ByteBuffer data) {
+    public synchronized void onMessage(ByteBuffer data) {
+        if (failure != null) return;
+        if (inbound.remainingCapacity() <= 1) {
+            ended(new IOException("中继接收缓冲区已满"));
+            close(1009, "receiver busy");
+            return;
+        }
         byte[] bytes = new byte[data.remaining()];
         data.get(bytes);
-        if (!inbound.offer(bytes)) close(1009, "receiver busy");
+        inbound.add(bytes);
     }
 
     @Override
     public void onError(Exception error) {
-        ended();
+        ended(new IOException("WebSocket 传输异常", error));
     }
 
     @Override
     public void onClose(int code, String reason, boolean remote) {
-        ended();
+        ended(new java.io.EOFException("WebSocket 会话已断开"));
     }
 
-    private void ended() {
-        inbound.clear();
-        inbound.offer(END);
+    private synchronized void ended(IOException cause) {
+        if (failure != null) return;
+        failure = cause;
+        inbound.add(END);
     }
 
     byte[] receive(int timeout) throws IOException {
         try {
             byte[] bytes =
                     timeout == 0 ? inbound.take() : inbound.poll(timeout, TimeUnit.MILLISECONDS);
-            if (bytes == END || bytes == null) throw new IOException("WebSocket 会话已断开");
+            if (bytes == null) throw new java.net.SocketTimeoutException("WebSocket 接收超时");
+            if (bytes == END) {
+                inbound.offer(END);
+                throw failure;
+            }
             return bytes;
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();

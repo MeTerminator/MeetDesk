@@ -2,6 +2,7 @@ package com.meetdesk.mobile;
 
 import android.media.MediaCodec;
 import android.media.MediaCodecList;
+import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,12 +17,20 @@ import hbb.Rendezvous.RelayResponse;
 import org.json.*;
 
 import java.io.*;
+import java.net.InetAddress;
+import java.net.InterfaceAddress;
+import java.net.NetworkInterface;
+import java.net.SocketException;
+import java.net.URI;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 
 final class DesktopSession implements AutoCloseable {
     interface Listener {
@@ -30,6 +39,20 @@ final class DesktopSession implements AutoCloseable {
         void status(String text);
 
         void ended(String reason);
+
+        default void clipboard(String value) {}
+
+        default void startMenu(String reply) {}
+
+        default void displayError(String message) {}
+        default void screensChanged(boolean switched) {}
+        default void firstFrame() {}
+        default void voiceChanged() {}
+        default void gamepadsReady() {}
+        default void hostMuteResult(String message) {}
+        default void windowsSignInReady() {}
+
+        default void fps(int rate) {}
     }
 
     interface Tool extends AutoCloseable {
@@ -45,25 +68,85 @@ final class DesktopSession implements AutoCloseable {
     final String mode;
     final boolean control;
     private final Account account;
-    private final String target;
+    final String target;
     private final Listener ui;
-    private final AtomicBoolean closed = new AtomicBoolean();
+    private final AtomicReference<String> endReason = new AtomicReference<>();
+
+    private boolean isClosed() {
+        return endReason.get() != null;
+    }
     private final ScheduledExecutorService lease = Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService inputs = Executors.newSingleThreadExecutor();
     private volatile Wire wire;
     private volatile boolean ready;
     private volatile int x, y;
-    private int currentDisplay;
+    volatile int currentDisplay, displayCount;
+    volatile boolean muted;
+    private boolean preview;
+    boolean autoLock;
+    volatile boolean hostMuted, hostMuteAvailable, blockedInput;
+    volatile PeerInfo peerInfo = PeerInfo.getDefaultInstance();
+    volatile SupportedResolutions resolutions = SupportedResolutions.getDefaultInstance();
+    private Thread microphone;
+    private volatile long voiceRequest;
+    private long lastVoiceRequest;
+    volatile String voiceStatus = "麦克风已关闭";
+
+    private void voiceStatus(String status) {
+        voiceStatus = status;
+        ui.status(status);
+        ui.voiceChanged();
+    }
+
+    boolean voiceRequested() {
+        return voiceRequest != 0;
+    }
+
+    volatile boolean clipboardEnabled;
     private volatile int width, height;
     private MediaCodec decoder;
+    DesktopCursor cursor;
+    private boolean embeddedCursor;
+    private Surface videoSurface;
+    private int decoderWidth, decoderHeight;
+    volatile SunshineStream sunshine;
+    private int streamRound;
+    private int portRetries;
+    private boolean secureDesktop, useSunshine = true;
+    private volatile boolean streaming;
+    private volatile JSONObject ownedDisplays = new JSONObject();
+    volatile boolean virtualScreens, privacyAvailable, privacy, extended;
+    private volatile int customMbps;
+    private volatile int rtt;
+    boolean forceRelay;
+    private volatile String streamIssue = "";
+
+    String kernel() {
+        return streaming ? "Sunshine" : "RustDesk";
+    }
+
+    String streamDetails() {
+        return streamIssue;
+    }
+
+    private volatile String codecName = "";
     private Thread outputThread;
     private volatile boolean stopOutput;
     private volatile RuntimeException decodeError;
 
+    int launchShortcut = -1;
+    String launchApp;
+
     enum VideoProfile {
         BALANCED("均衡 · 30 FPS", 30, 0),
-        HIGH("高清 · 60 FPS", 60, 600),
-        FAST("高刷新率 · 90 FPS", 90, 900);
+        HIGH("高清 · 60 FPS", 60, 135),
+        FAST("高刷新率 · 90 FPS", 90, 220),
+        ULTRA("高刷新率 · 120 FPS", 120, 250),
+        MAX("高刷新率 · 144 FPS", 144, 250),
+        FPS165("高刷新率 · 165 FPS", 165, 250),
+        FPS180("高刷新率 · 180 FPS", 180, 250),
+        FPS240("高刷新率 · 240 FPS", 240, 250),
+        FOLLOW_DISPLAY("跟随目标显示器", 0, 250);
 
         final String title;
         final int fps, quality;
@@ -74,15 +157,33 @@ final class DesktopSession implements AutoCloseable {
             this.quality = quality;
         }
 
+        int framesPerSecond(PeerInfo peer, int display) {
+            DisplayInfo screen = display >= 0 && display < peer.getDisplaysCount()
+                    ? peer.getDisplays(display) : DisplayInfo.getDefaultInstance();
+            int limit = screen.getMeetdeskPhysicalFpsLimit();
+            int rate = fps;
+            if (this == FOLLOW_DISPLAY) {
+                rate = limit >= 5 ? limit : screen.getMeetdeskRefreshRate();
+                if (rate < 5) rate = 60;
+            }
+            if (limit >= 5) rate = Math.min(rate, limit);
+            return Math.min(240, rate);
+        }
+
+        int defaultMbps() {
+            return this == BALANCED ? 8 : 14;
+        }
+
         static VideoProfile from(String value) {
             for (VideoProfile profile : values()) if (profile.name().equals(value)) return profile;
             return HIGH;
         }
     }
 
-    VideoProfile videoProfile = VideoProfile.HIGH;
+    volatile VideoProfile videoProfile = VideoProfile.HIGH;
     private volatile long videoBytes, inputFrames;
     private long previousInputFrames;
+    private volatile String measuredVideo = "等待视频采样";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable sampleVideo = this::videoStats;
     private boolean sampling;
@@ -97,7 +198,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private void videoStats() {
-        if (closed.get()) return;
+        if (isClosed()) return;
         main.postDelayed(sampleVideo, 2000);
         long bytes = videoBytes;
         long received = inputFrames;
@@ -114,16 +215,20 @@ final class DesktopSession implements AutoCloseable {
         if (interval < 2000) return;
         double fps = (frames - previousFrames) * 1000.0 / interval;
         double mbps = (bytes - previousBytes) * 0.008 / interval;
+        double inputFps = (received - previousInputFrames) * 1000.0 / interval;
+        measuredVideo = String.format(java.util.Locale.ROOT,
+                "送入解码器 %.1f FPS · 实际呈现 %.1f FPS\n视频数据 %.1f Mbps", inputFps, fps, mbps);
         String stats =
                 String.format(
                         java.util.Locale.ROOT,
-                        "%s · %d×%d · %.1f FPS · %.1f Mbps",
+                        "%s · %d×%d · %.1f FPS · %.1f Mbps · %s",
                         route,
                         width,
                         height,
                         fps,
-                        mbps);
-        ui.status(stats);
+                        mbps,
+                        kernel() + " " + codecName);
+        ui.status(decoderNotice.isEmpty() ? stats : decoderNotice);
         if (android.util.Log.isLoggable("MeetDeskVideo", android.util.Log.DEBUG)) {
             android.util.Log.d("MeetDeskVideo", stats);
             android.util.Log.d(
@@ -131,7 +236,7 @@ final class DesktopSession implements AutoCloseable {
                     String.format(
                             java.util.Locale.ROOT,
                             "%.1f compressed frames/s",
-                            (received - previousInputFrames) * 1000.0 / interval));
+                            inputFps));
         }
         previousInputFrames = received;
         sampleStart = now;
@@ -150,15 +255,26 @@ final class DesktopSession implements AutoCloseable {
         this.ui = ui;
     }
 
+    void startPreview(Surface surface) {
+        if (!"view".equals(mode)) throw new IllegalStateException("预览需要观看授权");
+        preview = true;
+        muted = true;
+        useSunshine = false;
+        videoProfile = VideoProfile.BALANCED;
+        start(surface);
+    }
+
     void start(Surface surface) {
         new Thread(() -> run(surface), "meetdesk-session").start();
     }
 
     private void run(Surface surface) {
+        videoSurface = surface;
         String path = null;
-        String error = "会话已结束";
         try {
+            if (isClosed()) return;
             if (ShareService.owner != account) account.pulse();
+            if (isClosed()) return;
             JSONObject grant =
                     new JSONObject(
                             account.call(
@@ -167,15 +283,14 @@ final class DesktopSession implements AutoCloseable {
                                     new JSONObject().put("target", target).put("mode", mode)));
             path = "sessions/" + grant.getString("id");
             final String active = path;
-            if (closed.get()) return;
+            if (isClosed()) return;
             lease.scheduleWithFixedDelay(
                     () -> {
                         try {
                             if (ShareService.owner != account) account.pulse();
                             account.call("GET", active, null);
                         } catch (Exception e) {
-                            ui.status("授权已中断");
-                            close();
+                            closeWithReason("与授权服务的连接已中断", "lease", e);
                         }
                     },
                     3,
@@ -191,12 +306,15 @@ final class DesktopSession implements AutoCloseable {
             login(grant, null);
             // The Wayland desktop may prompt the host to select a screen before login completes.
             if (mode.equals("control") || mode.equals("view")) wire.setReadTimeout(120_000);
-            while (!closed.get()) handle(Message.parseFrom(wire.read()), surface);
+            while (!isClosed()) handle(Message.parseFrom(wire.read()), surface);
         } catch (Exception e) {
-            if (!closed.get()) {
-                Exception cause = decodeError != null ? decodeError : e;
-                error = cause.getMessage() == null ? "连接失败" : cause.getMessage();
-            }
+            Exception cause = decodeError != null ? decodeError : e;
+            String reason;
+            if (cause instanceof java.net.SocketTimeoutException) reason = "连接超时";
+            else if (cause instanceof java.io.EOFException) reason = "远端已关闭连接";
+            else if (cause instanceof java.net.SocketException) reason = "与主机的网络连接已中断";
+            else reason = cause.getMessage() == null ? "连接失败" : cause.getMessage();
+            closeWithReason(reason, decodeError != null ? "decoder" : ready ? "receive" : "connect", cause);
         } finally {
             close();
             if (tool != null) tool.close();
@@ -208,37 +326,82 @@ final class DesktopSession implements AutoCloseable {
                 } catch (Exception ignored) {
                 }
             }
-            if (android.util.Log.isLoggable("MeetDeskSession", android.util.Log.DEBUG))
-                android.util.Log.d("MeetDeskSession", mode + " · " + error);
-            ui.ended(error);
+            ui.ended(endReason.get());
         }
     }
 
     private Wire newWire() throws IOException {
         Wire next = new Wire(account.tls);
         wire = next;
-        if (closed.get()) {
+        if (isClosed()) {
             next.close();
             throw new IOException("会话已结束");
         }
         return next;
     }
 
+    private static List<String> lanCandidates(JSONArray advertised) throws JSONException {
+        List<InterfaceAddress> networks = new ArrayList<>();
+        try {
+            for (NetworkInterface iface : Collections.list(NetworkInterface.getNetworkInterfaces()))
+                if (iface.isUp() && !iface.isLoopback()) networks.addAll(iface.getInterfaceAddresses());
+        } catch (SocketException ignored) {
+            // Retain the advertised order when interface information is unavailable.
+        }
+        List<String> local = new ArrayList<>(), remaining = new ArrayList<>();
+        for (int i = 0; i < advertised.length(); i++) {
+            String endpoint = advertised.getString(i);
+            boolean matches = false;
+            try {
+                String host = URI.create("tcp://" + endpoint).getHost();
+                if (host != null && (host.contains(":") || host.matches("[0-9.]+"))) {
+                    byte[] peer = InetAddress.getByName(host).getAddress();
+                    for (InterfaceAddress network : networks) {
+                        if (sameSubnet(peer, network.getAddress().getAddress(), network.getNetworkPrefixLength())) {
+                            matches = true;
+                            break;
+                        }
+                    }
+                }
+            } catch (IllegalArgumentException | java.net.UnknownHostException ignored) {
+                continue;
+            }
+            (matches ? local : remaining).add(endpoint);
+        }
+        local.addAll(remaining);
+        return local;
+    }
+
+    static boolean sameSubnet(byte[] peer, byte[] local, int prefix) {
+        if (peer.length != local.length || prefix <= 0 || prefix > local.length * 8) return false;
+        for (int i = 0; i * 8 < prefix; i++) {
+            int mask = 0xff << Math.max(0, 8 - (prefix - i * 8));
+            if (((peer[i] ^ local[i]) & mask) != 0) return false;
+        }
+        return true;
+    }
+
     private void connect(String path, String peer) throws Exception {
         JSONObject network = account.transport;
-        if (!network.optBoolean("forceRelay")) {
+        boolean trace = android.util.Log.isLoggable("MeetDeskRoute", android.util.Log.DEBUG);
+        if (trace)
+            android.util.Log.d("MeetDeskRoute", "relay policy=" + network.optBoolean("forceRelay") + ", session override=" + forceRelay);
+        if (!network.optBoolean("forceRelay") && !forceRelay) {
             String raw = account.call("GET", path + "/direct", null);
+            if (trace && raw.equals("null")) android.util.Log.d("MeetDeskRoute", "No direct offer");
             if (!raw.equals("null")) {
                 JSONObject offer = new JSONObject(raw);
-                JSONArray lan = offer.getJSONArray("lan");
-                for (int i = 0; i < Math.min(lan.length(), 4); i++) {
+                List<String> lan = lanCandidates(offer.getJSONArray("lan"));
+                if (trace) android.util.Log.d("MeetDeskRoute", "LAN candidates=" + lan.size());
+                for (int i = 0; i < Math.min(lan.size(), 4); i++) {
                     Wire direct = newWire();
                     try {
-                        direct.connect(lan.getString(i), 0, 750);
+                        direct.connect(lan.get(i), 0, 750);
                         direct.handshake(peer, Base64.getDecoder().decode(offer.getString("key")));
                         route("局域网直连");
                         return;
                     } catch (Exception e) {
+                        if (trace) android.util.Log.d("MeetDeskRoute", "LAN candidate " + i + " failed", e);
                         direct.close();
                     }
                 }
@@ -283,19 +446,113 @@ final class DesktopSession implements AutoCloseable {
                             try {
                                 child.connect(path, grant.getString("target"));
                                 child.login(grant, destination);
-                                while (!child.closed.get())
+                                while (!child.isClosed())
                                     child.handle(Message.parseFrom(child.wire.read()), null);
                             } catch (Exception e) {
-                                if (!child.closed.get()) reason = e.getMessage();
+                                if (!child.isClosed()) reason = e.getMessage();
                             } finally {
                                 child.close();
                                 handler.close();
-                                listener.ended(reason);
+                                listener.ended("会话已结束".equals(child.endReason.get()) ? reason : child.endReason.get());
                             }
                         },
                         "meetdesk-mapping")
                 .start();
         return child;
+    }
+
+    volatile boolean softwareDecode, trueColor, preferHdr;
+    private boolean hdrDisplay;
+
+    synchronized void setHdrDisplay(android.view.Display display) {
+        boolean supports = false;
+        android.view.Display.HdrCapabilities capabilities = display == null ? null : display.getHdrCapabilities();
+        if (capabilities != null) {
+            for (int type : capabilities.getSupportedHdrTypes())
+                if (type == android.view.Display.HdrCapabilities.HDR_TYPE_HDR10) supports = true;
+        }
+        if (hdrDisplay == supports) return;
+        hdrDisplay = supports;
+        if (preferHdr && useSunshine && ready) requestStream();
+    }
+
+    synchronized void setPreferHdr(boolean enabled) {
+        if (preferHdr == enabled) return;
+        preferHdr = enabled;
+        if (useSunshine && hdrDisplay) requestStream();
+    }
+
+    synchronized String hdrDecoder(int w, int h) {
+        if (!preferHdr || !hdrDisplay) return null;
+        return decoderFor(new MediaCodecList(MediaCodecList.REGULAR_CODECS), MediaFormat.MIMETYPE_VIDEO_HEVC,
+                w, h, softwareDecode, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10HDR10);
+    }
+    private volatile String decoderComponent = "", decoderNotice = "";
+    private SupportedDecoding decoding = SupportedDecoding.getDefaultInstance();
+
+    private static String decoderFor(MediaCodecList codecs, String mime, int w, int h, boolean software) {
+        return decoderFor(codecs, mime, w, h, software, 0);
+    }
+
+    String high444Decoder(int w, int h) {
+        return decoderFor(new MediaCodecList(MediaCodecList.REGULAR_CODECS), MediaFormat.MIMETYPE_VIDEO_AVC,
+                w, h, softwareDecode, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh444);
+    }
+
+    synchronized void setTrueColor(boolean enabled) {
+        if (trueColor == enabled) return;
+        trueColor = enabled;
+        if (useSunshine) requestStream();
+    }
+
+    private static String decoderFor(MediaCodecList codecs, String mime, int w, int h, boolean software, int profile) {
+        MediaFormat format = MediaFormat.createVideoFormat(mime, w, h);
+        if (!software && profile == 0) return codecs.findDecoderForFormat(format);
+        if (profile != 0) format.setInteger(MediaFormat.KEY_PROFILE, profile);
+        for (MediaCodecInfo info : codecs.getCodecInfos()) {
+            if (info.isEncoder()) continue;
+            String name = info.getName();
+            boolean softwareOnly = android.os.Build.VERSION.SDK_INT >= 29
+                    ? info.isSoftwareOnly() : name.startsWith("OMX.google.") || name.startsWith("c2.android.");
+            if ((software && !softwareOnly) || !java.util.Arrays.asList(info.getSupportedTypes()).contains(mime)) continue;
+            MediaCodecInfo.CodecCapabilities caps = info.getCapabilitiesForType(mime);
+            if (profile != 0) {
+                boolean supported = false;
+                for (MediaCodecInfo.CodecProfileLevel level : caps.profileLevels)
+                    if (level.profile == profile) supported = true;
+                if (!supported) continue;
+            }
+            if (caps.isFormatSupported(format)) return name;
+        }
+        return null;
+    }
+
+    private SupportedDecoding decoderAbilities(boolean software, int w, int h) {
+        MediaCodecList codecs = new MediaCodecList(MediaCodecList.REGULAR_CODECS);
+        boolean avc = decoderFor(codecs, MediaFormat.MIMETYPE_VIDEO_AVC, w, h, software) != null;
+        boolean hevc = decoderFor(codecs, MediaFormat.MIMETYPE_VIDEO_HEVC, w, h, software) != null;
+        boolean vp9 = decoderFor(codecs, MediaFormat.MIMETYPE_VIDEO_VP9, w, h, software) != null;
+        boolean vp8 = decoderFor(codecs, MediaFormat.MIMETYPE_VIDEO_VP8, w, h, software) != null;
+        return SupportedDecoding.newBuilder().setAbilityVp9(vp9 ? 1 : 0).setAbilityVp8(vp8 ? 1 : 0)
+                .setAbilityH264(avc ? 1 : 0).setAbilityH265(hevc ? 1 : 0)
+                .setPrefer(hevc ? SupportedDecoding.PreferCodec.H265 : avc ? SupportedDecoding.PreferCodec.H264
+                        : vp9 ? SupportedDecoding.PreferCodec.VP9 : SupportedDecoding.PreferCodec.VP8).build();
+    }
+
+    synchronized boolean setSoftwareDecode(boolean enabled) {
+        if (softwareDecode == enabled) return true;
+        SupportedDecoding next = decoderAbilities(enabled, width > 0 ? width : 1920, height > 0 ? height : 1080);
+        if (next.getAbilityVp9() + next.getAbilityVp8() + next.getAbilityH264() + next.getAbilityH265() == 0)
+            return false;
+        decoderNotice = "";
+        softwareDecode = enabled;
+        decoding = next;
+        stopStream();
+        releaseDecoder();
+        configure(OptionMessage.newBuilder().setSupportedDecoding(next));
+        requestStream();
+        transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
+        return true;
     }
 
     private void login(JSONObject grant, PortForward destination) throws Exception {
@@ -306,33 +563,16 @@ final class DesktopSession implements AutoCloseable {
         digest.update(grant.getString("secret").getBytes(StandardCharsets.UTF_8));
         digest.update(digest.digest(hash.getSaltBytes().toByteArray()));
         byte[] response = digest.digest(hash.getChallengeBytes().toByteArray());
-        boolean avc =
-                tool == null
-                        && videoProfile == VideoProfile.HIGH
-                        && new MediaCodecList(MediaCodecList.REGULAR_CODECS)
-                                        .findDecoderForFormat(
-                                                MediaFormat.createVideoFormat(
-                                                        MediaFormat.MIMETYPE_VIDEO_AVC, 1920, 1080))
-                                != null;
+        if (tool == null && !mode.equals("tunnel")) decoding = decoderAbilities(softwareDecode, 1920, 1080);
         OptionMessage options =
                 OptionMessage.newBuilder()
                         .setDisableClipboardValue(2)
-                        .setDisableAudioValue(tool == null && !mode.equals("tunnel") ? 1 : 2)
+                        .setDisableAudioValue(!muted && tool == null && !mode.equals("tunnel") ? 1 : 2)
                         .setShowRemoteCursorValue(2)
-                        .setCustomFps(videoProfile.fps)
+                        .setCustomFps(rustDeskFps())
+                        .setImageQuality(preview ? ImageQuality.Low : ImageQuality.NotSet)
                         .setCustomImageQuality(videoProfile.quality << 8)
-                        .setSupportedDecoding(
-                                SupportedDecoding.newBuilder()
-                                        .setAbilityVp9(1)
-                                        .setAbilityVp8(1)
-                                        .setAbilityH264(avc ? 1 : 0)
-                                        .setPrefer(
-                                                videoProfile == VideoProfile.FAST
-                                                        ? SupportedDecoding.PreferCodec.VP8
-                                                        : avc
-                                                                ? SupportedDecoding.PreferCodec.H264
-                                                                : SupportedDecoding.PreferCodec
-                                                                        .VP9))
+                        .setSupportedDecoding(decoding)
                         .build();
         LoginRequest.Builder login =
                 LoginRequest.newBuilder()
@@ -348,7 +588,7 @@ final class DesktopSession implements AutoCloseable {
                 login.setFileTransfer(FileTransfer.getDefaultInstance());
                 break;
             case "terminal":
-                login.setTerminal(Terminal.getDefaultInstance());
+                login.setTerminal(Terminal.newBuilder().setMeetdeskResume(true));
                 break;
             case "tunnel":
                 login.setPortForward(destination);
@@ -357,8 +597,15 @@ final class DesktopSession implements AutoCloseable {
         wire.send(Message.newBuilder().setLoginRequest(login).build());
     }
 
-    private void display(int left, int top, int w, int h) throws IOException {
+    private synchronized void display(int left, int top, int w, int h) throws IOException {
         if (w < 1 || h < 1 || w > 16384 || h > 16384) throw new IOException("不支持的屏幕尺寸");
+        if (softwareDecode && (w != width || h != height)) {
+            SupportedDecoding next = decoderAbilities(true, w, h);
+            if (!next.equals(decoding)) {
+                decoding = next;
+                configure(OptionMessage.newBuilder().setSupportedDecoding(next));
+            }
+        }
         if (decoder != null && (w != width || h != height)) {
             releaseDecoder();
             wire.send(
@@ -369,6 +616,7 @@ final class DesktopSession implements AutoCloseable {
         width = w;
         height = h;
         ui.display(w, h);
+        if (cursor != null) cursor.display(w, h, !embeddedCursor || streaming);
     }
 
     private void handle(Message msg, Surface surface) throws Exception {
@@ -384,39 +632,200 @@ final class DesktopSession implements AutoCloseable {
             }
             if (info.getCurrentDisplay() < 0 || info.getCurrentDisplay() >= info.getDisplaysCount())
                 throw new IOException("主机没有可用显示器");
+            int previousFps = targetFps();
+            updatePeer(info);
             currentDisplay = info.getCurrentDisplay();
+            ui.screensChanged(false);
             DisplayInfo d = info.getDisplays(currentDisplay);
+            embeddedCursor = d.getCursorEmbedded();
             display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
             ready = true;
+            if (softwareDecode) configure(OptionMessage.newBuilder().setSupportedDecoding(decoding));
+            updateDisplayFps(previousFps);
+            if (supportsWindowsUnlock()) ui.windowsSignInReady();
+            if (control && info.getPlatform().equalsIgnoreCase("windows")) {
+                if (launchApp != null) {
+                    if (info.getMeetdeskStartMenuSupported()) transmit(WindowsApps.request(launchApp));
+                    else ui.startMenu("{\"error\":\"此主机版本未提供应用目录\"}");
+                    launchApp = null;
+                }
+                switch (launchShortcut) {
+                    case 0:
+                        shortcut(KeyEvent.newBuilder().setChr('e'), ControlKey.Meta);
+                        break;
+                    case 1:
+                        shortcut(KeyEvent.newBuilder().setChr('i'), ControlKey.Meta);
+                        break;
+                    case 2:
+                        shortcut(
+                                KeyEvent.newBuilder().setControlKey(ControlKey.Escape),
+                                ControlKey.Control,
+                                ControlKey.Shift);
+                        break;
+                }
+                launchShortcut = -1;
+            }
+            requestStream();
         } else if (ready && tool == null && msg.hasPeerInfo()) {
             PeerInfo peer = msg.getPeerInfo();
+            // A display-service notification contains topology, not the login capabilities.
+            int previousFps = targetFps();
+            peerInfo = withDisplayList(peerInfo, peer);
+            displayCount = peer.getDisplaysCount();
+            ui.screensChanged(false);
             if (currentDisplay < peer.getDisplaysCount()) {
                 DisplayInfo d = peer.getDisplays(currentDisplay);
+                embeddedCursor = d.getCursorEmbedded();
                 display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
             }
+            if (updateDisplayFps(previousFps) && sunshine != null) requestStream();
+        } else if (cursor != null && msg.hasCursorData()) {
+            cursor.define(msg.getCursorData());
+        } else if (cursor != null && msg.hasCursorId()) {
+            cursor.select(msg.getCursorId());
+        } else if (cursor != null && msg.hasCursorPosition() && width > 1 && height > 1) {
+            CursorPosition pos = msg.getCursorPosition();
+            cursor.position(
+                    (float) (pos.getX() - x) / (width - 1),
+                    (float) (pos.getY() - y) / (height - 1));
+        } else if (control && msg.hasVoiceCallResponse()) {
+            voiceResponse(msg.getVoiceCallResponse());
+        } else if (control
+                && msg.hasVoiceCallRequest()
+                && !msg.getVoiceCallRequest().getIsConnect()) {
+            synchronized (this) {
+                if (voiceRequested()) {
+                    stopMicrophone();
+                    voiceStatus("被控端已关闭麦克风映射");
+                }
+            }
+        } else if (control && clipboardEnabled && ready && msg.hasClipboard()) {
+            receiveClipboard(msg.getClipboard());
+        } else if (control && clipboardEnabled && ready && msg.hasMultiClipboards()) {
+            for (Clipboard clip : msg.getMultiClipboards().getClipboardsList())
+                if (clip.getFormat() == ClipboardFormat.Text) {
+                    receiveClipboard(clip);
+                    break;
+                }
         } else if (msg.hasMisc()) {
-            if (ready && tool == null && msg.getMisc().hasAudioFormat()) {
+            Misc misc = msg.getMisc();
+            if (tool instanceof WakeRelay && misc.hasMeetdeskWakeSent()) {
+                tool.handle(msg);
+                return;
+            }
+            if (misc.hasMeetdeskStartMenuReply()) {
+                ui.startMenu(misc.getMeetdeskStartMenuReply());
+                return;
+            }
+            if (misc.hasMeetdeskMoonlightRelay()) {
+                SunshineStream current = sunshine;
+                if (current != null) current.relay.receive(misc.getMeetdeskMoonlightRelay());
+                return;
+            }
+            if (misc.hasMeetdeskStreamOffer()) {
+                acceptStream(misc.getMeetdeskStreamOffer());
+                return;
+            }
+            if (misc.hasMeetdeskSecureDesktop()) {
+                secureDesktop = misc.getMeetdeskSecureDesktop();
+                if (secureDesktop) stopStream();
+                else requestStream();
+            }
+            if (ready && tool == null && !preview && msg.getMisc().hasAudioFormat()) {
                 AudioFormat format = msg.getMisc().getAudioFormat();
                 audio.format(format.getSampleRate(), format.getChannels());
             }
-            if (msg.getMisc().hasCloseReason())
-                throw new IOException(msg.getMisc().getCloseReason());
+            if (msg.getMisc().hasBackNotification()) {
+                BackNotification back = msg.getMisc().getBackNotification();
+                if (back.hasBlockInputState()) {
+                    switch (back.getBlockInputState()) {
+                        case BlkOnSucceeded:
+                            blockedInput = true;
+                            break;
+                        case BlkOffSucceeded:
+                            blockedInput = false;
+                            break;
+                        default:
+                            ui.status("被控端未能更改本地输入状态");
+                            break;
+                    }
+                }
+            }
+            if (msg.getMisc().hasCloseReason()) {
+                String reason = msg.getMisc().getCloseReason();
+                closeWithReason(reason.isEmpty() ? "主机已结束会话" : reason, "peer", null);
+                return;
+            }
             if (msg.getMisc().hasSwitchDisplay()) {
                 SwitchDisplay d = msg.getMisc().getSwitchDisplay();
+                boolean switched = currentDisplay != d.getDisplay();
+                boolean changed =
+                        switched
+                                || width != d.getWidth()
+                                || height != d.getHeight();
+                int previousFps = targetFps();
                 currentDisplay = Math.max(0, d.getDisplay());
-                display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
+                ui.screensChanged(switched);
+                resolutions = d.getResolutions();
+                embeddedCursor = d.getCursorEmbedded();
+                synchronized (this) {
+                    if (switched && !streaming) releaseDecoder();
+                    display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
+                    updateDisplayFps(previousFps);
+                    if (changed) requestStream();
+                }
+                if (switched) transmit(Message.newBuilder()
+                        .setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
             }
+        } else if (tool == null && msg.hasMessageBox()) {
+            MessageBox box = msg.getMessageBox();
+            switch (box.getMsgtype()) {
+                case "meetdesk-virtual-display-error":
+                    ui.displayError(box.getText());
+                    return;
+                case "meetdesk-super-on":
+                    privacy = true;
+                    break;
+                case "meetdesk-super-off":
+                    privacy = false;
+                    break;
+                case "meetdesk-display-updated":
+                    try {
+                        ownedDisplays = new JSONObject(box.getTitle());
+                    } catch (JSONException ignored) {
+                        ownedDisplays = new JSONObject();
+                    }
+                    extended = true;
+                    break;
+                case "meetdesk-displays-removed":
+                    ownedDisplays = new JSONObject();
+                    extended = false;
+                    break;
+            }
+            if (box.getMsgtype().equals("meetdesk-mute-updated") || box.getMsgtype().equals("meetdesk-mute-error")) {
+                hostMuted = Boolean.parseBoolean(box.getTitle());
+                String message = box.getMsgtype().equals("meetdesk-mute-error") ? box.getText()
+                        : hostMuted ? "被控端已静音" : "已结束本次会话的被控端静音";
+                ui.hostMuteResult(message);
+                return;
+            }
+            if (!box.getText().isEmpty()) ui.status(box.getText());
         } else if (msg.hasTestDelay() && !msg.getTestDelay().getFromClient()) {
+            rtt = msg.getTestDelay().getLastDelay();
             wire.send(msg);
         } else if (tool != null && ready) {
             tool.handle(msg);
         } else if (msg.hasAudioFrame() && ready && tool == null) {
-            audio.frame(msg.getAudioFrame().getData());
+            if (!muted) audio.frame(msg.getAudioFrame().getData());
         } else if (msg.hasVideoFrame() && ready) {
             VideoFrame video = msg.getVideoFrame();
+            if (video.getDisplay() != currentDisplay) return;
             EncodedVideoFrames frames;
             String mime;
-            if (video.hasH264S()) {
+            if (video.hasH265S()) {
+                mime = MediaFormat.MIMETYPE_VIDEO_HEVC;
+                frames = video.getH265S();
+            } else if (video.hasH264S()) {
                 mime = MediaFormat.MIMETYPE_VIDEO_AVC;
                 frames = video.getH264S();
             } else if (video.hasVp8S()) {
@@ -428,49 +837,254 @@ final class DesktopSession implements AutoCloseable {
             } else {
                 throw new IOException("主机未提供支持的视频格式");
             }
-            if (decoder != null
-                    && !mime.equals(decoder.getInputFormat().getString(MediaFormat.KEY_MIME))) {
-                releaseDecoder();
-            }
             for (EncodedVideoFrame frame : frames.getFramesList()) {
-                if (decoder == null) {
-                    if (!frame.getKey()) continue;
-                    MediaFormat format = MediaFormat.createVideoFormat(mime, width, height);
-                    if (video.hasH264S() && !avcParameters(format, frame.getData())) continue;
-                    format.setInteger(MediaFormat.KEY_FRAME_RATE, videoProfile.fps);
-                    decoder = MediaCodec.createDecoderByType(mime);
-                    decoder.configure(format, surface, null, 0);
-                    decoder.setOnFrameRenderedListener(
-                            (codec, pts, time) -> rendered.incrementAndGet(), main);
-                    decoder.start();
-                    MediaCodec running = decoder;
-                    stopOutput = false;
-                    outputThread = new Thread(() -> render(running), "meetdesk-video-output");
-                    outputThread.start();
-                }
-                int index;
-                while ((index = decoder.dequeueInputBuffer(10000)) < 0 && !closed.get()) {
-                    if (decodeError != null) throw decodeError;
-                }
-                if (closed.get()) return;
-                ByteBuffer buffer = decoder.getInputBuffer(index);
-                if (buffer == null || frame.getData().size() > buffer.capacity())
-                    throw new IOException("解码缓冲区不足");
-                buffer.put(frame.getData().asReadOnlyByteBuffer());
-                decoder.queueInputBuffer(
-                        index, 0, frame.getData().size(), frame.getPts() * 1000, 0);
-                videoBytes += frame.getData().size();
-                inputFrames++;
-                if (!sampling) {
-                    sampling = true;
-                    main.post(sampleVideo);
+                synchronized (this) {
+                    if (!streaming && softwareDecode && ((video.hasH265S() && decoding.getAbilityH265() == 0)
+                            || (video.hasH264S() && decoding.getAbilityH264() == 0)
+                            || (video.hasVp8S() && decoding.getAbilityVp8() == 0)
+                            || (video.hasVp9S() && decoding.getAbilityVp9() == 0))) {
+                        if (decoderNotice.isEmpty()) {
+                            decoderNotice = "软件解码器不支持当前 " + width + " × " + height + " " + mime
+                                    + "，可切换自动解码或降低远端分辨率";
+                            ui.status(decoderNotice);
+                        }
+                        return;
+                    }
+                    if (!streaming)
+                        decode(
+                                mime,
+                                frame.getData(),
+                                frame.getKey(),
+                                frame.getPts() * 1000,
+                                width,
+                                height,
+                                null);
                 }
             }
         }
     }
 
-    // Android expects Annex B SPS and PPS with a four-byte start code in each CSD entry.
-    private static boolean avcParameters(MediaFormat format, ByteString packet) {
+    private boolean decode(
+            String mime,
+            ByteString payload,
+            boolean key,
+            long pts,
+            int w,
+            int h,
+            SunshineStream source)
+            throws IOException {
+        if (decoder != null
+                && (decoderWidth != w
+                        || decoderHeight != h
+                        || !mime.equals(decoder.getInputFormat().getString(MediaFormat.KEY_MIME))))
+            releaseDecoder();
+        if (decoder == null) {
+            if (!key) return false;
+            MediaFormat format = MediaFormat.createVideoFormat(mime, w, h);
+            boolean hevc = MediaFormat.MIMETYPE_VIDEO_HEVC.equals(mime);
+            if ((hevc || MediaFormat.MIMETYPE_VIDEO_AVC.equals(mime))
+                    && !codecParameters(format, payload, hevc)) return false;
+            format.setInteger(MediaFormat.KEY_FRAME_RATE, source == null ? rustDeskFps() : targetFps());
+            if (source != null && source.stream10bit) {
+                if (source.hdrDecoder == null) throw new IOException("本机缺少 HEVC HDR10 解码器");
+                format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.HEVCProfileMain10);
+                decoder = MediaCodec.createByCodecName(source.hdrDecoder);
+            } else if (source != null && source.stream444) {
+                if (source.high444Decoder == null) throw new IOException("解码器不支持 H.264 High 4:4:4");
+                format.setInteger(MediaFormat.KEY_PROFILE, MediaCodecInfo.CodecProfileLevel.AVCProfileHigh444);
+                decoder = MediaCodec.createByCodecName(source.high444Decoder);
+            } else if (softwareDecode) {
+                String name = decoderFor(new MediaCodecList(MediaCodecList.REGULAR_CODECS), mime, w, h, true);
+                if (name == null) throw new IOException("软件解码器不支持 " + mime + " " + w + " × " + h);
+                decoder = MediaCodec.createByCodecName(name);
+            } else {
+                decoder = MediaCodec.createDecoderByType(mime);
+            }
+            format.setInteger(MediaFormat.KEY_PRIORITY, 0);
+            if (android.os.Build.VERSION.SDK_INT >= 30
+                    && decoder.getCodecInfo()
+                            .getCapabilitiesForType(mime)
+                            .isFeatureSupported(
+                                    android.media.MediaCodecInfo.CodecCapabilities
+                                            .FEATURE_LowLatency))
+                format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+            decoder.configure(format, videoSurface, null, 0);
+            decoderWidth = w;
+            decoderHeight = h;
+            codecName = mime.substring(6);
+            decoder.setOnFrameRenderedListener(
+                    (codec, presentationUs, time) -> {
+                        if (rendered.incrementAndGet() == 1 && !isClosed()) ui.firstFrame();
+                    }, main);
+            decoder.start();
+            decoderComponent = decoder.getName();
+            decoderNotice = "";
+            MediaCodec running = decoder;
+            stopOutput = false;
+            outputThread = new Thread(() -> render(running, source), "meetdesk-video-output");
+            outputThread.start();
+        }
+        int index;
+        long waitingSince = System.nanoTime();
+        while ((index = decoder.dequeueInputBuffer(10000)) < 0 && !isClosed()) {
+            if (decodeError != null) throw decodeError;
+            if (source != null && System.nanoTime() - waitingSince >= TimeUnit.SECONDS.toNanos(2))
+                throw new IOException("等待解码输入缓冲区超时");
+        }
+        if (isClosed()) return false;
+        ByteBuffer buffer = decoder.getInputBuffer(index);
+        if (buffer == null || payload.size() > buffer.capacity()) throw new IOException("解码缓冲区不足");
+        buffer.put(payload.asReadOnlyByteBuffer());
+        decoder.queueInputBuffer(index, 0, payload.size(), pts, 0);
+        videoBytes += payload.size();
+        inputFrames++;
+        if (!sampling) {
+            sampling = true;
+            main.post(sampleVideo);
+        }
+        return true;
+    }
+
+    void gamepadsReady(SunshineStream source) {
+        if (sunshine == source && !isClosed()) ui.gamepadsReady();
+    }
+
+    private synchronized void requestStream() {
+        portRetries = 0;
+        requestStreamOffer();
+    }
+
+    private void requestStreamOffer() {
+        stopStream();
+        if (isClosed()
+                || !ready
+                || !useSunshine
+                || (decoding.getAbilityH264() == 0 && decoding.getAbilityH265() == 0)
+                || secureDesktop
+                || tool != null
+                || !peerInfo.getMeetdeskEmbeddedStream()) return;
+        int round = ++streamRound;
+        streamIssue = "正在启动 Sunshine";
+        transmit(
+                Message.newBuilder()
+                        .setMisc(
+                                Misc.newBuilder()
+                                        .setMeetdeskEmbeddedRequest(
+                                                MeetdeskStreamRequest.newBuilder()
+                                                        .setId(round)
+                                                        .setDisplay(currentDisplay)
+                                                        .setBatchVideo(true)
+                                                        .setGamepad(control)
+                                                        .setTouchscreen(control)))
+                        .build());
+    }
+
+    private synchronized void stopStream() {
+        SunshineStream old = sunshine;
+        sunshine = null;
+        if (old != null) old.close();
+        if (streaming) {
+            streaming = false;
+            if (cursor != null) cursor.display(width, height, !embeddedCursor);
+            releaseDecoder();
+            transmit(
+                    Message.newBuilder()
+                            .setMisc(Misc.newBuilder().setMeetdeskEmbeddedActive(0))
+                            .build());
+        }
+    }
+
+    synchronized void selectKernel(boolean enabled) {
+        useSunshine = enabled;
+        streamIssue = "";
+        requestStream();
+    }
+
+    private synchronized void acceptStream(MeetdeskStreamOffer offer) {
+        if (offer.getId() != streamRound
+                || !useSunshine
+                || secureDesktop
+                || isClosed()
+                || sunshine != null) return;
+        try {
+            int bitrate = bitrateMbps() * 1000;
+            double scale =
+                    Math.min(
+                            1,
+                            Math.min(
+                                    4096.0 / Math.max(width, height),
+                                    Math.sqrt(3840.0 * 2160 / ((double) width * height))));
+            int w = Math.max(2, (int) (width * scale) & ~1);
+            int h = Math.max(2, (int) (height * scale) & ~1);
+            SunshineStream next =
+                    new SunshineStream(this, wire, offer, w, h, targetFps(), bitrate, decoding.getAbilityH265() != 0);
+            sunshine = next;
+            next.start();
+        } catch (SocketException e) {
+            // A port available to Sunshine on the host can be reserved on Android.
+            // Each fresh offer chooses a new set of loopback ports on both sides.
+            if (portRetries < 2) {
+                portRetries++;
+                requestStreamOffer();
+            } else {
+                streamFailure(e.getMessage());
+            }
+        } catch (Exception | LinkageError e) {
+            streamFailure(e.getMessage());
+        }
+    }
+
+    private void streamFailure(String reason) {
+        streamIssue = reason == null || reason.isEmpty() ? "Sunshine 未连接" : reason;
+        android.util.Log.i("MeetDeskVideo", "Sunshine: " + streamIssue);
+    }
+
+    synchronized boolean streamFrame(
+            SunshineStream source, byte[] data, long pts, boolean key, boolean hevc, int w, int h) {
+        if (sunshine != source || isClosed() || w < 2 || h < 2 || w > 4096 || h > 4096)
+            return false;
+        try {
+            if (!streaming) {
+                if (!key) return false;
+                releaseDecoder();
+            }
+            if (!decode(
+                    hevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC,
+                    ByteString.copyFrom(data),
+                    key,
+                    pts,
+                    w,
+                    h,
+                    source)) return false;
+            if (!streaming) {
+                streaming = true;
+                if (cursor != null) cursor.display(width, height, true);
+                streamIssue = "";
+                transmit(
+                        Message.newBuilder()
+                                .setMisc(Misc.newBuilder().setMeetdeskEmbeddedActive(streamRound))
+                                .build());
+            }
+            return true;
+        } catch (Exception e) {
+            source.decoderFailed(e);
+            releaseDecoder();
+            return false;
+        }
+    }
+
+    synchronized void streamEnded(SunshineStream source, String reason) {
+        if (sunshine != source) return;
+        stopStream();
+        if (!isClosed()) {
+            streamFailure(reason);
+            transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
+        }
+    }
+
+    // AVC uses separate SPS/PPS buffers. HEVC takes VPS, SPS and PPS in a single buffer.
+    private static boolean codecParameters(MediaFormat format, ByteString packet, boolean hevc) {
+        ByteBuffer[] sets = new ByteBuffer[hevc ? 3 : 2];
         ByteBuffer data = packet.asReadOnlyByteBuffer();
         int payload = -1, zeros = 0;
         for (int i = 0; i <= data.limit(); i++) {
@@ -482,8 +1096,11 @@ final class DesktopSession implements AutoCloseable {
             if (value == -1 || (value == 1 && zeros >= 2)) {
                 int end = i - zeros;
                 if (payload >= 0 && payload < end) {
-                    int type = data.get(payload) & 31;
-                    if (type == 7 || type == 8) {
+                    int slot =
+                            hevc
+                                    ? ((data.get(payload) & 0x7e) >> 1) - 32
+                                    : (data.get(payload) & 31) - 7;
+                    if (slot >= 0 && slot < sets.length) {
                         ByteBuffer csd = ByteBuffer.allocate(4 + end - payload);
                         csd.putInt(1);
                         ByteBuffer nal = data.duplicate();
@@ -491,8 +1108,23 @@ final class DesktopSession implements AutoCloseable {
                         nal.limit(end);
                         csd.put(nal);
                         csd.flip();
-                        format.setByteBuffer(type == 7 ? "csd-0" : "csd-1", csd);
-                        if (format.containsKey("csd-0") && format.containsKey("csd-1")) return true;
+                        sets[slot] = csd;
+                        if (sets[0] != null && sets[1] != null && (!hevc || sets[2] != null)) {
+                            if (hevc) {
+                                ByteBuffer all =
+                                        ByteBuffer.allocate(
+                                                sets[0].remaining()
+                                                        + sets[1].remaining()
+                                                        + sets[2].remaining());
+                                for (ByteBuffer set : sets) all.put(set);
+                                all.flip();
+                                format.setByteBuffer("csd-0", all);
+                            } else {
+                                format.setByteBuffer("csd-0", sets[0]);
+                                format.setByteBuffer("csd-1", sets[1]);
+                            }
+                            return true;
+                        }
                     }
                 }
                 payload = i + 1;
@@ -502,24 +1134,32 @@ final class DesktopSession implements AutoCloseable {
         return false;
     }
 
-    private void render(MediaCodec codec) {
+    private void render(MediaCodec codec, SunshineStream source) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         long lastPtsUs = -1, presentationNs = 0, sourceDeadlineNs = 0;
-        long periodNs = 1_000_000_000L / videoProfile.fps;
         // Keep a short playout margin so frames delivered together can use separate vsyncs.
         long marginNs = control ? 24_000_000L : 32_000_000L;
         try {
-            while (!stopOutput && !closed.get()) {
+            while (!stopOutput && !isClosed()) {
                 int index = codec.dequeueOutputBuffer(info, 10000);
+                if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED && source != null && source.stream10bit) {
+                    MediaFormat format = codec.getOutputFormat();
+                    source.outputTransfer = format.containsKey(MediaFormat.KEY_COLOR_TRANSFER)
+                            ? format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) : 0;
+                }
                 if (index < 0) continue;
                 long now = System.nanoTime();
                 long stepUs = info.presentationTimeUs - lastPtsUs;
                 if (lastPtsUs < 0 || stepUs <= 0 || stepUs > 250_000) {
-                    sourceDeadlineNs = presentationNs = now + marginNs;
+                    // After an idle desktop changes, present the response to input immediately.
+                    // Consecutive frames still use the cadence and jitter correction below.
+                    boolean resumedControl = control && lastPtsUs >= 0 && stepUs > 250_000;
+                    sourceDeadlineNs = presentationNs = resumedControl ? now : now + marginNs;
                 } else {
                     sourceDeadlineNs += stepUs * 1000;
                     // Absorb capture jitter around the requested cadence. Follow larger
                     // source gaps and reset the clock after a transport stall.
+                    long periodNs = 1_000_000_000L / (source == null ? rustDeskFps() : targetFps());
                     long next = presentationNs + periodNs;
                     long phaseError = sourceDeadlineNs - next;
                     presentationNs = Math.abs(phaseError) < periodNs
@@ -532,10 +1172,10 @@ final class DesktopSession implements AutoCloseable {
                 codec.releaseOutputBuffer(index, Math.max(now, presentationNs));
             }
         } catch (RuntimeException e) {
-            if (!stopOutput && !closed.get()) {
+            if (!stopOutput && !isClosed()) {
                 decodeError = e;
-                Wire active = wire;
-                if (active != null) active.close();
+                if (source != null) source.decoderFailed(e);
+                else if (wire != null) wire.close();
             }
         }
     }
@@ -551,22 +1191,56 @@ final class DesktopSession implements AutoCloseable {
             }
         }
         outputThread = null;
+        decoderComponent = "";
         if (decoder != null) {
             decoder.release();
             decoder = null;
         }
+        decodeError = null;
         if (interrupted) Thread.currentThread().interrupt();
     }
 
     void pointer(int mask, float u, float v) {
-        send(
-                Message.newBuilder()
-                        .setMouseEvent(
-                                MouseEvent.newBuilder()
-                                        .setMask(mask)
-                                        .setX(x + Math.round(u * (width - 1)))
-                                        .setY(y + Math.round(v * (height - 1))))
-                        .build());
+        pointer(mask, u, v, 0);
+    }
+
+    void pointer(int mask, float u, float v, int meta) {
+        if (mask == 0 && cursor != null && ready) cursor.position(u, v);
+        mouse(mask, x + Math.round(u * (width - 1)), y + Math.round(v * (height - 1)), meta);
+    }
+
+    void relativeMouse(int dx, int dy, int meta) {
+        mouse(5, dx, dy, meta);
+    }
+
+    void scroll(int horizontal, int vertical, boolean precise, int meta) {
+        mouse(precise ? 4 : 3, horizontal, vertical, meta);
+    }
+
+    private void mouse(int mask, int x, int y, int meta) {
+        MouseEvent.Builder event = MouseEvent.newBuilder().setMask(mask).setX(x).setY(y);
+        int modifiers = android.view.KeyEvent.normalizeMetaState(meta);
+        if ((modifiers & android.view.KeyEvent.META_CTRL_ON) != 0) event.addModifiers(ControlKey.Control);
+        if ((modifiers & android.view.KeyEvent.META_SHIFT_ON) != 0) event.addModifiers(ControlKey.Shift);
+        if ((modifiers & android.view.KeyEvent.META_ALT_ON) != 0) event.addModifiers(ControlKey.Alt);
+        if ((modifiers & android.view.KeyEvent.META_META_ON) != 0) event.addModifiers(ControlKey.Meta);
+        send(Message.newBuilder().setMouseEvent(event).build());
+    }
+
+    static Message powerRequest(boolean shutdown) {
+        Misc.Builder power = Misc.newBuilder();
+        if (shutdown) power.setMeetdeskShutdown(true);
+        else power.setRestartRemoteDevice(true);
+        return Message.newBuilder().setMisc(power).build();
+    }
+
+    void shutDownHost() {
+        if (peerInfo.getMeetdeskShutdownSupported())
+            send(powerRequest(true));
+    }
+
+    void restartHost() {
+        send(powerRequest(false));
     }
 
     void key(ControlKey key) {
@@ -574,6 +1248,365 @@ final class DesktopSession implements AutoCloseable {
                 Message.newBuilder()
                         .setKeyEvent(KeyEvent.newBuilder().setControlKey(key).setPress(true))
                         .build());
+    }
+
+    void keyboard(KeyEvent event) {
+        send(Message.newBuilder().setKeyEvent(event).build());
+    }
+
+    private void receiveClipboard(Clipboard clip) {
+        if (clip.getFormat() != ClipboardFormat.Text) return;
+        try {
+            ui.clipboard(
+                    new String(
+                            ToolData.decode(clip.getContent(), clip.getCompress()),
+                            StandardCharsets.UTF_8));
+        } catch (IOException ignored) {
+            // Skip malformed or oversized clipboard updates without interrupting video.
+        }
+    }
+
+    void shareClipboard(boolean enabled) {
+        clipboardEnabled = enabled;
+        configure(
+                OptionMessage.newBuilder()
+                        .setDisableClipboard(
+                                enabled
+                                        ? OptionMessage.BoolOption.No
+                                        : OptionMessage.BoolOption.Yes));
+    }
+
+    void clipboard(String value) {
+        if (!clipboardEnabled || value.length() > 1024 * 1024) return;
+        send(
+                Message.newBuilder()
+                        .setClipboard(
+                                Clipboard.newBuilder()
+                                        .setFormat(ClipboardFormat.Text)
+                                        .setContent(ByteString.copyFromUtf8(value)))
+                        .build());
+    }
+
+    static boolean guardedWindowsLogin(PeerInfo info) {
+        if (!"windows".equalsIgnoreCase(info.getPlatform())) return false;
+        return versionAtLeast(info.getVersion(), 1, 5, 1);
+    }
+
+    static boolean versionAtLeast(String value, int majorMin, int minorMin, int patchMin) {
+        String[] version = value.split("[.-]", 4);
+        if (version.length < 3) return false;
+        try {
+            int major = Integer.parseInt(version[0]), minor = Integer.parseInt(version[1]);
+            int patch = Integer.parseInt(version[2]);
+            return major > majorMin || (major == majorMin && (minor > minorMin || (minor == minorMin && patch >= patchMin)));
+        } catch (NumberFormatException invalid) { return false; }
+    }
+
+    boolean supportsWindowsUnlock() {
+        return ready && control && !isClosed() && guardedWindowsLogin(peerInfo);
+    }
+
+    void requestWindowsUnlock(String password) {
+        if (supportsWindowsUnlock() && password != null && !password.isEmpty())
+            send(Message.newBuilder().setOsLogin(OSLogin.newBuilder().setPassword(password)).build());
+    }
+
+    synchronized void setVoice(boolean start) {
+        if (!control || !ready || isClosed() || start == voiceRequested()) return;
+        if (!start) stopMicrophone();
+        long now = Math.max(lastVoiceRequest + 1, System.currentTimeMillis());
+        lastVoiceRequest = now;
+        voiceRequest = start ? now : 0;
+        send(
+                Message.newBuilder()
+                        .setVoiceCallRequest(
+                                VoiceCallRequest.newBuilder()
+                                        .setReqTimestamp(now)
+                                        .setIsConnect(start))
+                        .build());
+        voiceStatus(start ? "等待被控端接受麦克风请求" : "麦克风已关闭");
+    }
+
+    private synchronized void voiceResponse(VoiceCallResponse reply) {
+        if (isClosed()
+                || voiceRequest == 0
+                || reply.getReqTimestamp() != voiceRequest
+                || microphone != null) return;
+        if (!reply.getAccepted()) {
+            voiceRequest = 0;
+            voiceStatus("被控端未接受麦克风映射");
+            return;
+        }
+        long request = voiceRequest;
+        Wire stream = wire;
+        voiceStatus("被控端已接受，正在启动麦克风");
+        microphone =
+                new Thread(
+                        () -> {
+                            String[] failure = {null};
+                            boolean[] firstPacket = {true};
+                            try {
+                                stream.send(
+                                        Message.newBuilder()
+                                                .setMisc(
+                                                        Misc.newBuilder()
+                                                                .setAudioFormat(
+                                                                        AudioFormat.newBuilder()
+                                                                                .setChannels(1)
+                                                                                .setSampleRate(
+                                                                                        48000)))
+                                                .build());
+                                PlaybackCapture.microphone(
+                                        bytes -> {
+                                            if (voiceRequest != request || isClosed()) return;
+                                            try {
+                                                stream.send(
+                                                        Message.newBuilder()
+                                                                .setAudioFrame(
+                                                                        AudioFrame.newBuilder()
+                                                                                .setData(
+                                                                                        ByteString
+                                                                                                .copyFrom(
+                                                                                                        bytes)))
+                                                                .build());
+                                                if (firstPacket[0]) {
+                                                    firstPacket[0] = false;
+                                                    synchronized (DesktopSession.this) {
+                                                        if (voiceRequest == request) voiceStatus("正在发送麦克风音频");
+                                                    }
+                                                }
+                                            } catch (IOException e) {
+                                                throw new java.io.UncheckedIOException(e);
+                                            }
+                                        },
+                                        reason -> failure[0] = reason == null ? "无法采集音频" : reason);
+                            } catch (IOException ex) {
+                                failure[0] = "麦克风通道已断开";
+                            } catch (RuntimeException ex) {
+                                failure[0] = ex.getMessage() == null ? "无法采集音频" : ex.getMessage();
+                            } finally {
+                                synchronized (DesktopSession.this) {
+                                    if (voiceRequest == request) {
+                                        setVoice(false);
+                                        if (failure[0] != null) voiceStatus("麦克风已停止 · " + failure[0]);
+                                    }
+                                }
+                            }
+                        },
+                        "meetdesk-microphone");
+        microphone.start();
+    }
+
+    private synchronized void stopMicrophone() {
+        voiceRequest = 0;
+        if (microphone != null) microphone.interrupt();
+        microphone = null;
+    }
+
+    static PeerInfo withDisplayList(PeerInfo login, PeerInfo topology) {
+        return login.toBuilder().clearDisplays().addAllDisplays(topology.getDisplaysList()).build();
+    }
+
+    private void updatePeer(PeerInfo info) {
+        peerInfo = info;
+        displayCount = info.getDisplaysCount();
+        if (info.hasResolutions()) resolutions = info.getResolutions();
+        try {
+            JSONObject additions = new JSONObject(info.getPlatformAdditions());
+            virtualScreens = additions.optBoolean("meetdesk_native_displays");
+            privacyAvailable = additions.optBoolean("meetdesk_privacy_curtain");
+            privacy = additions.optBoolean("meetdesk_super_active");
+            JSONObject owned = additions.optJSONObject("meetdesk_owned_displays");
+            ownedDisplays = owned != null ? owned : new JSONObject();
+            extended = additions.optBoolean("meetdesk_extra_active");
+            hostMuteAvailable = additions.has("meetdesk_host_mute");
+            hostMuted = additions.optBoolean("meetdesk_host_mute");
+        } catch (JSONException ignored) {
+            hostMuteAvailable = false;
+        }
+    }
+
+    int selectedOwnedDisplayKey() {
+        PeerInfo info = peerInfo;
+        int index = currentDisplay;
+        if (info == null || index < 0 || index >= info.getDisplaysCount()) return 0;
+        int key = ownedDisplays.optInt(info.getDisplays(index).getName(), 0);
+        return key > 0 && key <= Integer.MAX_VALUE - 2 ? key : 0;
+    }
+
+    void virtualDisplay(int index, boolean enabled) {
+        send(
+                Message.newBuilder()
+                        .setMisc(
+                                Misc.newBuilder()
+                                        .setToggleVirtualDisplay(
+                                                ToggleVirtualDisplay.newBuilder()
+                                                        .setDisplay(index)
+                                                        .setOn(enabled)))
+                        .build());
+    }
+
+    int bitrateMbps() {
+        return customMbps > 0 ? customMbps : videoProfile.defaultMbps();
+    }
+
+    boolean automaticBitrate() {
+        return customMbps == 0;
+    }
+
+    void bitrateMbps(int rate) {
+        if (rate < 0 || rate > 150) throw new IllegalArgumentException("bitrate out of range");
+        customMbps = rate;
+        if (sunshine != null && streaming && peerInfo.getMeetdeskLiveDisplay()) {
+            transmit(
+                    Message.newBuilder()
+                            .setMisc(
+                                    Misc.newBuilder()
+                                            .setMeetdeskStreamProfile(
+                                                    MeetdeskStreamProfile.newBuilder()
+                                                            .setId(streamRound)
+                                                            .setFps(targetFps())
+                                                            .setBitrateKbps(bitrateMbps() * 1000)))
+                            .build());
+        } else if (sunshine != null) requestStream();
+        configure(qualityOptions());
+    }
+
+    private OptionMessage.Builder qualityOptions() {
+        if (automaticBitrate()) {
+            return OptionMessage.newBuilder()
+                    .setCustomImageQuality(videoProfile.quality << 8)
+                    .setImageQuality(videoProfile.quality == 0 ? ImageQuality.Balanced : ImageQuality.NotSet);
+        }
+        // RustDesk expresses target bitrate as an approximate encoder quality ratio.
+        long pixels = Math.max(400000L, (long) width * height);
+        int quality =
+                (int) Math.max(10, Math.min(2000, Math.round(customMbps * 50000000.0 / pixels)));
+        return OptionMessage.newBuilder().setCustomImageQuality(quality << 8);
+    }
+
+    synchronized String diagnostics() {
+        return route
+                + " · "
+                + kernel()
+                + " "
+                + codecName
+                + "\n"
+                + width
+                + " × "
+                + height
+                + " · 目标 "
+                + (streaming ? targetFps() : rustDeskFps())
+                + " FPS · "
+                + bitrateMbps()
+                + " Mbps"
+                + "\n" + measuredVideo
+                + (streaming && sunshine != null ? "\nSunshine 码流色彩采样 " + (sunshine.stream444 ? "4:4:4" : "4:2:0") : "")
+                + (streaming && sunshine != null ? "\n" + sunshine.dynamicRange() : "")
+                + (preferHdr && !hdrDisplay ? "\n当前手机屏幕未报告 HDR10 支持" : "")
+                + (decoderComponent.isEmpty() ? "" : "\n解码器 " + decoderComponent)
+                + (decoderNotice.isEmpty() ? "" : "\n" + decoderNotice)
+                + (rtt > 0 ? "\n往返延迟 " + rtt + " ms" : "")
+                + (streamIssue.isEmpty() ? "" : "\n" + streamIssue);
+    }
+
+    void setHostMuted(boolean enabled) {
+        if (!ready || !hostMuteAvailable) return;
+        send(Message.newBuilder().setMisc(Misc.newBuilder().setMeetdeskHostMute(enabled)).build());
+    }
+
+    void setAutoLock(boolean enabled) {
+        autoLock = enabled;
+        configure(
+                OptionMessage.newBuilder()
+                        .setLockAfterSessionEnd(
+                                enabled
+                                        ? OptionMessage.BoolOption.Yes
+                                        : OptionMessage.BoolOption.No));
+    }
+
+    void setBlockedInput(boolean enabled) {
+        configure(
+                OptionMessage.newBuilder()
+                        .setBlockInput(
+                                enabled
+                                        ? OptionMessage.BoolOption.Yes
+                                        : OptionMessage.BoolOption.No));
+    }
+
+    void resolution(Resolution size) {
+        send(
+                Message.newBuilder()
+                        .setMisc(
+                                Misc.newBuilder()
+                                        .setChangeDisplayResolution(
+                                                DisplayResolution.newBuilder()
+                                                        .setDisplay(currentDisplay)
+                                                        .setResolution(size)))
+                        .build());
+    }
+
+    void shortcut(KeyEvent.Builder key, ControlKey... modifiers) {
+        for (ControlKey modifier : modifiers) key.addModifiers(modifier);
+        keyboard(key.setPress(true).build());
+    }
+
+    void setMuted(boolean enabled) {
+        muted = enabled;
+        configure(
+                OptionMessage.newBuilder()
+                        .setDisableAudio(
+                                enabled
+                                        ? OptionMessage.BoolOption.Yes
+                                        : OptionMessage.BoolOption.No));
+    }
+
+    int targetFps() {
+        return preview ? 8 : videoProfile.framesPerSecond(peerInfo, currentDisplay);
+    }
+
+    private int rustDeskFps() {
+        // The compatibility host ignores custom rates above video_qos::MAX_FPS.
+        return Math.min(144, targetFps());
+    }
+
+    private boolean updateDisplayFps(int previousFps) {
+        int rate = targetFps();
+        if (rate == previousFps) return false;
+        ui.fps(rate);
+        configure(OptionMessage.newBuilder().setCustomFps(rustDeskFps()));
+        return true;
+    }
+
+    void setProfile(VideoProfile profile) {
+        videoProfile = profile;
+        ui.fps(targetFps());
+        if (sunshine != null) requestStream();
+        configure(qualityOptions().setCustomFps(rustDeskFps()));
+    }
+
+    private void configure(OptionMessage.Builder options) {
+        transmit(Message.newBuilder().setMisc(Misc.newBuilder().setOption(options)).build());
+    }
+
+    void selectDisplay(int index) {
+        if (index >= 0 && index < displayCount) {
+            transmit(
+                    Message.newBuilder()
+                            .setMisc(
+                                    Misc.newBuilder()
+                                            .setSwitchDisplay(
+                                                    SwitchDisplay.newBuilder().setDisplay(index)))
+                            .build());
+            // Multi-display hosts retain earlier subscriptions until the client
+            // supplies the complete set of screens it will actually render.
+            transmit(Message.newBuilder().setMisc(Misc.newBuilder()
+                    .setCaptureDisplays(CaptureDisplays.newBuilder().addSet(index))).build());
+        }
+    }
+
+    void startMenuRequest(String request) {
+        if (control && peerInfo.getMeetdeskStartMenuSupported()) send(WindowsApps.request(request));
     }
 
     void text(String value) {
@@ -584,14 +1617,18 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private void send(Message msg) {
-        if (!control || !ready || closed.get()) return;
+        if (control) transmit(msg);
+    }
+
+    private void transmit(Message msg) {
+        if (!ready || isClosed()) return;
         try {
             inputs.execute(
                     () -> {
                         try {
                             wire.send(msg);
                         } catch (IOException e) {
-                            close();
+                            closeWithReason("无法向主机发送数据", "send", e);
                         }
                     });
         } catch (RejectedExecutionException ignored) {
@@ -599,7 +1636,17 @@ final class DesktopSession implements AutoCloseable {
     }
 
     public void close() {
-        closed.set(true);
+        closeWithReason("会话已结束", "local", null);
+    }
+
+    private void closeWithReason(String reason, String stage, Exception cause) {
+        if (endReason.compareAndSet(null, reason)
+                && android.util.Log.isLoggable("MeetDeskSession", android.util.Log.DEBUG)) {
+            android.util.Log.d("MeetDeskSession", mode + " · " + stage + " · " + kernel()
+                    + (cause == null ? "" : " · " + cause.getClass().getSimpleName()));
+        }
+        stopStream();
+        stopMicrophone();
         main.removeCallbacks(sampleVideo);
         stopped.countDown();
         Wire active = wire;

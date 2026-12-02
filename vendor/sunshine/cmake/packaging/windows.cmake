@@ -100,4 +100,7 @@ set(CPACK_COMPONENT_FIREWALL_GROUP "Scripts")
 
 # include specific packaging
 include(${CMAKE_MODULE_PATH}/packaging/windows_nsis.cmake)
-include(${CMAKE_MODULE_PATH}/packaging/windows_wix.cmake)
+option(SUNSHINE_PACKAGE_WIX "Configure WiX tools for the standalone Windows installer" ON)
+if(SUNSHINE_PACKAGE_WIX)
+    include(${CMAKE_MODULE_PATH}/packaging/windows_wix.cmake)
+endif()

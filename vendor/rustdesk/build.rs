@@ -15,6 +15,7 @@ fn build_windows() {
     println!("cargo:rerun-if-changed={display}");
     println!("cargo:rustc-link-lib=Swdevice");
     println!("cargo:rustc-link-lib=Newdev");
+    println!("cargo:rustc-link-lib=Cfgmgr32");
     println!("cargo:rustc-link-lib=WtsApi32");
     println!("cargo:rerun-if-changed={}", file);
     println!("cargo:rerun-if-changed={}", file2);

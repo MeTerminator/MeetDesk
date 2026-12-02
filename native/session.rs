@@ -45,8 +45,54 @@ pub(crate) fn virtual_audio_render(host: &cpal::Host, endpoint: &str) -> Option<
     })
 }
 
+pub(crate) fn send_wake_packet(bytes: &[u8]) -> bool {
+    let Ok(mac) = <[u8; 6]>::try_from(bytes) else { return false };
+    if mac == [0; 6] || mac[0] & 1 != 0 { return false; }
+    let mut sent = false;
+    for interface in default_net::get_interfaces() {
+        for net in interface.ipv4 {
+            if net.addr.is_loopback() || net.addr.is_unspecified() || net.prefix_len > 30 {
+                continue;
+            }
+            let mask = u32::MAX.checked_shl((32 - net.prefix_len) as u32).unwrap_or(0);
+            let broadcast = std::net::Ipv4Addr::from(u32::from(net.addr) | !mask);
+            sent |= wol::send_wol(wol::MacAddr(mac), Some(broadcast.into()), Some(net.addr.into())).is_ok();
+        }
+    }
+    sent
+}
+
 pub(crate) fn active() -> bool {
     ROLE.get().is_some()
+}
+
+// A terminal reader consumes PTY output. Allow just one attached connection per group.
+static ATTACHED_TERMINALS: std::sync::Mutex<std::collections::BTreeSet<String>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+pub(crate) struct TerminalAttachment(String);
+
+impl TerminalAttachment {
+    pub(crate) fn acquire(grant: &Grant) -> Option<Self> {
+        if grant.mode != Mode::Terminal {
+            return None;
+        }
+        let key = format!("mdterm1-{}-{}", grant.target, grant.controller);
+        let acquired = ATTACHED_TERMINALS.lock().ok()?.insert(key.clone());
+        acquired.then(|| Self(key))
+    }
+
+    pub(crate) fn service_id(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for TerminalAttachment {
+    fn drop(&mut self) {
+        if let Ok(mut attached) = ATTACHED_TERMINALS.lock() {
+            attached.remove(&self.0);
+        }
+    }
 }
 
 pub(crate) fn grant_live(id: &str) -> bool {
@@ -656,4 +702,24 @@ pub(crate) fn can_upgrade_display() -> bool {
     use std::sync::atomic::Ordering::Acquire;
     let flags = DISPLAY_LEASES.load(Acquire);
     flags == 0 || (flags & DISPLAY_PENDING == 0 && DISPLAY_HANDOFF.load(Acquire))
+}
+
+#[cfg(windows)]
+pub(crate) async fn start_menu(request: String) -> String {
+    let executable = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_default())
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let mut command = tokio::process::Command::new(executable);
+    command.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+            include_str!("meetdesk_start_menu.ps1")])
+        .creation_flags(0x08000000)
+        .env("MEETDESK_START_MENU", request)
+        .kill_on_drop(true);
+    if let Ok(Ok(result)) = tokio::time::timeout(Duration::from_secs(15), command.output()).await {
+        if result.status.success() && result.stdout.len() <= 2 * 1024 * 1024 {
+            if let Ok(reply) = String::from_utf8(result.stdout) {
+                return reply;
+            }
+        }
+    }
+    r#"{"error":"无法读取或启动该 Windows 应用"}"#.into()
 }

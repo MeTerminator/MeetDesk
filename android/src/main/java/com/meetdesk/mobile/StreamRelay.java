@@ -1,0 +1,207 @@
+package com.meetdesk.mobile;
+
+import com.google.protobuf.ByteString;
+
+import hbb.MessageOuterClass.*;
+
+import java.io.*;
+import java.net.*;
+import java.nio.ByteBuffer;
+import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** Connects the local GameStream client to the host's per-session loopback sockets. */
+final class StreamRelay implements AutoCloseable {
+    private static final int LIMIT = 16384;
+    private static final int OPEN = 0, DATA = 1, FIN = 2, RESET = 3, DATAGRAM = 4, BATCH = 5;
+    private final Wire wire;
+    private final int round;
+    private final ExecutorService workers = Executors.newCachedThreadPool();
+    private final ConcurrentMap<Integer, Tcp> clients = new ConcurrentHashMap<>();
+    private final ConcurrentMap<Integer, ServerSocket> listeners = new ConcurrentHashMap<>();
+    private final ConcurrentMap<Integer, DatagramSocket> udp = new ConcurrentHashMap<>();
+    private final ConcurrentMap<Integer, SocketAddress> endpoints = new ConcurrentHashMap<>();
+    private final AtomicInteger serial = new AtomicInteger();
+    private volatile boolean closed;
+
+    StreamRelay(Wire wire, int round, int port) throws IOException {
+        this.wire = wire;
+        this.round = round;
+        if (port < 35000 || port >= 55000) throw new IOException("串流端口无效");
+        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        try {
+            for (int offset : new int[] {-5, 21}) {
+                ServerSocket server = new ServerSocket(port + offset, 8, loopback);
+                listeners.put(offset, server);
+                workers.execute(() -> accept(server, offset));
+            }
+            for (int offset : new int[] {9, 10, 11}) {
+                DatagramSocket socket = new DatagramSocket(port + offset, loopback);
+                udp.put(offset, socket);
+                workers.execute(() -> datagrams(socket, offset));
+            }
+        } catch (IOException | RuntimeException e) {
+            close();
+            throw e;
+        }
+    }
+
+    private void send(int kind, int id, int offset, byte[] bytes, int length) throws IOException {
+        if (closed) throw new EOFException();
+        ByteBuffer packet = ByteBuffer.allocate(11 + length);
+        packet.putInt(round).put((byte) kind).putInt(id).putShort((short) offset);
+        if (length != 0) packet.put(bytes, 0, length);
+        wire.send(
+                Message.newBuilder()
+                        .setMisc(
+                                Misc.newBuilder()
+                                        .setMeetdeskMoonlightRelay(
+                                                ByteString.copyFrom(packet.array())))
+                        .build());
+    }
+
+    private void accept(ServerSocket server, int offset) {
+        try {
+            while (!closed) {
+                Socket socket = server.accept();
+                if (clients.size() >= 16) {
+                    socket.close();
+                    continue;
+                }
+                socket.setTcpNoDelay(true);
+                int id = serial.incrementAndGet();
+                Tcp connection = new Tcp(socket, id);
+                clients.put(id, connection);
+                if (closed) {
+                    connection.close();
+                    return;
+                }
+                workers.execute(() -> connection.read(offset));
+                workers.execute(connection::write);
+            }
+        } catch (IOException | RejectedExecutionException ignored) {
+        }
+    }
+
+    private final class Tcp {
+        final int id;
+        final Socket socket;
+        final BlockingQueue<byte[]> queue = new ArrayBlockingQueue<>(32);
+        final AtomicInteger finished = new AtomicInteger();
+
+        Tcp(Socket socket, int id) {
+            this.socket = socket;
+            this.id = id;
+        }
+
+        void read(int offset) {
+            try {
+                send(OPEN, id, offset, null, 0);
+                byte[] buf = new byte[LIMIT];
+                for (int n; (n = socket.getInputStream().read(buf)) != -1; )
+                    send(DATA, id, 0, buf, n);
+                send(FIN, id, 0, null, 0);
+            } catch (IOException e) {
+                abort();
+            } finally {
+                if (finished.incrementAndGet() == 2) close();
+            }
+        }
+
+        void write() {
+            try {
+                while (!socket.isClosed()) {
+                    byte[] data = queue.take();
+                    if (data.length == 0) break;
+                    socket.getOutputStream().write(data);
+                }
+                if (!socket.isClosed()) socket.shutdownOutput();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (IOException e) {
+                abort();
+            } finally {
+                if (finished.incrementAndGet() == 2) close();
+            }
+        }
+
+        void abort() {
+            try {
+                if (!socket.isClosed()) send(RESET, id, 0, null, 0);
+            } catch (IOException ignored) {
+            }
+            close();
+        }
+
+        void close() {
+            clients.remove(id, this);
+            try {
+                socket.close();
+            } catch (IOException ignored) {
+            }
+            queue.clear();
+            queue.offer(new byte[0]);
+        }
+    }
+
+    private void datagrams(DatagramSocket socket, int offset) {
+        byte[] buf = new byte[LIMIT + 1];
+        DatagramPacket packet = new DatagramPacket(buf, buf.length);
+        try {
+            while (!closed) {
+                packet.setLength(buf.length);
+                socket.receive(packet);
+                if (packet.getLength() > LIMIT || !packet.getAddress().isLoopbackAddress())
+                    continue;
+                endpoints.put(offset, packet.getSocketAddress());
+                send(DATAGRAM, 0, offset, buf, packet.getLength());
+            }
+        } catch (IOException ignored) {
+        }
+    }
+
+    void receive(ByteString payload) {
+        ByteBuffer b = payload.asReadOnlyByteBuffer();
+        if (closed || b.remaining() < 11 || b.getInt() != round) return;
+        int kind = b.get(), id = b.getInt(), offset = b.getShort();
+        if (kind == DATAGRAM || kind == BATCH) {
+            DatagramSocket socket = udp.get(offset);
+            SocketAddress endpoint = endpoints.get(offset);
+            if (socket == null || endpoint == null || id != 0 || (kind == BATCH && offset != 9))
+                return;
+            try {
+                for (int count = 0; b.hasRemaining() && count < 8; count++) {
+                    if (kind == BATCH && b.remaining() < 2) return;
+                    int len = kind == BATCH ? b.getShort() & 65535 : b.remaining();
+                    if (len > LIMIT || len > b.remaining()) return;
+                    byte[] datagram = new byte[len];
+                    b.get(datagram);
+                    socket.send(new DatagramPacket(datagram, len, endpoint));
+                }
+            } catch (IOException ignored) {
+            }
+        } else {
+            Tcp channel = clients.get(id);
+            if (channel == null || offset != 0 || b.remaining() > LIMIT) return;
+            if (kind == RESET) channel.close();
+            else if (kind == FIN && !b.hasRemaining() || kind == DATA && b.hasRemaining()) {
+                byte[] data = new byte[b.remaining()];
+                b.get(data);
+                if (!channel.queue.offer(data)) channel.abort();
+            }
+        }
+    }
+
+    public void close() {
+        closed = true;
+        for (ServerSocket server : listeners.values()) {
+            try {
+                server.close();
+            } catch (IOException ignored) {
+            }
+        }
+        for (DatagramSocket socket : udp.values()) socket.close();
+        for (Tcp connection : clients.values()) connection.close();
+        workers.shutdownNow();
+    }
+}

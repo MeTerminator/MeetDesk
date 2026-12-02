@@ -53,6 +53,8 @@ companion stay behind backend implementations.
   UMDF2 drivers. Xbox 360 uses a broker-owned XUSB software-device personality;
   the other profiles use Virtual HID Framework. Win32 keyboard and mouse
   fallbacks remain available when the licensed driver path is unavailable.
+- Windows touchscreen input uses synthetic pointer frames with up to ten
+  simultaneous contacts. Held fingers stay active as other fingers move or lift.
 - Output callbacks for profile-specific feedback such as ordinary and trigger
   rumble, RGB and player LEDs, adaptive triggers, and raw HID output reports
   when available.

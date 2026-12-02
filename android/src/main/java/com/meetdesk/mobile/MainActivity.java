@@ -24,14 +24,83 @@ public final class MainActivity extends Activity {
     private final ExecutorService io = Executors.newSingleThreadExecutor();
     private final Handler main = new Handler(Looper.getMainLooper());
     private Account account;
-    private DesktopSession session, toolSession;
+    private DesktopSession session, toolSession, terminalSession;
+    private final java.util.Map<String, Dialog> tunnelDialogs = new java.util.HashMap<>();
+    private Dialog terminalDialog;
+    private Button returnToTerminal;
+    private String terminalDevice;
+    private DesktopKeyboard desktopKeyboard;
+    private GamepadMapping gamepad;
+    private View sessionBar, toolbarHandle;
+    private DisplaySwitcher displaySwitcher;
+    private Dialog detailsDialog;
+    private String returnToDevice;
+    private boolean autoHideToolbar;
+    private final Runnable hideToolbar =
+            () -> {
+                if (sessionBar == null || toolbarHandle == null || isInPictureInPictureMode())
+                    return;
+                sessionBar.setVisibility(View.GONE);
+                toolbarHandle.setVisibility(View.VISIBLE);
+                refreshDisplaySwitcher();
+            };
+
+    private void refreshDisplaySwitcher() {
+        if (displaySwitcher != null)
+            displaySwitcher.refresh(sessionBar != null && sessionBar.getVisibility() == View.VISIBLE
+                    && !isInPictureInPictureMode());
+    }
+
+    private void resetToolbarTimer() {
+        main.removeCallbacks(hideToolbar);
+        if (sessionBar != null && autoHideToolbar && sessionBar.getVisibility() == View.VISIBLE)
+            main.postDelayed(hideToolbar, 5500);
+    }
+
+    @Override
+    public void onUserInteraction() {
+        super.onUserInteraction();
+        resetToolbarTimer();
+    }
+
+    private Runnable reconnectDesktop;
+    private DesktopSession microphonePermission;
+    private Runnable refreshMicrophone, refreshNetwork;
+    private android.content.ClipboardManager clipboard;
+    private String lastClip;
+    private final android.content.ClipboardManager.OnPrimaryClipChangedListener clipListener =
+            this::sendLocalClipboard;
+
+    private void sendLocalClipboard() {
+        if (clipboard == null || session == null || !session.clipboardEnabled || !hasWindowFocus())
+            return;
+        android.content.ClipData clip = clipboard.getPrimaryClip();
+        if (clip == null || clip.getItemCount() == 0 || clip.getItemAt(0).getText() == null) return;
+        String value = clip.getItemAt(0).getText().toString();
+        if (!value.equals(lastClip)) {
+            lastClip = value;
+            session.clipboard(value);
+        }
+    }
+
+    private void stopClipboard() {
+        if (clipboard != null) clipboard.removePrimaryClipChangedListener(clipListener);
+        clipboard = null;
+        lastClip = null;
+    }
+
     private TextView toolNote;
     private SharedPreferences prefs;
     private LinearLayout page, list;
     private TextView note;
     private Button sharing;
+    private boolean profilePage, onlineOnly;
+    private String devicesShown;
+    private final android.util.LruCache<String, android.graphics.Bitmap> thumbnails = new android.util.LruCache<>(16);
+    private JSONArray wakeDevices = new JSONArray();
+    private boolean onlineExpanded = true, offlineExpanded = true;
     private boolean foreground, loading;
-    private static final int INK = Color.rgb(25, 46, 54), TEAL = Color.rgb(13, 99, 109);
+    private static final int INK = Color.rgb(27, 31, 37), TEAL = Color.rgb(39, 94, 223);
     private final Runnable heartbeat = this::refresh;
 
     @Override
@@ -44,12 +113,14 @@ public final class MainActivity extends Activity {
         if (state != null && state.getString("download") != null) {
             pendingDownload =
                     new File(getCacheDir(), new File(state.getString("download")).getName());
+            pendingHistoryKey = state.getString("historyKey");
+            pendingFileName = state.getString("fileName");
             pickingFile = true;
         }
         loginPage();
     }
 
-    private int dp(float n) {
+    int dp(float n) {
         return Math.round(n * getResources().getDisplayMetrics().density);
     }
 
@@ -63,15 +134,28 @@ public final class MainActivity extends Activity {
     }
 
     private void page(String title) {
+        stopClipboard();
+        if (gamepad != null) gamepad.close();
+        gamepad = null;
+        main.removeCallbacks(hideToolbar);
+        sessionBar = null;
+        displaySwitcher = null;
+        returnToTerminal = null;
+        toolbarHandle = null;
+        if (desktopKeyboard != null) desktopKeyboard.close();
+        desktopKeyboard = null;
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(16), dp(18), dp(16), dp(10));
-        page.setBackgroundColor(Color.rgb(246, 249, 249));
+        page.setBackgroundColor(Color.rgb(242, 245, 248));
         page.addView(label(title, 26, true));
         note = label("", 14, false);
         note.setPadding(0, dp(6), 0, dp(10));
         page.addView(note);
         setContentView(page);
+        if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null)
+            getWindow().getInsetsController().show(WindowInsets.Type.systemBars());
+
         if (Build.VERSION.SDK_INT >= 35)
             page.setOnApplyWindowInsetsListener(
                     (v, insets) -> {
@@ -91,8 +175,24 @@ public final class MainActivity extends Activity {
         b.setText(title);
         b.setTextColor(TEAL);
         b.setAllCaps(false);
+        b.setTextSize(15);
+        b.setElevation(0);
+        b.setMinWidth(dp(64));
+        b.setMinimumHeight(dp(48));
+        b.setBackground(
+                new android.graphics.drawable.RippleDrawable(
+                        android.content.res.ColorStateList.valueOf(0x22275edf),
+                        rounded(Color.WHITE, 10),
+                        null));
         b.setOnClickListener(v -> action.run());
         return b;
+    }
+
+    GradientDrawable rounded(int color, int radius) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(radius));
+        return bg;
     }
 
     private EditText field(String hint, String initial, int type) {
@@ -119,7 +219,13 @@ public final class MainActivity extends Activity {
 
     static final class FileLocation {
         final String device, name, path;
-        android.net.Uri selection;
+        final java.util.ArrayDeque<android.net.Uri> selections = new java.util.ArrayDeque<>();
+
+        final java.util.ArrayDeque<hbb.MessageOuterClass.FileEntry> downloads = new java.util.ArrayDeque<>();
+        android.net.Uri downloadFolder;
+        final java.util.ArrayDeque<FilesTool.DirectoryVisit> previous = new java.util.ArrayDeque<>();
+        final java.util.ArrayDeque<FilesTool.DirectoryVisit> forward = new java.util.ArrayDeque<>();
+        FilesTool.DirectoryVisit current;
 
         FileLocation(String device, String name, String path) {
             this.device = device;
@@ -128,42 +234,77 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private FileLocation uploadLocation;
+    private FileLocation returnFileLocation;
 
-    private void chooseUpload(String id, String name, String path) {
-        uploadLocation = new FileLocation(id, name, path);
-        pickFile(
+    private void chooseUpload(FileLocation location, boolean media) {
+        returnFileLocation = location;
+        android.content.Intent picker =
                 new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
                         .addCategory(android.content.Intent.CATEGORY_OPENABLE)
-                        .setType("*/*"),
-                3);
+                        .setType("*/*")
+                        .putExtra(android.content.Intent.EXTRA_ALLOW_MULTIPLE, true);
+        if (media)
+            picker.putExtra(
+                    android.content.Intent.EXTRA_MIME_TYPES, new String[] {"image/*", "video/*"});
+        pickFile(picker, 3);
         // Android can suspend the network while DocumentsUI is in the foreground.
         if (pickingFile) toolSession.close();
-        else uploadLocation = null;
+        else returnFileLocation = null;
     }
 
     private void resumeFileBrowser() {
-        if (pickingFile || uploadLocation == null || toolSession != null || account == null) return;
-        FileLocation location = uploadLocation;
-        uploadLocation = null;
+        if (pickingFile || returnFileLocation == null || toolSession != null || account == null) return;
+        FileLocation location = returnFileLocation;
+        returnFileLocation = null;
         tool(location.device, location.name, "files", location);
     }
 
-    private File pendingDownload;
+    void chooseDownloadFolder(FileLocation location) {
+        returnFileLocation = location;
+        pickFile(new android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT_TREE), 5);
+        if (pickingFile) toolSession.close();
+        else returnFileLocation = null;
+    }
 
-    void saveDownload(File file, String name) {
+    void openReceived(android.net.Uri uri, String mime, FileLocation location) {
+        if (pickingFile || isFinishing() || isDestroyed() || !foreground) return;
+        try {
+            android.content.Intent view = new android.content.Intent(android.content.Intent.ACTION_VIEW)
+                    .setDataAndType(uri, mime == null ? "application/octet-stream" : mime)
+                    .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            returnFileLocation = location;
+            pickingFile = true;
+            startActivityForResult(view, 6);
+            toolSession.close();
+        } catch (android.content.ActivityNotFoundException | SecurityException error) {
+            pickingFile = false;
+            returnFileLocation = null;
+            toolStatus(error instanceof SecurityException ? "文件读取权限已失效" : "手机上没有可打开此文件的应用");
+        }
+    }
+
+    private File pendingDownload;
+    private String pendingHistoryKey, pendingFileName;
+
+    void saveDownload(File file, String name, TransferHistory history, FileLocation location) {
         if (isFinishing() || isDestroyed() || pickingFile) {
             file.delete();
             return;
         }
         pendingDownload = file;
+        pendingHistoryKey = history.key;
+        pendingFileName = name;
+        returnFileLocation = location;
         pickFile(
                 new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT)
                         .addCategory(android.content.Intent.CATEGORY_OPENABLE)
                         .setType("application/octet-stream")
                         .putExtra(android.content.Intent.EXTRA_TITLE, name),
                 4);
-        if (!pickingFile) {
+        if (pickingFile) {
+            if (toolSession != null) toolSession.close();
+        } else {
+            returnFileLocation = null;
             file.delete();
             pendingDownload = null;
         }
@@ -172,10 +313,15 @@ public final class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
-        if (pendingDownload != null) out.putString("download", pendingDownload.getName());
+        if (pendingDownload != null) {
+            out.putString("download", pendingDownload.getName());
+            out.putString("historyKey", pendingHistoryKey);
+            out.putString("fileName", pendingFileName);
+        }
     }
 
     private void finishDownload(android.net.Uri uri) {
+        String historyKey = pendingHistoryKey, name = pendingFileName;
         File file = pendingDownload;
         pendingDownload = null;
         if (file == null) return;
@@ -186,9 +332,14 @@ public final class MainActivity extends Activity {
         io.execute(
                 () -> {
                     String result;
-                    try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
-                        if (out == null) throw new IOException("无法打开所选文件");
-                        Files.copy(file.toPath(), out);
+                    try {
+                        try (OutputStream out = getContentResolver().openOutputStream(uri, "wt")) {
+                            if (out == null) throw new IOException("无法打开所选文件");
+                            Files.copy(file.toPath(), out);
+                        }
+                        if (historyKey != null && name != null)
+                            new TransferHistory(this, historyKey)
+                                    .recordReceived(name, file.length(), uri, uri);
                         result = "文件已保存";
                     } catch (IOException | RuntimeException e) {
                         result = "保存失败 · " + e.getMessage();
@@ -225,13 +376,37 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, android.content.Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == 6) {
+            pickingFile = false;
+            resumeFileBrowser();
+            return;
+        }
+        if (request == 5) {
+            pickingFile = false;
+            if (returnFileLocation != null) {
+                if (result == RESULT_OK && data != null && data.getData() != null)
+                    returnFileLocation.downloadFolder = data.getData();
+                else returnFileLocation.downloads.clear();
+                resumeFileBrowser();
+            }
+            return;
+        }
         if (request == 3 || request == 4) {
             pickingFile = false;
             if (request == 4) {
                 finishDownload(result == RESULT_OK && data != null ? data.getData() : null);
-            } else if (uploadLocation != null) {
-                uploadLocation.selection =
-                        result == RESULT_OK && data != null ? data.getData() : null;
+                resumeFileBrowser();
+            } else if (returnFileLocation != null) {
+                if (result == RESULT_OK && data != null) {
+                    android.content.ClipData clips = data.getClipData();
+                    if (clips != null) {
+                        for (int i = 0; i < clips.getItemCount(); i++) {
+                            android.net.Uri uri = clips.getItemAt(i).getUri();
+                            if (uri != null) returnFileLocation.selections.add(uri);
+                        }
+                    } else if (data.getData() != null)
+                        returnFileLocation.selections.add(data.getData());
+                }
                 resumeFileBrowser();
             }
             return;
@@ -260,9 +435,10 @@ public final class MainActivity extends Activity {
     }
 
     private void loginPage() {
+        thumbnails.evictAll();
         page("MeetDesk");
         note.setText("登录自托管账号服务");
-        EditText server = field("HTTPS 服务器地址", prefs.getString("server", ""), 17);
+        EditText server = field("账号服务地址", prefs.getString("server", ""), 17);
         server.addTextChangedListener(
                 new android.text.TextWatcher() {
                     public void beforeTextChanged(
@@ -340,9 +516,54 @@ public final class MainActivity extends Activity {
     }
 
     private void devicesPage() {
-        page("我的设备");
+        setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
+        profilePage = false;
+        devicesShown = null;
+        wakeDevices = new JSONArray();
+        sharing = null;
+        page("可控设备");
         LinearLayout row = new LinearLayout(this);
+        row.setGravity(Gravity.END);
+        row.addView(
+                button(
+                        onlineOnly ? "在线设备" : "全部设备",
+                        () ->
+                                options(
+                                        "显示设备",
+                                        new String[] {"全部设备", "在线设备"},
+                                        index -> {
+                                            onlineOnly = index == 1;
+                                            devicesPage();
+                                        })));
         row.addView(button("刷新", this::refresh));
+        page.addView(row);
+        ScrollView scroll = new ScrollView(this);
+        list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(list);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        navigation();
+        refresh();
+    }
+
+    private void navigation() {
+        LinearLayout nav = new LinearLayout(this);
+        nav.setBackground(rounded(Color.WHITE, 12));
+        Button devices = button("我的设备", this::devicesPage);
+        Button profile = button("我的", this::profilePage);
+        (profilePage ? devices : profile).setTextColor(Color.DKGRAY);
+        nav.addView(devices, new LinearLayout.LayoutParams(0, -2, 1));
+        nav.addView(profile, new LinearLayout.LayoutParams(0, -2, 1));
+        page.addView(nav);
+    }
+
+    private void profilePage() {
+        returnToDevice = null;
+        profilePage = true;
+        page("我的");
+        note.setText(prefs.getString("user", "") + "  ·  " + account.base);
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.VERTICAL);
         row.addView(
                 button(
                         "画质",
@@ -367,11 +588,13 @@ public final class MainActivity extends Activity {
                                     .setNegativeButton("取消", null)
                                     .show();
                         }));
+        row.addView(button("解码方式", () -> decoderOptions(null)));
         row.addView(
                 button(
                         "退出登录",
                         () -> {
                             stopSharing();
+                            closeTunnelDialogs();
                             Account old = account;
                             account = null;
                             main.removeCallbacks(heartbeat);
@@ -381,11 +604,8 @@ public final class MainActivity extends Activity {
         page.addView(row);
         sharing = button("共享本机屏幕", this::toggleSharing);
         page.addView(sharing);
-        ScrollView scroll = new ScrollView(this);
-        list = new LinearLayout(this);
-        list.setOrientation(LinearLayout.VERTICAL);
-        scroll.addView(list);
-        page.addView(scroll);
+        page.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+        navigation();
         refresh();
     }
 
@@ -409,26 +629,21 @@ public final class MainActivity extends Activity {
                         main.post(
                                 () -> {
                                     if (account != current || session != null) return;
-                                    sharing.setText(
-                                            ShareService.owner == current
-                                                    ? ShareService.state + " · 停止共享"
-                                                    : "共享本机屏幕");
-                                    list.removeAllViews();
-                                    for (int i = 0; i < devices.length(); i++) {
-                                        JSONObject d = devices.optJSONObject(i);
-                                        if (d != null && !current.device.equals(d.optString("id")))
-                                            card(d);
-                                    }
-                                    note.setText(
-                                            list.getChildCount() == 0
-                                                    ? "在另一台电脑登录同一账号后，设备会显示在这里。"
-                                                    : "共 " + list.getChildCount() + " 台其他设备");
+                                    if (sharing != null)
+                                        sharing.setText(
+                                                ShareService.owner == current
+                                                        ? ShareService.state + " · 停止共享"
+                                                        : "共享本机屏幕");
+                                    if (profilePage) return;
+                                    showDeviceGroups(current, devices);
                                 });
                     } catch (Exception e) {
                         main.post(
                                 () -> {
-                                    if (account == current && session == null)
+                                    if (account == current && session == null) {
+                                        returnToDevice = null;
                                         note.setText(e.getMessage());
+                                    }
                                 });
                     } finally {
                         main.post(
@@ -439,6 +654,79 @@ public final class MainActivity extends Activity {
                                 });
                     }
                 });
+    }
+
+    private void showDeviceGroups(Account current, JSONArray devices) {
+        wakeDevices = devices;
+        java.util.List<JSONObject> online = new java.util.ArrayList<>();
+        java.util.List<JSONObject> offline = new java.util.ArrayList<>();
+        java.util.HashMap<String, Integer> nameCounts = new java.util.HashMap<>();
+        java.util.HashSet<String> viewable = new java.util.HashSet<>();
+        JSONArray signature = new JSONArray();
+        for (int i = 0; i < devices.length(); i++) {
+            JSONObject device = devices.optJSONObject(i);
+            if (device == null || current.device.equals(device.optString("id"))) continue;
+            boolean connected = device.optBoolean("online");
+            if (connected && device.optBoolean("sharing")) viewable.add(device.optString("id"));
+            if (!connected && onlineOnly) continue;
+            (connected ? online : offline).add(device);
+            nameCounts.merge(device.optString("name"), 1, Integer::sum);
+            signature.put(
+                    new JSONArray()
+                            .put(device.optString("id"))
+                            .put(device.optString("name"))
+                            .put(device.optString("platform"))
+                            .put(connected)
+                            .put(device.optBoolean("sharing")));
+        }
+        for (String id : thumbnails.snapshot().keySet())
+            if (!viewable.contains(id)) thumbnails.remove(id);
+        int count = online.size() + offline.size();
+        note.setText(
+                count > 0
+                        ? "共 " + count + " 台其他设备"
+                        : onlineOnly ? "暂无在线设备" : "在另一台电脑登录同一账号后，设备会显示在这里。");
+        if (returnToDevice != null) {
+            String id = returnToDevice;
+            returnToDevice = null;
+            for (JSONObject device : online) {
+                if (foreground && id.equals(device.optString("id")) && device.optBoolean("sharing")) {
+                    deviceActions(id, device.optString("name"), device.optString("platform"));
+                    break;
+                }
+            }
+        }
+        String snapshot = signature.toString();
+        if (snapshot.equals(devicesShown)) return;
+        devicesShown = snapshot;
+        list.removeAllViews();
+        deviceGroup(online, true, nameCounts);
+        deviceGroup(offline, false, nameCounts);
+    }
+
+    private void deviceGroup(java.util.List<JSONObject> devices, boolean online, java.util.Map<String, Integer> nameCounts) {
+        if (devices.isEmpty()) return;
+        LinearLayout rows = new LinearLayout(this);
+        rows.setOrientation(LinearLayout.VERTICAL);
+        String title = (online ? "在线设备" : "离线设备") + " · " + devices.size();
+        boolean expanded = online ? onlineExpanded : offlineExpanded;
+        Button toggle = new Button(this);
+        toggle.setTextColor(INK);
+        toggle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        toggle.setBackgroundColor(Color.TRANSPARENT);
+        toggle.setText((expanded ? "▾  " : "▸  ") + title);
+        toggle.setOnClickListener(
+                v -> {
+                    boolean open = rows.getVisibility() != View.VISIBLE;
+                    rows.setVisibility(open ? View.VISIBLE : View.GONE);
+                    toggle.setText((open ? "▾  " : "▸  ") + title);
+                    if (online) onlineExpanded = open;
+                    else offlineExpanded = open;
+                });
+        list.addView(toggle);
+        list.addView(rows);
+        for (JSONObject device : devices) card(rows, device, nameCounts.get(device.optString("name")) > 1);
+        rows.setVisibility(expanded ? View.VISIBLE : View.GONE);
     }
 
     private void stopSharing() {
@@ -505,6 +793,18 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] result) {
         super.onRequestPermissionsResult(request, permissions, result);
+        if (request == 6) {
+            DesktopSession pending = microphonePermission;
+            microphonePermission = null;
+            if (session != null
+                    && session == pending
+                    && result.length > 0
+                    && result[0] == android.content.pm.PackageManager.PERMISSION_GRANTED)
+                pending.setVoice(true);
+            else if (pending != null && session == pending)
+                Toast.makeText(this, "未获得录音权限，麦克风保持关闭", Toast.LENGTH_LONG).show();
+            return;
+        }
         if (request == 5 && account != null) {
             if (shareAudio
                     && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
@@ -528,11 +828,11 @@ public final class MainActivity extends Activity {
         startActivityForResult(request, 2);
     }
 
-    private void card(JSONObject device) {
+    private void card(LinearLayout group, JSONObject device, boolean sameName) {
         String name = device.optString("name"), id = device.optString("id");
         boolean online = device.optBoolean("online"), shared = device.optBoolean("sharing");
         LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_VERTICAL);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(Color.WHITE);
         bg.setCornerRadius(dp(12));
@@ -540,26 +840,373 @@ public final class MainActivity extends Activity {
         box.setPadding(dp(14), dp(12), dp(14), dp(10));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.topMargin = dp(8);
-        list.addView(box, size);
-        box.addView(label(name, 19, true));
-        box.addView(
+        group.addView(box, size);
+        ImageView icon = new ImageView(this);
+        icon.setTag(id);
+        icon.setImageResource(R.drawable.desktop_device);
+        icon.setBackground(rounded(online ? 0xffe7eefa : 0xffeff0f2, 8));
+        icon.setPadding(dp(12), dp(12), dp(12), dp(12));
+        icon.setClipToOutline(true);
+        android.graphics.Bitmap thumbnail = online && shared ? thumbnails.get(id) : null;
+        if (thumbnail != null) showThumbnail(icon, thumbnail);
+        box.addView(icon, new LinearLayout.LayoutParams(dp(88), dp(56)));
+        LinearLayout text = new LinearLayout(this);
+        text.setOrientation(LinearLayout.VERTICAL);
+        text.setPadding(dp(14), 0, 0, 0);
+        text.addView(label(name, 17, true));
+        TextView state =
                 label(
                         device.optString("platform")
                                 + " · "
-                                + (!online ? "离线" : shared ? "在线 · 已允许访问" : "在线 · 未开启共享"),
-                        14,
-                        false));
+                                + (!online ? "离线" : shared ? "在线" : "在线 · 未开启共享"),
+                        13,
+                        false);
+        if (sameName) state.append(" · ID " + id.substring(Math.max(0, id.length() - 6)));
+        state.setTextColor(online ? 0xff248061 : Color.GRAY);
+        text.addView(state);
+        box.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
         if (online && shared) {
-            LinearLayout row = new LinearLayout(this);
-            row.addView(button("进入桌面", () -> desktop(id, name, true)));
-            row.addView(button("观看", () -> desktop(id, name, false)));
-            box.addView(row);
-            LinearLayout tools = new LinearLayout(this);
-            tools.addView(button("文件", () -> tool(id, name, "files")));
-            tools.addView(button("映射", () -> tool(id, name, "tunnel")));
-            tools.addView(button("终端", () -> tool(id, name, "terminal")));
-            box.addView(tools);
+            box.setFocusable(true);
+            box.setOnClickListener(v -> deviceActions(id, name, device.optString("platform")));
+            box.addView(label("›", 24, false));
+        } else if (!online) {
+            box.setFocusable(true);
+            box.setOnClickListener(v -> wakeDevice(id, name));
         }
+    }
+
+    private void showThumbnail(ImageView icon, android.graphics.Bitmap bitmap) {
+        icon.setPadding(0, 0, 0, 0);
+        icon.setBackground(rounded(0xff17212e, 8));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setImageBitmap(bitmap);
+        icon.setContentDescription("上次桌面预览");
+    }
+
+    private void rememberThumbnail(Account owner, String id, android.graphics.Bitmap bitmap) {
+        if (account != owner || list == null) return;
+        for (int i = 0; i < wakeDevices.length(); i++) {
+            JSONObject device = wakeDevices.optJSONObject(i);
+            if (device == null || !id.equals(device.optString("id"))) continue;
+            if (!device.optBoolean("online") || !device.optBoolean("sharing")) return;
+            thumbnails.put(id, bitmap);
+            ImageView icon = list.findViewWithTag(id);
+            if (icon != null) showThumbnail(icon, bitmap);
+            return;
+        }
+    }
+
+    private void wakeDevice(String id, String name) {
+        String key = "wake:" + account.base + "|" + prefs.getString("user", "") + "|" + id;
+        EditText address = new EditText(this);
+        address.setSingleLine();
+        address.setHint("00:11:22:33:44:55");
+        address.setText(prefs.getString(key, ""));
+        Account current = account;
+        java.util.ArrayList<String> names = new java.util.ArrayList<>(), ids = new java.util.ArrayList<>();
+        names.add("本手机");
+        ids.add("");
+        for (int i = 0; i < wakeDevices.length(); i++) {
+            JSONObject device = wakeDevices.optJSONObject(i);
+            if (device == null || !device.optBoolean("online") || !device.optBoolean("sharing")) continue;
+            String senderId = device.optString("id");
+            if (senderId.isEmpty() || senderId.equals(id) || senderId.equals(current.device)) continue;
+            ids.add(senderId);
+            names.add(device.optString("name") + " · " + senderId.substring(Math.max(0, senderId.length() - 6)));
+        }
+        Spinner sender = new Spinner(this);
+        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, names);
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
+        sender.setAdapter(adapter);
+        LinearLayout fields = new LinearLayout(this);
+        fields.setOrientation(LinearLayout.VERTICAL);
+        fields.setPadding(dp(22), 0, dp(22), 0);
+        fields.addView(address);
+        fields.addView(label("从哪台设备发送", 14, true));
+        fields.addView(sender);
+        TextView status = label("", 14, false);
+        fields.addView(status);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("远程开机 · " + name)
+                .setMessage("目标电脑需启用网络唤醒。请选择与它处于同一局域网的发送设备。")
+                .setView(fields)
+                .setNegativeButton("关闭", null)
+                .setPositiveButton("发送唤醒包", null)
+                .create();
+        WakeRelay[] relay = new WakeRelay[1];
+        dialog.setOnDismissListener(d -> { if (relay[0] != null) relay[0].cancel(); });
+        dialog.setOnShowListener(d -> {
+            Button send = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            send.setOnClickListener(v -> {
+                String mac = address.getText().toString().trim();
+                byte[] bytes;
+                try {
+                    bytes = WakeOnLan.macAddress(mac);
+                } catch (IllegalArgumentException invalid) {
+                    address.setError(invalid.getMessage());
+                    return;
+                }
+                prefs.edit().putString(key, mac).apply();
+                int choice = sender.getSelectedItemPosition();
+                send.setEnabled(false);
+                sender.setEnabled(false);
+                address.setEnabled(false);
+                status.setText(choice == 0 ? "正在发送…" : "正在连接代发设备…");
+                java.util.function.Consumer<String> done = message -> {
+                    if (!dialog.isShowing()) return;
+                    relay[0] = null;
+                    status.setText(message);
+                    send.setEnabled(true);
+                    sender.setEnabled(true);
+                    address.setEnabled(true);
+                };
+                if (choice != 0) {
+                    relay[0] = new WakeRelay(current, ids.get(choice), bytes, done);
+                    relay[0].start();
+                    return;
+                }
+                io.execute(() -> {
+                    try {
+                        WakeOnLan.wake(WakeOnLan.packet(bytes));
+                        main.post(() -> done.accept("本手机已发送唤醒包，等待目标上线"));
+                    } catch (IOException | RuntimeException error) {
+                        main.post(() -> done.accept("发送失败 · " + error.getMessage()));
+                    }
+                });
+            });
+        });
+        dialog.show();
+    }
+
+    private void leaveDesktop(DesktopSession active) {
+        if (session != active) return;
+        if (foreground && terminalDialog == null) returnToDevice = active.target;
+        active.close();
+    }
+
+    private void deviceActions(String id, String name, String platform) {
+        returnToDevice = null;
+        Dialog sheet = new Dialog(this);
+        sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        sheet.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xfff2f5f8));
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setPadding(dp(18), dp(18), dp(18), dp(12));
+        panel.setBackgroundColor(0xfff2f5f8);
+        Button back = button("‹  我的设备", sheet::dismiss);
+        back.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        LinearLayout navigation = new LinearLayout(this);
+        navigation.setGravity(Gravity.CENTER_VERTICAL);
+        navigation.addView(back);
+        TextView online = label("在线", 14, true);
+        online.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        online.setTextColor(0xff176b51);
+        navigation.addView(online, new LinearLayout.LayoutParams(0, -2, 1));
+        panel.addView(navigation);
+        TextView deviceName = label(name, 23, true);
+        deviceName.setPadding(0, dp(8), 0, dp(8));
+        panel.addView(deviceName);
+        Account owner = account;
+        DesktopPreview preview = new DesktopPreview(this, owner, id, bitmap -> rememberThumbnail(owner, id, bitmap), () -> {
+            sheet.dismiss();
+            desktop(id, name, true);
+        });
+        LinearLayout actions = new LinearLayout(this);
+        actions.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout content = new LinearLayout(this) {
+            @Override protected void onMeasure(int width, int height) {
+                boolean wide = MeasureSpec.getSize(width) >= dp(560)
+                        && getResources().getConfiguration().orientation
+                                == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+                int orientation = wide ? HORIZONTAL : VERTICAL;
+                if (getOrientation() != orientation) {
+                    setOrientation(orientation);
+                    for (int i = 0; i < getChildCount(); i++) {
+                        LayoutParams item = (LayoutParams) getChildAt(i).getLayoutParams();
+                        item.width = wide ? 0 : LayoutParams.MATCH_PARENT;
+                        item.weight = wide ? 1 : 0;
+                        item.setMarginStart(wide && i == 1 ? dp(12) : 0);
+                    }
+                }
+                super.onMeasure(width, height);
+            }
+        };
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setBaselineAligned(false);
+        content.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+        content.addView(actions, new LinearLayout.LayoutParams(-1, -2));
+        panel.addView(content);
+        detailsDialog = sheet;
+        sheet.setOnDismissListener(
+                d -> {
+                    preview.dismiss();
+                    if (detailsDialog == sheet) detailsDialog = null;
+                });
+        String deviceKey = account.base + "|" + prefs.getString("user", "") + "|" + id;
+        DeviceTools shortcuts = new DeviceTools(this, deviceKey, action -> {
+            if (action == DeviceTools.Tool.WAKE) {
+                wakeDevice(id, name);
+                return;
+            }
+            if (action == DeviceTools.Tool.RESTART || action == DeviceTools.Tool.SHUTDOWN) {
+                devicePower(sheet, id, name, action);
+                return;
+            }
+            sheet.dismiss();
+            switch (action) {
+                case VIEW: desktop(id, name, false); break;
+                case FILES: tool(id, name, "files"); break;
+                case TERMINAL: tool(id, name, "terminal"); break;
+                case TUNNEL: tool(id, name, "tunnel"); break;
+            }
+        });
+        LinearLayout.LayoutParams shortcutRow = new LinearLayout.LayoutParams(-1, -2);
+        shortcutRow.topMargin = dp(8);
+        actions.addView(shortcuts, shortcutRow);
+        if ("windows".equalsIgnoreCase(platform)) quickLaunch(actions, sheet, id, name);
+        ScrollView details = new ScrollView(this);
+        details.setBackgroundColor(0xfff2f5f8);
+        details.addView(panel);
+        details.setOnScrollChangeListener((v, x, y, oldX, oldY) -> preview.viewportChanged());
+        details.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> preview.viewportChanged());
+        sheet.setContentView(details);
+        sheet.show();
+        Window window = sheet.getWindow();
+        window.setLayout(-1, -1);
+    }
+
+    private void devicePower(Dialog details, String id, String name, DeviceTools.Tool action) {
+        boolean shutdown = action == DeviceTools.Tool.SHUTDOWN;
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(action.title + " · " + name)
+                .setMessage("正在连接主机…")
+                .setNegativeButton("取消", null)
+                .setPositiveButton(shutdown ? "关机" : "重启", null)
+                .create();
+        DesktopSession.Tool command = new DesktopSession.Tool() {
+            public void connected(Wire wire, hbb.MessageOuterClass.PeerInfo info) throws IOException {
+                if (shutdown && !info.getMeetdeskShutdownSupported())
+                    throw new IOException("此主机版本未提供关机功能");
+                main.post(() -> {
+                    if (!dialog.isShowing() || !details.isShowing()) return;
+                    dialog.setMessage("请先保存远端工作。确认后，" + name + " 将" + (shutdown ? "关机。" : "重新启动。"));
+                    Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+                    confirm.setEnabled(true);
+                    confirm.setOnClickListener(v -> {
+                        confirm.setEnabled(false);
+                        dialog.setMessage("正在发送请求…");
+                        io.execute(() -> {
+                            try {
+                                wire.send(DesktopSession.powerRequest(shutdown));
+                                main.post(() -> {
+                                    if (dialog.isShowing()) {
+                                        dialog.dismiss();
+                                        Toast.makeText(MainActivity.this, "已发送" + action.title + "请求", Toast.LENGTH_SHORT).show();
+                                    }
+                                });
+                            } catch (IOException error) {
+                                main.post(() -> {
+                                    if (dialog.isShowing()) dialog.setMessage("发送失败，请关闭后重试");
+                                });
+                            }
+                        });
+                    });
+                });
+            }
+
+            public void handle(hbb.MessageOuterClass.Message ignored) {}
+            public void close() {}
+        };
+        DesktopSession power = new DesktopSession(account, id, "control", command, new DesktopSession.Listener() {
+            public void display(int w, int h) {}
+            public void status(String message) {}
+            public void ended(String reason) {
+                main.post(() -> {
+                    if (dialog.isShowing()) {
+                        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+                        dialog.setMessage(reason);
+                    }
+                });
+            }
+        });
+        View owner = details.getWindow().getDecorView();
+        View.OnAttachStateChangeListener lifecycle = WindowsApps.dismissWithOwner(dialog);
+        owner.addOnAttachStateChangeListener(lifecycle);
+        dialog.setOnDismissListener(d -> {
+            owner.removeOnAttachStateChangeListener(lifecycle);
+            power.close();
+        });
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        power.start(null);
+    }
+
+    private String shortcutsKey(String id) {
+        return "shortcuts:" + account.base + "|" + prefs.getString("user", "") + "|" + id;
+    }
+
+    private WindowsApps sessionApps;
+
+    private void quickLaunch(LinearLayout panel, Dialog sheet, String id, String name) {
+        String[] apps = {"文件资源管理器", "设置", "任务管理器"};
+        String key = shortcutsKey(id);
+        WindowsApps catalog = new WindowsApps(this, prefs, key);
+        boolean[] pinned = new boolean[apps.length];
+        int mask = prefs.getInt(key, 0);
+        LinearLayout list = new LinearLayout(this);
+        list.setOrientation(LinearLayout.VERTICAL);
+        TextView title = label("快速启动", 18, true);
+        title.setPadding(0, dp(16), 0, dp(6));
+        panel.addView(title);
+        panel.addView(list);
+        Runnable render =
+                () -> {
+                    list.removeAllViews();
+                    for (int i = 0; i < apps.length; i++) {
+                        if (!pinned[i]) continue;
+                        final int which = i;
+                        list.addView(
+                                button(
+                                        apps[i],
+                                        () -> {
+                                            sheet.dismiss();
+                                            desktop(id, name, true, which);
+                                        }));
+                    }
+                    for (java.util.Map.Entry<String, String> app : catalog.pinned().entrySet()) {
+                        String appId = app.getKey();
+                        list.addView(button(app.getValue(), () -> {
+                            sheet.dismiss();
+                            desktop(id, name, true, -1, false, appId);
+                        }));
+                    }
+                };
+        for (int i = 0; i < apps.length; i++) pinned[i] = (mask & (1 << i)) != 0;
+        render.run();
+        panel.addView(button("从主机添加应用", () -> catalog.edit(account, id, sheet, render)));
+        panel.addView(
+                button(
+                        "编辑快速启动",
+                        () -> {
+                            boolean[] changes = pinned.clone();
+                            new AlertDialog.Builder(this)
+                                    .setTitle("选择 Windows 快捷应用")
+                                    .setMultiChoiceItems(
+                                            apps, changes, (d, n, checked) -> changes[n] = checked)
+                                    .setNegativeButton("取消", null)
+                                    .setPositiveButton(
+                                            "保存",
+                                            (d, w) -> {
+                                                int selected = 0;
+                                                for (int i = 0; i < apps.length; i++) {
+                                                    pinned[i] = changes[i];
+                                                    if (changes[i]) selected |= 1 << i;
+                                                }
+                                                prefs.edit().putInt(key, selected).apply();
+                                                render.run();
+                                            })
+                                    .show();
+                        }));
     }
 
     private void tool(String id, String name, String mode) {
@@ -567,7 +1214,17 @@ public final class MainActivity extends Activity {
     }
 
     private void tool(String id, String name, String mode, FileLocation location) {
-        if (toolSession != null) return;
+        boolean terminal = mode.equals("terminal");
+        boolean tunnel = mode.equals("tunnel");
+        if (tunnel && tunnelDialogs.containsKey(id)) {
+            tunnelDialogs.get(id).show();
+            return;
+        }
+        if (!terminal && !tunnel && toolSession != null) return;
+        if (terminal && terminalDialog != null) {
+            if (id.equals(terminalDevice)) terminalDialog.show();
+            return;
+        }
         Dialog dialog = new Dialog(this);
         String title = mode.equals("files") ? "文件传输" : mode.equals("terminal") ? "远程终端" : "端口映射";
         dialog.setTitle(title + " · " + name);
@@ -575,22 +1232,34 @@ public final class MainActivity extends Activity {
         panel.setPadding(dp(12), dp(8), dp(12), dp(8));
         panel.setOrientation(LinearLayout.VERTICAL);
         TextView status = label("正在连接…", 14, false);
-        toolNote = status;
+        if (mode.equals("files")) toolNote = status;
         panel.addView(status);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         panel.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout terminalActions = terminal ? new LinearLayout(this) : null;
         DesktopSession.Tool controller;
         switch (mode) {
             case "files":
                 controller =
-                        new FilesTool(this, body, path -> chooseUpload(id, name, path), location);
+                        new FilesTool(
+                                this,
+                                body,
+                                this::chooseUpload,
+                                location == null ? new FileLocation(id, name, "") : location,
+                                new TransferHistory(
+                                        this,
+                                        account.base
+                                                + "|"
+                                                + prefs.getString("user", "")
+                                                + "|"
+                                                + id));
                 break;
             case "terminal":
-                controller = new TerminalTool(this, body);
+                controller = new TerminalTool(this, body, account.base + "|" + account.device + "|" + id, message -> runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show()));
                 break;
             default:
-                controller = new TunnelTool(this, body);
+                controller = new TunnelTool(this, body, message -> runOnUiThread(() -> status.setText(message)));
         }
         DesktopSession active =
                 new DesktopSession(
@@ -608,12 +1277,30 @@ public final class MainActivity extends Activity {
                             public void ended(String reason) {
                                 main.post(
                                         () -> {
-                                            if (toolNote != status) return;
-                                            toolSession = null;
-                                            toolNote = null;
+                                            if (terminal) {
+                                                if (terminalDialog != dialog) return;
+                                                terminalSession = null;
+                                                if (foreground && !isFinishing() && !isDestroyed()) {
+                                                    status.setText("连接已结束 · 上次输出只读");
+                                                    if (reason != null && !reason.isEmpty() && !"会话已结束".equals(reason))
+                                                        Toast.makeText(MainActivity.this, reason, Toast.LENGTH_LONG).show();
+                                                    ((TerminalTool) controller).showTranscript(terminalActions,
+                                                            () -> {
+                                                                dialog.dismiss();
+                                                                main.post(() -> tool(id, name, "terminal"));
+                                                            }, dialog::dismiss);
+                                                    return;
+                                                }
+                                            } else if (tunnel) {
+                                                if (!tunnelDialogs.remove(id, dialog)) return;
+                                            } else {
+                                                if (toolNote != status) return;
+                                                toolSession = null;
+                                                toolNote = null;
+                                            }
                                             if (isDestroyed() || isFinishing()) return;
                                             dialog.dismiss();
-                                            if (uploadLocation != null) {
+                                            if (mode.equals("files") && returnFileLocation != null) {
                                                 resumeFileBrowser();
                                                 return;
                                             }
@@ -625,14 +1312,110 @@ public final class MainActivity extends Activity {
                                         });
                             }
                         });
-        toolSession = active;
-        panel.addView(button("断开", active::close));
+        if (terminal) {
+            terminalDialog = dialog;
+            terminalDevice = id;
+            terminalSession = active;
+            if (returnToTerminal != null) returnToTerminal.setVisibility(View.VISIBLE);
+            LinearLayout actions = terminalActions;
+            actions.addView(button("桌面", () -> {
+                dialog.hide();
+                if (session == null) desktop(id, name, true);
+            }), new LinearLayout.LayoutParams(0, -2, 1));
+            ((TerminalTool) controller).addDisconnectButton(actions, dialog::dismiss);
+            panel.addView(actions);
+            ((TerminalTool) controller).adaptControls(panel, body, actions);
+        } else if (tunnel) {
+            tunnelDialogs.put(id, dialog);
+            LinearLayout actions = new LinearLayout(this);
+            actions.addView(button("收起", dialog::hide), new LinearLayout.LayoutParams(0, -2, 1));
+            actions.addView(button("断开", active::close), new LinearLayout.LayoutParams(0, -2, 1));
+            panel.addView(actions);
+        } else {
+            toolSession = active;
+            dialog.setOnKeyListener((d, key, event) ->
+                    key == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP
+                            && !event.isCanceled() && ((FilesTool) controller).navigateBack());
+            panel.addView(button("断开", active::close));
+        }
         dialog.setContentView(panel);
-        dialog.setOnDismissListener(d -> active.close());
-        dialog.show();
-        dialog.getWindow()
-                .setLayout(-1, Math.round(getResources().getDisplayMetrics().heightPixels * .80f));
+        dialog.setOnDismissListener(d -> {
+            active.close();
+            if (tunnel) tunnelDialogs.remove(id, dialog);
+            if (terminal) {
+                ((TerminalTool) controller).destroy();
+                if (terminalDialog == dialog) {
+                    terminalDialog = null;
+                    terminalSession = null;
+                    terminalDevice = null;
+                    if (returnToTerminal != null) returnToTerminal.setVisibility(View.GONE);
+                }
+            }
+        });
+        showToolDialog(dialog);
         active.start(null);
+    }
+
+    private void closeTunnelDialogs() {
+        for (Dialog dialog : new java.util.ArrayList<>(tunnelDialogs.values())) dialog.dismiss();
+        tunnelDialogs.clear();
+    }
+
+    void showToolDialog(Dialog dialog) {
+        showToolDialog(dialog, .8f);
+    }
+
+    void showToolDialog(Dialog dialog, float fraction) {
+        View owner = getWindow().getDecorView();
+        Window window = dialog.getWindow();
+        View decor = window.getDecorView();
+        android.graphics.Rect visible = new android.graphics.Rect();
+        ViewTreeObserver.OnGlobalLayoutListener resize = () -> {
+            decor.getWindowVisibleDisplayFrame(visible);
+            int preferred = Math.round(owner.getHeight() * fraction);
+            int available = visible.height();
+            if (Build.VERSION.SDK_INT >= 30 && decor.getRootWindowInsets() != null
+                    && !decor.getRootWindowInsets().isVisible(WindowInsets.Type.ime())) {
+                // A floating dialog can keep reporting its old, IME-clipped visible frame.
+                android.view.WindowMetrics metrics = getWindowManager().getCurrentWindowMetrics();
+                android.graphics.Insets bars = metrics.getWindowInsets().getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                available = metrics.getBounds().height() - bars.top - bars.bottom;
+            }
+            int height = Math.min(preferred, available);
+            if (height > 0 && window.getAttributes().height != height)
+                window.setLayout(-1, height);
+        };
+        if (Build.VERSION.SDK_INT >= 30) {
+            decor.setWindowInsetsAnimationCallback(new WindowInsetsAnimation.Callback(
+                    WindowInsetsAnimation.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                @Override public WindowInsets onProgress(WindowInsets insets,
+                        java.util.List<WindowInsetsAnimation> animations) {
+                    return insets;
+                }
+
+                @Override public void onEnd(WindowInsetsAnimation animation) {
+                    if ((animation.getTypeMask() & WindowInsets.Type.ime()) != 0)
+                        decor.post(resize::onGlobalLayout);
+                }
+            });
+        }
+        decor.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View v) {
+                decor.getViewTreeObserver().addOnGlobalLayoutListener(resize);
+                owner.getViewTreeObserver().addOnGlobalLayoutListener(resize);
+            }
+
+            public void onViewDetachedFromWindow(View v) {
+                if (decor.getViewTreeObserver().isAlive())
+                    decor.getViewTreeObserver().removeOnGlobalLayoutListener(resize);
+                if (owner.getViewTreeObserver().isAlive())
+                    owner.getViewTreeObserver().removeOnGlobalLayoutListener(resize);
+            }
+        });
+        window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+        window.setLayout(-1, Math.round(owner.getHeight() * fraction));
+        dialog.show();
     }
 
     private DesktopSession.VideoProfile videoProfile() {
@@ -640,15 +1423,47 @@ public final class MainActivity extends Activity {
     }
 
     private void desktop(String id, String name, boolean control) {
+        desktop(id, name, control, -1);
+    }
+
+    private void desktop(String id, String name, boolean control, int shortcut) {
+        desktop(id, name, control, shortcut, false);
+    }
+
+    private void desktop(String id, String name, boolean control, int shortcut, boolean relayOnly) {
+        desktop(id, name, control, shortcut, relayOnly, null);
+    }
+
+    private void desktop(String id, String name, boolean control, int shortcut, boolean relayOnly, String appId) {
         main.removeCallbacks(heartbeat);
         page(name);
-        note.setText("正在连接…");
+        page.removeAllViews();
+        page.setOnApplyWindowInsetsListener(null);
+        page.setPadding(0, 0, 0, 0);
+        page.setBackgroundColor(Color.BLACK);
+        if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
+            WindowInsetsController bars = getWindow().getInsetsController();
+            bars.setSystemBarsBehavior(
+                    WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(WindowInsets.Type.systemBars());
+        }
+        note.setText("正在连接 " + name);
+        note.setTextSize(12);
+        note.setTextColor(Color.WHITE);
+        note.setBackgroundColor(0x99000000);
+        note.setPadding(dp(8), dp(3), dp(8), dp(3));
         FrameLayout canvas = new FrameLayout(this);
         canvas.setBackgroundColor(Color.BLACK);
         page.addView(canvas, new LinearLayout.LayoutParams(-1, 0, 1));
-        SurfaceView video = new SurfaceView(this);
+        DesktopViewport viewport = new DesktopViewport(this);
+        canvas.addView(viewport, new FrameLayout.LayoutParams(-1, -1));
+        SurfaceView video = viewport.video;
         video.setKeepScreenOn(true);
-        canvas.addView(video, new FrameLayout.LayoutParams(-1, -1, Gravity.CENTER));
+        DesktopCursor cursor = new DesktopCursor(this, video);
+        viewport.picture.addView(cursor, new FrameLayout.LayoutParams(-1, -1));
+        canvas.addView(
+                note,
+                new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
         int[] extent = {0, 0};
         Runnable fit =
                 () -> {
@@ -674,10 +1489,72 @@ public final class MainActivity extends Activity {
                         control ? "control" : "view",
                         null,
                         new DesktopSession.Listener() {
+                            public void hostMuteResult(String message) {
+                                main.post(() -> {
+                                    if (foreground && page == canvas.getParent())
+                                        Toast.makeText(MainActivity.this, message, Toast.LENGTH_SHORT).show();
+                                });
+                            }
+
+                            public void gamepadsReady() {
+                                main.post(() -> {
+                                    if (page == canvas.getParent() && gamepad != null) gamepad.connectDevices();
+                                });
+                            }
+
+                            public void voiceChanged() {
+                                main.post(() -> {
+                                    if (page == canvas.getParent() && refreshMicrophone != null)
+                                        refreshMicrophone.run();
+                                });
+                            }
+
+                            public void windowsSignInReady() {
+                                main.post(() -> {
+                                    if (!foreground || page != canvas.getParent() || session == null
+                                            || !session.supportsWindowsUnlock()) return;
+                                    try {
+                                        WindowsUnlock unlock = unlockFor(session);
+                                        if (unlock.enabled()) session.requestWindowsUnlock(unlock.read());
+                                    } catch (Exception error) {
+                                        Toast.makeText(MainActivity.this, "无法读取解锁密码，请在安全设置中重新保存", Toast.LENGTH_LONG).show();
+                                    }
+                                });
+                            }
+
+                            public void screensChanged(boolean switched) {
+                                main.post(() -> {
+                                    if (page != canvas.getParent() || displaySwitcher == null) return;
+                                    if (switched) viewport.resetZoom();
+                                    refreshDisplaySwitcher();
+                                });
+                            }
+
+                            public void displayError(String message) {
+                                main.post(() -> {
+                                    if (page != canvas.getParent() || !foreground || isFinishing() || isDestroyed()) return;
+                                    trackDesktopDialog(new AlertDialog.Builder(MainActivity.this)
+                                            .setTitle("显示器设置失败")
+                                            .setMessage(message)
+                                            .setPositiveButton("关闭", null)
+                                            .show());
+                                });
+                            }
+
+                            public void startMenu(String reply) {
+                                main.post(() -> {
+                                    if (page != canvas.getParent()) return;
+                                    if (session != null) sessionApps.sessionReply(reply, session);
+                                });
+                            }
+
                             public void status(String s) {
                                 main.post(
                                         () -> {
-                                            if (page == canvas.getParent()) note.setText(s);
+                                            if (page == canvas.getParent()) {
+                                                note.setText(s);
+                                                if (refreshNetwork != null) refreshNetwork.run();
+                                            }
                                         });
                             }
 
@@ -690,6 +1567,29 @@ public final class MainActivity extends Activity {
                                         });
                             }
 
+                            public void fps(int rate) {
+                                Surface surface = video.getHolder().getSurface();
+                                if (Build.VERSION.SDK_INT >= 30 && surface.isValid())
+                                    surface.setFrameRate(
+                                            rate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
+                            }
+
+                            public void clipboard(String value) {
+                                main.post(
+                                        () -> {
+                                            if (page != canvas.getParent()
+                                                    || clipboard == null
+                                                    || session == null
+                                                    || !session.clipboardEnabled
+                                                    || !foreground
+                                                    || value.equals(lastClip)) return;
+                                            lastClip = value;
+                                            clipboard.setPrimaryClip(
+                                                    android.content.ClipData.newPlainText(
+                                                            "MeetDesk", value));
+                                        });
+                            }
+
                             public void ended(String reason) {
                                 main.post(
                                         () -> {
@@ -697,24 +1597,72 @@ public final class MainActivity extends Activity {
                                                     || isFinishing()
                                                     || page != canvas.getParent()) return;
                                             session = null;
-                                            Toast.makeText(
-                                                            MainActivity.this,
-                                                            reason,
-                                                            Toast.LENGTH_LONG)
-                                                    .show();
+                                            for (Dialog dialog : desktopDialogs) dialog.dismiss();
+                                            desktopDialogs.clear();
+                                            Runnable reconnect = reconnectDesktop;
+                                            reconnectDesktop = null;
+                                            if (reconnect != null && foreground) {
+                                                reconnect.run();
+                                                return;
+                                            }
+                                            boolean interrupted = foreground && returnToDevice == null
+                                                    && !"会话已结束".equals(reason);
                                             devicesPage();
+                                            if (interrupted) {
+                                                String message = "MeetDesk session authorization expired".equals(reason)
+                                                        ? "会话授权已过期" : reason;
+                                                AlertDialog.Builder prompt = new AlertDialog.Builder(MainActivity.this)
+                                                        .setTitle(name + " · 连接已断开")
+                                                        .setMessage(message)
+                                                        .setPositiveButton("重新连接", (d, w) ->
+                                                                desktop(id, name, control, -1, relayOnly))
+                                                        .setNegativeButton("返回设备列表", null);
+                                                if (terminalDialog != null && id.equals(terminalDevice)) {
+                                                    prompt.setNeutralButton("返回终端", (d, w) -> {
+                                                        if (terminalDialog != null) terminalDialog.show();
+                                                    });
+                                                }
+                                                prompt.show().setCanceledOnTouchOutside(false);
+                                            } else if (foreground && id.equals(terminalDevice) && terminalDialog != null) {
+                                                terminalDialog.show();
+                                            }
                                         });
                             }
                         });
+        active.forceRelay = relayOnly;
+        active.launchShortcut = shortcut;
+        active.launchApp = appId;
+        sessionApps = new WindowsApps(this, prefs, shortcutsKey(id));
+        active.cursor = cursor;
         active.videoProfile = videoProfile();
+        active.preferHdr = prefs.getBoolean("sunshineHdr", false);
+        active.trueColor = prefs.getBoolean("sunshineTrueColor", false);
+        active.softwareDecode = prefs.getBoolean("softwareDecode", false);
         session = active;
+        displaySwitcher = new DisplaySwitcher(this, active, () -> chooseDisplay(active));
+        FrameLayout.LayoutParams switchBounds = new FrameLayout.LayoutParams(dp(48), dp(48),
+                Gravity.START | Gravity.CENTER_VERTICAL);
+        switchBounds.setMarginStart(dp(6));
+        canvas.addView(displaySwitcher, switchBounds);
         video.getHolder()
                 .addCallback(
                         new SurfaceHolder.Callback() {
                             private WifiManager.WifiLock radio;
+                            private final android.hardware.display.DisplayManager displays = getSystemService(android.hardware.display.DisplayManager.class);
+                            private final android.hardware.display.DisplayManager.DisplayListener displayListener =
+                                    new android.hardware.display.DisplayManager.DisplayListener() {
+                                        public void onDisplayAdded(int id) {}
+                                        public void onDisplayRemoved(int id) { refreshDisplay(); }
+                                        public void onDisplayChanged(int id) { refreshDisplay(); }
+                                        private void refreshDisplay() {
+                                            if (session == active) active.setHdrDisplay(video.getDisplay());
+                                        }
+                                    };
 
                             public void surfaceCreated(SurfaceHolder holder) {
                                 if (session != active) return;
+                                active.setHdrDisplay(video.getDisplay());
+                                displays.registerDisplayListener(displayListener, main);
                                 if (Build.VERSION.SDK_INT >= 29) {
                                     WifiManager wifi =
                                             getApplicationContext()
@@ -730,7 +1678,7 @@ public final class MainActivity extends Activity {
                                 if (Build.VERSION.SDK_INT >= 30) {
                                     holder.getSurface()
                                             .setFrameRate(
-                                                    active.videoProfile.fps,
+                                                    active.targetFps(),
                                                     Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
                                 }
                                 active.start(holder.getSurface());
@@ -740,91 +1688,792 @@ public final class MainActivity extends Activity {
                                     SurfaceHolder h, int format, int w, int height) {}
 
                             public void surfaceDestroyed(SurfaceHolder holder) {
+                                displays.unregisterDisplayListener(displayListener);
                                 if (radio != null && radio.isHeld()) radio.release();
                                 active.close();
                             }
                         });
-        if (control)
-            video.setOnTouchListener(
-                    (v, event) -> {
-                        float u = Math.max(0, Math.min(1, event.getX() / v.getWidth()));
-                        float f = Math.max(0, Math.min(1, event.getY() / v.getHeight()));
-                        switch (event.getActionMasked()) {
-                            case MotionEvent.ACTION_DOWN:
-                                active.pointer(0, u, f);
-                                active.pointer(9, u, f);
-                                break;
-                            case MotionEvent.ACTION_MOVE:
-                                active.pointer(0, u, f);
-                                break;
-                            case MotionEvent.ACTION_CANCEL:
-                            case MotionEvent.ACTION_UP:
-                                active.pointer(10, u, f);
-                                break;
-                        }
-                        return true;
-                    });
+        DesktopPointer pointer = new DesktopPointer(active, viewport);
+        if (control) {
+            pointer.trackpad(prefs.getBoolean("trackpad", false));
+            pointer.attach(video);
+            desktopKeyboard = new DesktopKeyboard(active, video);
+            gamepad = new GamepadMapping(this, active, pointer);
+        }
         LinearLayout bar = new LinearLayout(this);
-        HorizontalScrollView actions = new HorizontalScrollView(this);
-        actions.setHorizontalScrollBarEnabled(false);
-        actions.addView(bar);
-        page.addView(actions);
-        if (control)
-            bar.addView(
-                    button(
-                            "输入文字",
-                            () -> {
-                                EditText text = new EditText(this);
-                                new AlertDialog.Builder(this)
-                                        .setTitle("发送到远程桌面")
-                                        .setView(text)
-                                        .setPositiveButton(
-                                                "发送",
-                                                (d, w) -> active.text(text.getText().toString()))
-                                        .setNegativeButton("取消", null)
+        bar.setBackgroundColor(0xff22262d);
+        page.addView(bar);
+        sessionBar = bar;
+        Button handle =
+                button(
+                        "工具栏",
+                        () -> {
+                            bar.setVisibility(View.VISIBLE);
+                            refreshDisplaySwitcher();
+                            toolbarHandle.setVisibility(View.GONE);
+                            resetToolbarTimer();
+                        });
+        toolbarHandle = handle;
+        handle.setVisibility(View.GONE);
+        canvas.addView(handle, new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.END));
+        autoHideToolbar = prefs.getBoolean("autoHideToolbar", false);
+        resetToolbarTimer();
+        if (control) {
+            toolbarAction(bar, "展示所有窗口", R.drawable.toolbar_windows, () -> systemAction(active, 1));
+            toolbarAction(bar, "显示桌面", R.drawable.toolbar_desktop, () -> systemAction(active, 0));
+            toolbarAction(bar, "键盘", R.drawable.toolbar_keyboard, () -> new ScreenKeyboard(this, active));
+        }
+        returnToTerminal = toolbarAction(bar, "终端", R.drawable.toolbar_terminal, () -> {
+            if (id.equals(terminalDevice)) terminalDialog.show();
+        });
+        returnToTerminal.setVisibility(id.equals(terminalDevice) ? View.VISIBLE : View.GONE);
+        toolbarAction(bar, "操作", R.drawable.toolbar_controls, () -> sessionOptions(active, id, name, pointer, canvas));
+    }
+
+    private Button toolbarAction(LinearLayout bar, String title, int icon, Runnable action) {
+        Button button = button(title, action);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33ffffff), null, null));
+        button.setTextColor(Color.WHITE);
+        button.setMinWidth(0);
+        button.setSingleLine();
+        button.setTextSize(12);
+        button.setAutoSizeTextTypeUniformWithConfiguration(10, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        button.setPadding(0, dp(4), 0, dp(2));
+        button.setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0);
+        bar.addView(button, new LinearLayout.LayoutParams(0, dp(52), 1));
+        return button;
+    }
+
+    private void systemAction(DesktopSession active, int index) {
+        hbb.MessageOuterClass.KeyEvent.Builder key = hbb.MessageOuterClass.KeyEvent.newBuilder();
+        boolean mac =
+                active.peerInfo.getPlatform().toLowerCase(java.util.Locale.ROOT).contains("mac");
+        switch (index) {
+            case 0:
+                if (mac) active.key(hbb.MessageOuterClass.ControlKey.F11);
+                else active.shortcut(key.setChr('d'), hbb.MessageOuterClass.ControlKey.Meta);
+                break;
+            case 1:
+                if (mac)
+                    active.shortcut(
+                            key.setControlKey(hbb.MessageOuterClass.ControlKey.UpArrow),
+                            hbb.MessageOuterClass.ControlKey.Control);
+                else
+                    active.shortcut(
+                            key.setControlKey(hbb.MessageOuterClass.ControlKey.Tab),
+                            hbb.MessageOuterClass.ControlKey.Meta);
+                break;
+            case 2:
+                active.shortcut(
+                        key.setControlKey(hbb.MessageOuterClass.ControlKey.Escape),
+                        hbb.MessageOuterClass.ControlKey.Control,
+                        hbb.MessageOuterClass.ControlKey.Shift);
+                break;
+            case 3:
+                active.key(hbb.MessageOuterClass.ControlKey.LockScreen);
+                break;
+            case 4:
+                active.key(hbb.MessageOuterClass.ControlKey.CtrlAltDel);
+                break;
+            case 6:
+                trackDesktopDialog(new AlertDialog.Builder(this)
+                        .setTitle("关闭远程电脑？")
+                        .setMessage("远程电脑将关机，当前会话会断开。请先保存远端工作。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("关机", (dialog, which) -> active.shutDownHost())
+                        .show());
+                break;
+            case 5:
+                trackDesktopDialog(new AlertDialog.Builder(this)
+                        .setTitle("重启远程电脑？")
+                        .setMessage("远程电脑将重新启动，当前会话会断开。请先保存远端工作。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("重启", (dialog, which) -> active.restartHost())
+                        .show());
+                break;
+        }
+    }
+
+    @Override
+    public void onWindowFocusChanged(boolean focused) {
+        super.onWindowFocusChanged(focused);
+        if (!focused && desktopKeyboard != null) desktopKeyboard.release();
+        if (!focused && gamepad != null) gamepad.focusLost();
+        if (focused) sendLocalClipboard();
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(android.view.KeyEvent event) {
+        if (gamepad != null && hasWindowFocus() && gamepad.button(event)) return true;
+        return super.dispatchKeyEvent(event);
+    }
+
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (gamepad != null && hasWindowFocus() && gamepad.motion(event)) return true;
+        return super.dispatchGenericMotionEvent(event);
+    }
+
+    private void peripherals() {
+        GamepadMapping mapping = gamepad;
+        if (mapping == null) return;
+        android.hardware.input.InputManager manager = getSystemService(android.hardware.input.InputManager.class);
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle("外设")
+                .setMessage("")
+                .setPositiveButton("手柄键盘映射", (d, w) -> {
+                    if (gamepad == mapping) mapping.settings();
+                })
+                .setNegativeButton("关闭", null)
+                .create();
+        Runnable update = () -> dialog.setMessage(peripheralSummary(manager) + "\n\n" + mapping.status());
+        android.hardware.input.InputManager.InputDeviceListener devices =
+                new android.hardware.input.InputManager.InputDeviceListener() {
+                    public void onInputDeviceAdded(int id) { update.run(); }
+                    public void onInputDeviceRemoved(int id) { update.run(); }
+                    public void onInputDeviceChanged(int id) { update.run(); }
+                };
+        View owner = page;
+        View.OnAttachStateChangeListener lifetime = new View.OnAttachStateChangeListener() {
+            public void onViewAttachedToWindow(View v) {}
+            public void onViewDetachedFromWindow(View v) { dialog.dismiss(); }
+        };
+        dialog.setOnDismissListener(d -> {
+            manager.unregisterInputDeviceListener(devices);
+            owner.removeOnAttachStateChangeListener(lifetime);
+        });
+        dialog.show();
+        owner.addOnAttachStateChangeListener(lifetime);
+        manager.registerInputDeviceListener(devices, main);
+        update.run();
+    }
+
+    private String peripheralSummary(android.hardware.input.InputManager manager) {
+        java.util.List<String> pads = new java.util.ArrayList<>();
+        java.util.List<String> keyboards = new java.util.ArrayList<>();
+        java.util.List<String> mice = new java.util.ArrayList<>();
+        java.util.List<String> others = new java.util.ArrayList<>();
+        for (int id : manager.getInputDeviceIds()) {
+            InputDevice dev = manager.getInputDevice(id);
+            if (dev == null || dev.isVirtual() || (Build.VERSION.SDK_INT >= 29 && !dev.isExternal()))
+                continue;
+            boolean pad = dev.supportsSource(InputDevice.SOURCE_GAMEPAD)
+                    || dev.supportsSource(InputDevice.SOURCE_JOYSTICK);
+            boolean keyboard = dev.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
+            boolean mouse = dev.supportsSource(InputDevice.SOURCE_MOUSE)
+                    || dev.supportsSource(InputDevice.SOURCE_TOUCHPAD);
+            if (pad) pads.add(dev.getName());
+            if (keyboard) keyboards.add(dev.getName());
+            if (mouse) mice.add(dev.getName());
+            if (!pad && !keyboard && !mouse) others.add(dev.getName());
+        }
+        String summary = peripheralLine("手柄", pads) + "\n" + peripheralLine("键盘", keyboards)
+                + "\n" + peripheralLine("鼠标", mice);
+        return others.isEmpty() ? summary : summary + "\n" + peripheralLine("其他", others);
+    }
+
+    private static String peripheralLine(String label, java.util.List<String> names) {
+        return label + " · " + (names.isEmpty() ? "未连接" : String.join("、", names));
+    }
+
+    private final java.util.ArrayList<Dialog> desktopDialogs = new java.util.ArrayList<>();
+
+    void trackDesktopDialog(Dialog dialog) {
+        desktopDialogs.removeIf(previous -> !previous.isShowing());
+        desktopDialogs.add(dialog);
+    }
+
+    private Runnable optionsParent;
+
+    private void withOptionsParent(Runnable parent, Runnable action) {
+        Runnable previous = optionsParent;
+        optionsParent = parent;
+        try {
+            action.run();
+        } finally {
+            optionsParent = previous;
+        }
+    }
+
+    private AlertDialog.Builder withDisplayBack(AlertDialog.Builder dialog, DesktopSession active) {
+        Runnable parent = optionsParent;
+        if (parent != null && active != null) {
+            Runnable back = () -> {
+                if (session == active) parent.run();
+            };
+            dialog.setNegativeButton("返回", (d, w) -> back.run());
+            dialog.setOnCancelListener(d -> back.run());
+        }
+        return dialog;
+    }
+
+    private void options(String title, String[] items, java.util.function.IntConsumer selection) {
+        Runnable parent = optionsParent;
+        DesktopSession owner = session;
+        Runnable back = () -> {
+            if (parent != null && owner != null && owner == session) parent.run();
+        };
+        AlertDialog.Builder builder = new AlertDialog.Builder(this).setTitle(title);
+        builder.setItems(items, (dialog, index) -> {
+            if (parent == null) selection.accept(index);
+            else if (session == owner) {
+                Runnable reopen = () -> withOptionsParent(parent, () -> options(title, items, selection));
+                withOptionsParent(reopen, () -> selection.accept(index));
+            }
+        });
+        if (parent != null) builder.setNeutralButton("返回", (d, w) -> back.run());
+        AlertDialog menu = builder.create();
+        if (parent != null) menu.setOnCancelListener(d -> back.run());
+        menu.show();
+        if (owner != null) trackDesktopDialog(menu);
+        Window window = menu.getWindow();
+        window.setGravity(Gravity.BOTTOM);
+        window.setLayout(-1, -2);
+    }
+
+    private void sessionOptions(
+            DesktopSession active,
+            String id,
+            String name,
+            DesktopPointer pointer,
+            FrameLayout canvas) {
+        boolean startMicrophone = !active.voiceRequested();
+        String[] items =
+                active.control
+                        ? new String[] {
+                            "显示",
+                            "旋转屏幕",
+                            "小窗模式",
+                            active.muted ? "开启声音" : "静音",
+                            "仅观看",
+                            pointer.trackpad ? "切换到屏幕触控" : "切换到鼠标指针",
+                            "外设",
+                            "安全",
+                            "系统快捷操作",
+                            gamepad.overlayVisible() ? "隐藏屏幕按键" : "显示屏幕按键",
+                            "会话工具",
+                            "退出远控",
+                            pointer.tablet ? "退出平板触控" : "平板多点触控",
+                            pointer.mousePadVisible() ? "隐藏虚拟鼠标" : "显示虚拟鼠标",
+                            autoHideToolbar ? "保持工具栏展开" : "自动隐藏工具栏",
+                            startMicrophone ? "开启麦克风" : "关闭麦克风",
+                            "文件传输", "远程终端", gamepad.toggleLabel(), "端口映射", "手势指南", "屏幕按键布局",
+                            gamepad.swipePadEnabled() ? "切换为四枚方向键" : "切换为八向方向盘", "屏幕快捷键"
+                        }
+                        : new String[] {
+                            "显示",
+                            "旋转屏幕",
+                            "小窗模式",
+                            active.muted ? "开启声音" : "静音",
+                            "进入控制模式",
+                            "退出观看",
+                            autoHideToolbar ? "保持工具栏展开" : "自动隐藏工具栏", "手势指南"
+                        };
+        if (active.control && active.peerInfo.getMeetdeskStartMenuSupported()) {
+            items = java.util.Arrays.copyOf(items, items.length + 1);
+            items[items.length - 1] = "启动 Windows 应用";
+        }
+        SessionMenu.show(this, prefs, active, items,
+                index -> withOptionsParent(() -> sessionOptions(active, id, name, pointer, canvas), () -> {
+                    if (session != active) return;
+                    if (index == (active.control ? 20 : 7)) {
+                        String guide;
+                        if (!active.control) guide = "双指张开或捏合可缩放画面。放大后，双指同向滑动可查看其他区域。";
+                        else if (pointer.tablet) guide = "每个触点都会传给远端。用一根或多根手指操作，手势效果由远端应用决定。";
+                        else if (pointer.trackpad) guide = "单指滑动移动指针，轻点左击，长按右击。\n\n双击时按住第二下并滑动可拖拽，抬手即可松开左键。\n\n双指同向滑动可滚动页面。";
+                        else guide = "轻点可在该位置左击，按住并移动可拖拽。\n\n双指张开或捏合可缩放画面，放大后双指同向滑动可移动视野。";
+                        if (active.displayCount > 1) guide += "\n\n在左侧屏幕编号上向上滑动可切到下一屏，向下滑动可切到上一屏，轻点可选择显示屏。";
+                        trackDesktopDialog(withDisplayBack(new AlertDialog.Builder(this)
+                                .setTitle("手势指南").setMessage(guide), active).show());
+                        return;
+                    }
+                    if (index == (active.control ? 14 : 6)) {
+                        autoHideToolbar = !autoHideToolbar;
+                        prefs.edit().putBoolean("autoHideToolbar", autoHideToolbar).apply();
+                        resetToolbarTimer();
+                        return;
+                    }
+                    switch (index) {
+                        case 0:
+                            displayOptions(active, id, name);
+                            break;
+                        case 1:
+                            boolean portrait =
+                                    getResources().getConfiguration().orientation
+                                            == android.content.res.Configuration
+                                                    .ORIENTATION_PORTRAIT;
+                            setRequestedOrientation(
+                                    portrait
+                                            ? android.content.pm.ActivityInfo
+                                                    .SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                            : android.content.pm.ActivityInfo
+                                                    .SCREEN_ORIENTATION_SENSOR_PORTRAIT);
+                            break;
+                        case 2:
+                            if (getPackageManager()
+                                    .hasSystemFeature(
+                                            android.content.pm.PackageManager
+                                                    .FEATURE_PICTURE_IN_PICTURE)) {
+                                enterPictureInPictureMode(
+                                        new PictureInPictureParams.Builder()
+                                                .setAspectRatio(new android.util.Rational(16, 9))
+                                                .build());
+                            } else Toast.makeText(this, "此设备不支持小窗模式", Toast.LENGTH_SHORT).show();
+                            break;
+                        case 3:
+                            active.setMuted(!active.muted);
+                            break;
+                        case 4:
+                            reconnectDesktop = () -> desktop(id, name, !active.control, -1, active.forceRelay);
+                            active.close();
+                            break;
+                        case 5:
+                            if (!active.control) {
+                                leaveDesktop(active);
+                                break;
+                            }
+                            pointer.trackpad(!pointer.trackpad);
+                            prefs.edit().putBoolean("trackpad", pointer.trackpad).apply();
+                            if (pointer.trackpad)
+                                Toast.makeText(this, "单指移动，双指滚动，双击按住可拖拽", Toast.LENGTH_LONG)
                                         .show();
-                            }));
-        if (control)
-            bar.addView(
-                    button(
-                            "按键",
-                            () -> {
-                                String[] labels = {"回车", "退格", "Esc", "Tab", "↑", "↓", "←", "→"};
-                                hbb.MessageOuterClass.ControlKey[] keys = {
-                                    hbb.MessageOuterClass.ControlKey.Return,
-                                    hbb.MessageOuterClass.ControlKey.Backspace,
-                                    hbb.MessageOuterClass.ControlKey.Escape,
-                                    hbb.MessageOuterClass.ControlKey.Tab,
-                                    hbb.MessageOuterClass.ControlKey.UpArrow,
-                                    hbb.MessageOuterClass.ControlKey.DownArrow,
-                                    hbb.MessageOuterClass.ControlKey.LeftArrow,
-                                    hbb.MessageOuterClass.ControlKey.RightArrow
-                                };
-                                new AlertDialog.Builder(this)
-                                        .setItems(labels, (d, n) -> active.key(keys[n]))
+                            break;
+                        case 6:
+                            options(
+                                    "外设",
+                                    pointer.supportsCapture()
+                                            ? new String[] {"连接的设备与手柄映射", "麦克风", "捕获外接鼠标（Esc 释放）"}
+                                            : new String[] {"连接的设备与手柄映射", "麦克风"},
+                                    n -> {
+                                        if (n == 0) peripherals();
+                                        else if (n == 1) microphoneOptions(active);
+                                        else pointer.capture();
+                                    });
+                            break;
+                        case 7:
+                            securityOptions(active);
+                            break;
+                        case 8:
+                            java.util.ArrayList<String> actions =
+                                    new java.util.ArrayList<>(
+                                            java.util.Arrays.asList(
+                                                    "显示桌面",
+                                                    "展示所有窗口",
+                                                    "任务管理器",
+                                                    "锁定远程桌面",
+                                                    "发送 Ctrl+Alt+Del",
+                                                    "重启远程电脑"));
+                            if (active.peerInfo.getMeetdeskShutdownSupported())
+                                actions.add("关闭远程电脑");
+                            options(
+                                    "系统快捷操作",
+                                    actions.toArray(new String[0]),
+                                    n -> systemAction(active, n));
+                            break;
+                        case 24:
+                            sessionApps.openInSession(active);
+                            break;
+                        case 23:
+                            gamepad.selectShortcuts(canvas);
+                            break;
+                        case 22:
+                            gamepad.toggleSwipePad(canvas);
+                            break;
+                        case 21:
+                            gamepad.editOverlay(canvas);
+                            break;
+                        case 9:
+                            gamepad.toggleOverlay(canvas);
+                            break;
+                        case 10:
+                            options(
+                                    "会话工具",
+                                    new String[] {"文件传输", "远程终端", "端口映射"},
+                                    n ->
+                                            tool(
+                                                    id,
+                                                    name,
+                                                    new String[] {"files", "terminal", "tunnel"}
+                                                            [n]));
+                            break;
+                        case SessionMenu.MICROPHONE:
+                            setMicrophone(active, startMicrophone);
+                            break;
+                        case 16:
+                            tool(id, name, "files");
+                            break;
+                        case 19:
+                            tool(id, name, "tunnel");
+                            break;
+                        case 18:
+                            gamepad.toggleMapping();
+                            Toast.makeText(this, gamepad.status(), Toast.LENGTH_SHORT).show();
+                            break;
+                        case 17:
+                            tool(id, name, "terminal");
+                            break;
+                        case 11:
+                            leaveDesktop(active);
+                            break;
+                        case 13:
+                            pointer.toggleMousePad(canvas);
+                            break;
+                        case 12:
+                            if (!pointer.tablet(!pointer.tablet))
+                                Toast.makeText(this, "当前主机或串流内核不支持原生多点触控", Toast.LENGTH_LONG)
                                         .show();
-                            }));
-        if (control)
-            bar.addView(
-                    button(
-                            "工具",
-                            () ->
-                                    new AlertDialog.Builder(this)
-                                            .setTitle("会话工具")
-                                            .setItems(
-                                                    new String[] {"文件传输", "远程终端", "端口映射"},
-                                                    (dialog, which) ->
-                                                            tool(
-                                                                    id,
-                                                                    name,
-                                                                    new String[] {
-                                                                                "files",
-                                                                                "terminal",
-                                                                                "tunnel"
-                                                                            }
-                                                                            [which]))
-                                            .show()));
-        bar.addView(button("断开", active::close));
+                            break;
+                    }
+                }));
+    }
+
+    private void microphoneOptions(DesktopSession active) {
+        Runnable parent = optionsParent;
+        CheckBox pin = new CheckBox(this);
+        pin.setText("加入操作面板快捷栏");
+        pin.setChecked(SessionMenu.microphonePinned(prefs));
+        pin.setOnCheckedChangeListener((v, checked) -> SessionMenu.pinMicrophone(prefs, checked));
+        AlertDialog dialog = new AlertDialog.Builder(this).setTitle("麦克风").setMessage(active.voiceStatus)
+                .setView(pin).setPositiveButton("开启麦克风", null)
+                .setNegativeButton("返回", (d, w) -> { if (session == active && parent != null) parent.run(); }).create();
+        dialog.setOnCancelListener(d -> { if (session == active && parent != null) parent.run(); });
+        dialog.show();
+        Runnable refresh = () -> {
+            boolean start = !active.voiceRequested();
+            dialog.setMessage(active.voiceStatus);
+            Button action = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            action.setText(start ? "开启麦克风" : "关闭麦克风");
+            action.setOnClickListener(v -> setMicrophone(active, start));
+        };
+        refreshMicrophone = refresh;
+        dialog.setOnDismissListener(d -> { if (refreshMicrophone == refresh) refreshMicrophone = null; });
+        refresh.run();
+        trackDesktopDialog(dialog);
+    }
+
+    private void setMicrophone(DesktopSession active, boolean start) {
+        if (session != active || active.voiceRequested() == start) return;
+        if (start
+                && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                        != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            microphonePermission = active;
+            requestPermissions(new String[] {android.Manifest.permission.RECORD_AUDIO}, 6);
+        } else active.setVoice(start);
+    }
+
+    private static String hourlyVideoUsage(int mbps) {
+        return String.format(java.util.Locale.ROOT, "约 %.2f GB/小时", mbps * 0.45);
+    }
+
+    private void customVideoBitrate(DesktopSession active) {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setPadding(dp(24), 0, dp(24), 0);
+        EditText rate = new EditText(this);
+        rate.setSingleLine(true);
+        rate.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        rate.setText(String.valueOf(active.bitrateMbps()));
+        rate.selectAll();
+        content.addView(rate);
+        TextView estimate = label("", 14, false);
+        content.addView(estimate);
+        AlertDialog dialog = withDisplayBack(new AlertDialog.Builder(this)
+                .setTitle("目标码率 · 1–150 Mbps")
+                .setView(content)
+                .setPositiveButton("应用", (d, w) -> active.bitrateMbps(Integer.parseInt(rate.getText().toString())))
+                .setNegativeButton("取消", null), active).show();
+        trackDesktopDialog(dialog);
+        Runnable update = () -> {
+            int mbps;
+            try {
+                mbps = Integer.parseInt(rate.getText().toString());
+            } catch (NumberFormatException invalid) {
+                mbps = 0;
+            }
+            boolean valid = mbps >= 1 && mbps <= 150;
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(valid);
+            estimate.setText(valid ? "预计视频流量 · " + hourlyVideoUsage(mbps) : "请输入 1 至 150 之间的整数");
+        };
+        rate.addTextChangedListener(new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) { update.run(); }
+            public void afterTextChanged(android.text.Editable s) {}
+        });
+        update.run();
+    }
+
+    private void decoderOptions(DesktopSession active) {
+        boolean current = active == null ? prefs.getBoolean("softwareDecode", false) : active.softwareDecode;
+        AlertDialog dialog = withDisplayBack(new AlertDialog.Builder(this)
+                .setTitle("解码方式")
+                .setSingleChoiceItems(new String[]{"自动选择", "软件解码"}, current ? 1 : 0, (picker, index) -> {
+                    boolean software = index == 1;
+                    if (active == null || active.setSoftwareDecode(software))
+                        prefs.edit().putBoolean("softwareDecode", software).apply();
+                    else Toast.makeText(this, "本机没有可用的软件视频解码器", Toast.LENGTH_LONG).show();
+                    picker.dismiss();
+                }), active).show();
+        if (active != null) trackDesktopDialog(dialog);
+    }
+
+    private void chooseDisplay(DesktopSession active) {
+        java.util.List<hbb.MessageOuterClass.DisplayInfo> screens =
+                active.peerInfo.getDisplaysList();
+        String[] displays = new String[screens.size()];
+        for (int i = 0; i < displays.length; i++) {
+            hbb.MessageOuterClass.DisplayInfo screen = screens.get(i);
+            displays[i] =
+                    "显示屏 "
+                            + (i + 1)
+                            + " · "
+                            + screen.getWidth()
+                            + " × "
+                            + screen.getHeight()
+                            + (screen.getMeetdeskRefreshRate() > 0 ? " · " + screen.getMeetdeskRefreshRate() + " Hz" : "")
+                            + (i == active.currentDisplay ? " · 当前" : "");
+            if (!screen.getFriendlyName().isEmpty())
+                displays[i] += "\n" + screen.getFriendlyName();
+        }
+        options("显示屏", displays, indexToSelect -> {
+            java.util.List<hbb.MessageOuterClass.DisplayInfo> latest = active.peerInfo.getDisplaysList();
+            if (!screens.equals(latest)) {
+                Toast.makeText(this, "显示器列表已更新，请重新选择", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            if (indexToSelect != active.currentDisplay) active.selectDisplay(indexToSelect);
+        });
+    }
+
+    private void displayOptions(DesktopSession active, String id, String name) {
+        String[] items =
+                active.control
+                        ? new String[] {"画质与帧率", "显示屏", "串流内核", "自定义码率", "网络状态", "解码方式", "Sunshine 色彩采样", "HDR", "分辨率", "虚拟显示屏"}
+                        : new String[] {"画质与帧率", "显示屏", "串流内核", "自定义码率", "网络状态", "解码方式", "Sunshine 色彩采样", "HDR"};
+        options(
+                "显示",
+                items,
+                index -> {
+                    if (index == 0) {
+                        DesktopSession.VideoProfile[] profiles =
+                                DesktopSession.VideoProfile.values();
+                        String[] titles = new String[profiles.length];
+                        for (int i = 0; i < titles.length; i++) titles[i] = profiles[i].title;
+                        trackDesktopDialog(withDisplayBack(new AlertDialog.Builder(this)
+                                .setTitle("画质与帧率")
+                                .setSingleChoiceItems(
+                                        titles,
+                                        active.videoProfile.ordinal(),
+                                        (d, n) -> {
+                                            active.setProfile(profiles[n]);
+                                            d.dismiss();
+                                        }), active).show());
+                    } else if (index == 1) {
+                        chooseDisplay(active);
+                    } else if (index == 2) {
+                        String title = active.kernel();
+                        if (!active.streamDetails().isEmpty())
+                            title += " · " + active.streamDetails();
+                        if (!active.peerInfo.getMeetdeskEmbeddedStream())
+                            title += " · 主机未提供 Sunshine";
+                        options(
+                                title,
+                                active.peerInfo.getMeetdeskEmbeddedStream()
+                                        ? new String[] {"使用 RustDesk", "连接 Sunshine"}
+                                        : new String[] {"使用 RustDesk"},
+                                n -> active.selectKernel(n == 1));
+                    } else if (index == 3) {
+                        int[] rates = {0, 8, 14, 30};
+                        String[] labels = {"自动 · 跟随画质档位", "高清", "超清", "原画", "输入自定义码率"};
+                        for (int i = 0; i < rates.length; i++) {
+                            int rate = i == 0 ? active.videoProfile.defaultMbps() : rates[i];
+                            boolean selected = active.automaticBitrate() ? i == 0 : i > 0 && rate == active.bitrateMbps();
+                            labels[i] += " · " + rate + " Mbps（" + hourlyVideoUsage(rate) + "）" + (selected ? " · 当前" : "");
+                        }
+                        options("目标视频码率 · 当前 " + active.bitrateMbps() + " Mbps", labels, n -> {
+                            if (n < rates.length) active.bitrateMbps(rates[n]);
+                            else customVideoBitrate(active);
+                        });
+                    } else if (index == 4) {
+                        AlertDialog.Builder network =
+                                new AlertDialog.Builder(this)
+                                        .setTitle("网络状态")
+                                        .setMessage(active.diagnostics())
+                                        .setPositiveButton("关闭", null);
+                        if (!account.transport.optBoolean("forceRelay"))
+                            network.setNeutralButton(
+                                    active.forceRelay ? "恢复自动连接" : "本次仅使用中继",
+                                    (d, w) -> {
+                                        reconnectDesktop =
+                                                () ->
+                                                        desktop(
+                                                                id,
+                                                                name,
+                                                                active.control,
+                                                                -1,
+                                                                !active.forceRelay);
+                                        active.close();
+                                    });
+                        AlertDialog dialog = withDisplayBack(network, active).show();
+                        Runnable refresh = () -> dialog.setMessage(active.diagnostics());
+                        refreshNetwork = refresh;
+                        dialog.setOnDismissListener(d -> {
+                            if (refreshNetwork == refresh) refreshNetwork = null;
+                        });
+                        trackDesktopDialog(dialog);
+                    } else if (index == 5) {
+                        decoderOptions(active);
+                    } else if (index == 6) {
+                        trackDesktopDialog(withDisplayBack(new AlertDialog.Builder(this)
+                                .setTitle("Sunshine 色彩采样")
+                                .setSingleChoiceItems(new String[] {"标准（4:2:0）", "优先真彩（双方支持时使用 4:4:4）"},
+                                        active.trueColor ? 1 : 0, (dialog, choice) -> {
+                                            dialog.dismiss();
+                                            prefs.edit().putBoolean("sunshineTrueColor", choice == 1).apply();
+                                            active.setTrueColor(choice == 1);
+                                        }), active).show());
+                    } else if (index == 7) {
+                        trackDesktopDialog(withDisplayBack(new AlertDialog.Builder(this)
+                                .setTitle("Sunshine 动态范围")
+                                .setSingleChoiceItems(new String[] {"标准（SDR）", "优先 HDR10（设备和主机支持时）"},
+                                        active.preferHdr ? 1 : 0, (dialog, choice) -> {
+                                            dialog.dismiss();
+                                            prefs.edit().putBoolean("sunshineHdr", choice == 1).apply();
+                                            active.setPreferHdr(choice == 1);
+                                        }), active).show());
+                    } else if (index == 9) {
+                        if (!active.virtualScreens) {
+                            Toast.makeText(this, "被控端未提供虚拟显示屏", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        int selectedKey = active.selectedOwnedDisplayKey();
+                        java.util.ArrayList<String> actions = new java.util.ArrayList<>();
+                        actions.add("添加扩展屏");
+                        if (selectedKey > 0) actions.add("移除当前扩展屏");
+                        if (active.extended) actions.add("移除本会话的扩展屏");
+                        options("虚拟显示屏", actions.toArray(new String[0]), n -> {
+                            if (selectedKey > 0 && n == 1) {
+                                if (active.selectedOwnedDisplayKey() == selectedKey) {
+                                    active.virtualDisplay(-3 - selectedKey, false);
+                                } else {
+                                    Toast.makeText(this, "显示器列表已更新，请重新选择", Toast.LENGTH_SHORT).show();
+                                }
+                            } else {
+                                active.virtualDisplay(0, n == 0);
+                            }
+                        });
+                    } else {
+                        java.util.List<hbb.MessageOuterClass.Resolution> sizes =
+                                active.resolutions.getResolutionsList();
+                        if (sizes.isEmpty()) {
+                            Toast.makeText(this, "被控端没有报告可切换的分辨率", Toast.LENGTH_SHORT).show();
+                            return;
+                        }
+                        String[] titles = new String[sizes.size()];
+                        for (int i = 0; i < titles.length; i++)
+                            titles[i] = sizes.get(i).getWidth() + " × " + sizes.get(i).getHeight();
+                        options("分辨率", titles, n -> active.resolution(sizes.get(n)));
+                    }
+                });
+    }
+
+    private WindowsUnlock unlockFor(DesktopSession active) throws java.security.GeneralSecurityException {
+        return new WindowsUnlock(this, account.base, prefs.getString("user", ""), active.target);
+    }
+
+    private void windowsUnlockOptions(DesktopSession active) {
+        try {
+            WindowsUnlock unlock = unlockFor(active);
+            EditText password = new EditText(this);
+            password.setSingleLine();
+            password.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
+            password.setSaveEnabled(false);
+            password.setHint(unlock.enabled() ? "输入新的 Windows 密码" : "Windows 登录密码");
+            AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                    .setTitle("自动解锁")
+                    .setMessage("密码加密保存在本机。连接这台电脑的控制桌面时，Windows 主机会检查登录状态并尝试解锁。")
+                    .setView(password)
+                    .setPositiveButton("保存并启用", null)
+                    .setNegativeButton("取消", null);
+            if (unlock.enabled()) builder.setNeutralButton("关闭并清除", (d, w) -> {
+                try { unlock.forget(); }
+                catch (Exception error) { Toast.makeText(this, "清除解锁密码失败", Toast.LENGTH_LONG).show(); }
+            });
+            AlertDialog dialog = builder.create();
+            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            dialog.show();
+            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                if (password.length() == 0) { password.setError("请输入 Windows 登录密码"); return; }
+                try {
+                    unlock.save(password.getText().toString());
+                    password.getText().clear();
+                    dialog.dismiss();
+                    Toast.makeText(this, "已启用，下次连接控制桌面时生效", Toast.LENGTH_SHORT).show();
+                } catch (Exception error) { password.setError("无法加密保存密码"); }
+            });
+            trackDesktopDialog(dialog);
+        } catch (java.security.GeneralSecurityException error) {
+            Toast.makeText(this, "本机无法使用加密存储", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void securityOptions(DesktopSession active) {
+        java.util.ArrayList<String> items = new java.util.ArrayList<>();
+        java.util.Collections.addAll(
+                items,
+                active.clipboardEnabled ? "关闭文字剪贴板同步" : "同步文字剪贴板",
+                active.autoLock ? "关闭断开后锁屏" : "断开后锁屏",
+                active.blockedInput ? "恢复被控端本地输入" : "阻止被控端本地输入");
+        boolean mute = !active.hostMuted;
+        String muteAction = mute ? "被控端静音" : "恢复被控端声音";
+        if (active.hostMuteAvailable) items.add(muteAction);
+        if (active.privacyAvailable) items.add(active.privacy ? "关闭防窥模式" : "开启防窥模式");
+        if (active.supportsWindowsUnlock()) items.add("自动解锁");
+        options(
+                "安全",
+                items.toArray(new String[0]),
+                index -> {
+                    switch (index) {
+                        case 0:
+                            if (active.clipboardEnabled) {
+                                active.shareClipboard(false);
+                                stopClipboard();
+                            } else {
+                                clipboard =
+                                        getSystemService(android.content.ClipboardManager.class);
+                                clipboard.addPrimaryClipChangedListener(clipListener);
+                                active.shareClipboard(true);
+                            }
+                            break;
+                        case 1:
+                            active.setAutoLock(!active.autoLock);
+                            break;
+                        case 2:
+                            active.setBlockedInput(!active.blockedInput);
+                            break;
+                        default:
+                            if ("自动解锁".equals(items.get(index))) windowsUnlockOptions(active);
+                            else if (muteAction.equals(items.get(index)))
+                                active.setHostMuted(mute);
+                            else active.virtualDisplay(-2, !active.privacy);
+                            break;
+                    }
+                });
+    }
+
+    @Override
+    public void onPictureInPictureModeChanged(
+            boolean small, android.content.res.Configuration config) {
+        super.onPictureInPictureModeChanged(small, config);
+        if (session != null && sessionBar != null) {
+            main.removeCallbacks(hideToolbar);
+            toolbarHandle.setVisibility(View.GONE);
+            sessionBar.setVisibility(small ? View.GONE : View.VISIBLE);
+            refreshDisplaySwitcher();
+            if (!small) resetToolbarTimer();
+            note.setVisibility(small ? View.GONE : View.VISIBLE);
+        }
     }
 
     @Override
@@ -837,21 +2486,29 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         foreground = false;
+        returnToDevice = null;
+        if (detailsDialog != null) detailsDialog.dismiss();
         main.removeCallbacks(heartbeat);
         if (session != null && !pickingFile) session.close();
-        if (toolSession != null && !pickingFile && !toolSession.mode.equals("tunnel"))
+        if (terminalDialog != null && terminalSession == null) terminalDialog.dismiss();
+        if (terminalSession != null && !pickingFile) terminalSession.close();
+        if (toolSession != null && !pickingFile)
             toolSession.close();
         super.onStop();
     }
 
     @Override
     public void onBackPressed() {
-        if (session != null) session.close();
+        if (session != null) leaveDesktop(session);
+        else if (account != null && profilePage) devicesPage();
         else super.onBackPressed();
     }
 
     @Override
     protected void onDestroy() {
+        closeTunnelDialogs();
+        if (terminalDialog != null) terminalDialog.dismiss();
+        if (terminalSession != null) terminalSession.close();
         if (toolSession != null) toolSession.close();
         if (session != null) session.close();
         Account old = account;
@@ -859,6 +2516,9 @@ public final class MainActivity extends Activity {
         stopSharing();
         if (old != null) io.execute(() -> logout(old));
         io.shutdown();
+        stopClipboard();
+        if (gamepad != null) gamepad.close();
+        if (desktopKeyboard != null) desktopKeyboard.close();
         super.onDestroy();
     }
 }
