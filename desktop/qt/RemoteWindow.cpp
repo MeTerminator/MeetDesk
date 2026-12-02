@@ -377,7 +377,12 @@ private:
 
   static quint32 identity(const QKeyEvent *event)
   {
-    return event->nativeScanCode() ? event->nativeScanCode() : (0x80000000u | quint32(event->key()));
+    if (const auto scan = event->nativeScanCode()) return scan;
+#ifdef Q_OS_MACOS
+    // Cocoa supplies a virtual key code even when releasing Shift changes the Qt key.
+    if (const auto code = event->nativeVirtualKey()) return 0x40000000u | code;
+#endif
+    return 0x80000000u | quint32(event->key());
   }
 
   static Qt::KeyboardModifier modifierForKey(int key)
@@ -499,8 +504,8 @@ private:
 
   void forwardKey(QKeyEvent* event, bool down)
   {
-    const auto scan = event->nativeScanCode();
 #ifdef Q_OS_WIN
+    const auto scan = event->nativeScanCode();
     if (macPeer && scan) {
       if (event->isAutoRepeat() && (!down || event->key() == Qt::Key_CapsLock))
         return;
@@ -521,8 +526,10 @@ private:
       return;
     }
 #endif
-    const quint32 physical = scan ? scan : (0x80000000u | quint32(event->key()));
-    const auto name = down ? mappedKey(keyName(event->key())) : pressed.value(physical);
+    const auto physical = identity(event);
+    // Repeats and releases must use the name originally sent on key-down.
+    const auto name = down ? pressed.value(physical, mappedKey(keyName(event->key())))
+                           : pressed.value(physical);
     const auto typed = event->text();
     const bool shortcut = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
     const bool composed = !localImeDisabled && !shortcut && std::any_of(typed.cbegin(), typed.cend(),
