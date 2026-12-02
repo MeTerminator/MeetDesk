@@ -8,6 +8,7 @@ use std::{
 };
 
 use base::message_proto::{message, misc, Message, Misc};
+use hbb_common::bytes::Bytes;
 use hbb_common::tokio::{
     self,
     io::{AsyncReadExt, AsyncWriteExt},
@@ -134,10 +135,10 @@ fn packet(stream_id: u32, kind: u8, id: u32, offset: i16, body: &[u8]) -> Messag
     msg
 }
 
-pub(super) fn payload(msg: &Message) -> Option<&[u8]> {
+pub(super) fn payload(msg: &Message) -> Option<&Bytes> {
     if let Some(message::Union::Misc(misc)) = &msg.union {
         if let Some(misc::Union::MeetdeskMoonlightRelay(bytes)) = &misc.union {
-            return Some(bytes.as_ref());
+            return Some(bytes);
         }
     }
     None
@@ -196,7 +197,7 @@ impl Output {
 }
 
 struct Channel {
-    input: mpsc::Sender<Option<Vec<u8>>>,
+    input: mpsc::Sender<Option<Bytes>>,
     task: JoinHandle<()>,
 }
 
@@ -211,7 +212,7 @@ type Channels = Arc<Mutex<Option<HashMap<u32, Channel>>>>;
 pub(super) struct Relay {
     channels: Channels,
     sockets: Vec<JoinHandle<()>>,
-    datagrams: HashMap<i16, mpsc::Sender<(u8, Vec<u8>)>>,
+    datagrams: HashMap<i16, mpsc::Sender<(u8, Bytes)>>,
     output: Output,
     host: Option<SocketAddr>,
 }
@@ -304,7 +305,7 @@ impl Relay {
         (stats.received.load(Relaxed), stats.rejected.load(Relaxed))
     }
 
-    pub(super) fn receive(&self, bytes: &[u8]) {
+    pub(super) fn receive(&self, bytes: &Bytes) {
         let Some(frame) = bytes
             .strip_prefix(&self.output.id.to_be_bytes())
             .and_then(Frame::decode)
@@ -322,7 +323,7 @@ impl Relay {
                     self.output.video_queue.received.fetch_add(len, Relaxed);
                 }
                 if let Ok(slot) = send.try_reserve() {
-                    slot.send((frame.kind, frame.body.to_vec()));
+                    slot.send((frame.kind, bytes.slice_ref(frame.body)));
                 } else if video {
                     self.output.video_queue.rejected.fetch_add(len, Relaxed);
                 }
@@ -353,7 +354,7 @@ impl Relay {
         if frame.kind == RESET {
             channels.remove(&frame.id);
         } else if let Some(channel) = channels.get(&frame.id) {
-            let input = (frame.kind == DATA).then(|| frame.body.to_vec());
+            let input = (frame.kind == DATA).then(|| bytes.slice_ref(frame.body));
             if channel.input.try_send(input).is_err() {
                 channels.remove(&frame.id);
                 self.output.try_send(RESET, frame.id, 0, &[]);
@@ -415,7 +416,7 @@ async fn forward_tcp(
     output: &Output,
     open: Option<i16>,
     connect: impl Future<Output = io::Result<TcpStream>>,
-    mut input: mpsc::Receiver<Option<Vec<u8>>>,
+    mut input: mpsc::Receiver<Option<Bytes>>,
 ) -> io::Result<()> {
     let socket = timeout(Duration::from_secs(5), connect).await??;
     socket.set_nodelay(true)?;
@@ -447,7 +448,7 @@ async fn forward_udp(
     socket: UdpSocket,
     host_target: Option<SocketAddr>,
     offset: i16,
-    mut input: mpsc::Receiver<(u8, Vec<u8>)>,
+    mut input: mpsc::Receiver<(u8, Bytes)>,
     batch_video: bool,
     output: Output,
 ) {
@@ -493,7 +494,7 @@ async fn forward_udp(
                 let Some((kind, data)) = received else { break };
                 let Some(address) = host_target.or(local_client) else { continue };
                 if kind == VIDEO_BATCH {
-                    let mut batch = data.as_slice();
+                    let mut batch = data.as_ref();
                     while let Some((packet, rest)) = split_datagram(batch) {
                         let _ = socket.send_to(packet, address).await;
                         batch = rest;
@@ -509,6 +510,29 @@ async fn forward_udp(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_video_keeps_the_received_batch_storage_alive() {
+        let (sender, _) = mpsc::channel(1);
+        let (video, mut queued) = mpsc::channel(1);
+        let relay = Relay {
+            channels: Arc::new(Mutex::new(None)),
+            sockets: Vec::new(),
+            datagrams: HashMap::from([(UDP[0], video)]),
+            output: Output { id: 1, sender, video_queue: Default::default() },
+            host: None,
+        };
+        let batch = [0, 2, 1, 2, 0, 1, 3];
+        let message = packet(1, VIDEO_BATCH, 0, UDP[0], &batch);
+        let bytes = payload(&message).unwrap();
+        let body = Frame::decode(&bytes[4..]).unwrap().body;
+        relay.receive(bytes);
+        let (kind, queued_body) = queued.try_recv().unwrap();
+        assert_eq!(kind, VIDEO_BATCH);
+        assert_eq!(queued_body.as_ptr(), body.as_ptr());
+        drop(message);
+        assert_eq!(&queued_body[..], &batch);
+    }
 
     #[test]
     fn congestion_sheds_video_and_preserves_control() {

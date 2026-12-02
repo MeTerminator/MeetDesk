@@ -533,7 +533,7 @@ replace(
                                             }
                                             Some(misc::Union::MeetdeskMoonlightRelay(payload)) => {
                                                 if let Some(host) = stream_host.as_ref().filter(|_| stream_authorized()) {
-                                                    host.receive(payload.as_ref());
+                                                    host.receive(payload);
                                                 }
                                                 continue;
                                             }

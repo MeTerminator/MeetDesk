@@ -167,7 +167,7 @@ impl Host {
         Ok(())
     }
 
-    pub(super) fn receive(&self, payload: &[u8]) {
+    pub(super) fn receive(&self, payload: &hbb_common::bytes::Bytes) {
         self.relay.receive(payload);
     }
 }

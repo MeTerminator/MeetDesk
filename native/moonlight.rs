@@ -682,7 +682,7 @@ impl Round {
         }
     }
 
-    pub(crate) fn receive_relay(&self, payload: &[u8]) {
+    pub(crate) fn receive_relay(&self, payload: &hbb_common::bytes::Bytes) {
         if let Some(relay) = &self.relay {
             relay.receive(payload);
         }
