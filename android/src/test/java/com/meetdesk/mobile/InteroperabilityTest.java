@@ -53,6 +53,9 @@ public class InteroperabilityTest {
     @Test
     public void automaticLanBitrateScalesWithStreamSizeAndEffectiveFps() {
         DesktopSession.VideoProfile high = DesktopSession.VideoProfile.HIGH;
+        DesktopSession.VideoProfile weak = DesktopSession.VideoProfile.LOW_BANDWIDTH;
+        assertEquals(1, weak.defaultMbps(2560, 1440, 20, true));
+        assertEquals(1, weak.defaultMbps(2560, 1440, 20, false));
         assertEquals(35, high.defaultMbps(2560, 1440, 60, true));
         assertEquals(49, high.defaultMbps(2560, 1440, 120, true));
         assertEquals(150, high.defaultMbps(7680, 4320, 240, true));

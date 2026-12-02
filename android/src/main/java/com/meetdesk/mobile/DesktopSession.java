@@ -158,6 +158,7 @@ final class DesktopSession implements AutoCloseable {
     String launchApp;
 
     enum VideoProfile {
+        LOW_BANDWIDTH("弱网 · 20 FPS", 20, 15),
         BALANCED("均衡 · 30 FPS", 30, 0),
         HIGH("高清 · 60 FPS", 60, 135),
         FAST("高刷新率 · 90 FPS", 90, 220),
@@ -191,6 +192,7 @@ final class DesktopSession implements AutoCloseable {
         }
 
         int defaultMbps(int width, int height, int targetFps, boolean lanStream) {
+            if (this == LOW_BANDWIDTH) return 1;
             int preset = this == BALANCED ? 8 : 14;
             if (!lanStream || width <= 0 || height <= 0) return preset;
             // Sunshine limits the encoded image to 4K pixels and a 4096-pixel long edge.
@@ -993,7 +995,8 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private android.util.Size streamSize() {
-        double scale = Math.min(1, Math.min(4096.0 / Math.max(width, height),
+        int longest = videoProfile == VideoProfile.LOW_BANDWIDTH ? 960 : 4096;
+        double scale = Math.min(1, Math.min((double) longest / Math.max(width, height),
                 Math.sqrt(3840.0 * 2160 / ((double) width * height))));
         return new android.util.Size(Math.max(2, (int) (width * scale) & ~1),
                 Math.max(2, (int) (height * scale) & ~1));
@@ -1537,6 +1540,8 @@ final class DesktopSession implements AutoCloseable {
                 + width
                 + " × "
                 + height
+                + (streaming && (decoderWidth != width || decoderHeight != height)
+                        ? " · 串流 " + decoderWidth + " × " + decoderHeight : "")
                 + " · 目标 "
                 + (streaming ? targetFps() : rustDeskFps())
                 + " FPS · "
@@ -1622,6 +1627,7 @@ final class DesktopSession implements AutoCloseable {
 
     void setProfile(VideoProfile profile) {
         videoProfile = profile;
+        if (profile == VideoProfile.LOW_BANDWIDTH) customMbps = 0;
         ui.fps(targetFps());
         if (sunshine != null) requestStream();
         configure(qualityOptions().setCustomFps(rustDeskFps()));
