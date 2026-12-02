@@ -824,10 +824,10 @@ replace(
                         let profile = self.handler.lc.read().ok().map(|lc| {
                             crate::meetdesk_video_profile::VideoProfile::for_peer(&lc)
                         });
-                        if let Some(profile) = profile.filter(|profile| profile.mbps != 0 && s.width > 0 && s.height > 0) {
+                        if let Some(profile) = profile.filter(|profile| profile.fixed_kbps != 0 && s.width > 0 && s.height > 0) {
                             self.handler.save_custom_image_quality(
                                 crate::meetdesk_video_profile::VideoProfile::rustdesk_quality(
-                                    profile.mbps, s.width as u32, s.height as u32,
+                                    profile.fixed_kbps, s.width as u32, s.height as u32,
                                 ),
                             );
                         }

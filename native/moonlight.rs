@@ -5,7 +5,7 @@ use std::{
     path::PathBuf,
     process::{Child, Command, Stdio},
     sync::{
-        atomic::{AtomicU8, Ordering},
+        atomic::{AtomicBool, AtomicU8, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -53,6 +53,7 @@ struct State {
 
 struct Stream {
     child: Child,
+    live_500: Arc<AtomicBool>,
     started: Instant,
     event: Arc<AtomicU8>,
     video_mode: Arc<AtomicU8>,
@@ -71,6 +72,7 @@ impl Stream {
             command.creation_flags(winapi::um::winbase::CREATE_NO_WINDOW);
         }
         let mut child = command
+            .env("MEETDESK_REPORT_LIVE_500", "1")
             .arg("--meetdesk-embedded")
             .arg(offer.size.0.to_string())
             .arg(offer.size.1.to_string())
@@ -95,20 +97,23 @@ impl Stream {
             .env("MEETDESK_BUNDLED_STREAMING", "1")
             .stdout(Stdio::piped())
             .spawn()?;
+        let live_500 = Arc::new(AtomicBool::new(false));
         let event = Arc::new(AtomicU8::new(WAITING));
         let video_mode = Arc::new(AtomicU8::new(0));
         let stats = Arc::new(Mutex::new((0, String::new())));
         if let Some(stdout) = child.stdout.take() {
+            let live_500 = live_500.clone();
             let event = event.clone();
             let stats = stats.clone();
             let video_mode = video_mode.clone();
             std::thread::spawn(move || {
-                read_output(stdout, &event, &stats, &video_mode, present_frame);
+                read_output(stdout, &event, &stats, &video_mode, &live_500, present_frame);
                 event.store(ENDED, Ordering::Release);
             });
         }
         Ok(Self {
             child,
+            live_500,
             started: Instant::now(),
             event,
             video_mode,
@@ -142,6 +147,7 @@ fn read_output(
     event: &AtomicU8,
     stats: &Mutex<(u64, String)>,
     video_mode: &AtomicU8,
+    live_500: &AtomicBool,
     mut present: impl FnMut(u32, u32, &mut Vec<u8>) -> bool,
 ) {
     let mut input = BufReader::new(stdout);
@@ -172,6 +178,8 @@ fn read_output(
                 let _ =
                     event.compare_exchange(WAITING, STREAMING, Ordering::AcqRel, Ordering::Acquire);
             }
+        } else if header == "MEETDESK_LIVE_500" {
+            live_500.store(true, Ordering::Release);
         } else if let Some(mode) = header.strip_prefix("MEETDESK_VIDEO_MODE ") {
             if let Some(mode) = mode.parse::<u8>().ok().filter(|mode| *mode < 64 && mode & 12 != 8 && mode & 48 != 32) {
                 video_mode.store(mode, Ordering::Release);
@@ -328,18 +336,18 @@ impl LatencyControl {
     }
 
     fn apply(&self, mut profile: VideoProfile) -> VideoProfile {
-        if profile.mbps == 0 {
+        if profile.fixed_kbps == 0 {
             profile.delivery_cap_kbps = self.delivery_cap_kbps;
         }
         if profile.automatic_fps {
             // Leave more bits for each frame on constrained links. A manual FPS
             // choice takes precedence over both the bandwidth and latency limits.
-            let budget_kbps = if profile.mbps == 0 {
+            let budget_kbps = if profile.fixed_kbps == 0 {
                 self.delivery_cap_kbps
             } else {
-                profile.mbps * 1000
+                profile.fixed_kbps
             };
-            let bandwidth_fps = (budget_kbps / 50).max(20);
+            let bandwidth_fps = if budget_kbps == 500 { 15 } else { (budget_kbps / 50).max(20) };
             profile.fps = profile.fps.min(bandwidth_fps)
                 .min([30, 45, 60, 120, MAX_VIDEO_FPS][self.level]);
         }
@@ -499,11 +507,24 @@ impl Round {
         self.profile_message(self.display?, false)
     }
 
-    fn profile_message(&self, display: Display, switch: bool) -> Option<Message> {
+    fn profile_message(&mut self, display: Display, switch: bool) -> Option<Message> {
         let profile = self.profile;
         let mut state = STATE.lock().ok()?;
         if state.round != Some(self.id) {
             return None;
+        }
+        if profile.fixed_kbps == 500
+            && !state.prefer_rustdesk
+            && state.stream.as_ref().is_some_and(|stream| !stream.live_500.load(Ordering::Acquire))
+        {
+            // A new offer already starts Moonlight with the requested size and bitrate.
+            if !switch && state.offer.as_ref().is_some_and(|offer| {
+                offer.profile == profile && offer.size == profile.size(display.stream_size())
+            }) {
+                return None;
+            }
+            drop(state);
+            return self.start_display(display);
         }
         let offer = state.offer.as_mut()?;
         offer.size = profile.size(display.stream_size());
@@ -855,14 +876,21 @@ mod tests {
         let control = LatencyControl::default();
         let mut profile = VideoProfile::from_options("custom", |_| String::new());
         profile.fps = 144;
-        profile.mbps = 1;
+        profile.fixed_kbps = 1000;
         let weak = control.apply(profile);
         assert_eq!((weak.fps, weak.bitrate_kbps((1920, 1080))), (20, 1000));
         assert_eq!(weak.size((1920, 1080)), (1920, 1080));
+        let ultra = VideoProfile::from_options("custom", |key| match key {
+            "meetdesk-bitrate-preset" => "500kbps".into(),
+            _ => String::new(),
+        });
+        assert_eq!(control.apply(ultra).fps, 15);
+        assert_eq!(ultra.size((2560, 1440)), (640, 360));
+        assert_eq!(ultra.bitrate_kbps((640, 360)), 500);
         profile.automatic_fps = false;
         assert_eq!(control.apply(profile).fps, 144);
 
-        profile.mbps = 0;
+        profile.fixed_kbps = 0;
         profile.automatic_fps = true;
         let constrained = LatencyControl { delivery_cap_kbps: 2000, ..Default::default() };
         assert_eq!(constrained.apply(profile).fps, 40);
@@ -887,6 +915,7 @@ mod tests {
     fn moonlight_activates_only_after_the_shared_view_presents_a_complete_frame() {
         let event = AtomicU8::new(WAITING);
         let video_mode = AtomicU8::new(0);
+        let live_500 = AtomicBool::new(false);
         let stats = Mutex::new((0, String::new()));
         let header = b"MEETDESK_FRAME 1 1\n";
         let incomplete = [header.as_slice(), &[1, 2]].concat();
@@ -895,11 +924,12 @@ mod tests {
             &event,
             &stats,
             &video_mode,
+            &live_500,
             |_, _, _| panic!("truncated frame"),
         );
         assert_eq!(event.load(Ordering::Acquire), WAITING);
         let complete = [
-            b"MEETDESK_VIDEO_MODE 63\n".as_slice(),
+            b"MEETDESK_LIVE_500\nMEETDESK_VIDEO_MODE 63\n".as_slice(),
             header.as_slice(),
             &[1, 2, 3, 255],
             b"MEETDESK_MOONLIGHT_STATS 240.0 499.75 20 1.5 3.0 4.1 8.2 265\n",
@@ -910,6 +940,7 @@ mod tests {
             &event,
             &stats,
             &video_mode,
+            &live_500,
             |_, _, _| false,
         );
         assert_eq!(event.load(Ordering::Acquire), WAITING);
@@ -918,6 +949,7 @@ mod tests {
             &event,
             &stats,
             &video_mode,
+            &live_500,
             |width, height, pixels| {
                 assert_eq!(
                     (width, height, pixels.as_slice()),
@@ -927,6 +959,7 @@ mod tests {
             },
         );
         assert_eq!(event.load(Ordering::Acquire), STREAMING);
+        assert!(live_500.load(Ordering::Acquire));
         assert_eq!(video_mode.load(Ordering::Acquire), 63);
         assert_eq!(
             stats.lock().unwrap().1,
@@ -974,6 +1007,7 @@ mod tests {
             offer: None,
             stream: Some(Stream {
                 child,
+                live_500: Arc::new(AtomicBool::new(false)),
                 started: Instant::now(),
                 event: event.clone(),
                 video_mode: Arc::new(AtomicU8::new(0)),

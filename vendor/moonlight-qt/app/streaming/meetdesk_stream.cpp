@@ -489,6 +489,11 @@ int runMeetDeskStream(int argc, char* argv[])
     try {
         NvHTTP http(NvAddress(QStringLiteral("127.0.0.1"), port), port - 5, certificate, false);
         const QString info = http.getServerInfo(NvHTTP::NVLL_ERROR, false);
+        if (qEnvironmentVariableIsSet("MEETDESK_REPORT_LIVE_500") &&
+            NvHTTP::getXmlString(info, "meetdeskMinLiveKbps") == QStringLiteral("500")) {
+            std::fputs("MEETDESK_LIVE_500\n", stdout);
+            std::fflush(stdout);
+        }
         int desktop = NvHTTP::getXmlString(info, "meetdeskDesktopAppId").toInt();
         if (desktop <= 0) {
             const auto apps = http.getAppList();
@@ -513,7 +518,7 @@ int runMeetDeskStream(int argc, char* argv[])
         const int fps = qEnvironmentVariableIntValue("MEETDESK_VIDEO_FPS", &customFps);
         const int bitrate = qEnvironmentVariableIntValue("MEETDESK_VIDEO_BITRATE_KBPS", &customBitrate);
         config.fps = customFps ? qBound(5, fps, 240) : 60;
-        config.bitrate = customBitrate ? qBound(1000, bitrate, 500000) : qBound(4000, width * height / 160, 30000);
+        config.bitrate = customBitrate ? qBound(500, bitrate, 500000) : qBound(4000, width * height / 160, 30000);
         config.packetSize = 1024;
         config.streamingRemotely = STREAM_CFG_LOCAL;
         config.audioConfiguration = AUDIO_CONFIGURATION_STEREO;

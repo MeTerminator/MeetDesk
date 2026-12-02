@@ -513,6 +513,8 @@ enum Request {
     Bitrate {
         mbps: u32,
         #[serde(default)]
+        kbps: Option<u32>,
+        #[serde(default)]
         custom: bool,
     },
     FrameRate {
@@ -740,15 +742,19 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             session.set_option("meetdesk-bitrate-preset".into(), "auto".into());
             session.save_image_quality(quality)
         }
-        Request::Bitrate { mbps, custom } if matches!(tool, Mode::Control | Mode::View) => {
+        Request::Bitrate { mbps, kbps, custom } if matches!(tool, Mode::Control | Mode::View) => {
             let mbps = mbps.min(crate::meetdesk_video_profile::MAX_VIDEO_MBPS);
-            if custom && mbps > 0 {
+            let ultra_weak = !custom && kbps == Some(500);
+            let fixed_kbps = if ultra_weak { 500 } else { mbps * 1000 };
+            if ultra_weak {
+                session.set_option("meetdesk-bitrate-preset".into(), "500kbps".into());
+            } else if custom && mbps > 0 {
                 session.set_option("meetdesk-bitrate-mbps".into(), mbps.to_string());
                 session.set_option("meetdesk-bitrate-preset".into(), "custom".into());
             } else {
                 session.set_option("meetdesk-bitrate-preset".into(), mbps.to_string());
             }
-            if mbps == 0 {
+            if fixed_kbps == 0 {
                 session.save_image_quality("low".into());
             } else {
                 let (width, height) = session
@@ -764,7 +770,7 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
                     })
                     .unwrap_or((1920, 1080));
                 session.save_custom_image_quality(crate::meetdesk_video_profile::VideoProfile::rustdesk_quality(
-                    mbps, width, height,
+                    fixed_kbps, width, height,
                 ));
             }
         }
@@ -967,21 +973,21 @@ pub(crate) fn run(
         session.get_option(key.into())
     });
     let preset = session.get_option("meetdesk-bitrate-preset".into());
-    let custom_bitrate = preset == "custom" || !matches!(profile.mbps, 0 | 1 | 8 | 14 | 30);
+    let custom_bitrate = preset == "custom" || !matches!(profile.fixed_kbps, 0 | 500 | 1000 | 8000 | 14000 | 30000);
     let saved_custom_mbps = session
         .get_option("meetdesk-bitrate-mbps".into())
         .parse::<u32>()
         .ok()
         .filter(|&mbps| mbps > 0)
-        .unwrap_or(if custom_bitrate && profile.mbps > 0 {
-            profile.mbps
+        .unwrap_or(if custom_bitrate && profile.fixed_kbps > 0 {
+            profile.fixed_kbps / 1000
         } else {
             20
         })
         .min(crate::meetdesk_video_profile::MAX_VIDEO_MBPS);
     session.event(
         json!({"event":"options", "volume":saved_volume, "quality":session.get_image_quality(),
-        "autoLock":session.get_toggle_option("lock-after-session-end".into()), "targetMbps":profile.mbps, "targetFps":session.get_option("custom-fps".into()).parse::<u32>().unwrap_or(0), "version":crate::VERSION,
+        "autoLock":session.get_toggle_option("lock-after-session-end".into()), "targetKbps":profile.fixed_kbps, "targetMbps":profile.fixed_kbps / 1000, "targetFps":session.get_option("custom-fps".into()).parse::<u32>().unwrap_or(0), "version":crate::VERSION,
         "customBitrate":custom_bitrate, "customMbps":saved_custom_mbps,
         "hdrRequested":session.get_option("meetdesk-hdr".into()) == "Y",
         "softwareDecode":session.get_option("meetdesk-software-decode".into()) == "Y",

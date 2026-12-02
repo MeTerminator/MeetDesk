@@ -2,7 +2,7 @@ use base::message_proto::Message;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct VideoProfile {
-    pub(crate) mbps: u32,
+    pub(crate) fixed_kbps: u32,
     pub(crate) fps: u32,
     pub(crate) hdr: bool,
     pub(crate) true_color: bool,
@@ -11,7 +11,7 @@ pub(crate) struct VideoProfile {
     auto_percent: u32,
     pub(crate) delivery_cap_kbps: u32,
     low_latency: bool,
-    weak_network: bool,
+    preset_long_edge: Option<u32>,
 }
 
 pub(crate) const MAX_VIDEO_FPS: u32 = 240;
@@ -72,7 +72,7 @@ impl VideoProfile {
         };
         let hdr = option("meetdesk-hdr") == "Y";
         Self {
-            mbps: mbps.min(MAX_VIDEO_MBPS),
+            fixed_kbps: if preset == "500kbps" { 500 } else { mbps.min(MAX_VIDEO_MBPS) * 1000 },
             hdr,
             software_decode: option("meetdesk-software-decode") == "Y",
             true_color: !hdr && option("i444") == "Y",
@@ -84,20 +84,18 @@ impl VideoProfile {
             auto_percent,
             delivery_cap_kbps: MAX_VIDEO_MBPS * 1000,
             low_latency: quality == "low",
-            weak_network: preset == "1",
+            preset_long_edge: match preset.as_str() {
+                "500kbps" => Some(640),
+                "1" => Some(960),
+                _ => None,
+            },
         }
     }
 
     pub(crate) fn size(self, (w, h): (u32, u32)) -> (u32, u32) {
         // Scale the encoded image only. The remote desktop retains its geometry.
         let longest = w.max(h);
-        let limit = if self.weak_network {
-            960
-        } else if self.low_latency {
-            2560
-        } else {
-            longest
-        };
+        let limit = self.preset_long_edge.unwrap_or(if self.low_latency { 2560 } else { longest });
         let scale = f64::from(longest.min(limit)) / f64::from(longest.max(1));
         (
             ((f64::from(w) * scale) as u32 & !1).max(2),
@@ -106,8 +104,8 @@ impl VideoProfile {
     }
 
     pub(crate) fn bitrate_kbps(self, (width, height): (u32, u32)) -> u32 {
-        if self.mbps > 0 {
-            self.mbps * 1000
+        if self.fixed_kbps > 0 {
+            self.fixed_kbps
         } else {
             let pixels = u64::from(width) * u64::from(height);
             let base = (pixels / 160).clamp(4000, 65_000);
@@ -120,10 +118,10 @@ impl VideoProfile {
         }
     }
 
-    pub(crate) fn rustdesk_quality(mbps: u32, width: u32, height: u32) -> i32 {
+    pub(crate) fn rustdesk_quality(kbps: u32, width: u32, height: u32) -> i32 {
         let base_kbps =
             scrap::codec::base_bitrate(width.clamp(1, 16384), height.clamp(1, 16384)).max(400);
-        ((f64::from(mbps) * 50_000.0 / f64::from(base_kbps)).round() as i32).clamp(10, 2000)
+        ((f64::from(kbps) * 50.0 / f64::from(base_kbps)).round() as i32).clamp(10, 2000)
     }
 }
 

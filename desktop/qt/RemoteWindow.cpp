@@ -990,7 +990,7 @@ protected:
       const int mbps = number(event, "targetMbps");
       const bool custom = event["customBitrate"].toBool(mbps > 0 && mbps != 1 && mbps != 8 && mbps != 14 && mbps != 30);
       lastCustomBitrate = qBound(1, event["customMbps"].toInt(custom ? mbps : 20), maxBitrate);
-      setBitrateLabel(mbps, custom);
+      setBitrateLabel(event["targetKbps"].toInt(mbps * 1000), custom);
       setFrameRateLabel(number(event, "targetFps"));
       setEncoding(text(event, "quality"));
       hdrRequested = flag(event, "hdrRequested");
@@ -1211,7 +1211,7 @@ private:
   int volume = 100;
   int currentDisplay = 0;
   static constexpr int maxBitrate = 500;
-  int targetBitrate = 0;
+  int targetKbps = 0;
   int targetFps = 60;
   QElapsedTimer paintInterval;
   quint64 lastPaintCount = 0;
@@ -1253,16 +1253,18 @@ private:
 #ifdef Q_OS_WIN
     quality->setMinimumWidth(310);
 #endif
-    const std::array<std::pair<const char*, int>, 5> presets{
-      { { "自动", 0 }, { "原画 30M", 30 }, { "超清 14M", 14 }, { "高清 8M", 8 }, { "弱网 1M", 1 } }
+    const std::array<std::pair<const char*, int>, 6> presets{
+      { { "自动", 0 }, { "原画 30M", 30000 }, { "超清 14M", 14000 }, { "高清 8M", 8000 }, { "弱网 1M", 1000 }, { "极弱网 500 kbps", 500 } }
     };
-    for (const auto& [name, mbps] : presets) {
-      auto* preset = quality->addAction(QString::fromUtf8(name), this, [this, value = mbps] {
+    for (const auto& [name, kbps] : presets) {
+      auto* preset = quality->addAction(QString::fromUtf8(name), this, [this, value = kbps] {
         setBitrate(value);
       });
-      if (mbps == 1)
+      if (kbps == 500)
+        preset->setProperty("subtitle", "Moonlight 长边最高 640 像素，自动帧率最高 15 fps");
+      else if (kbps == 1000)
         preset->setProperty("subtitle", "Moonlight 长边最高 960 像素，自动帧率最高 20 fps");
-      preset->setData(mbps);
+      preset->setData(kbps);
       preset->setCheckable(true);
       bitratePresets.append(preset);
     }
@@ -1270,7 +1272,7 @@ private:
     customBitrate = custom->menuAction();
     customBitrate->setCheckable(true);
     enableCustomBitrate = custom->addAction("启用自定义码率", this, [this](bool enabled) {
-      setBitrate(enabled ? lastCustomBitrate : 0, enabled);
+      setBitrate(enabled ? lastCustomBitrate * 1000 : 0, enabled);
     });
     withSymbol(enableCustomBitrate, "speedometer");
     enableCustomBitrate->setCheckable(true);
@@ -1278,14 +1280,14 @@ private:
 #ifdef Q_OS_MACOS
     bitrateSlider = addSlider(custom, "码率", " Mbps", 1, maxBitrate, lastCustomBitrate, "speedometer");
     bitrateSlider->setProperty("showMaximum", true);
-    connect(bitrateSlider, &QSlider::valueChanged, this, [this](int mbps) { setBitrate(mbps, true); });
+    connect(bitrateSlider, &QSlider::valueChanged, this, [this](int mbps) { setBitrate(mbps * 1000, true); });
 #else
     custom->addAction("码率…", this, [this] {
       bool accepted = false;
       const int mbps = QInputDialog::getInt(this, "串流码率", "目标码率 (Mbps)",
                                           lastCustomBitrate, 1, maxBitrate, 1, &accepted);
       if (accepted)
-        setBitrate(mbps, true);
+        setBitrate(mbps * 1000, true);
     });
 #endif
 
@@ -1836,13 +1838,13 @@ private:
     send({ { "action", "volume" }, { "percent", percent } });
   }
 
-  void setBitrateLabel(int mbps, bool custom)
+  void setBitrateLabel(int kbps, bool custom)
   {
-    targetBitrate = mbps;
-    if (custom && mbps > 0)
-      lastCustomBitrate = mbps;
+    targetKbps = kbps;
+    if (custom && kbps > 0)
+      lastCustomBitrate = kbps / 1000;
     for (auto* preset : bitratePresets)
-      preset->setChecked(!custom && preset->data().toInt() == mbps);
+      preset->setChecked(!custom && preset->data().toInt() == kbps);
     customBitrate->setChecked(custom);
     enableCustomBitrate->setChecked(custom);
 #ifdef Q_OS_MACOS
@@ -1866,11 +1868,11 @@ private:
     }
   }
 
-  void setBitrate(int mbps, bool custom = false)
+  void setBitrate(int kbps, bool custom = false)
   {
-    send({ { "action", "bitrate" }, { "mbps", mbps }, { "custom", custom } });
-    setBitrateLabel(mbps, custom);
-    setEncoding(mbps == 0 ? QStringLiteral("low") : QStringLiteral("custom"));
+    send({ { "action", "bitrate" }, { "mbps", kbps / 1000 }, { "kbps", kbps }, { "custom", custom } });
+    setBitrateLabel(kbps, custom);
+    setEncoding(kbps == 0 ? QStringLiteral("low") : QStringLiteral("custom"));
   }
 
   void refreshStats()
@@ -1922,7 +1924,8 @@ private:
     const auto size = screen->frame.size();
     const auto resolutionText = size.isEmpty() ? QStringLiteral("—")
       : QString("%1 × %2").arg(size.width()).arg(size.height());
-    const auto bitrate = targetBitrate > 0 ? QString("%1 Mbps").arg(targetBitrate) : QStringLiteral("自动");
+    const auto bitrate = targetKbps == 500 ? QStringLiteral("500 kbps")
+      : targetKbps > 0 ? QString("%1 Mbps").arg(targetKbps / 1000) : QStringLiteral("自动");
     auto color = quality.contains("trueColor")
       ? flag(quality, "trueColor") ? QStringLiteral("4:4:4") : QStringLiteral("4:2:0")
       : QStringLiteral("—");
