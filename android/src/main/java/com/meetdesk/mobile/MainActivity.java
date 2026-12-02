@@ -2245,7 +2245,7 @@ public final class MainActivity extends Activity {
         } else active.setVoice(start);
     }
 
-    private static String hourlyVideoUsage(int mbps) {
+    private static String hourlyVideoUsage(double mbps) {
         return String.format(java.util.Locale.ROOT, "约 %.2f GB/小时", mbps * 0.45);
     }
 
@@ -2256,7 +2256,7 @@ public final class MainActivity extends Activity {
         EditText rate = new EditText(this);
         rate.setSingleLine(true);
         rate.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
-        rate.setText(String.valueOf(active.bitrateMbps()));
+        rate.setText(String.valueOf(Math.max(1, active.bitrateKbps() / 1000)));
         rate.selectAll();
         content.addView(rate);
         TextView estimate = label("", 14, false);
@@ -2369,11 +2369,11 @@ public final class MainActivity extends Activity {
                         int[] rates = {0, 8, 14, 30, 80};
                         String[] labels = {"自动 · 跟随画质与分辨率", "高清", "超清", "原画", "高细节", "输入自定义码率"};
                         for (int i = 0; i < rates.length; i++) {
-                            int rate = i == 0 ? active.defaultBitrateMbps() : rates[i];
-                            boolean selected = active.automaticBitrate() ? i == 0 : i > 0 && rate == active.bitrateMbps();
-                            labels[i] += " · " + rate + " Mbps（" + hourlyVideoUsage(rate) + "）" + (selected ? " · 当前" : "");
+                            int rate = i == 0 ? active.defaultBitrateKbps() : rates[i] * 1000;
+                            boolean selected = active.automaticBitrate() ? i == 0 : i > 0 && rate == active.bitrateKbps();
+                            labels[i] += " · " + DesktopSession.formatBitrate(rate) + "（" + hourlyVideoUsage(rate / 1000.0) + "）" + (selected ? " · 当前" : "");
                         }
-                        options("目标视频码率 · 当前 " + active.bitrateMbps() + " Mbps", labels, n -> {
+                        options("目标视频码率 · 当前 " + DesktopSession.formatBitrate(active.bitrateKbps()), labels, n -> {
                             if (n < rates.length) active.bitrateMbps(rates[n]);
                             else customVideoBitrate(active);
                         });

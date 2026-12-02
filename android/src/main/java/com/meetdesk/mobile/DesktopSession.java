@@ -158,7 +158,8 @@ final class DesktopSession implements AutoCloseable {
     String launchApp;
 
     enum VideoProfile {
-        LOW_BANDWIDTH("弱网 · 20 FPS", 20, 15),
+        VERY_LOW_BANDWIDTH("极弱网 · 15 FPS · 500 kbps", 15, 10, 640),
+        LOW_BANDWIDTH("弱网 · 20 FPS", 20, 15, 960),
         BALANCED("均衡 · 30 FPS", 30, 0),
         HIGH("高清 · 60 FPS", 60, 135),
         FAST("高刷新率 · 90 FPS", 90, 220),
@@ -170,9 +171,14 @@ final class DesktopSession implements AutoCloseable {
         FOLLOW_DISPLAY("跟随目标显示器", 0, 250);
 
         final String title;
-        final int fps, quality;
+        final int fps, quality, longEdge;
 
         VideoProfile(String title, int fps, int quality) {
+            this(title, fps, quality, 4096);
+        }
+
+        VideoProfile(String title, int fps, int quality, int longEdge) {
+            this.longEdge = longEdge;
             this.title = title;
             this.fps = fps;
             this.quality = quality;
@@ -191,10 +197,11 @@ final class DesktopSession implements AutoCloseable {
             return Math.min(240, rate);
         }
 
-        int defaultMbps(int width, int height, int targetFps, boolean lanStream) {
-            if (this == LOW_BANDWIDTH) return 1;
+        int defaultKbps(int width, int height, int targetFps, boolean lanStream) {
+            if (this == VERY_LOW_BANDWIDTH) return 500;
+            if (this == LOW_BANDWIDTH) return 1000;
             int preset = this == BALANCED ? 8 : 14;
-            if (!lanStream || width <= 0 || height <= 0) return preset;
+            if (!lanStream || width <= 0 || height <= 0) return preset * 1000;
             // Sunshine limits the encoded image to 4K pixels and a 4096-pixel long edge.
             double scale = Math.min(1.0, 4096.0 / Math.max(width, height));
             double pixels = Math.min(3840.0 * 2160, width * scale * height * scale);
@@ -202,7 +209,7 @@ final class DesktopSession implements AutoCloseable {
             double baseMbps = Math.max(4, pixels / 160_000);
             double qualityFactor = this == BALANCED ? 1.0 : 1.5;
             int target = (int) Math.round(baseMbps * Math.sqrt(targetFps / 60.0) * qualityFactor);
-            return Math.min(150, Math.max(preset, target));
+            return Math.min(150, Math.max(preset, target)) * 1000;
         }
 
         static VideoProfile from(String value) {
@@ -996,7 +1003,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private android.util.Size streamSize() {
-        int longest = videoProfile == VideoProfile.LOW_BANDWIDTH ? 960 : 4096;
+        int longest = videoProfile.longEdge;
         double scale = Math.min(1, Math.min((double) longest / Math.max(width, height),
                 Math.sqrt(3840.0 * 2160 / ((double) width * height))));
         return new android.util.Size(Math.max(2, (int) (width * scale) & ~1),
@@ -1055,7 +1062,7 @@ final class DesktopSession implements AutoCloseable {
                 || isClosed()
                 || sunshine != null) return;
         try {
-            int bitrate = bitrateMbps() * 1000;
+            int bitrate = bitrateKbps();
             android.util.Size size = streamSize();
             SunshineStream next =
                     new SunshineStream(this, wire, offer, size.getWidth(), size.getHeight(), targetFps(), bitrate, decoding.getAbilityH265() != 0);
@@ -1488,12 +1495,16 @@ final class DesktopSession implements AutoCloseable {
                         .build());
     }
 
-    int bitrateMbps() {
-        return customMbps > 0 ? customMbps : defaultBitrateMbps();
+    int bitrateKbps() {
+        return customMbps > 0 ? customMbps * 1000 : defaultBitrateKbps();
     }
 
-    int defaultBitrateMbps() {
-        return videoProfile.defaultMbps(width, height, targetFps(), lanDirect && useSunshine && !preview);
+    int defaultBitrateKbps() {
+        return videoProfile.defaultKbps(width, height, targetFps(), lanDirect && useSunshine && !preview);
+    }
+
+    static String formatBitrate(int kbps) {
+        return kbps % 1000 == 0 ? (kbps / 1000) + " Mbps" : kbps + " kbps";
     }
 
     boolean automaticBitrate() {
@@ -1503,7 +1514,8 @@ final class DesktopSession implements AutoCloseable {
     void bitrateMbps(int rate) {
         if (rate < 0 || rate > 150) throw new IllegalArgumentException("bitrate out of range");
         customMbps = rate;
-        if (sunshine != null && streaming && peerInfo.getMeetdeskLiveDisplay()) {
+        // The host accepts sub-Mbps budgets during negotiation, but its live profile starts at 1000 kbps.
+        if (sunshine != null && streaming && peerInfo.getMeetdeskLiveDisplay() && bitrateKbps() >= 1000) {
             transmit(
                     Message.newBuilder()
                             .setMisc(
@@ -1512,7 +1524,7 @@ final class DesktopSession implements AutoCloseable {
                                                     MeetdeskStreamProfile.newBuilder()
                                                             .setId(streamRound)
                                                             .setFps(targetFps())
-                                                            .setBitrateKbps(bitrateMbps() * 1000)))
+                                                            .setBitrateKbps(bitrateKbps())))
                             .build());
         } else if (sunshine != null) requestStream();
         configure(qualityOptions());
@@ -1546,8 +1558,7 @@ final class DesktopSession implements AutoCloseable {
                 + " · 目标 "
                 + (streaming ? targetFps() : rustDeskFps())
                 + " FPS · "
-                + bitrateMbps()
-                + " Mbps"
+                + formatBitrate(bitrateKbps())
                 + "\n" + measuredVideo
                 + (streaming && sunshine != null ? "\n" + sunshine.frames.summary() : "")
                 + (streaming && sunshine != null ? "\nSunshine 码流色彩采样 " + (sunshine.stream444 ? "4:4:4" : "4:2:0") : "")
@@ -1629,7 +1640,7 @@ final class DesktopSession implements AutoCloseable {
 
     void setProfile(VideoProfile profile) {
         videoProfile = profile;
-        if (profile == VideoProfile.LOW_BANDWIDTH) customMbps = 0;
+        if (profile == VideoProfile.LOW_BANDWIDTH || profile == VideoProfile.VERY_LOW_BANDWIDTH) customMbps = 0;
         ui.fps(targetFps());
         if (sunshine != null) requestStream();
         configure(qualityOptions().setCustomFps(rustDeskFps()));
