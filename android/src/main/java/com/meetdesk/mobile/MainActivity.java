@@ -2328,6 +2328,49 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void networkStatus(DesktopSession active, String id, String name) {
+        AlertDialog.Builder network =
+                new AlertDialog.Builder(this)
+                        .setTitle("网络状态")
+                        .setMessage(active.diagnostics())
+                        .setPositiveButton("关闭", null);
+        if (!account.transport.optBoolean("forceRelay"))
+            network.setNeutralButton(
+                    active.forceRelay ? "恢复自动连接" : "本次仅使用中继",
+                    (d, w) -> {
+                        reconnectDesktop =
+                                () ->
+                                        desktop(
+                                                id,
+                                                name,
+                                                active.control,
+                                                -1,
+                                                !active.forceRelay);
+                        active.close();
+                    });
+        AlertDialog dialog = withDisplayBack(network, active).show();
+        Button action = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        Runnable refresh = new Runnable() {
+            public void run() {
+                dialog.setMessage(active.diagnostics());
+                boolean retry = active.canRetryStream();
+                action.setText(retry ? "重试 Sunshine" : "关闭");
+                action.setOnClickListener(v -> {
+                    if (retry) {
+                        active.retryFailedStream();
+                        run();
+                    } else dialog.dismiss();
+                });
+            }
+        };
+        refresh.run();
+        refreshNetwork = refresh;
+        dialog.setOnDismissListener(d -> {
+            if (refreshNetwork == refresh) refreshNetwork = null;
+        });
+        trackDesktopDialog(dialog);
+    }
+
     private void displayOptions(DesktopSession active, String id, String name) {
         String[] items =
                 active.control
@@ -2378,32 +2421,7 @@ public final class MainActivity extends Activity {
                             else customVideoBitrate(active);
                         });
                     } else if (index == 4) {
-                        AlertDialog.Builder network =
-                                new AlertDialog.Builder(this)
-                                        .setTitle("网络状态")
-                                        .setMessage(active.diagnostics())
-                                        .setPositiveButton("关闭", null);
-                        if (!account.transport.optBoolean("forceRelay"))
-                            network.setNeutralButton(
-                                    active.forceRelay ? "恢复自动连接" : "本次仅使用中继",
-                                    (d, w) -> {
-                                        reconnectDesktop =
-                                                () ->
-                                                        desktop(
-                                                                id,
-                                                                name,
-                                                                active.control,
-                                                                -1,
-                                                                !active.forceRelay);
-                                        active.close();
-                                    });
-                        AlertDialog dialog = withDisplayBack(network, active).show();
-                        Runnable refresh = () -> dialog.setMessage(active.diagnostics());
-                        refreshNetwork = refresh;
-                        dialog.setOnDismissListener(d -> {
-                            if (refreshNetwork == refresh) refreshNetwork = null;
-                        });
-                        trackDesktopDialog(dialog);
+                        networkStatus(active, id, name);
                     } else if (index == 5) {
                         decoderOptions(active);
                     } else if (index == 6 || index == 7) {

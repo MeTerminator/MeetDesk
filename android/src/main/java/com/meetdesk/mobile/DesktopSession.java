@@ -120,6 +120,7 @@ final class DesktopSession implements AutoCloseable {
     private volatile int customMbps;
     private volatile int rtt;
     boolean forceRelay;
+    private boolean streamFailed;
     private volatile String streamIssue = "";
 
     String streamRequirement() {
@@ -1014,6 +1015,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private void requestStreamOffer() {
+        streamFailed = false;
         stopStream();
         if (!useSunshine || !streamStartRequirement().isEmpty()) return;
         android.util.Size size = streamSize();
@@ -1085,7 +1087,16 @@ final class DesktopSession implements AutoCloseable {
         }
     }
 
+    synchronized boolean canRetryStream() {
+        return streamFailed && useSunshine && streamStartRequirement().isEmpty();
+    }
+
+    synchronized void retryFailedStream() {
+        if (canRetryStream()) requestStream();
+    }
+
     private void streamFailure(String reason) {
+        streamFailed = true;
         streamIssue = reason == null || reason.isEmpty() ? "Sunshine 未连接" : reason;
         android.util.Log.i("MeetDeskVideo", "Sunshine: " + streamIssue);
     }
@@ -1243,6 +1254,7 @@ final class DesktopSession implements AutoCloseable {
             }
         }
         outputThread = null;
+        codecName = "";
         decoderComponent = "";
         if (decoder != null) {
             decoder.release();
@@ -1550,8 +1562,7 @@ final class DesktopSession implements AutoCloseable {
         return route
                 + " · "
                 + kernel()
-                + " "
-                + codecName
+                + (codecName.isEmpty() ? " · 等待视频帧" : " " + codecName)
                 + "\n"
                 + width
                 + " × "
