@@ -16,6 +16,7 @@ final class TerminalTool implements DesktopSession.Tool {
     private final MainActivity ui;
     private final WebView terminal;
     private final LinearLayout keys, controlKeys;
+    private LinearLayout compactKeys;
     private final android.widget.HorizontalScrollView shortcuts;
     private final java.util.function.Consumer<String> status;
     private final ExecutorService sender = Executors.newSingleThreadExecutor();
@@ -245,8 +246,21 @@ final class TerminalTool implements DesktopSession.Tool {
                     .setNegativeButton("取消", null)
                     .show();
         });
-        compactMenu.setVisibility(android.view.View.GONE);
-        body.addView(compactMenu, new LinearLayout.LayoutParams(-2, -2));
+        LinearLayout compactBar = new LinearLayout(ui);
+        compactBar.setGravity(android.view.Gravity.CENTER_VERTICAL);
+        compactKeys = new LinearLayout(ui);
+        android.widget.Button history = ui.button("↑", () -> cursorKey("A"));
+        history.setContentDescription("上一条命令");
+        android.widget.Button interrupt = ui.button("Ctrl+C", () -> input("\u0003"));
+        for (android.widget.Button key : new android.widget.Button[]{history, interrupt}) {
+            key.setSingleLine();
+            key.setPadding(0, 0, 0, 0);
+            compactKeys.addView(key, new LinearLayout.LayoutParams(ui.dp(52), -2));
+        }
+        compactBar.addView(compactKeys);
+        compactBar.addView(compactMenu);
+        compactBar.setVisibility(android.view.View.GONE);
+        body.addView(compactBar, new LinearLayout.LayoutParams(-2, -2));
         panel.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             boolean compact = b - t < ui.dp(230) && r - l > ui.dp(420);
             if (compact == (body.getOrientation() == LinearLayout.HORIZONTAL)) return;
@@ -256,7 +270,7 @@ final class TerminalTool implements DesktopSession.Tool {
             shortcuts.setVisibility(compact ? android.view.View.GONE : android.view.View.VISIBLE);
             controlKeys.setVisibility(compact || closed ? android.view.View.GONE : android.view.View.VISIBLE);
             actions.setVisibility(compact ? android.view.View.GONE : android.view.View.VISIBLE);
-            compactMenu.setVisibility(compact ? android.view.View.VISIBLE : android.view.View.GONE);
+            compactBar.setVisibility(compact ? android.view.View.VISIBLE : android.view.View.GONE);
         });
     }
 
@@ -509,6 +523,7 @@ final class TerminalTool implements DesktopSession.Tool {
         if (composer != null) composer.dismiss();
         if (loaded) terminal.evaluateJavascript("freezeSessions()", null);
         keys.removeAllViews();
+        if (compactKeys != null) compactKeys.setVisibility(android.view.View.GONE);
         controlKeys.removeAllViews();
         controlKeys.setVisibility(android.view.View.GONE);
         for (int id : sessions) {
