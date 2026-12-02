@@ -150,6 +150,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final TransferHistory history;
     private final Button queueButton, upload, create, media;
     private final ArrayDeque<Map.Entry<Uri, String>> waiting = new ArrayDeque<>();
+    private final List<String> transferFailures = new ArrayList<>();
     private final Button batch;
     private AlertDialog uploadPrompt;
     private boolean readingSelections, paused;
@@ -562,7 +563,7 @@ final class FilesTool implements DesktopSession.Tool {
         int count = waiting.size() + initial.downloads.size() + (current == null ? 0 : 1);
         if (retry != null) count++;
         if (readingSelections) count += initial.selections.size();
-        queueButton.setText("传输中 · " + count);
+        queueButton.setText("传输中 · " + count + (transferFailures.isEmpty() ? "" : " · 失败 " + transferFailures.size()));
         if (count == 0) paused = false;
         if (queueContents == null) return;
         pauseQueue.setEnabled(count > 0);
@@ -594,6 +595,10 @@ final class FilesTool implements DesktopSession.Tool {
         if (uploadOffsets && current != null && current.upload && current.received > 0)
             lines.add("断线后，在同一远端目录重新选择原文件，可从主机保留的位置继续发送。");
         if (count == 0) lines.add("暂无进行中的传输");
+        if (!transferFailures.isEmpty()) {
+            lines.add("本次连接失败的文件 · " + transferFailures.size());
+            lines.addAll(transferFailures);
+        }
         String details = android.text.TextUtils.join("\n\n", lines);
         if (!android.text.TextUtils.equals(queueContents.getText(), details)) queueContents.setText(details);
     }
@@ -758,8 +763,8 @@ final class FilesTool implements DesktopSession.Tool {
                             if (!closed) work.run();
                         } catch (Exception e) {
                             if (owner != null && owner.stopped) return;
-                            cancel(owner, false);
-                            ui.toolStatus(e.getMessage());
+                            if (owner == null) ui.toolStatus(e.getMessage());
+                            else cancel(owner, false, e.getMessage());
                         }
                     });
         } catch (RejectedExecutionException ignored) {
@@ -1465,7 +1470,7 @@ final class FilesTool implements DesktopSession.Tool {
             return;
         }
         if (r.hasError()) {
-            if (j != null && r.getError().getId() == j.id) finish(j, r.getError().getError());
+            if (j != null && r.getError().getId() == j.id) failTransfer(j, r.getError().getError());
             else if (r.getError().getId() == 0) ui.runOnUiThread(() -> directoryFailed(r.getError().getError()));
             else ui.toolStatus(r.getError().getError());
             return;
@@ -1490,8 +1495,8 @@ final class FilesTool implements DesktopSession.Tool {
                 ui.runOnUiThread(() -> {
                     if (closed || job != j || j.stopped) return;
                     AlertDialog.Builder confirm = new AlertDialog.Builder(ui)
-                            .setNegativeButton("取消", (d, w) -> task(() -> cancel(j, true)))
-                            .setOnCancelListener(d -> task(() -> cancel(j, true)));
+                            .setNegativeButton("取消", (d, w) -> task(() -> cancel(j, true, null)))
+                            .setOnCancelListener(d -> task(() -> cancel(j, true, null)));
                     if (offset > 0) {
                         confirm.setMessage("主机已收到 " + offset + " / " + j.size + " 字节。继续发送 " + j.name + "？完成后将覆盖目标目录中已有的同名文件。")
                                 .setPositiveButton("继续发送", (d, w) -> confirmUpload(j, offset))
@@ -1535,16 +1540,17 @@ final class FilesTool implements DesktopSession.Tool {
             if (j.out == null) openDownload(j, j.size, 0);
             j.out.close();
             j.out = null;
-            if (j.received != j.size) throw new IOException("接收长度不完整");
+            if (j.received != j.size) {
+                failTransfer(j, "接收长度不完整");
+                return;
+            }
             if (j.folder != null) {
                 try {
                     Uri saved = saveInFolder(j);
                     history.recordReceived(j.name, j.size, saved, j.folder);
                     finish(j, "已保存 · " + j.name);
                 } catch (IOException | RuntimeException e) {
-                    String reason = "保存失败 · " + j.name + " · " + e.getMessage();
-                    finish(j, reason);
-                    ui.runOnUiThread(() -> Toast.makeText(ui, reason, Toast.LENGTH_LONG).show());
+                    failTransfer(j, e.getMessage());
                 }
                 return;
             }
@@ -1670,7 +1676,16 @@ final class FilesTool implements DesktopSession.Tool {
         ui.runOnUiThread(this::nextTransfer);
     }
 
-    private void cancel(Transfer j, boolean userCanceled) {
+    private void failTransfer(Transfer j, String reason) {
+        if (j.stopped) return;
+        String detail = j.name + " · " + (reason == null || reason.trim().isEmpty() ? "未知错误" : reason);
+        ui.runOnUiThread(() -> {
+            if (!closed) transferFailures.add(detail);
+        });
+        finish(j, "传输失败 · " + detail);
+    }
+
+    private void cancel(Transfer j, boolean userCanceled, String reason) {
         if (j != null && job == j && !j.stopped) {
             try {
                 action(
@@ -1678,8 +1693,12 @@ final class FilesTool implements DesktopSession.Tool {
                                 .setCancel(FileTransferCancel.newBuilder().setId(j.id)));
             } catch (Exception ignored) {
             }
-            if (userCanceled) forgetUpload(j);
-            finish(j, "传输已取消");
+            if (userCanceled) {
+                forgetUpload(j);
+                finish(j, "传输已取消");
+            } else {
+                failTransfer(j, reason);
+            }
         }
     }
 
