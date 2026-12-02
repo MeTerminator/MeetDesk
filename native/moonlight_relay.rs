@@ -55,18 +55,24 @@ fn valid_batch(mut batch: &[u8]) -> bool {
 
 const VIDEO_QUEUE_BUDGET: Duration = Duration::from_millis(100);
 
+struct QueuedVideo {
+    since: Instant,
+    bytes: u64,
+    stats: Arc<VideoQueueStats>,
+}
+
 pub(super) struct Queued {
     message: Message,
-    video_since: Option<Instant>,
+    video: Option<QueuedVideo>,
 }
 
 impl Queued {
     pub(super) fn into_live_message(self) -> Option<Message> {
-        if self
-            .video_since
-            .is_some_and(|t| t.elapsed() >= VIDEO_QUEUE_BUDGET)
-        {
-            return None;
+        if let Some(video) = self.video {
+            if video.since.elapsed() >= VIDEO_QUEUE_BUDGET {
+                video.stats.rejected.fetch_add(video.bytes, Relaxed);
+                return None;
+            }
         }
         Some(self.message)
     }
@@ -76,7 +82,7 @@ impl From<Message> for Queued {
     fn from(message: Message) -> Self {
         Self {
             message,
-            video_since: None,
+            video: None,
         }
     }
 }
@@ -169,7 +175,7 @@ impl Output {
             Ok(slot) => {
                 slot.send(Queued {
                     message: packet(self.id, kind, 0, UDP[0], body),
-                    video_since: Some(Instant::now()),
+                    video: Some(QueuedVideo { since: Instant::now(), bytes, stats: self.video_queue.clone() }),
                 });
                 Ok(())
             }
@@ -522,7 +528,7 @@ mod tests {
                 .body,
             b"first"
         );
-        video.video_since = Some(Instant::now() - VIDEO_QUEUE_BUDGET);
+        video.video.as_mut().unwrap().since = Instant::now() - VIDEO_QUEUE_BUDGET;
         assert!(video.into_live_message().is_none());
         let reset = queue.try_recv().unwrap().into_live_message().unwrap();
         assert_eq!(
@@ -531,6 +537,7 @@ mod tests {
         );
         output.video(VIDEO_BATCH, &[0, 1, 42]).unwrap();
         assert!(queue.try_recv().unwrap().into_live_message().is_some());
+        assert_eq!(output.video_queue.rejected.load(Relaxed), 5 + 256 * 3);
         drop(queue);
         assert!(output.video(DATAGRAM, b"closed").is_err());
     }
