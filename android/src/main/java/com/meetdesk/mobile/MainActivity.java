@@ -452,13 +452,19 @@ public final class MainActivity extends Activity {
         remember.setText("保存密码，下次自动登录");
         remember.setChecked(savedLogin.enabled());
         page.addView(remember);
+        Button retry = button("使用已保存密码重试", () -> {});
+        retry.setVisibility(View.GONE);
         remember.setOnCheckedChangeListener((box, checked) -> {
-            if (!checked) forgetSavedLogin();
+            if (!checked) {
+                retry.setVisibility(View.GONE);
+                forgetSavedLogin();
+            }
         });
         caButton =
                 button(
                         privateCa == null ? "选用私有 CA" : "移除私有 CA",
                         () -> {
+                            retry.setVisibility(View.GONE);
                             if (privateCa != null) {
                                 privateCa = null;
                                 caButton.setText("选用私有 CA");
@@ -472,8 +478,12 @@ public final class MainActivity extends Activity {
                             }
                         });
         Button submit = button("登录", () -> {});
+        page.addView(retry);
         page.addView(submit);
         page.addView(caButton);
+        class UnreadableSavedLogin extends IOException {
+            UnreadableSavedLogin() { super("请重新输入密码"); }
+        }
         class Login {
             void start(boolean automatic) {
                 String address = server.getText().toString();
@@ -482,6 +492,7 @@ public final class MainActivity extends Activity {
                 String key = installKey();
                 boolean save = remember.isChecked();
                 byte[] ca = privateCa;
+                retry.setVisibility(View.GONE);
                 View[] fields = {server, username, password, remember, caButton, submit};
                 for (View field : fields) field.setEnabled(false);
                 note.setText(automatic ? "正在自动登录…" : "正在登录…");
@@ -497,7 +508,7 @@ public final class MainActivity extends Activity {
                                     throw new IOException();
                                 pass = stored.getString("password");
                             } catch (Exception invalid) {
-                                throw new java.security.GeneralSecurityException("请重新输入密码");
+                                throw new UnreadableSavedLogin();
                             }
                         }
                         next.login(user, pass, key);
@@ -525,8 +536,10 @@ public final class MainActivity extends Activity {
                         main.post(() -> {
                             if (isDestroyed() || isFinishing()) return;
                             if (automatic && (error instanceof Account.InvalidCredentials
-                                    || error instanceof java.security.GeneralSecurityException)) {
+                                    || error instanceof UnreadableSavedLogin)) {
                                 remember.setChecked(false);
+                            } else if (automatic && remember.isChecked()) {
+                                retry.setVisibility(View.VISIBLE);
                             }
                             for (View field : fields) field.setEnabled(true);
                             note.setText(error.getMessage());
@@ -536,6 +549,15 @@ public final class MainActivity extends Activity {
             }
         }
         Login login = new Login();
+        android.text.TextWatcher edited = new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            public void onTextChanged(CharSequence s, int start, int before, int count) {
+                retry.setVisibility(View.GONE);
+            }
+            public void afterTextChanged(android.text.Editable s) {}
+        };
+        for (EditText field : new EditText[]{server, username, password}) field.addTextChangedListener(edited);
+        retry.setOnClickListener(v -> login.start(true));
         submit.setOnClickListener(v -> login.start(false));
         if (autoLogin && remember.isChecked()) login.start(true);
     }
