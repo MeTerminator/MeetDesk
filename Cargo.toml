@@ -44,9 +44,6 @@ image = { version = "=0.25.8", default-features = false, features = ["jpeg"], op
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "openbsd"))'.dependencies]
 keyring = { version = "3.6.3", features = ["sync-secret-service", "crypto-rust", "vendored"], optional = true }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3.6.3", features = ["apple-native"], optional = true }
-
 [profile.dev]
 debug = 0
 strip = "none"

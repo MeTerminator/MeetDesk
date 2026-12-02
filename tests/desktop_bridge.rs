@@ -79,15 +79,18 @@ cat >/dev/null
     let remote_token = remote["token"].as_str().context("missing remote token")?;
     std::fs::write(&shortcuts, json!({id: ["files", "view"]}).to_string())?;
 
-    let mut core = Command::new(env!("CARGO_BIN_EXE_meetdesk"))
-        .arg("--data-dir")
-        .arg(folder.path())
-        .arg("--engine")
-        .arg(&engine)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()?;
+    let start_core = || {
+        Command::new(env!("CARGO_BIN_EXE_meetdesk"))
+            .arg("--data-dir")
+            .arg(folder.path())
+            .arg("--engine")
+            .arg(&engine)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+    };
+    let mut core = start_core()?;
     let mut input = core.stdin.take().unwrap();
     let mut output = BufReader::new(core.stdout.take().unwrap()).lines();
     let initial = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
@@ -98,7 +101,8 @@ cat >/dev/null
         &mut input,
         &mut output,
         json!({
-            "action":"login", "server":base, "username":"owner", "password":"test-password"
+            "action":"login", "server":base, "username":"owner", "password":"test-password",
+            "remember":cfg!(target_os = "macos")
         }),
     )
     .await?;
@@ -242,12 +246,27 @@ cat >/dev/null
         .await?;
     assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
 
+    #[cfg(target_os = "macos")]
+    {
+        let saved_login = folder.path().join("saved-login.json");
+        assert_eq!(saved_login.metadata()?.permissions().mode() & 0o777, 0o600);
+        drop(input);
+        assert!(timeout(Duration::from_secs(9), core.wait()).await??.success());
+        core = start_core()?;
+        input = core.stdin.take().unwrap();
+        output = BufReader::new(core.stdout.take().unwrap()).lines();
+        let initial = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+        assert_eq!(initial["savedLogin"], json!({"server":base, "username":"owner"}));
+    }
+    let password = if cfg!(target_os = "macos") { "" } else { "test-password" };
     let signed_in = exchange(
         &mut input,
         &mut output,
-        json!({"action":"login", "server":base, "username":"owner", "password":"test-password"}),
+        json!({"action":"login", "server":base, "username":"owner", "password":password}),
     )
     .await?;
+    #[cfg(target_os = "macos")]
+    assert!(!folder.path().join("saved-login.json").exists());
     assert_eq!(signed_in["account"]["username"], "owner");
     let new_host: Value = timeout(Duration::from_secs(3), async {
         loop {

@@ -207,6 +207,10 @@ pub fn ipv4_to_ipv6(addr: String, ipv4: bool) -> String {
 /// synthesized IPv6 leads on a v6-only host. Preferred, not proven reachable: what `test_target`
 /// falls back to, and what the controller's NAT test takes as is to spare itself the proof.
 async fn resolve_target(target: &str) -> ResultType<SocketAddr> {
+    #[cfg(target_os = "macos")]
+    if let Some(addr) = crate::tcp::resolve_lan_target(target) {
+        return Ok(addr);
+    }
     tokio::net::lookup_host(target)
         .await?
         .next()
@@ -217,6 +221,10 @@ async fn resolve_target(target: &str) -> ResultType<SocketAddr> {
 /// one answers: an AAAA the server refuses is passed over for its A record, which the order alone
 /// would not do. For the rendezvous registration and the punch reply, which live on what it picks.
 async fn test_target(target: &str) -> ResultType<SocketAddr> {
+    #[cfg(target_os = "macos")]
+    if let Some(addr) = crate::tcp::resolve_lan_target(target) {
+        return Ok(addr);
+    }
     if let Ok(Ok(s)) = super::timeout(1000, tokio::net::TcpStream::connect(target)).await {
         if let Ok(addr) = s.peer_addr() {
             return Ok(addr);
@@ -307,6 +315,22 @@ mod tests {
     use std::net::ToSocketAddrs;
 
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn direct_signaling_uses_the_lan_address_for_the_account_host() -> ResultType<()> {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let address = listener.local_addr()?;
+        crate::tcp::configure_lan_interface("lo0", address.ip(), 32, Some("meetdesk-lan.invalid"))?;
+        let target = format!("meetdesk-lan.invalid:{}", address.port());
+
+        let stream = FramedStream::new(target.as_str(), None, 1000).await?;
+        assert_eq!(stream.local_addr().ip(), address.ip());
+        let (udp, peer) = new_direct_udp_for(&target).await?;
+        assert_eq!(peer, address);
+        assert!(udp.local_addr()?.is_ipv4());
+        Ok(())
+    }
 
     #[test]
     fn test_nat64() {

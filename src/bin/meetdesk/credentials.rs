@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
@@ -14,38 +16,86 @@ pub(super) struct SavedLogin {
     pub password: String,
 }
 
-pub(super) struct Credentials;
+pub(super) struct Credentials {
+    #[cfg(target_os = "macos")]
+    path: std::path::PathBuf,
+    #[cfg(any(windows, target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+    install: String,
+}
+
+impl Credentials {
+    pub fn new(_data: &Path, _install: &str) -> Self {
+        Self {
+            #[cfg(target_os = "macos")]
+            path: _data.join("saved-login.json"),
+            #[cfg(any(windows, target_os = "linux", target_os = "freebsd", target_os = "openbsd"))]
+            install: _install.to_owned(),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Credentials {
+    pub fn load(&self) -> Result<Option<SavedLogin>> {
+        use std::{fs::File, io::ErrorKind};
+
+        match File::open(&self.path) {
+            Ok(file) => Ok(Some(serde_json::from_reader(file)?)),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    pub fn save(&self, login: &SavedLogin) -> Result<()> {
+        use anyhow::Context;
+
+        let directory = self.path.parent().context("找不到登录凭据目录")?;
+        // NamedTempFile creates a private (0600) file on Unix and persists it by rename.
+        let mut file = tempfile::NamedTempFile::new_in(directory)?;
+        serde_json::to_writer(file.as_file_mut(), login)?;
+        file.as_file().sync_all()?;
+        file.persist(&self.path)?;
+        Ok(())
+    }
+
+    pub fn forget(&self) -> Result<()> {
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
 
 #[cfg(any(
-    target_os = "macos",
     windows,
     target_os = "linux",
     target_os = "freebsd",
     target_os = "openbsd"
 ))]
 impl Credentials {
-    fn entry(install: &str) -> Result<keyring::Entry> {
+    fn entry(&self) -> Result<keyring::Entry> {
         use sha2::{Digest, Sha256};
 
-        let profile = format!("{:x}", Sha256::digest(install));
+        let profile = format!("{:x}", Sha256::digest(&self.install));
         Ok(keyring::Entry::new("com.meetdesk.client.login", &profile)?)
     }
 
-    pub fn load(install: &str) -> Result<Option<SavedLogin>> {
-        match Self::entry(install)?.get_password() {
+    pub fn load(&self) -> Result<Option<SavedLogin>> {
+        match self.entry()?.get_password() {
             Ok(value) => Ok(Some(serde_json::from_str(&value)?)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
 
-    pub fn save(install: &str, login: &SavedLogin) -> Result<()> {
-        Self::entry(install)?.set_password(&serde_json::to_string(login)?)?;
+    pub fn save(&self, login: &SavedLogin) -> Result<()> {
+        self.entry()?.set_password(&serde_json::to_string(login)?)?;
         Ok(())
     }
 
-    pub fn forget(install: &str) -> Result<()> {
-        match Self::entry(install)?.delete_credential() {
+    pub fn forget(&self) -> Result<()> {
+        match self.entry()?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(error) => Err(error.into()),
         }
@@ -60,15 +110,15 @@ impl Credentials {
     target_os = "openbsd"
 )))]
 impl Credentials {
-    pub fn load(_: &str) -> Result<Option<SavedLogin>> {
+    pub fn load(&self) -> Result<Option<SavedLogin>> {
         Ok(None)
     }
 
-    pub fn save(_: &str, _: &SavedLogin) -> Result<()> {
+    pub fn save(&self, _: &SavedLogin) -> Result<()> {
         anyhow::bail!("当前平台没有可用的系统凭据库")
     }
 
-    pub fn forget(_: &str) -> Result<()> {
+    pub fn forget(&self) -> Result<()> {
         Ok(())
     }
 }

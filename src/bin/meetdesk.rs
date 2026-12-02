@@ -55,6 +55,7 @@ struct Panel {
     engine: PathBuf,
     ca: Option<String>,
     host: Mutex<Option<Host>>,
+    credentials: Credentials,
     saved_login: Mutex<Option<SavedLogin>>,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     control_windows: Mutex<ControlWindows>,
@@ -132,13 +133,15 @@ fn run() -> Result<()> {
         current.with_file_name("meetdesk-native")
     });
     let install = install_key(&data)?;
-    let saved_login = Credentials::load(&install).ok().flatten();
+    let credentials = Credentials::new(&data, &install);
+    let saved_login = credentials.load().ok().flatten();
     let panel = Arc::new(Panel {
         install,
         hostname: hostname(),
         engine,
         ca,
         host: Mutex::new(None),
+        credentials,
         saved_login: Mutex::new(saved_login),
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         control_windows: Mutex::default(),
@@ -286,23 +289,18 @@ impl Panel {
         };
         let client = account_http::build(&server, route.proxy.as_deref(), route.interface.as_deref(),
             route.lan_address, self.ca.as_deref(), Duration::from_secs(5))?;
-        let welcome: Welcome = checked(
-            client
-                .post(format!("{server}/v1/login"))
-                .json(&Login {
-                    username: username.clone(),
-                    password: password.clone(),
-                    install_key: self.install.clone(),
-                    name: self.hostname.clone(),
-                    platform: std::env::consts::OS.into(),
-                    arch: std::env::consts::ARCH.into(),
-                })
-                .send()
-                .await?,
-        )
-        .await?
-        .json()
-        .await?;
+        let login = Login {
+            username: username.clone(),
+            password: password.clone(),
+            install_key: self.install.clone(),
+            name: self.hostname.clone(),
+            platform: std::env::consts::OS.into(),
+            arch: std::env::consts::ARCH.into(),
+        };
+        let welcome: Welcome = checked(send_login(&client, &server, &login, &route).await?)
+            .await?
+            .json()
+            .await?;
         if welcome.device_id.len() != 64
             || !welcome
                 .device_id
@@ -333,10 +331,10 @@ impl Panel {
                 identity: LoginIdentity { server, username },
                 password,
             };
-            Credentials::save(&self.install, &login).context("无法保存登录凭据到系统凭据库")?;
+            self.credentials.save(&login).context("无法保存登录凭据")?;
             *saved = Some(login);
-        } else if saved.is_some() {
-            Credentials::forget(&self.install).context("无法从系统凭据库移除登录凭据")?;
+        } else if cfg!(target_os = "macos") || saved.is_some() {
+            self.credentials.forget().context("无法移除已保存的登录凭据")?;
             *saved = None;
         }
         Ok(())
@@ -526,6 +524,50 @@ impl Panel {
         });
         Ok(())
     }
+}
+
+async fn send_login(
+    client: &Client,
+    server: &str,
+    login: &Login,
+    route: &ConnectionRoute,
+) -> Result<reqwest::Response> {
+    let endpoint = format!("{server}/v1/login");
+    let macos_lan = cfg!(target_os = "macos") && route.proxy.is_none() && route.interface.is_some();
+    let mut retry_delays = [250, 750, 1500].into_iter();
+    loop {
+        match client.post(&endpoint).json(login).send().await {
+            Ok(response) => return Ok(response),
+            Err(error) if macos_lan && error.is_connect() && is_host_unreachable(&error) => {
+                // macOS can reject the first SYN while applying Local Network permission.
+                // Retry only if the connection failed before the login request could be sent.
+                let Some(delay) = retry_delays.next() else {
+                    return Err(error).context(
+                        "无法直连局域网服务器。请在「系统设置 → 隐私与安全性 → 本地网络」中确认已允许 MeetDesk，然后重试。",
+                    );
+                };
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+fn is_host_unreachable(error: &(dyn std::error::Error + 'static)) -> bool {
+    std::iter::successors(Some(error), |error| error.source()).any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|error| error.kind() == std::io::ErrorKind::HostUnreachable)
+    })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+#[test]
+fn recognizes_macos_host_unreachable_inside_connection_error() {
+    let blocked = anyhow::Error::new(std::io::Error::from_raw_os_error(65)).context("connect");
+    assert!(is_host_unreachable(blocked.as_ref()));
+    let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+    assert!(!is_host_unreachable(&refused));
 }
 
 async fn checked(response: reqwest::Response) -> Result<reqwest::Response> {

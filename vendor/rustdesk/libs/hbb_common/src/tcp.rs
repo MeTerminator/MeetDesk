@@ -116,7 +116,15 @@ pub(crate) fn new_socket(addr: std::net::SocketAddr, reuse: bool) -> Result<TcpS
 }
 
 #[cfg(target_os = "macos")]
-static LAN_INTERFACE: std::sync::OnceLock<(u32, IpAddr, u8)> = std::sync::OnceLock::new();
+struct LanRoute {
+    index: u32,
+    address: IpAddr,
+    prefix: u8,
+    host: Option<String>,
+}
+
+#[cfg(target_os = "macos")]
+static LAN_INTERFACE: std::sync::OnceLock<LanRoute> = std::sync::OnceLock::new();
 
 #[cfg(target_os = "macos")]
 pub(crate) fn has_lan_interface() -> bool {
@@ -124,17 +132,28 @@ pub(crate) fn has_lan_interface() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub fn configure_lan_interface(name: &str, address: IpAddr, prefix: u8) -> ResultType<()> {
+pub fn configure_lan_interface(name: &str, address: IpAddr, prefix: u8, host: Option<&str>) -> ResultType<()> {
     let name = std::ffi::CString::new(name)?;
     let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
     if index == 0 { return Err(io::Error::last_os_error().into()); }
-    let _ = LAN_INTERFACE.set((index, address, prefix));
+    let _ = LAN_INTERFACE.set(LanRoute { index, address, prefix, host: host.map(str::to_owned) });
     Ok(())
 }
 
 #[cfg(target_os = "macos")]
+pub(crate) fn resolve_lan_target(target: &str) -> Option<SocketAddr> {
+    let route = LAN_INTERFACE.get()?;
+    let (host, port) = target.rsplit_once(':')?;
+    let configured_host = route.host.as_deref()?;
+    if !host.trim_end_matches('.').eq_ignore_ascii_case(configured_host.trim_end_matches('.')) {
+        return None;
+    }
+    Some(SocketAddr::new(route.address, port.parse().ok()?))
+}
+
+#[cfg(target_os = "macos")]
 pub fn bind_lan_interface(socket: &impl std::os::fd::AsRawFd, peer: IpAddr) -> io::Result<()> {
-    let Some(&(index, network, prefix)) = LAN_INTERFACE.get() else { return Ok(()) };
+    let Some(&LanRoute { index, address: network, prefix, .. }) = LAN_INTERFACE.get() else { return Ok(()) };
     let (level, option) = match (network, peer) {
         (IpAddr::V4(a), IpAddr::V4(b)) if (1..=32).contains(&prefix)
             && (u32::from(a) ^ u32::from(b)).leading_zeros() >= u32::from(prefix) =>
@@ -156,7 +175,19 @@ impl FramedStream {
         local_addr: Option<SocketAddr>,
         ms_timeout: u64,
     ) -> ResultType<Self> {
-        for remote_addr in lookup_host(&remote_addr).await? {
+        #[cfg(target_os = "macos")]
+        let addresses = {
+            let lan_target = resolve_lan_target(&remote_addr.to_string());
+            let resolved = if lan_target.is_none() {
+                Some(lookup_host(&remote_addr).await?)
+            } else {
+                None
+            };
+            lan_target.into_iter().chain(resolved.into_iter().flatten())
+        };
+        #[cfg(not(target_os = "macos"))]
+        let addresses = lookup_host(&remote_addr).await?;
+        for remote_addr in addresses {
             let local = if let Some(addr) = local_addr {
                 addr
             } else {

@@ -66,7 +66,9 @@ sudo apt install build-essential cmake clang nasm libclang-dev pkg-config protob
 
 桌面应用在同级目录启动 Rust 核心和 RustDesk 会话引擎。可用 `--engine PATH` 指定会话程序。
 
-登录时勾选「保存账号和密码」，客户端会通过系统凭据库记住服务器地址和登录凭据。下次打开客户端，可直接点击「登录」。主界面的「退出登录」会结束当前登录，已保存的凭据可继续使用。要移除已保存的凭据，取消勾选后登录一次。Linux 需要运行支持 Secret Service 的凭据库才能使用保存功能。
+登录时勾选「保存账号和密码」，下次打开客户端可直接点击「登录」。主界面的「退出登录」会结束当前登录，已保存的凭据可继续使用。要移除已保存的凭据，取消勾选后登录一次。
+
+macOS 将服务器地址、账号和密码保存在 MeetDesk 数据目录下的 `saved-login.json`，默认路径为 `~/Library/Application Support/MeetDesk/saved-login.json`。密码以明文保存，文件权限仅允许当前用户读写。此前使用钥匙串保存过密码的用户，升级后需要重新输入密码并勾选一次。Windows 和 Linux 使用系统凭据库，Linux 需要运行支持 Secret Service 的凭据库。
 
 ### 安卓构建与使用
 

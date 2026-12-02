@@ -200,7 +200,7 @@ fn set_identity(id: &str, viewer: bool) -> ResultType<()> {
     Ok(())
 }
 
-fn configure(profile: &NativeProfile, viewer: bool) -> ResultType<()> {
+fn configure(profile: &NativeProfile, viewer: bool, _account_server: Option<&str>) -> ResultType<()> {
     let network = &profile.network;
     let signaling = if network.websocket && !viewer {
         &network.registration
@@ -225,7 +225,9 @@ fn configure(profile: &NativeProfile, viewer: bool) -> ResultType<()> {
         .map_err(|_| anyhow!("signaling configuration lock poisoned"))? = signaling.clone();
     #[cfg(target_os = "macos")]
     if let (Some(name), Some(ip), Some(prefix)) = (&profile.route.interface, profile.route.lan_address, profile.route.prefix) {
-        hbb_common::tcp::configure_lan_interface(name, ip, prefix)?;
+        let account_url = _account_server.map(reqwest::Url::parse).transpose()?;
+        let host = account_url.as_ref().and_then(reqwest::Url::domain);
+        hbb_common::tcp::configure_lan_interface(name, ip, prefix, host)?;
     }
     Config::set_socks(profile.route.proxy.as_ref().map(|proxy| config::Socks5Server {
         proxy: proxy.clone(), ..Default::default()
@@ -356,7 +358,7 @@ pub fn run() -> ResultType<()> {
     match std::env::args().nth(1).as_deref() {
         Some("host") => {
             let settings: NativeHost = read_settings()?;
-            configure(&settings.profile, false)?;
+            configure(&settings.profile, false, Some(&settings.server))?;
             std::env::set_var("MEETDESK_CM_ID", &settings.profile.id);
             #[cfg(windows)]
             if crate::platform::is_elevated(None).unwrap_or(false) && !crate::platform::is_root() {
@@ -429,24 +431,26 @@ fn run_with_main_queue(work: impl FnOnce() -> ResultType<()> + Send + 'static) -
 }
 
 fn run_viewer(input: ViewerInput) -> ResultType<()> {
-    let (profile, target, name, tool) = match &input {
+    let (profile, target, name, tool, account_server) = match &input {
         ViewerInput::Launch(launch) => (
             &launch.profile,
             &launch.target,
             &launch.target_name,
             launch.tool,
+            Some(launch.account.server.as_str()),
         ),
         ViewerInput::Authorized(viewer) => (
             &viewer.profile,
             &viewer.grant.target,
             &viewer.target_name,
             viewer.tool,
+            viewer.account.as_ref().map(|account| account.server.as_str()),
         ),
     };
     if !valid_id(target) {
         bail!("invalid MeetDesk viewer target");
     }
-    configure(profile, true)?;
+    configure(profile, true, account_server)?;
 
     VIEWER_NAME
         .set(name.clone())
