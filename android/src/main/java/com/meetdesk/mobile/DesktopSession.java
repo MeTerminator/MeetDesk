@@ -84,7 +84,7 @@ final class DesktopSession implements AutoCloseable {
     volatile int currentDisplay, displayCount;
     volatile boolean muted;
     private boolean preview;
-    private volatile boolean coveredByFiles;
+    private volatile boolean videoCovered;
     boolean autoLock;
     volatile boolean hostMuted, hostMuteAvailable, blockedInput;
     volatile PeerInfo peerInfo = PeerInfo.getDefaultInstance();
@@ -688,7 +688,7 @@ final class DesktopSession implements AutoCloseable {
             embeddedCursor = d.getCursorEmbedded();
             display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
             ready = true;
-            if (coveredByFiles) configure(qualityOptions().setCustomFps(rustDeskFps()));
+            if (videoCovered) configure(qualityOptions().setCustomFps(rustDeskFps()));
             else if (!preview && rustDeskBudgetKbps() > 0) configure(qualityOptions());
             if (softwareDecode) configure(OptionMessage.newBuilder().setSupportedDecoding(decoding));
             updateDisplayFps(previousFps);
@@ -1139,7 +1139,7 @@ final class DesktopSession implements AutoCloseable {
                     source)) return false;
             if (!streaming) {
                 streaming = true;
-                if (coveredByFiles) updateCoveredStream();
+                if (videoCovered) updateCoveredStream();
                 ui.kernelChanged();
                 if (cursor != null) cursor.display(width, height, true);
                 streamIssue = "";
@@ -1601,9 +1601,9 @@ final class DesktopSession implements AutoCloseable {
         if (!hasRequestedSize()) requestStream();
     }
 
-    synchronized void coverWithFilePage(boolean covered) {
-        if (coveredByFiles == covered || isClosed()) return;
-        coveredByFiles = covered;
+    synchronized void setVideoCovered(boolean covered) {
+        if (videoCovered == covered || isClosed()) return;
+        videoCovered = covered;
         configure(qualityOptions().setCustomFps(rustDeskFps()));
         updateCoveredStream();
     }
@@ -1622,8 +1622,8 @@ final class DesktopSession implements AutoCloseable {
             return;
         }
         MeetdeskStreamProfile.Builder profile = MeetdeskStreamProfile.newBuilder()
-                .setId(streamRound).setFps(coveredByFiles ? 5 : targetFps())
-                .setBitrateKbps(coveredByFiles ? sunshine.minLiveKbps : bitrateKbps());
+                .setId(streamRound).setFps(videoCovered ? 5 : targetFps())
+                .setBitrateKbps(videoCovered ? sunshine.minLiveKbps : bitrateKbps());
         if (sizeChanged) {
             liveStreamSize = streamSize();
             resizingStream = true;
@@ -1637,7 +1637,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private int rustDeskBudgetKbps() {
-        if (coveredByFiles) return 500;
+        if (videoCovered) return 500;
         return automaticBitrate() ? videoProfile.fixedKbps : customKbps;
     }
 
@@ -1750,7 +1750,7 @@ final class DesktopSession implements AutoCloseable {
 
     private int rustDeskFps() {
         // The compatibility host ignores custom rates above video_qos::MAX_FPS.
-        return coveredByFiles ? 5 : Math.min(144, targetFps());
+        return videoCovered ? 5 : Math.min(144, targetFps());
     }
 
     private boolean updateDisplayFps(int previousFps) {

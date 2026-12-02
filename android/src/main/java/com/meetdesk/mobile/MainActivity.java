@@ -27,6 +27,7 @@ public final class MainActivity extends Activity {
     private DesktopSession session, toolSession, terminalSession;
     private final java.util.Map<String, Dialog> tunnelDialogs = new java.util.HashMap<>();
     private Dialog terminalDialog;
+    private boolean terminalVisible;
     private Button returnToTerminal;
     private String terminalDevice;
     private DesktopKeyboard desktopKeyboard;
@@ -1329,7 +1330,15 @@ public final class MainActivity extends Activity {
             dialog.getWindow().setBackgroundDrawable(rounded(Color.WHITE, 10));
         }
         dialog.setTitle(title + " · " + name);
-        LinearLayout panel = new LinearLayout(this);
+        LinearLayout panel = terminal ? new LinearLayout(this) {
+            @Override public void onVisibilityAggregated(boolean visible) {
+                super.onVisibilityAggregated(visible);
+                if (terminalDialog == dialog) {
+                    terminalVisible = visible;
+                    updateDesktopStreamCoverage();
+                }
+            }
+        } : new LinearLayout(this);
         panel.setPadding(dp(12), dp(8), dp(12), dp(8));
         panel.setOrientation(LinearLayout.VERTICAL);
         TextView status = label("正在连接…", 14, false);
@@ -1431,6 +1440,8 @@ public final class MainActivity extends Activity {
                 ((TerminalTool) controller).destroy();
                 if (terminalDialog == dialog) {
                     terminalDialog = null;
+                    terminalVisible = false;
+                    updateDesktopStreamCoverage();
                     terminalSession = null;
                     terminalDevice = null;
                     if (returnToTerminal != null) returnToTerminal.setVisibility(View.GONE);
@@ -1441,9 +1452,13 @@ public final class MainActivity extends Activity {
         active.start(null);
     }
 
+    private void updateDesktopStreamCoverage() {
+        if (session != null) session.setVideoCovered(terminalVisible || filePage != null || returnFileLocation != null);
+    }
+
     private void attachFilePage() {
         if (session == null) page.setVisibility(View.INVISIBLE);
-        else session.coverWithFilePage(true);
+        updateDesktopStreamCoverage();
         page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
         page.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
         addContentView(filePage, new ViewGroup.LayoutParams(-1, -1));
@@ -1513,7 +1528,7 @@ public final class MainActivity extends Activity {
                     if (isFinishing() || isDestroyed()) return;
                     if (returnFileLocation != null) resumeFileBrowser();
                     else {
-                        if (session != null && !pickingFile) session.coverWithFilePage(false);
+                        updateDesktopStreamCoverage();
                         if (foreground && session == null) {
                             returnToDevice = location.device;
                             refresh();
@@ -1817,6 +1832,7 @@ public final class MainActivity extends Activity {
         active.trueColor = prefs.getBoolean("sunshineTrueColor", false);
         active.softwareDecode = prefs.getBoolean("softwareDecode", false);
         session = active;
+        updateDesktopStreamCoverage();
         displaySwitcher = new DisplaySwitcher(this, active, () -> chooseDisplay(active));
         FrameLayout.LayoutParams switchBounds = new FrameLayout.LayoutParams(dp(48), dp(48),
                 Gravity.START | Gravity.CENTER_VERTICAL);
