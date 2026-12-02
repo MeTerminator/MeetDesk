@@ -51,6 +51,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private float touchX, touchY, downRawX, downRawY;
     private final Runnable holdDirect = this::pressDirect;
     private float dragX, dragY;
+    private int firstTapMeta;
 
     private final DesktopViewport viewport;
     private android.widget.LinearLayout mousePad;
@@ -236,13 +237,19 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
 
                             @Override
                             public boolean onSingleTapConfirmed(MotionEvent event) {
-                                click(1);
+                                click(1, event.getMetaState());
                                 return true;
                             }
 
                             @Override
                             public void onLongPress(MotionEvent event) {
-                                if (!secondTap) click(2);
+                                if (!secondTap) click(2, event.getMetaState());
+                            }
+
+                            @Override
+                            public boolean onDoubleTap(MotionEvent first) {
+                                firstTapMeta = first.getMetaState();
+                                return true;
                             }
 
                             @Override
@@ -335,10 +342,10 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             }
             if (action == MotionEvent.ACTION_UP) {
                 if (!dragging) {
-                    click(1);
-                    click(1);
+                    click(1, firstTapMeta);
+                    click(1, event.getMetaState());
                 }
-                cancelGesture();
+                cancelGesture(event.getMetaState());
             }
             return true;
         }
@@ -364,6 +371,10 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
 
     private void cancelGesture() {
+        cancelGesture(0);
+    }
+
+    private void cancelGesture(int meta) {
         gestureOwner = null;
         lastTapSource = null;
         secondTap = false;
@@ -374,7 +385,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             gestures.onTouchEvent(cancel);
             cancel.recycle();
         }
-        updateButtons(0);
+        updateButtons(meta);
     }
 
     private void updateButtons(int meta) {
@@ -419,11 +430,11 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     public void onInputDeviceAdded(int id) {}
     public void onInputDeviceChanged(int id) {}
 
-    private void click(int bit) {
+    private void click(int bit, int meta) {
         if ((pressed & bit) != 0) return;
-        session.pointer(0, cursorX, cursorY);
-        session.pointer((bit << 3) | 1, cursorX, cursorY);
-        session.pointer((bit << 3) | 2, cursorX, cursorY);
+        session.pointer(0, cursorX, cursorY, meta);
+        session.pointer((bit << 3) | 1, cursorX, cursorY, meta);
+        session.pointer((bit << 3) | 2, cursorX, cursorY, meta);
     }
 
     private boolean windowsHost() {
