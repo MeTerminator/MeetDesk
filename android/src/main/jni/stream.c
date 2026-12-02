@@ -168,6 +168,10 @@ JNIEXPORT void JNICALL Java_com_meetdesk_mobile_SunshineStream_interruptNative(J
     LiInterruptConnection();
 }
 
+JNIEXPORT void JNICALL Java_com_meetdesk_mobile_SunshineStream_requestIdrNative(JNIEnv *env, jclass cls) {
+    LiRequestIdrFrame();
+}
+
 JNIEXPORT jint JNICALL Java_com_meetdesk_mobile_SunshineStream_gamepadNative(JNIEnv *env, jclass cls,
         jint player, jint active, jint buttons, jint lt, jint rt, jint lx, jint ly, jint rx, jint ry) {
     return LiSendMultiControllerEvent(player, active, buttons, lt, rt, lx, ly, rx, ry);

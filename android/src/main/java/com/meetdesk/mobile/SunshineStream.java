@@ -50,6 +50,8 @@ final class SunshineStream implements AutoCloseable {
             received++;
         }
 
+        synchronized long receivedCount() { return received; }
+
         synchronized String summary() {
             return "本次串流 · 收到 " + received + " 帧 · 解码前帧号缺口 " + missing + " 帧";
         }
@@ -281,6 +283,24 @@ final class SunshineStream implements AutoCloseable {
         return !closed && desktop.streamFrame(this, data, pts, key, hevc, w, h);
     }
 
+    private long lastObservedFrame, lastProgressMs, recoveryRequestMs;
+
+    synchronized void checkVideoProgress(long now) {
+        if (!connected || closed) return;
+        long count = frames.receivedCount();
+        if (count != lastObservedFrame || lastProgressMs == 0) {
+            lastObservedFrame = count;
+            lastProgressMs = now;
+            recoveryRequestMs = 0;
+        } else if (recoveryRequestMs == 0 && now - lastProgressMs >= 6000) {
+            requestIdrNative();
+            recoveryRequestMs = now;
+        } else if (recoveryRequestMs != 0 && now - recoveryRequestMs >= 6000) {
+            failure.compareAndSet(null, "Sunshine 视频中断，请求关键帧后仍未恢复");
+            close();
+        }
+    }
+
     private void terminated(int reason) {
         if (!closed) failure.compareAndSet(null, terminationMessage(reason));
         end.countDown();
@@ -405,6 +425,8 @@ final class SunshineStream implements AutoCloseable {
     private static native void finishNative(boolean started);
 
     private static native void interruptNative();
+
+    private static native void requestIdrNative();
 
     private static native int gamepadNative(
             int player, int present, int buttons, int lt, int rt, int lx, int ly, int rx, int ry);

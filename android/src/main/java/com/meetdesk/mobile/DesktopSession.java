@@ -243,6 +243,8 @@ final class DesktopSession implements AutoCloseable {
         long bytes = videoBytes;
         long received = inputFrames;
         long now = android.os.SystemClock.elapsedRealtime();
+        SunshineStream current = sunshine;
+        if (streaming && current != null) current.checkVideoProgress(now);
         long frames = rendered.get();
         if (sampleStart == 0) {
             sampleStart = now;
