@@ -1540,11 +1540,16 @@ final class DesktopSession implements AutoCloseable {
         return customMbps == 0;
     }
 
-    void bitrateMbps(int rate) {
+    synchronized void bitrateMbps(int rate) {
         if (rate < 0 || rate > 150) throw new IllegalArgumentException("bitrate out of range");
         customMbps = rate;
+        updateStreamProfile(false);
+        configure(qualityOptions());
+    }
+
+    private void updateStreamProfile(boolean sizeChanged) {
         // The host accepts sub-Mbps budgets during negotiation, but its live profile starts at 1000 kbps.
-        if (sunshine != null && streaming && peerInfo.getMeetdeskLiveDisplay() && bitrateKbps() >= 1000) {
+        if (!sizeChanged && sunshine != null && streaming && peerInfo.getMeetdeskLiveDisplay() && bitrateKbps() >= 1000) {
             transmit(
                     Message.newBuilder()
                             .setMisc(
@@ -1556,7 +1561,6 @@ final class DesktopSession implements AutoCloseable {
                                                             .setBitrateKbps(bitrateKbps())))
                             .build());
         } else if (sunshine != null) requestStream();
-        configure(qualityOptions());
     }
 
     private OptionMessage.Builder qualityOptions() {
@@ -1665,15 +1669,16 @@ final class DesktopSession implements AutoCloseable {
         return true;
     }
 
-    void setProfile(VideoProfile profile) {
+    synchronized void setProfile(VideoProfile profile) {
         if (profile == videoProfile) {
             if (profile.fixedKbps > 0 && !automaticBitrate()) bitrateMbps(0);
             return;
         }
+        android.util.Size previousSize = sunshine == null ? null : streamSize();
         videoProfile = profile;
         if (profile.fixedKbps > 0) customMbps = 0;
         ui.fps(targetFps());
-        if (sunshine != null) requestStream();
+        if (previousSize != null) updateStreamProfile(!previousSize.equals(streamSize()));
         configure(qualityOptions().setCustomFps(rustDeskFps()));
     }
 
