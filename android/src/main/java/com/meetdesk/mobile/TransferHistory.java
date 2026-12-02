@@ -161,19 +161,29 @@ final class TransferHistory {
         search.setQueryHint("按文件名或目录筛选");
         page.setFocusableInTouchMode(true);
         page.requestFocus();
-        page.addView(search);
+        LinearLayout picker = new LinearLayout(context);
+        picker.setOrientation(LinearLayout.VERTICAL);
+        page.addView(picker, new LinearLayout.LayoutParams(-1, 0, 1));
+        picker.addView(search);
         if (restore != null) search.setQuery(restore.query, false);
         TextView empty = new TextView(context);
-        page.addView(empty);
+        FrameLayout results = new FrameLayout(context);
+        picker.addView(results, new LinearLayout.LayoutParams(-1, 0, 1));
         ListView list = new ListView(context);
         list.setAdapter(rows);
-        page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        results.addView(list);
+        results.addView(empty, new FrameLayout.LayoutParams(-1, -2));
+        FileFilterLayout.arrange(picker, search, results, page.getChildAt(0));
         list.setEmptyView(empty);
         list.setOnItemClickListener((parent, view, position, id) -> {
             JSONArray record = rows.getItem(position);
             String file = record.optString(4);
             if (file.isEmpty()) Toast.makeText(context, "此记录未保存文件位置", Toast.LENGTH_SHORT).show();
-            else open.open(file, record.optString(1), new Position(search, list));
+            else {
+                context.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                        .hideSoftInputFromWindow(search.getWindowToken(), 0);
+                open.open(file, record.optString(1), new Position(search, list));
+            }
         });
         Runnable refresh = () -> {
             String query = search.getQuery().toString().trim().toLowerCase(Locale.ROOT);

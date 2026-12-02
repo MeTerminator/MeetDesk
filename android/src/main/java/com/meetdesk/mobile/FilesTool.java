@@ -370,7 +370,7 @@ final class FilesTool implements DesktopSession.Tool {
         FrameLayout directoryFooter = new FrameLayout(ui);
         directoryFooter.addView(useDirectory, new FrameLayout.LayoutParams(-1, -2));
         browser.addView(directoryFooter);
-        arrangeFilterResults(directoryPicker, searchRow, searchField, contents, directoryToolbar, directoryFooter);
+        FileFilterLayout.arrange(directoryPicker, searchRow, searchField, contents, directoryToolbar, directoryFooter);
         showBrowser(initial.browsing);
         sentPosition = initial.sentPosition;
         sentDirectory = initial.sentDirectory;
@@ -1152,33 +1152,6 @@ final class FilesTool implements DesktopSession.Tool {
         listed.sort(Comparator.comparing((FileEntry entry) -> entry.getEntryTypeValue() >= 4).thenComparing(order));
     }
 
-    private void arrangeFilterResults(LinearLayout picker, android.view.View searchBar, EditText editor,
-                                      android.view.View results, android.view.View... surroundingControls) {
-        editor.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
-                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
-                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
-        if (Build.VERSION.SDK_INT < 30) return;
-        editor.setOnFocusChangeListener((v, focused) -> picker.requestApplyInsets());
-        picker.setOnApplyWindowInsetsListener((v, insets) -> {
-            boolean compact = editor.hasFocus() && searchBar.getVisibility() == android.view.View.VISIBLE
-                    && ui.getResources().getConfiguration().orientation
-                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE
-                    && insets.isVisible(android.view.WindowInsets.Type.ime());
-            int orientation = compact ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
-            if (picker.getOrientation() != orientation) {
-                picker.setOrientation(orientation);
-                searchBar.setLayoutParams(compact ? new LinearLayout.LayoutParams(0, -2, 1)
-                        : new LinearLayout.LayoutParams(-1, -2));
-                results.setLayoutParams(compact ? new LinearLayout.LayoutParams(0, -1, 2)
-                        : new LinearLayout.LayoutParams(-1, 0, 1));
-                for (android.view.View control : surroundingControls)
-                    control.setVisibility(compact ? android.view.View.GONE : android.view.View.VISIBLE);
-            }
-            return insets;
-        });
-        picker.requestApplyInsets();
-    }
-
     private void setSearchOpen(boolean open) {
         if (!open && searchRow.getVisibility() != android.view.View.VISIBLE) return;
         android.view.inputmethod.InputMethodManager keyboard =
@@ -1447,7 +1420,7 @@ final class FilesTool implements DesktopSession.Tool {
         });
         TextView summary = new TextView(ui);
         if (publicDownloads) page.addView(summary, page.indexOfChild(actions));
-        arrangeFilterResults(picker, filterBar, search, results, title, scope, actions, summary);
+        FileFilterLayout.arrange(picker, filterBar, search, results, title, scope, actions, summary);
         class Selection {
             long bytes;
             int first, top;
