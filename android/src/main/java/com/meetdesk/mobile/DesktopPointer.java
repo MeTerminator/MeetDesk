@@ -337,6 +337,11 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         if (secondTap) {
             if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
                 int meta = event.getMetaState();
+                // Queued input can reach us before GestureDetector's long-press callback.
+                if (!dragging && event.getEventTime() - event.getDownTime()
+                        >= android.view.ViewConfiguration.getLongPressTimeout()) {
+                    beginDrag(meta);
+                }
                 for (int i = 0; !dragging && i < event.getHistorySize(); i++)
                     dragTo(event.getHistoricalX(i), event.getHistoricalY(i), meta);
                 dragTo(event.getX(), event.getY(), meta);
