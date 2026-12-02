@@ -1238,6 +1238,10 @@ namespace nvhttp {
     // For HTTP requests, use a placeholder MAC address that Moonlight knows to ignore.
     if constexpr (std::is_same_v<SunshineHTTPS, T>) {
       if (std::getenv("MEETDESK_SUNSHINE_SESSION")) {
+        // The supervising host also validates the bitrate before forwarding it to Sunshine.
+        if (std::getenv("MEETDESK_LIVE_500_KBPS")) {
+          tree.put("root.meetdeskMinLiveKbps", 500);
+        }
         for (const auto &app : proc::proc.get_apps()) {
           if (app.name == "Desktop") {
             tree.put("root.meetdeskDesktopAppId", app.id);

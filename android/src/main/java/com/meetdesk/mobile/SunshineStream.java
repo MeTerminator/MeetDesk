@@ -32,6 +32,7 @@ final class SunshineStream implements AutoCloseable {
     final String high444Decoder, hdrDecoder;
     volatile boolean stream10bit, hostHdr;
     volatile int outputTransfer;
+    volatile int minLiveKbps = 1000;
 
     final FrameSequence frames = new FrameSequence();
 
@@ -183,6 +184,7 @@ final class SunshineStream implements AutoCloseable {
         String problem = "";
         try {
             java.util.Map<String, String> info = request("serverinfo");
+            if ("500".equals(info.get("meetdeskMinLiveKbps"))) minLiveKbps = 500;
             if (info.get("appversion") == null) throw new IOException("串流主机未报告版本");
             int app = 0;
             try {

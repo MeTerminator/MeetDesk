@@ -59,6 +59,7 @@ impl Host {
         let mut process = command
             .env("MEETDESK_SUNSHINE_DATA", data.path())
             .env("MEETDESK_SUNSHINE_SESSION", &token)
+            .env("MEETDESK_LIVE_500_KBPS", "1")
             .env("MEETDESK_SUNSHINE_DISPLAY", display)
             .env("MEETDESK_TOUCHSCREEN", if touchscreen { "1" } else { "0" })
             .env("MEETDESK_GAMEPAD", if gamepad { "1" } else { "0" })
@@ -139,7 +140,7 @@ impl Host {
         display: Option<&str>,
     ) -> io::Result<()> {
         if !(5..=crate::meetdesk_video_profile::MAX_VIDEO_FPS).contains(&profile.fps)
-            || !(1000..=crate::meetdesk_video_profile::MAX_VIDEO_MBPS * 1000)
+            || !(500..=crate::meetdesk_video_profile::MAX_VIDEO_MBPS * 1000)
                 .contains(&profile.bitrate_kbps)
         {
             return Ok(());

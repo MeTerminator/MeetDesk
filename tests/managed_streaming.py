@@ -13,7 +13,7 @@ import time
 import xml.etree.ElementTree as xml
 
 
-def test_sunshine(executable):
+def test_sunshine(executable, live_500):
     base_port = 35000 + secrets.randbelow(20000)
     https_port = base_port - 5
     token = secrets.token_hex(32)
@@ -22,6 +22,9 @@ def test_sunshine(executable):
         (data / "apps.json").write_text('{"env":{},"apps":[{"name":"Desktop"}]}')
         environment = dict(os.environ, MEETDESK_SUNSHINE_DATA=directory)
         environment.pop("MEETDESK_SUNSHINE_SESSION", None)
+        environment.pop("MEETDESK_LIVE_500_KBPS", None)
+        if live_500:
+            environment["MEETDESK_LIVE_500_KBPS"] = "1"
         args = [executable, f"port={base_port}", "--meetdesk-display-stream"]
         rejected = subprocess.run(args, env=environment, capture_output=True, timeout=5)
         assert rejected.returncode != 0, "Sunshine started without a session credential"
@@ -79,6 +82,7 @@ def test_sunshine(executable):
                     status, info = request("/serverinfo?uniqueid=test", [token])
                     assert status == 200 and int(desktop_id) > 0
                     assert xml.fromstring(info).findtext("meetdeskDesktopAppId") == desktop_id
+                    assert xml.fromstring(info).findtext("meetdeskMinLiveKbps") == ("500" if live_500 else None)
                     for port in (base_port, base_port + 1):
                         with socket.socket() as client:
                             client.settimeout(0.2)
@@ -86,7 +90,7 @@ def test_sunshine(executable):
                     # Profile commands use the existing process's control pipe.
                     # The server should still accept requests after valid and invalid updates.
                     process.stdin.write(
-                        b"profile 24 8000\nprofile 240 500000\n"
+                        b"video 15 500 640 360 0 0\nprofile 15 499\nprofile 24 8000\nprofile 240 500000\n"
                         b"profile 240 500001\nprofile 241 12000\n"
                         b"display 2\nvideo 44 10000 1280 720 0 1\n"
                         b"video 45 10000 8192 720 0 1\nvideo 46 10000 721 720 0 1\n"
@@ -99,6 +103,8 @@ def test_sunshine(executable):
                     while time.monotonic() < deadline:
                         messages = (data / "test.log").read_text(encoding="utf-8", errors="replace")
                         if changed in messages:
+                            assert "MeetDesk profile requested: 15 FPS, 500 Kbps" in messages
+                            assert "MeetDesk profile requested: 15 FPS, 499 Kbps" not in messages
                             assert "MeetDesk profile requested: 24 FPS, 8000 Kbps" in messages
                             assert "MeetDesk profile requested: 240 FPS, 500000 Kbps" in messages
                             assert "MeetDesk profile requested: 240 FPS, 500001 Kbps" not in messages
@@ -125,5 +131,6 @@ def test_sunshine(executable):
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("Usage: python3 tests/managed_streaming.py /path/to/Sunshine")
-    test_sunshine(Path(sys.argv[1]).resolve())
+    for live_500 in (False, True):
+        test_sunshine(Path(sys.argv[1]).resolve(), live_500)
     print("Managed Sunshine authorization, profile updates and shutdown checks passed.")

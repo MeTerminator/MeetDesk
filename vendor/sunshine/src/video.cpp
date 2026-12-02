@@ -1510,7 +1510,7 @@ namespace video {
    * @param color Request SDR 4:4:4 when supported by the encoder.
    */
   void set_meetdesk_profile(int fps, int bitrate_kbps, int width, int height, int hdr, int color) {
-    if (fps < 5 || fps > 240 || bitrate_kbps < 1000 || bitrate_kbps > 500000) {
+    if (fps < 5 || fps > 240 || bitrate_kbps < 500 || bitrate_kbps > 500000) {
       return;
     }
     if (width < 0 || height < 0 || width > 4096 || height > 4096 || width * height > 3840 * 2160 ||

@@ -1581,9 +1581,8 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private void updateStreamProfile(boolean sizeChanged) {
-        // The host accepts sub-Mbps budgets during negotiation, but its live profile starts at 1000 kbps.
         if (sunshine == null) return;
-        if (!streaming || !peerInfo.getMeetdeskLiveDisplay() || bitrateKbps() < 1000
+        if (!streaming || !peerInfo.getMeetdeskLiveDisplay() || bitrateKbps() < sunshine.minLiveKbps
                 || (sizeChanged && (sunshine.stream444 || sunshine.stream10bit))) {
             requestStream();
             return;
