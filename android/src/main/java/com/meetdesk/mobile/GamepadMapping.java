@@ -150,6 +150,86 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     }
 
     private ScreenKeyLayout overlay;
+    private static final String DEFAULT_LAYOUT = "默认方案";
+    private static final String LAYOUT_NAMES = "screenLayoutNames";
+    private static final String CURRENT_LAYOUT = "currentScreenLayout";
+
+    private String currentLayout() {
+        return prefs.getString(CURRENT_LAYOUT, DEFAULT_LAYOUT);
+    }
+
+    private static String layoutPrefix(String name) {
+        if (DEFAULT_LAYOUT.equals(name)) return "overlay.";
+        String id = java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(
+                name.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        return "namedOverlay." + id + ".";
+    }
+
+    private void applyLayout(android.widget.FrameLayout canvas, SharedPreferences.Editor editor, String name) {
+        if (overlay != null) toggleOverlay(canvas);
+        editor.putString(CURRENT_LAYOUT, name).apply();
+        toggleOverlay(canvas);
+    }
+
+    void selectLayout(android.widget.FrameLayout canvas) {
+        java.util.TreeSet<String> names = new java.util.TreeSet<>(
+                prefs.getStringSet(LAYOUT_NAMES, java.util.Collections.emptySet()));
+        java.util.ArrayList<String> choices = new java.util.ArrayList<>(names);
+        choices.add(0, DEFAULT_LAYOUT);
+        String current = currentLayout();
+        AlertDialog.Builder dialog = new AlertDialog.Builder(ui).setTitle("屏幕按键方案")
+                .setSingleChoiceItems(choices.toArray(new String[0]), choices.indexOf(current), (picker, index) -> {
+                    picker.dismiss();
+                    applyLayout(canvas, prefs.edit(), choices.get(index));
+                })
+                .setPositiveButton("复制为新方案", (picker, which) -> copyLayout(canvas, current, names))
+                .setNegativeButton("关闭", null);
+        if (!DEFAULT_LAYOUT.equals(current)) {
+            dialog.setNeutralButton("删除当前方案", (picker, which) -> ui.trackDesktopDialog(
+                    new AlertDialog.Builder(ui).setMessage("删除「" + current + "」并切换到默认方案？")
+                            .setNegativeButton("取消", null).setPositiveButton("删除", (confirm, ignored) -> {
+                                names.remove(current);
+                                SharedPreferences.Editor editor = prefs.edit().putStringSet(LAYOUT_NAMES, names);
+                                String prefix = layoutPrefix(current);
+                                for (String key : prefs.getAll().keySet())
+                                    if (key.startsWith(prefix)) editor.remove(key);
+                                applyLayout(canvas, editor, DEFAULT_LAYOUT);
+                            }).show()));
+        }
+        ui.trackDesktopDialog(dialog.show());
+    }
+
+    private void copyLayout(android.widget.FrameLayout canvas, String source, java.util.Set<String> names) {
+        android.widget.EditText name = new android.widget.EditText(ui);
+        name.setSingleLine();
+        name.setHint("方案名称");
+        AlertDialog dialog = new AlertDialog.Builder(ui).setTitle("复制「" + source + "」")
+                .setView(name).setNegativeButton("取消", null).setPositiveButton("保存", null).create();
+        ui.trackDesktopDialog(dialog);
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String target = name.getText().toString().trim();
+            if (target.isEmpty() || DEFAULT_LAYOUT.equals(target) || names.contains(target)) {
+                name.setError(target.isEmpty() ? "请输入方案名称" : "该名称已使用");
+                return;
+            }
+            String from = layoutPrefix(source), to = layoutPrefix(target);
+            SharedPreferences.Editor editor = prefs.edit();
+            for (Map.Entry<String, ?> entry : prefs.getAll().entrySet()) {
+                if (!entry.getKey().startsWith(from)) continue;
+                String key = to + entry.getKey().substring(from.length());
+                Object value = entry.getValue();
+                if (value instanceof Float) editor.putFloat(key, (Float) value);
+                else if (value instanceof Integer) editor.putInt(key, (Integer) value);
+                else if (value instanceof Boolean) editor.putBoolean(key, (Boolean) value);
+            }
+            names.add(target);
+            editor.putStringSet(LAYOUT_NAMES, names);
+            dialog.dismiss();
+            applyLayout(canvas, editor, target);
+        });
+    }
+
     private static final int SWIPE_PAD_SLOT = 32;
     private static final int FIRST_SHORTCUT_SLOT = 64;
     private static final String[] SHORTCUTS = {"Alt", "Ctrl", "1", "2", "3", "4", "Esc", "空格", "回车", "左键", "右键", "滚轮"};
@@ -157,7 +237,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     void selectShortcuts(android.widget.FrameLayout canvas) {
         boolean[] selected = new boolean[SHORTCUTS.length];
         for (int i = 0; i < selected.length; i++)
-            selected[i] = prefs.getBoolean("overlay.show." + SHORTCUTS[i], false);
+            selected[i] = prefs.getBoolean(layoutPrefix(currentLayout()) + "show." + SHORTCUTS[i], false);
         ui.trackDesktopDialog(new AlertDialog.Builder(ui)
                 .setTitle("屏幕快捷键")
                 .setMultiChoiceItems(SHORTCUTS, selected, (dialog, index, checked) -> selected[index] = checked)
@@ -165,7 +245,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
                 .setPositiveButton("保存", (dialog, which) -> {
                     SharedPreferences.Editor editor = prefs.edit();
                     for (int i = 0; i < selected.length; i++)
-                        editor.putBoolean("overlay.show." + SHORTCUTS[i], selected[i]);
+                        editor.putBoolean(layoutPrefix(currentLayout()) + "show." + SHORTCUTS[i], selected[i]);
                     editor.apply();
                     if (overlay != null) toggleOverlay(canvas);
                     toggleOverlay(canvas);
@@ -185,7 +265,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
             releaseDeviceKeys(-1);
             return;
         }
-        overlay = new ScreenKeyLayout(ui, prefs);
+        overlay = new ScreenKeyLayout(ui, prefs, layoutPrefix(currentLayout()));
         overlay.setMotionEventSplittingEnabled(true);
         canvas.addView(overlay, new android.widget.FrameLayout.LayoutParams(-1, -1));
         if (swipePadEnabled()) {
@@ -202,7 +282,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
         overlayKey(3, "Y", true, 1, 2);
         int visible = 0;
         for (int i = 0; i < SHORTCUTS.length; i++) {
-            if (prefs.getBoolean("overlay.show." + SHORTCUTS[i], false)) {
+            if (prefs.getBoolean(layoutPrefix(currentLayout()) + "show." + SHORTCUTS[i], false)) {
                 overlayKey(FIRST_SHORTCUT_SLOT + i, SHORTCUTS[i], false, visible % 4, visible / 4);
                 visible++;
             }
@@ -210,12 +290,12 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     }
 
     boolean swipePadEnabled() {
-        return prefs.getBoolean("overlay.swipePad", false);
+        return prefs.getBoolean(layoutPrefix(currentLayout()) + "swipePad", false);
     }
 
     void toggleSwipePad(android.widget.FrameLayout canvas) {
         if (overlay != null) toggleOverlay(canvas);
-        prefs.edit().putBoolean("overlay.swipePad", !swipePadEnabled()).apply();
+        prefs.edit().putBoolean(layoutPrefix(currentLayout()) + "swipePad", !swipePadEnabled()).apply();
         toggleOverlay(canvas);
     }
 

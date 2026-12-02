@@ -43,9 +43,11 @@ final class DesktopPreview extends FrameLayout implements SurfaceHolder.Callback
         action.setText("进入桌面");
         action.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         action.setGravity(Gravity.CENTER);
-        action.setBackgroundColor(0xbb152339);
-        int height = (int) (36 * getResources().getDisplayMetrics().density);
-        addView(action, new LayoutParams(height * 3, height, Gravity.BOTTOM | Gravity.END));
+        action.setBackground(activity.rounded(0xd92a405d, 22));
+        int height = (int) (44 * getResources().getDisplayMetrics().density);
+        LayoutParams enterButton = new LayoutParams(height * 3, height, Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        enterButton.bottomMargin = activity.dp(12);
+        addView(action, enterButton);
         retry = activity.button("重试预览", () -> {
             retryRequired = false;
             viewportChanged();

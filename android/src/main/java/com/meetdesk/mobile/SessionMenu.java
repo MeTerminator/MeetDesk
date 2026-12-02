@@ -30,6 +30,13 @@ final class SessionMenu {
         return defaults;
     }
 
+    private static String pinKey(int index) {
+        // Windows app launch already occupies persisted shortcut 24.
+        if (index == 24) return "screenLayouts";
+        if (index == 25) return "24";
+        return String.valueOf(index);
+    }
+
     static boolean microphonePinned(SharedPreferences prefs) {
         return prefs.getStringSet("controlMenuPins", defaultPins(true)).contains(String.valueOf(MICROPHONE));
     }
@@ -79,7 +86,7 @@ final class SessionMenu {
                         () -> {
                             boolean[] checks = new boolean[actions.length];
                             for (int i = 0; i < actions.length; i++)
-                                checks[i] = pins.contains(String.valueOf(i));
+                                checks[i] = pins.contains(pinKey(i));
                             AlertDialog edit =
                                     new AlertDialog.Builder(ui)
                                             .setTitle("编辑快捷栏")
@@ -92,7 +99,7 @@ final class SessionMenu {
                                                         Set<String> next = new HashSet<>();
                                                         for (int i = 0; i < checks.length; i++)
                                                             if (checks[i])
-                                                                next.add(String.valueOf(i));
+                                                                next.add(pinKey(i));
                                                         prefs.edit()
                                                                 .putStringSet(key, next)
                                                                 .apply();
@@ -118,16 +125,16 @@ final class SessionMenu {
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
         for (int i : first)
-            if (pins.contains(String.valueOf(i))) addShortcut(ui, quick, action(ui, sheet, actions, choose, i, touchRequirement));
+            if (pins.contains(pinKey(i))) addShortcut(ui, quick, action(ui, sheet, actions, choose, i, touchRequirement));
         for (int i = 0; i < actions.length; i++)
-            if (!defaults.contains(String.valueOf(i)) && pins.contains(String.valueOf(i)))
+            if (!defaults.contains(String.valueOf(i)) && pins.contains(pinKey(i)))
                 addShortcut(ui, quick, action(ui, sheet, actions, choose, i, touchRequirement));
 
         String[] groups = {"操作方式", "会话设置", "工具与连接"};
         for (int group = 0; group < (session.control ? groups.length : 1); group++) {
             boolean firstInGroup = true;
             for (int i = 0; i < actions.length; i++) {
-                if (pins.contains(String.valueOf(i)) || (session.control && groupFor(i) != group)) continue;
+                if (pins.contains(pinKey(i)) || (session.control && groupFor(i) != group)) continue;
                 if (firstInGroup && session.control) {
                     TextView label = new TextView(ui);
                     label.setText(groups[group]);
@@ -152,7 +159,7 @@ final class SessionMenu {
 
     private static int groupFor(int index) {
         switch (index) {
-            case 5: case 9: case 12: case 13: case 18: case 20: case 21: case 22: case 23:
+            case 5: case 9: case 12: case 13: case 18: case 20: case 21: case 22: case 23: case 24:
                 return 0;
             case 0: case 1: case 2: case 3: case 4: case 6: case 7: case 14: case MICROPHONE:
                 return 1;

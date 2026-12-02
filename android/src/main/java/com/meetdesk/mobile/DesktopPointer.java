@@ -46,7 +46,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     boolean trackpad, tablet;
     private GestureDetector gestures;
     private View gestureOwner, lastTapSource, pointerView;
-    private boolean dragging, directPressed;
+    private boolean secondTap, dragging, directPressed;
     private int directDevice = Integer.MIN_VALUE, directMeta, touchSlop;
     private float touchX, touchY, downRawX, downRawY;
     private final Runnable holdDirect = this::pressDirect;
@@ -235,25 +235,23 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
                             }
 
                             @Override
-                            public boolean onSingleTapUp(MotionEvent event) {
+                            public boolean onSingleTapConfirmed(MotionEvent event) {
                                 click(1);
                                 return true;
                             }
 
                             @Override
                             public void onLongPress(MotionEvent event) {
-                                if (!dragging) click(2);
+                                if (!secondTap) click(2);
                             }
 
                             @Override
                             public boolean onDoubleTapEvent(MotionEvent event) {
                                 int action = event.getActionMasked();
                                 if (action == MotionEvent.ACTION_DOWN) {
-                                    dragging = true;
+                                    secondTap = true;
                                     dragX = event.getX();
                                     dragY = event.getY();
-                                    session.pointer(0, cursorX, cursorY, event.getMetaState());
-                                    updateButtons(event.getMetaState());
                                 }
                                 return true;
                             }
@@ -319,19 +317,30 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             return true;
         }
         if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_UP
-                || (action == MotionEvent.ACTION_POINTER_DOWN && dragging)) {
+                || (action == MotionEvent.ACTION_POINTER_DOWN && secondTap)) {
             // Once a finger leaves a scroll, the remaining contact must not move the cursor.
             cancelGesture();
             return true;
         }
-        // GestureDetector stops reporting scroll after its long-press timeout.
-        // After the second tap, keep the drag until this contact lifts or cancels.
-        if (dragging) {
+        // Windows maximizes a title bar on the second down. Wait for movement
+        // before deciding whether to send one held button or two complete clicks.
+        if (secondTap) {
             if (action == MotionEvent.ACTION_MOVE) {
-                moveCursor(pointerView, event.getX() - dragX, event.getY() - dragY, event.getMetaState());
+                float dx = event.getX() - dragX, dy = event.getY() - dragY;
+                if (!dragging) {
+                    if (Math.hypot(dx, dy) <= touchSlop) return true;
+                    dragging = true;
+                    session.pointer(0, cursorX, cursorY, event.getMetaState());
+                    updateButtons(event.getMetaState());
+                }
+                moveCursor(pointerView, dx, dy, event.getMetaState());
                 dragX = event.getX();
                 dragY = event.getY();
             } else if (action == MotionEvent.ACTION_UP) {
+                if (!dragging) {
+                    click(1);
+                    click(1);
+                }
                 cancelGesture();
             }
             return true;
@@ -347,6 +356,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private void cancelGesture() {
         gestureOwner = null;
         lastTapSource = null;
+        secondTap = false;
         dragging = false;
         if (gestures != null) {
             long now = android.os.SystemClock.uptimeMillis();
@@ -365,6 +375,13 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
                 session.pointer((bit << 3) | ((state & bit) != 0 ? 1 : 2), cursorX, cursorY, meta);
         }
         pressed = state;
+    }
+
+    void suspendInput() {
+        captureDeadline = 0;
+        pointerView.removeCallbacks(requestCapture);
+        if (pointerView.hasPointerCapture()) pointerView.releasePointerCapture();
+        release();
     }
 
     private void release() {

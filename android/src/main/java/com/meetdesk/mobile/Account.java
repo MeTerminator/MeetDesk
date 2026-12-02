@@ -14,6 +14,10 @@ import java.security.cert.X509Certificate;
 import javax.net.ssl.*;
 
 final class Account {
+    static final class InvalidCredentials extends IOException {
+        InvalidCredentials() { super("账号或密码无效，请重新登录"); }
+    }
+
     final String base;
     String token = "", device;
     JSONObject transport;
@@ -72,6 +76,7 @@ final class Account {
                 }
             }
             int code = connection.getResponseCode();
+            if (code == 401 && path.equals("login")) throw new InvalidCredentials();
             if (code / 100 != 2)
                 throw new IOException(
                         "账号服务返回 "

@@ -51,6 +51,16 @@ public class InteroperabilityTest {
     }
 
     @Test
+    public void automaticLanBitrateScalesWithStreamSizeAndEffectiveFps() {
+        DesktopSession.VideoProfile high = DesktopSession.VideoProfile.HIGH;
+        assertEquals(35, high.defaultMbps(2560, 1440, 60, true));
+        assertEquals(49, high.defaultMbps(2560, 1440, 120, true));
+        assertEquals(150, high.defaultMbps(7680, 4320, 240, true));
+        assertEquals(14, high.defaultMbps(2560, 1440, 120, false));
+        assertEquals(14, high.defaultMbps(0, 0, 60, true));
+    }
+
+    @Test
     public void targetFpsFollowsOnlyTheSelectedDisplay() {
         PeerInfo host = PeerInfo.newBuilder()
                 .addDisplays(DisplayInfo.newBuilder().setMeetdeskRefreshRate(165))

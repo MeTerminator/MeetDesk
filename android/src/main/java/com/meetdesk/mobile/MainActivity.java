@@ -30,6 +30,7 @@ public final class MainActivity extends Activity {
     private Button returnToTerminal;
     private String terminalDevice;
     private DesktopKeyboard desktopKeyboard;
+    private DesktopPointer desktopPointer;
     private GamepadMapping gamepad;
     private View sessionBar, toolbarHandle;
     private DisplaySwitcher displaySwitcher;
@@ -91,7 +92,10 @@ public final class MainActivity extends Activity {
     }
 
     private TextView toolNote;
+    private LinearLayout filePage;
+    private FilesTool fileBrowser;
     private SharedPreferences prefs;
+    private EncryptedPassword savedLogin;
     private LinearLayout page, list;
     private TextView note;
     private Button sharing;
@@ -118,7 +122,8 @@ public final class MainActivity extends Activity {
             pendingFileName = state.getString("fileName");
             pickingFile = true;
         }
-        loginPage();
+        savedLogin = new EncryptedPassword(this, "account-login", "MeetDesk.AccountLogin");
+        loginPage(true);
     }
 
     int dp(float n) {
@@ -145,6 +150,7 @@ public final class MainActivity extends Activity {
         toolbarHandle = null;
         if (desktopKeyboard != null) desktopKeyboard.close();
         desktopKeyboard = null;
+        desktopPointer = null;
         page = new LinearLayout(this);
         page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(16), dp(18), dp(16), dp(10));
@@ -154,6 +160,7 @@ public final class MainActivity extends Activity {
         note.setPadding(0, dp(6), 0, dp(10));
         page.addView(note);
         setContentView(page);
+        if (filePage != null) attachFilePage();
         if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null)
             getWindow().getInsetsController().show(WindowInsets.Type.systemBars());
 
@@ -418,7 +425,7 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void loginPage() {
+    private void loginPage(boolean autoLogin) {
         thumbnails.evictAll();
         page("MeetDesk");
         note.setText("登录自托管账号服务");
@@ -437,6 +444,13 @@ public final class MainActivity extends Activity {
                 });
         EditText username = field("账号", prefs.getString("user", ""), 1);
         EditText password = field("密码", "", 129);
+        CheckBox remember = new CheckBox(this);
+        remember.setText("保存密码，下次自动登录");
+        remember.setChecked(savedLogin.enabled());
+        page.addView(remember);
+        remember.setOnCheckedChangeListener((box, checked) -> {
+            if (!checked) forgetSavedLogin();
+        });
         caButton =
                 button(
                         privateCa == null ? "选用私有 CA" : "移除私有 CA",
@@ -456,47 +470,78 @@ public final class MainActivity extends Activity {
         Button submit = button("登录", () -> {});
         page.addView(submit);
         page.addView(caButton);
-        submit.setOnClickListener(
-                v -> {
-                    String address = server.getText().toString(),
-                            user = username.getText().toString().trim();
-                    String pass = password.getText().toString(), key = installKey();
-                    byte[] ca = privateCa;
-                    submit.setEnabled(false);
-                    note.setText("正在登录…");
-                    io.execute(
-                            () -> {
+        class Login {
+            void start(boolean automatic) {
+                String address = server.getText().toString();
+                String user = username.getText().toString().trim();
+                String entered = password.getText().toString();
+                String key = installKey();
+                boolean save = remember.isChecked();
+                byte[] ca = privateCa;
+                View[] fields = {server, username, password, remember, caButton, submit};
+                for (View field : fields) field.setEnabled(false);
+                note.setText(automatic ? "正在自动登录…" : "正在登录…");
+                io.execute(() -> {
+                    try {
+                        Account next = new Account(address, ca);
+                        String pass = entered;
+                        if (automatic) {
+                            try {
+                                JSONObject stored = new JSONObject(savedLogin.read());
+                                if (!next.base.equals(stored.getString("server"))
+                                        || !user.equals(stored.getString("user")))
+                                    throw new IOException();
+                                pass = stored.getString("password");
+                            } catch (Exception invalid) {
+                                throw new java.security.GeneralSecurityException("请重新输入密码");
+                            }
+                        }
+                        next.login(user, pass, key);
+                        main.post(() -> {
+                            if (isDestroyed() || isFinishing()) {
+                                new Thread(() -> logout(next)).start();
+                                return;
+                            }
+                            if (save && !automatic) {
                                 try {
-                                    Account next = new Account(address, ca);
-                                    next.login(user, pass, key);
-                                    main.post(
-                                            () -> {
-                                                if (isDestroyed() || isFinishing()) {
-                                                    new Thread(() -> logout(next)).start();
-                                                    return;
-                                                }
-                                                account = next;
-                                                prefs.edit()
-                                                        .putString("server", next.base)
-                                                        .putString("user", user)
-                                                        .putString(
-                                                                "ca",
-                                                                ca == null
-                                                                        ? null
-                                                                        : Base64.getEncoder()
-                                                                                .encodeToString(ca))
-                                                        .apply();
-                                                devicesPage();
-                                            });
+                                    savedLogin.save(new JSONObject().put("server", next.base)
+                                            .put("user", user).put("password", entered).toString());
                                 } catch (Exception e) {
-                                    main.post(
-                                            () -> {
-                                                note.setText(e.getMessage());
-                                                submit.setEnabled(true);
-                                            });
+                                    forgetSavedLogin();
+                                    Toast.makeText(MainActivity.this, "已登录，但未能保存密码", Toast.LENGTH_LONG).show();
                                 }
-                            });
+                            }
+                            prefs.edit().putString("server", next.base).putString("user", user)
+                                    .putString("ca", ca == null ? null : Base64.getEncoder().encodeToString(ca))
+                                    .apply();
+                            account = next;
+                            devicesPage();
+                        });
+                    } catch (Exception error) {
+                        main.post(() -> {
+                            if (isDestroyed() || isFinishing()) return;
+                            if (automatic && (error instanceof Account.InvalidCredentials
+                                    || error instanceof java.security.GeneralSecurityException)) {
+                                remember.setChecked(false);
+                            }
+                            for (View field : fields) field.setEnabled(true);
+                            note.setText(error.getMessage());
+                        });
+                    }
                 });
+            }
+        }
+        Login login = new Login();
+        submit.setOnClickListener(v -> login.start(false));
+        if (autoLogin && remember.isChecked()) login.start(true);
+    }
+
+    private void forgetSavedLogin() {
+        try {
+            savedLogin.forget();
+        } catch (Exception error) {
+            Toast.makeText(this, "清理本机登录密钥失败", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void devicesPage() {
@@ -507,7 +552,10 @@ public final class MainActivity extends Activity {
         sharing = null;
         page("可控设备");
         LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.END);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        View heading = page.getChildAt(0);
+        page.removeView(heading);
+        row.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
         row.addView(
                 button(
                         onlineOnly ? "在线设备" : "全部设备",
@@ -519,8 +567,10 @@ public final class MainActivity extends Activity {
                                             onlineOnly = index == 1;
                                             devicesPage();
                                         })));
-        row.addView(button("刷新", this::refresh));
-        page.addView(row);
+        Button refreshButton = button("刷新", this::refresh);
+        refreshButton.setMinWidth(dp(48));
+        row.addView(refreshButton);
+        page.addView(row, 0);
         ScrollView scroll = new ScrollView(this);
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
@@ -583,7 +633,8 @@ public final class MainActivity extends Activity {
                             account = null;
                             main.removeCallbacks(heartbeat);
                             io.execute(() -> logout(old));
-                            loginPage();
+                            if (savedLogin.enabled()) forgetSavedLogin();
+                            loginPage(false);
                         }));
         page.addView(row);
         sharing = button("共享本机屏幕", this::toggleSharing);
@@ -981,15 +1032,19 @@ public final class MainActivity extends Activity {
         back.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         LinearLayout navigation = new LinearLayout(this);
         navigation.setGravity(Gravity.CENTER_VERTICAL);
-        navigation.addView(back);
+        back.setText("‹");
+        back.setTextSize(24);
+        back.setContentDescription("返回我的设备");
+        navigation.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView deviceName = label(name, 21, true);
+        deviceName.setSingleLine();
+        deviceName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        navigation.addView(deviceName, new LinearLayout.LayoutParams(0, -2, 1));
         TextView online = label("在线", 14, true);
-        online.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
         online.setTextColor(0xff176b51);
-        navigation.addView(online, new LinearLayout.LayoutParams(0, -2, 1));
+        navigation.addView(online);
         panel.addView(navigation);
-        TextView deviceName = label(name, 23, true);
-        deviceName.setPadding(0, dp(8), 0, dp(8));
-        panel.addView(deviceName);
+        navigation.setPadding(0, 0, 0, dp(12));
         Account owner = account;
         DesktopPreview preview = new DesktopPreview(this, owner, id, bitmap -> rememberThumbnail(owner, id, bitmap), () -> {
             sheet.dismiss();
@@ -1198,25 +1253,27 @@ public final class MainActivity extends Activity {
     }
 
     private void tool(String id, String name, String mode, FileLocation location) {
+        if (mode.equals("files")) {
+            openFilePage(location == null ? new FileLocation(id, name, "") : location);
+            return;
+        }
         boolean terminal = mode.equals("terminal");
         boolean tunnel = mode.equals("tunnel");
         if (tunnel && tunnelDialogs.containsKey(id)) {
             tunnelDialogs.get(id).show();
             return;
         }
-        if (!terminal && !tunnel && toolSession != null) return;
         if (terminal && terminalDialog != null) {
             if (id.equals(terminalDevice)) terminalDialog.show();
             return;
         }
         Dialog dialog = new Dialog(this);
-        String title = mode.equals("files") ? "文件传输" : mode.equals("terminal") ? "远程终端" : "端口映射";
+        String title = terminal ? "远程终端" : "端口映射";
         dialog.setTitle(title + " · " + name);
         LinearLayout panel = new LinearLayout(this);
         panel.setPadding(dp(12), dp(8), dp(12), dp(8));
         panel.setOrientation(LinearLayout.VERTICAL);
         TextView status = label("正在连接…", 14, false);
-        if (mode.equals("files")) toolNote = status;
         panel.addView(status);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
@@ -1224,21 +1281,6 @@ public final class MainActivity extends Activity {
         LinearLayout terminalActions = terminal ? new LinearLayout(this) : null;
         DesktopSession.Tool controller;
         switch (mode) {
-            case "files":
-                controller =
-                        new FilesTool(
-                                this,
-                                body,
-                                this::chooseUpload,
-                                location == null ? new FileLocation(id, name, "") : location,
-                                new TransferHistory(
-                                        this,
-                                        account.base
-                                                + "|"
-                                                + prefs.getString("user", "")
-                                                + "|"
-                                                + id));
-                break;
             case "terminal":
                 controller = new TerminalTool(this, body, account.base + "|" + account.device + "|" + id, message -> runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show()));
                 break;
@@ -1275,19 +1317,11 @@ public final class MainActivity extends Activity {
                                                             }, dialog::dismiss);
                                                     return;
                                                 }
-                                            } else if (tunnel) {
-                                                if (!tunnelDialogs.remove(id, dialog)) return;
                                             } else {
-                                                if (toolNote != status) return;
-                                                toolSession = null;
-                                                toolNote = null;
+                                                if (!tunnelDialogs.remove(id, dialog)) return;
                                             }
                                             if (isDestroyed() || isFinishing()) return;
                                             dialog.dismiss();
-                                            if (mode.equals("files") && returnFileLocation != null) {
-                                                resumeFileBrowser();
-                                                return;
-                                            }
                                             Toast.makeText(
                                                             MainActivity.this,
                                                             reason,
@@ -1315,12 +1349,6 @@ public final class MainActivity extends Activity {
             actions.addView(button("收起", dialog::hide), new LinearLayout.LayoutParams(0, -2, 1));
             actions.addView(button("断开", active::close), new LinearLayout.LayoutParams(0, -2, 1));
             panel.addView(actions);
-        } else {
-            toolSession = active;
-            dialog.setOnKeyListener((d, key, event) ->
-                    key == KeyEvent.KEYCODE_BACK && event.getAction() == KeyEvent.ACTION_UP
-                            && !event.isCanceled() && ((FilesTool) controller).navigateBack());
-            panel.addView(button("断开", active::close));
         }
         dialog.setContentView(panel);
         dialog.setOnDismissListener(d -> {
@@ -1338,6 +1366,91 @@ public final class MainActivity extends Activity {
         });
         showToolDialog(dialog);
         active.start(null);
+    }
+
+    private void attachFilePage() {
+        if (session == null) page.setVisibility(View.INVISIBLE);
+        page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        page.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+        addContentView(filePage, new ViewGroup.LayoutParams(-1, -1));
+        filePage.requestFocus();
+        filePage.requestApplyInsets();
+    }
+
+    private void openFilePage(FileLocation location) {
+        if (toolSession != null) return;
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackgroundColor(0xfff3f5f8);
+        panel.setClickable(true);
+        panel.setFocusableInTouchMode(true);
+        panel.setPadding(dp(16), dp(10), dp(16), dp(8));
+        if (Build.VERSION.SDK_INT >= 35) panel.setOnApplyWindowInsetsListener((v, insets) -> {
+            android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+            v.setPadding(dp(16) + bars.left, dp(10) + bars.top, dp(16) + bars.right, dp(8) + bars.bottom);
+            return insets;
+        });
+        LinearLayout header = new LinearLayout(this);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        Button back = button("‹", this::backFromFiles);
+        back.setContentDescription("返回");
+        back.setTextSize(24);
+        header.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
+        TextView title = label("文件传输", 22, true);
+        title.setPadding(dp(8), 0, 0, 0);
+        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView device = label(location.name, 15, false);
+        device.setMaxLines(1);
+        device.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        device.setMaxWidth(dp(140));
+        header.addView(device);
+        panel.addView(header);
+        TextView status = label("正在连接…", 14, false);
+        status.setPadding(0, dp(6), 0, dp(8));
+        panel.addView(status);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        panel.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
+        fileBrowser = new FilesTool(this, body, this::chooseUpload, location,
+                new TransferHistory(this, account.base + "|" + prefs.getString("user", "") + "|" + location.device));
+        filePage = panel;
+        toolNote = status;
+        if (gamepad != null) gamepad.focusLost();
+        if (desktopKeyboard != null) desktopKeyboard.release();
+        if (desktopPointer != null) desktopPointer.suspendInput();
+        attachFilePage();
+        toolSession = new DesktopSession(account, location.device, "files", fileBrowser, new DesktopSession.Listener() {
+            public void display(int width, int height) {}
+            public void status(String text) { main.post(() -> status.setText(text)); }
+            public void ended(String reason) {
+                main.post(() -> {
+                    if (filePage != panel) return;
+                    if (panel.getParent() instanceof ViewGroup) ((ViewGroup) panel.getParent()).removeView(panel);
+                    filePage = null;
+                    fileBrowser = null;
+                    toolSession = null;
+                    toolNote = null;
+                    page.setVisibility(View.VISIBLE);
+                    page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+                    page.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+                    if (isFinishing() || isDestroyed()) return;
+                    if (returnFileLocation != null) resumeFileBrowser();
+                    else {
+                        if (foreground && session == null) {
+                            returnToDevice = location.device;
+                            refresh();
+                        }
+                        if (reason != null && !"会话已结束".equals(reason))
+                            Toast.makeText(MainActivity.this, reason, Toast.LENGTH_SHORT).show();
+                    }
+                });
+            }
+        });
+        toolSession.start(null);
+    }
+
+    private void backFromFiles() {
+        if (fileBrowser != null && !fileBrowser.navigateBack()) toolSession.close();
     }
 
     private void closeTunnelDialogs() {
@@ -1682,6 +1795,7 @@ public final class MainActivity extends Activity {
                         });
         DesktopPointer pointer = new DesktopPointer(active, viewport);
         if (control) {
+            desktopPointer = pointer;
             pointer.trackpad(prefs.getBoolean("trackpad", false));
             pointer.attach(video);
             desktopKeyboard = new DesktopKeyboard(active, video);
@@ -1792,13 +1906,13 @@ public final class MainActivity extends Activity {
 
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent event) {
-        if (gamepad != null && hasWindowFocus() && gamepad.button(event)) return true;
+        if (filePage == null && gamepad != null && hasWindowFocus() && gamepad.button(event)) return true;
         return super.dispatchKeyEvent(event);
     }
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if (gamepad != null && hasWindowFocus() && gamepad.motion(event)) return true;
+        if (filePage == null && gamepad != null && hasWindowFocus() && gamepad.motion(event)) return true;
         return super.dispatchGenericMotionEvent(event);
     }
 
@@ -1902,7 +2016,7 @@ public final class MainActivity extends Activity {
                             autoHideToolbar ? "保持工具栏展开" : "自动隐藏工具栏",
                             startMicrophone ? "开启麦克风" : "关闭麦克风",
                             "文件传输", "远程终端", gamepad.toggleLabel(), "端口映射", "手势指南", "屏幕按键布局",
-                            gamepad.swipePadEnabled() ? "切换为四枚方向键" : "切换为八向方向盘", "屏幕快捷键"
+                            gamepad.swipePadEnabled() ? "切换为四枚方向键" : "切换为八向方向盘", "屏幕快捷键", "屏幕按键方案"
                         }
                         : new String[] {
                             "显示",
@@ -2016,6 +2130,9 @@ public final class MainActivity extends Activity {
                                     n -> systemAction(active, n));
                             break;
                         case 24:
+                            gamepad.selectLayout(canvas);
+                            break;
+                        case 25:
                             sessionApps.openInSession(active);
                             break;
                         case 23:
@@ -2227,10 +2344,10 @@ public final class MainActivity extends Activity {
                                 n -> n == 1 ? active.streamStartRequirement() : "",
                                 n -> active.selectKernel(n == 1));
                     } else if (index == 3) {
-                        int[] rates = {0, 8, 14, 30};
-                        String[] labels = {"自动 · 跟随画质档位", "高清", "超清", "原画", "输入自定义码率"};
+                        int[] rates = {0, 8, 14, 30, 80};
+                        String[] labels = {"自动 · 跟随画质与分辨率", "高清", "超清", "原画", "高细节", "输入自定义码率"};
                         for (int i = 0; i < rates.length; i++) {
-                            int rate = i == 0 ? active.videoProfile.defaultMbps() : rates[i];
+                            int rate = i == 0 ? active.defaultBitrateMbps() : rates[i];
                             boolean selected = active.automaticBitrate() ? i == 0 : i > 0 && rate == active.bitrateMbps();
                             labels[i] += " · " + rate + " Mbps（" + hourlyVideoUsage(rate) + "）" + (selected ? " · 当前" : "");
                         }
@@ -2439,7 +2556,8 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
-        if (session != null) leaveDesktop(session);
+        if (filePage != null) backFromFiles();
+        else if (session != null) leaveDesktop(session);
         else if (account != null && profilePage) devicesPage();
         else super.onBackPressed();
     }

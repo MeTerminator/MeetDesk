@@ -10,6 +10,7 @@ final class FileLocation {
 
     final ArrayDeque<FileEntry> downloads = new ArrayDeque<>();
     Uri downloadFolder;
+    boolean browsing;
     final ArrayDeque<FilesTool.DirectoryVisit> previous = new ArrayDeque<>();
     final ArrayDeque<FilesTool.DirectoryVisit> forward = new ArrayDeque<>();
     FilesTool.DirectoryVisit current;

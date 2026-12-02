@@ -190,8 +190,17 @@ final class DesktopSession implements AutoCloseable {
             return Math.min(240, rate);
         }
 
-        int defaultMbps() {
-            return this == BALANCED ? 8 : 14;
+        int defaultMbps(int width, int height, int targetFps, boolean lanStream) {
+            int preset = this == BALANCED ? 8 : 14;
+            if (!lanStream || width <= 0 || height <= 0) return preset;
+            // Sunshine limits the encoded image to 4K pixels and a 4096-pixel long edge.
+            double scale = Math.min(1.0, 4096.0 / Math.max(width, height));
+            double pixels = Math.min(3840.0 * 2160, width * scale * height * scale);
+            // Match the desktop client's pixel budget and sublinear frame-rate scaling.
+            double baseMbps = Math.max(4, pixels / 160_000);
+            double qualityFactor = this == BALANCED ? 1.0 : 1.5;
+            int target = (int) Math.round(baseMbps * Math.sqrt(targetFps / 60.0) * qualityFactor);
+            return Math.min(150, Math.max(preset, target));
         }
 
         static VideoProfile from(String value) {
@@ -211,6 +220,7 @@ final class DesktopSession implements AutoCloseable {
             new java.util.concurrent.atomic.AtomicLong();
     private long sampleStart, previousFrames, previousBytes;
     private volatile String route = "";
+    private volatile boolean lanDirect;
 
     private void route(String text) {
         route = text;
@@ -418,6 +428,7 @@ final class DesktopSession implements AutoCloseable {
                     try {
                         direct.connect(lan.get(i), 0, 750);
                         direct.handshake(peer, Base64.getDecoder().decode(offer.getString("key")));
+                        lanDirect = true;
                         route("局域网直连");
                         return;
                     } catch (Exception e) {
@@ -450,6 +461,7 @@ final class DesktopSession implements AutoCloseable {
         Wire relay = newWire();
         relay.connect(network.getString("relay"), 21117, 4000);
         relay.joinRelay(reply, peer, key, type);
+        lanDirect = false;
         route("加密中继");
     }
 
@@ -980,9 +992,19 @@ final class DesktopSession implements AutoCloseable {
         requestStreamOffer();
     }
 
+    private android.util.Size streamSize() {
+        double scale = Math.min(1, Math.min(4096.0 / Math.max(width, height),
+                Math.sqrt(3840.0 * 2160 / ((double) width * height))));
+        return new android.util.Size(Math.max(2, (int) (width * scale) & ~1),
+                Math.max(2, (int) (height * scale) & ~1));
+    }
+
     private void requestStreamOffer() {
         stopStream();
         if (!useSunshine || !streamStartRequirement().isEmpty()) return;
+        android.util.Size size = streamSize();
+        boolean requestHdr = decoding.getAbilityH265() != 0
+                && hdrDecoder(size.getWidth(), size.getHeight()) != null;
         int round = ++streamRound;
         streamIssue = "正在启动 Sunshine";
         transmit(
@@ -993,6 +1015,7 @@ final class DesktopSession implements AutoCloseable {
                                                 MeetdeskStreamRequest.newBuilder()
                                                         .setId(round)
                                                         .setDisplay(currentDisplay)
+                                                        .setHdr(requestHdr)
                                                         .setBatchVideo(true)
                                                         .setGamepad(control)
                                                         .setTouchscreen(control)))
@@ -1029,16 +1052,9 @@ final class DesktopSession implements AutoCloseable {
                 || sunshine != null) return;
         try {
             int bitrate = bitrateMbps() * 1000;
-            double scale =
-                    Math.min(
-                            1,
-                            Math.min(
-                                    4096.0 / Math.max(width, height),
-                                    Math.sqrt(3840.0 * 2160 / ((double) width * height))));
-            int w = Math.max(2, (int) (width * scale) & ~1);
-            int h = Math.max(2, (int) (height * scale) & ~1);
+            android.util.Size size = streamSize();
             SunshineStream next =
-                    new SunshineStream(this, wire, offer, w, h, targetFps(), bitrate, decoding.getAbilityH265() != 0);
+                    new SunshineStream(this, wire, offer, size.getWidth(), size.getHeight(), targetFps(), bitrate, decoding.getAbilityH265() != 0);
             sunshine = next;
             next.start();
         } catch (SocketException e) {
@@ -1469,7 +1485,11 @@ final class DesktopSession implements AutoCloseable {
     }
 
     int bitrateMbps() {
-        return customMbps > 0 ? customMbps : videoProfile.defaultMbps();
+        return customMbps > 0 ? customMbps : defaultBitrateMbps();
+    }
+
+    int defaultBitrateMbps() {
+        return videoProfile.defaultMbps(width, height, targetFps(), lanDirect && useSunshine && !preview);
     }
 
     boolean automaticBitrate() {
@@ -1524,7 +1544,7 @@ final class DesktopSession implements AutoCloseable {
                 + " Mbps"
                 + "\n" + measuredVideo
                 + (streaming && sunshine != null ? "\nSunshine 码流色彩采样 " + (sunshine.stream444 ? "4:4:4" : "4:2:0") : "")
-                + (streaming && sunshine != null ? "\n" + sunshine.dynamicRange() : "")
+                + (streaming && sunshine != null ? "\n" + sunshine.dynamicRange(preferHdr && hdrDisplay) : "")
                 + (preferHdr && !hdrDisplay ? "\n当前手机屏幕未报告 HDR10 支持" : "")
                 + (decoderComponent.isEmpty() ? "" : "\n解码器 " + decoderComponent)
                 + (decoderNotice.isEmpty() ? "" : "\n" + decoderNotice)

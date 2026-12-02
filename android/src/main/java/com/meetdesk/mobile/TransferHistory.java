@@ -1,6 +1,6 @@
 package com.meetdesk.mobile;
 
-import android.app.AlertDialog;
+import android.widget.*;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.text.format.Formatter;
@@ -90,15 +90,15 @@ final class TransferHistory {
         if (sent.isAttachedToWindow()) binding.onViewAttachedToWindow(sent);
     }
 
-    void show(boolean sent, java.util.function.Consumer<String> open) {
+    void show(LinearLayout page, boolean sent, java.util.function.BiConsumer<String, String> open) {
         JSONArray log = read();
         java.util.ArrayList<String> rows = new java.util.ArrayList<>();
-        java.util.ArrayList<String> files = new java.util.ArrayList<>();
+        java.util.ArrayList<JSONArray> records = new java.util.ArrayList<>();
         for (int i = 0; i < log.length(); i++) {
             JSONArray entry = log.optJSONArray(i);
             if (entry == null || entry.optBoolean(0) != sent) continue;
             String location = entry.optString(4);
-            files.add(location);
+            records.add(entry);
             rows.add(
                     entry.optString(1)
                             + "\n"
@@ -107,15 +107,21 @@ final class TransferHistory {
                             + DateFormat.getDateTimeInstance().format(new Date(entry.optLong(3)))
                             + (sent && !location.isEmpty() ? "\n" + location : ""));
         }
-        AlertDialog.Builder dialog =
-                new AlertDialog.Builder(context).setTitle(sent ? "已发送" : "已接收");
-        if (rows.isEmpty()) dialog.setMessage("暂无传输记录");
-        else dialog.setItems(rows.toArray(new String[0]), (d, position) -> {
-            String file = files.get(position);
+        if (rows.isEmpty()) {
+            TextView empty = new TextView(context);
+            empty.setText("暂无传输记录");
+            page.addView(empty);
+            return;
+        }
+        ListView list = new ListView(context);
+        list.setAdapter(new ArrayAdapter<>(context, android.R.layout.simple_list_item_1, rows));
+        page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            JSONArray record = records.get(position);
+            String file = record.optString(4);
             if (file.isEmpty()) android.widget.Toast.makeText(context, "此记录未保存文件位置",
                     android.widget.Toast.LENGTH_SHORT).show();
-            else open.accept(file);
+            else open.accept(file, record.optString(1));
         });
-        dialog.setPositiveButton("关闭", null).show();
     }
 }

@@ -33,8 +33,18 @@ final class SunshineStream implements AutoCloseable {
     volatile boolean stream10bit, hostHdr;
     volatile int outputTransfer;
 
-    String dynamicRange() {
-        if (!stream10bit) return "码流 SDR · 8 位";
+    private volatile boolean requestedMain10;
+
+    String dynamicRange(boolean explainHdr) {
+        if (!stream10bit) {
+            String detail = "";
+            if (explainHdr) {
+                if (hdrDecoder == null) detail = " · 当前解码配置不支持此分辨率的 HDR10";
+                else if (!requestedMain10) detail = " · 主机未公布 HEVC Main10 编码能力";
+                else detail = " · 已请求 Main10，实际收到 8 位码流";
+            }
+            return "码流 SDR · 8 位" + detail;
+        }
         String transfer = outputTransfer == android.media.MediaFormat.COLOR_TRANSFER_ST2084 ? " · 解码输出 PQ" : "";
         return "HEVC Main10 · 主机 " + (hostHdr ? "HDR" : "SDR") + transfer;
     }
@@ -164,6 +174,7 @@ final class SunshineStream implements AutoCloseable {
             for (byte b : key) hex.append(String.format(java.util.Locale.ROOT, "%02x", b));
             int modes = Integer.parseInt(info.getOrDefault("ServerCodecModeSupport", "1"));
             int formats = videoFormats(modes, hevc, high444Decoder != null, hdrDecoder != null);
+            requestedMain10 = tenBit(formats);
             String path =
                     (running == 0 ? "launch" : "resume")
                             + "?appid="
@@ -178,7 +189,7 @@ final class SunshineStream implements AutoCloseable {
                             + hex
                             + "&rikeyid="
                             + keyId
-                            + (tenBit(formats) ? "&hdrMode=1" : "")
+                            + (requestedMain10 ? "&hdrMode=1" : "")
                             + "&localAudioPlayMode=1&surroundAudioInfo=196610&remoteControllersBitmap=0&gcmap=0&gcpersist=0&corever=1";
             String endpoint = request(path).get("sessionUrl0");
             URI rtsp = new URI(endpoint);

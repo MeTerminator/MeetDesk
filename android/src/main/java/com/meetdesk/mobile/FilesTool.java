@@ -45,6 +45,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final List<FileEntry> listed = new ArrayList<>();
     private final List<FileEntry> matches = new ArrayList<>();
     private String query = "";
+    private String revealDirectory, revealFile;
     private int sortOrder;
     private final EditText path;
     private final ExecutorService files = Executors.newSingleThreadExecutor();
@@ -130,12 +131,18 @@ final class FilesTool implements DesktopSession.Tool {
         }
     }
 
+    private final ScrollView landing;
+    private final LinearLayout browser, recordPage;
+    private final Button useDirectory;
+    private Button pendingPicker, pauseQueue, cancelQueue;
+    private TextView queueContents;
+    private final Button destination;
     private final FileLocation initial;
     private final TransferHistory history;
     private final Button queueButton, upload, create, media;
     private final ArrayDeque<Map.Entry<Uri, String>> waiting = new ArrayDeque<>();
     private final Button batch;
-    private AlertDialog queueDialog, uploadPrompt;
+    private AlertDialog uploadPrompt;
     private boolean readingSelections, paused;
     private Transfer retry;
     private final List<Uri> selections;
@@ -155,11 +162,25 @@ final class FilesTool implements DesktopSession.Tool {
         this.history = history;
         uploadRecovery = ui.getSharedPreferences("upload-recovery", 0);
         this.ui = ui;
+        landing = new ScrollView(ui);
+        body.addView(landing, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout home = new LinearLayout(ui);
+        home.setOrientation(LinearLayout.VERTICAL);
+        landing.addView(home);
+        LinearLayout actions = new LinearLayout(ui);
+        actions.setBaselineAligned(false);
+        home.addView(actions);
+        browser = new LinearLayout(ui);
+        browser.setOrientation(LinearLayout.VERTICAL);
+        body.addView(browser, new LinearLayout.LayoutParams(-1, 0, 1));
+        recordPage = new LinearLayout(ui);
+        recordPage.setOrientation(LinearLayout.VERTICAL);
+        body.addView(recordPage, new LinearLayout.LayoutParams(-1, 0, 1));
         path = new EditText(ui);
         path.setSingleLine();
         path.setHint("远端目录");
         FileControls navigation = new FileControls(ui);
-        body.addView(navigation);
+        browser.addView(navigation);
         navigation.addView(path);
         LinearLayout nav = new LinearLayout(ui);
         navigation.addView(nav);
@@ -199,7 +220,7 @@ final class FilesTool implements DesktopSession.Tool {
         HorizontalScrollView shortcuts = new HorizontalScrollView(ui);
         shortcuts.addView(transfers);
         FileControls operations = new FileControls(ui);
-        body.addView(operations);
+        browser.addView(operations);
         operations.addView(shortcuts);
         batch = ui.button("多选下载", this::selectDownloads);
         transfers.addView(batch);
@@ -225,22 +246,66 @@ final class FilesTool implements DesktopSession.Tool {
         hidden = ui.button("显示隐藏项", () -> browse(directory, !showHidden));
         transfers.addView(hidden);
         LinearLayout records = new LinearLayout(ui);
-        operations.addView(records);
+        records.setOrientation(LinearLayout.VERTICAL);
+        TextView recordsTitle = new TextView(ui);
+        recordsTitle.setText("传输记录");
+        recordsTitle.setTextSize(17);
+        recordsTitle.setTextColor(0xff202936);
+        recordsTitle.setPadding(0, ui.dp(20), 0, ui.dp(8));
+        home.addView(recordsTitle);
+        home.addView(records);
+        destination = ui.button("电脑接收目录", () -> chooseDestination(null));
+        destination.setSingleLine();
+        destination.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        LinearLayout.LayoutParams locationRow = new LinearLayout.LayoutParams(-1, -2);
+        locationRow.topMargin = ui.dp(16);
+        home.addView(destination, locationRow);
+        Button photos = ui.button("发照片或视频", () -> startUpload(media));
+        Button filesButton = ui.button("发送文件", () -> startUpload(upload));
+        Button downloads = ui.button("从电脑下载", () -> showBrowser(true));
+        int[] icons = {android.R.drawable.ic_menu_gallery, R.drawable.device_tool_files, android.R.drawable.stat_sys_download};
+        int index = 0;
+        for (Button action : new Button[]{photos, filesButton, downloads}) {
+            android.graphics.drawable.Drawable icon = ui.getDrawable(icons[index++]).mutate();
+            icon.setTint(0xff275edf);
+            icon.setBounds(0, 0, ui.dp(26), ui.dp(26));
+            action.setCompoundDrawables(null, icon, null, null);
+            action.setCompoundDrawablePadding(ui.dp(8));
+            action.setTextSize(14);
+            action.setPadding(ui.dp(2), ui.dp(14), ui.dp(2), ui.dp(8));
+            LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -2, 1);
+            if (index > 1) cell.setMarginStart(ui.dp(6));
+            actions.addView(action, cell);
+        }
+        useDirectory = ui.button("使用此目录", () -> {
+            Button picker = pendingPicker;
+            showBrowser(false);
+            if (picker != null) picker.performClick();
+        });
+        browser.addView(useDirectory);
         queueButton = ui.button("传输中 · 0", this::showQueue);
-        Button sent = ui.button("已发送", () -> history.show(true, target -> {
+        Button sent = ui.button("已发送", () -> history.show(openRecordPage("已发送"), true, (target, name) -> {
             if (loadingDirectory) ui.toolStatus("正在读取目录，请稍后再试");
-            else browse(target);
+            else {
+                showBrowser(true);
+                revealDirectory = target;
+                revealFile = name;
+                browse(target, showHidden || name.startsWith("."));
+            }
         }));
-        Button received = ui.button("已接收", () -> history.show(false, location -> {
+        Button received = ui.button("已接收", () -> history.show(openRecordPage("已接收"), false, (location, name) -> {
             if (available()) openReceived(Uri.parse(location));
         }));
-        for (Button button : new Button[] {queueButton, received, sent})
-            records.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        for (Button button : new Button[] {queueButton, received, sent}) {
+            button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+            button.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+            records.addView(button, new LinearLayout.LayoutParams(-1, -2));
+        }
         history.bindCounts(sent, received);
         readingSelections = !initial.selections.isEmpty();
         renderQueue();
         FrameLayout contents = new FrameLayout(ui);
-        body.addView(contents, new LinearLayout.LayoutParams(-1, 0, 1));
+        browser.addView(contents, new LinearLayout.LayoutParams(-1, 0, 1));
         entries = new ListView(ui);
         entries.setDivider(null);
         contents.addView(entries);
@@ -250,6 +315,7 @@ final class FilesTool implements DesktopSession.Tool {
         contents.addView(empty);
         entries.setEmptyView(empty);
         entries.setAdapter(rows);
+        showBrowser(initial.browsing);
         showDirectoryLoading(initial.path);
         path.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -260,8 +326,45 @@ final class FilesTool implements DesktopSession.Tool {
         });
     }
 
+    private void startUpload(Button picker) {
+        if (picker.isEnabled()) picker.performClick();
+        else chooseDestination(picker);
+    }
+
+    private void chooseDestination(Button picker) {
+        showBrowser(true);
+        pendingPicker = picker;
+        useDirectory.setText(picker == null ? "使用此接收目录" : "发送到此目录");
+        useDirectory.setVisibility(android.view.View.VISIBLE);
+    }
+
+    private void showBrowser(boolean show) {
+        queueContents = null;
+        pendingPicker = null;
+        recordPage.setVisibility(android.view.View.GONE);
+        useDirectory.setVisibility(android.view.View.GONE);
+        browser.setVisibility(show ? android.view.View.VISIBLE : android.view.View.GONE);
+        landing.setVisibility(show ? android.view.View.GONE : android.view.View.VISIBLE);
+    }
+
+    private LinearLayout openRecordPage(String title) {
+        queueContents = null;
+        landing.setVisibility(android.view.View.GONE);
+        browser.setVisibility(android.view.View.GONE);
+        recordPage.removeAllViews();
+        recordPage.setVisibility(android.view.View.VISIBLE);
+        TextView heading = new TextView(ui);
+        heading.setText(title);
+        heading.setTextSize(20);
+        heading.setTextColor(0xff202936);
+        heading.setPadding(0, ui.dp(8), 0, ui.dp(12));
+        recordPage.addView(heading);
+        return recordPage;
+    }
+
     private FileLocation location(String source) {
         FileLocation location = new FileLocation(initial.device, initial.name, source);
+        location.browsing = browser.getVisibility() == android.view.View.VISIBLE;
         location.previous.addAll(previousVisits);
         location.forward.addAll(nextVisits);
         if (haveDirectory && directory.equals(source)) location.current = new DirectoryVisit(this);
@@ -290,16 +393,15 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private void showQueue() {
-        queueDialog = new AlertDialog.Builder(ui)
-                .setTitle("传输中")
-                .setNeutralButton("全部暂停", null)
-                .setNegativeButton("全部取消", null)
-                .setMessage("")
-                .setPositiveButton("关闭", null)
-                .create();
-        queueDialog.setOnDismissListener(dialog -> queueDialog = null);
-        queueDialog.show();
-        queueDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v -> {
+        openRecordPage("传输中");
+        ScrollView scroll = new ScrollView(ui);
+        queueContents = new TextView(ui);
+        queueContents.setTextSize(16);
+        scroll.addView(queueContents);
+        recordPage.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout controls = new LinearLayout(ui);
+        recordPage.addView(controls);
+        pauseQueue = ui.button("全部暂停", () -> {
             if (paused) {
                 paused = false;
                 Transfer current = job;
@@ -311,7 +413,7 @@ final class FilesTool implements DesktopSession.Tool {
                 renderQueue();
             }
         });
-        queueDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setOnClickListener(v -> {
+        cancelQueue = ui.button("全部取消", () -> {
             new AlertDialog.Builder(ui).setMessage("取消当前文件及队列中所有待传文件？")
                     .setNegativeButton("返回", null)
                     .setPositiveButton("全部取消", (d, which) -> {
@@ -325,6 +427,8 @@ final class FilesTool implements DesktopSession.Tool {
                         renderQueue();
                     }).show();
         });
+        controls.addView(pauseQueue, new LinearLayout.LayoutParams(0, -2, 1));
+        controls.addView(cancelQueue, new LinearLayout.LayoutParams(0, -2, 1));
         renderQueue();
     }
 
@@ -375,10 +479,10 @@ final class FilesTool implements DesktopSession.Tool {
         if (readingSelections) count += initial.selections.size();
         queueButton.setText("传输中 · " + count);
         if (count == 0) paused = false;
-        if (queueDialog == null) return;
-        queueDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setEnabled(count > 0);
-        queueDialog.getButton(AlertDialog.BUTTON_NEGATIVE).setEnabled(count > 0);
-        queueDialog.getButton(AlertDialog.BUTTON_NEUTRAL).setText(paused ? "全部继续" : "全部暂停");
+        if (queueContents == null) return;
+        pauseQueue.setEnabled(count > 0);
+        cancelQueue.setEnabled(count > 0);
+        pauseQueue.setText(paused ? "全部继续" : "全部暂停");
         ArrayList<String> lines = new ArrayList<>();
         if (current != null) {
             long size = current.size;
@@ -395,7 +499,7 @@ final class FilesTool implements DesktopSession.Tool {
             lines.add("断线后，重新连接此设备并下载同一文件可继续传输。");
         if (uploadOffsets && current != null && current.upload && current.received > 0)
             lines.add("断线后，在同一远端目录重新选择原文件，可从主机保留的位置继续发送。");
-        queueDialog.setMessage(lines.isEmpty() ? "暂无进行中的传输" : android.text.TextUtils.join("\n\n", lines));
+        queueContents.setText(lines.isEmpty() ? "暂无进行中的传输" : android.text.TextUtils.join("\n\n", lines));
     }
 
     static String parentDirectory(String path, String separator) {
@@ -416,6 +520,7 @@ final class FilesTool implements DesktopSession.Tool {
         upload.setEnabled(enabled);
         create.setEnabled(enabled);
         media.setEnabled(enabled);
+        useDirectory.setEnabled(enabled);
     }
 
     private String child(String name) {
@@ -573,6 +678,7 @@ final class FilesTool implements DesktopSession.Tool {
     private void displayDirectoryState() {
         boolean editing = !loadingDirectory && !directory.contentEquals(path.getText());
         boolean confirmed = haveDirectory && !loadingDirectory && !editing;
+        destination.setText(haveDirectory ? "电脑接收目录  ·  " + directory : "选择电脑接收目录");
         path.setEnabled(!loadingDirectory);
         go.setEnabled(!loadingDirectory);
         back.setEnabled(!loadingDirectory && !previousVisits.isEmpty());
@@ -605,6 +711,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void directoryFailed(String reason) {
         if (closed) return;
+        revealDirectory = revealFile = null;
         departure = returningTo = null;
         String failed = path.getText().toString();
         finishDirectoryLoad();
@@ -630,8 +737,13 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     boolean navigateBack() {
-        if (closed || previousVisits.isEmpty()) return false;
-        revisit(previousVisits);
+        if (recordPage.getVisibility() == android.view.View.VISIBLE) {
+            showBrowser(false);
+            return true;
+        }
+        if (closed || browser.getVisibility() != android.view.View.VISIBLE) return false;
+        if (previousVisits.isEmpty()) showBrowser(false);
+        else revisit(previousVisits);
         return true;
     }
 
@@ -715,11 +827,25 @@ final class FilesTool implements DesktopSession.Tool {
         listed.clear();
         for (FileEntry item : dir.getEntriesList())
             if (item.getEntryType() == FileType.DirDrive || validName(item.getName())) listed.add(item);
+        boolean revealing = directory.equals(revealDirectory)
+                || (separator.equals("\\") && directory.equalsIgnoreCase(revealDirectory));
+        if (revealing) query = "";
         sortEntries();
         updateMatches(changed);
         finishDirectoryLoad();
         if (restore != null && !matches.isEmpty())
             entries.setSelectionFromTop(Math.min(restore.firstRow, matches.size() - 1), restore.top);
+        if (revealing) {
+            String name = revealFile;
+            revealDirectory = revealFile = null;
+            for (int index = 0; index < matches.size(); index++) {
+                if (matches.get(index).getName().equals(name)) {
+                    entries.setSelectionFromTop(index, 0);
+                    return;
+                }
+            }
+            ui.toolStatus("电脑目录中找不到原文件 · " + name);
+        }
     }
 
     private void sortEntries() {
@@ -1304,7 +1430,6 @@ final class FilesTool implements DesktopSession.Tool {
         if (current != null) current.setUploadPaused(false);
 
         ui.runOnUiThread(() -> {
-            if (queueDialog != null) queueDialog.dismiss();
             if (uploadPrompt != null) uploadPrompt.dismiss();
             if (files.isShutdown()) return;
             Transfer interrupted = job != null ? job : retry;
