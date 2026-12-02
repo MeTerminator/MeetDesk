@@ -158,8 +158,9 @@ final class DesktopSession implements AutoCloseable {
     String launchApp;
 
     enum VideoProfile {
-        VERY_LOW_BANDWIDTH("极弱网 · 15 FPS · 500 kbps", 15, 10, 640),
-        LOW_BANDWIDTH("弱网 · 20 FPS", 20, 15, 960),
+        LOW_BANDWIDTH_TEXT("弱网文字 · 10 FPS · 500 kbps", 10, 40, 1600, 500),
+        VERY_LOW_BANDWIDTH("极弱网 · 15 FPS · 500 kbps", 15, 10, 640, 500),
+        LOW_BANDWIDTH("弱网 · 20 FPS", 20, 15, 960, 1000),
         BALANCED("均衡 · 30 FPS", 30, 0),
         HIGH("高清 · 60 FPS", 60, 135),
         FAST("高刷新率 · 90 FPS", 90, 220),
@@ -171,13 +172,14 @@ final class DesktopSession implements AutoCloseable {
         FOLLOW_DISPLAY("跟随目标显示器", 0, 250);
 
         final String title;
-        final int fps, quality, longEdge;
+        final int fps, quality, longEdge, fixedKbps;
 
         VideoProfile(String title, int fps, int quality) {
-            this(title, fps, quality, 4096);
+            this(title, fps, quality, 4096, 0);
         }
 
-        VideoProfile(String title, int fps, int quality, int longEdge) {
+        VideoProfile(String title, int fps, int quality, int longEdge, int fixedKbps) {
+            this.fixedKbps = fixedKbps;
             this.longEdge = longEdge;
             this.title = title;
             this.fps = fps;
@@ -198,8 +200,7 @@ final class DesktopSession implements AutoCloseable {
         }
 
         int defaultKbps(int width, int height, int targetFps, boolean lanStream) {
-            if (this == VERY_LOW_BANDWIDTH) return 500;
-            if (this == LOW_BANDWIDTH) return 1000;
+            if (fixedKbps > 0) return fixedKbps;
             int preset = this == BALANCED ? 8 : 14;
             if (!lanStream || width <= 0 || height <= 0) return preset * 1000;
             // Sunshine limits the encoded image to 4K pixels and a 4096-pixel long edge.
@@ -1640,7 +1641,7 @@ final class DesktopSession implements AutoCloseable {
 
     void setProfile(VideoProfile profile) {
         videoProfile = profile;
-        if (profile == VideoProfile.LOW_BANDWIDTH || profile == VideoProfile.VERY_LOW_BANDWIDTH) customMbps = 0;
+        if (profile.fixedKbps > 0) customMbps = 0;
         ui.fps(targetFps());
         if (sunshine != null) requestStream();
         configure(qualityOptions().setCustomFps(rustDeskFps()));
