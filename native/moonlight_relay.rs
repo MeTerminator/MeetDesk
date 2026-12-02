@@ -71,7 +71,7 @@ impl Queued {
     pub(super) fn into_live_message(self) -> Option<Message> {
         if let Some(video) = self.video {
             if video.since.elapsed() >= VIDEO_QUEUE_BUDGET {
-                video.stats.rejected.fetch_add(video.bytes, Relaxed);
+                video.stats.expired.fetch_add(video.bytes, Relaxed);
                 return None;
             }
         }
@@ -148,6 +148,14 @@ pub(super) fn payload(msg: &Message) -> Option<&Bytes> {
 struct VideoQueueStats {
     received: AtomicU64,
     rejected: AtomicU64,
+    expired: AtomicU64,
+}
+
+#[derive(Default)]
+pub(super) struct VideoQueueBytes {
+    pub received: u64,
+    pub rejected: u64,
+    pub expired: u64,
 }
 
 #[derive(Clone)]
@@ -300,9 +308,13 @@ impl Relay {
         Ok(relay)
     }
 
-    pub(super) fn video_queue_bytes(&self) -> (u64, u64) {
+    pub(super) fn video_queue_bytes(&self) -> VideoQueueBytes {
         let stats = &self.output.video_queue;
-        (stats.received.load(Relaxed), stats.rejected.load(Relaxed))
+        VideoQueueBytes {
+            received: stats.received.load(Relaxed),
+            rejected: stats.rejected.load(Relaxed),
+            expired: stats.expired.load(Relaxed),
+        }
     }
 
     pub(super) fn receive(&self, bytes: &Bytes) {
@@ -561,7 +573,8 @@ mod tests {
         );
         output.video(VIDEO_BATCH, &[0, 1, 42]).unwrap();
         assert!(queue.try_recv().unwrap().into_live_message().is_some());
-        assert_eq!(output.video_queue.rejected.load(Relaxed), 5 + 256 * 3);
+        assert_eq!(output.video_queue.rejected.load(Relaxed), 256 * 3);
+        assert_eq!(output.video_queue.expired.load(Relaxed), 5);
         drop(queue);
         assert!(output.video(DATAGRAM, b"closed").is_err());
     }

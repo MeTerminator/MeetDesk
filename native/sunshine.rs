@@ -11,7 +11,7 @@ use hbb_common::{
     tokio::{self, io::AsyncWriteExt, net::TcpStream, process::Command, time},
 };
 
-use crate::meetdesk_moonlight_relay::{endpoint, Relay, Sender, TCP, UDP};
+use crate::meetdesk_moonlight_relay::{endpoint, Relay, Sender, VideoQueueBytes, TCP, UDP};
 
 pub(super) struct Host {
     debug_offset: u64,
@@ -126,7 +126,7 @@ impl Host {
         Some([number("target=")?, number("capture_fps=")?, number("encode_fps=")?])
     }
 
-    pub(super) fn video_queue_bytes(&self) -> (u64, u64) {
+    pub(super) fn video_queue_bytes(&self) -> VideoQueueBytes {
         self.relay.video_queue_bytes()
     }
 

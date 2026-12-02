@@ -1,3 +1,4 @@
+use crate::meetdesk_moonlight_relay::VideoQueueBytes;
 use std::{
     fs::{self, OpenOptions}, io::Write, path::PathBuf,
     sync::atomic::{AtomicU32, Ordering}, time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -31,7 +32,17 @@ struct Sample {
     codec: Option<f64>, paint_fps: Option<f64>, yuv444: Option<bool>, hardware_decode: Option<bool>,
     hardware_encode: Option<bool>, target_fps: Option<f64>, capture_fps: Option<f64>, encode_fps: Option<f64>,
     relay_video_bytes: Option<u64>, relay_queue_drop_bytes: Option<u64>,
+    relay_queue_reject_bytes: Option<u64>, relay_queue_expired_bytes: Option<u64>,
     width: Option<u32>, height: Option<u32>, requested_kbps: Option<u32>,
+}
+
+impl Sample {
+    fn set_queue_bytes(&mut self, bytes: VideoQueueBytes) {
+        self.relay_video_bytes = Some(bytes.received);
+        self.relay_queue_drop_bytes = Some(bytes.rejected + bytes.expired);
+        self.relay_queue_reject_bytes = Some(bytes.rejected);
+        self.relay_queue_expired_bytes = Some(bytes.expired);
+    }
 }
 
 #[derive(Serialize, Deserialize)]
@@ -92,7 +103,7 @@ impl Endpoint {
         })();
         if let Err(e) = result { hbb_common::log::warn!("Session diagnostic write failed: {e}"); }
     }
-    pub(crate) fn poll(&mut self, relay_bytes: Option<(u64, u64)>) -> Option<Message> {
+    pub(crate) fn poll(&mut self, relay_bytes: Option<VideoQueueBytes>) -> Option<Message> {
         if !self.due(if self.enabled || self.remote { 1000 } else { 3000 }) { return None; }
         self.last = Some(Instant::now());
         self.enabled = self.active_here();
@@ -103,12 +114,13 @@ impl Endpoint {
             let mut next = || fields.next().and_then(|v| v.parse::<f64>().ok()).filter(|v| v.is_finite() && *v >= 0.0);
             let mode = crate::meetdesk_moonlight::video_mode();
             let paint = PAINT_TENTHS.load(Ordering::Relaxed);
-            let (received, dropped) = relay_bytes.unzip();
-            Sample { relay_video_bytes: received, relay_queue_drop_bytes: dropped, output_fps:next(), mbps:next(), rtt_ms:next(), lost_frames_pct:next(),
+            let mut sample = Sample { output_fps:next(), mbps:next(), rtt_ms:next(), lost_frames_pct:next(),
                 decode_ms:next(), assembly_ms:next(), host_processing_ms:next(), codec:next(),
                 yuv444:mode.map(|m| m.1), hardware_decode:mode.and_then(|m| m.2),
                 hardware_encode:mode.and_then(|m| m.3), paint_fps:(paint != u32::MAX).then_some(paint as f64 / 10.0),
-                ..Sample::default() }
+                ..Sample::default() };
+            if let Some(bytes) = relay_bytes { sample.set_queue_bytes(bytes); }
+            sample
         });
         let packet = self.packet(sample);
         self.record(&packet, "controller");
@@ -127,9 +139,7 @@ impl Endpoint {
             self.record(&peer, "controller");
             let mut sample = Sample::default();
             if let Some(host) = host {
-                let (received, rejected) = host.video_queue_bytes();
-                sample.relay_video_bytes = Some(received);
-                sample.relay_queue_drop_bytes = Some(rejected);
+                sample.set_queue_bytes(host.video_queue_bytes());
                 if let Some([target, capture, encoded]) = host.debug_frames() {
                     sample.target_fps = Some(target);
                     sample.capture_fps = Some(capture);
@@ -172,10 +182,20 @@ mod tests {
     fn exchange(viewer: &mut Endpoint, host: &mut Endpoint) {
         viewer.last = None;
         host.last = None;
-        let msg = payload(viewer.poll(Some((8192, 128))).unwrap());
+        let msg = payload(viewer.poll(Some(VideoQueueBytes { received: 8192, rejected: 96, expired: 32 })).unwrap());
         let reply = payload(host.respond(&msg, None).unwrap());
         viewer.receive(&reply);
         viewer.receive(&reply); // replay must not duplicate a sample
+    }
+
+    #[test]
+    fn older_queue_totals_leave_drop_causes_unknown() {
+        let sample: Sample = serde_json::from_str(
+            r#"{"relay_video_bytes":8192,"relay_queue_drop_bytes":128}"#,
+        ).unwrap();
+        assert_eq!(sample.relay_queue_drop_bytes, Some(128));
+        assert_eq!(sample.relay_queue_reject_bytes, None);
+        assert_eq!(sample.relay_queue_expired_bytes, None);
     }
 
     #[test]
@@ -200,6 +220,8 @@ mod tests {
             assert!(snapshot.contains("\"source\":\"host\""));
             assert!(snapshot.contains("\"relay_video_bytes\":8192"));
             assert!(snapshot.contains("\"relay_queue_drop_bytes\":128"));
+            assert!(snapshot.contains("\"relay_queue_reject_bytes\":96"));
+            assert!(snapshot.contains("\"relay_queue_expired_bytes\":32"));
             fs::remove_file(flag).unwrap();
             exchange(&mut viewer, &mut host);
             let sizes = (fs::metadata(&viewer_log).unwrap().len(), fs::metadata(&host_log).unwrap().len());
