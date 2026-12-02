@@ -156,7 +156,7 @@ final class DesktopSession implements AutoCloseable {
         return streamIssue;
     }
 
-    private volatile String codecName = "";
+    private volatile String decoderMime = "";
     private Thread outputThread;
     private volatile boolean stopOutput;
     private volatile RuntimeException decodeError;
@@ -269,7 +269,7 @@ final class DesktopSession implements AutoCloseable {
                 "送入解码器 %.1f FPS · 实际呈现 %.1f FPS\n视频数据 %s", inputFps, fps, bitrate);
         String sample = String.format(java.util.Locale.ROOT, "%s · %s · %.1f FPS · ", route,
                 outputSize.isEmpty() ? "等待画面尺寸" : outputSize, fps);
-        String codec = " · " + kernel() + " " + codecName;
+        String codec = " · " + kernel() + " " + codecName();
         ui.status(decoderNotice.isEmpty() ? sample + bitrate + codec : decoderNotice);
         if (android.util.Log.isLoggable("MeetDeskVideo", android.util.Log.DEBUG)) {
             double mbps = (bytes - previousBytes) * 0.008 / interval;
@@ -932,7 +932,7 @@ final class DesktopSession implements AutoCloseable {
         if (decoder != null
                 && (decoderWidth != w
                         || decoderHeight != h
-                        || !mime.equals(decoder.getInputFormat().getString(MediaFormat.KEY_MIME))))
+                        || !mime.equals(decoderMime)))
             releaseDecoder();
         if (decoder == null) {
             if (!key) return false;
@@ -967,7 +967,7 @@ final class DesktopSession implements AutoCloseable {
             decoder.configure(format, videoSurface, null, 0);
             decoderWidth = w;
             decoderHeight = h;
-            codecName = mime.substring(6);
+            decoderMime = mime;
             decoder.setOnFrameRenderedListener(
                     (codec, presentationUs, time) -> {
                         if (rendered.incrementAndGet() == 1 && !isClosed()) ui.firstFrame();
@@ -1281,6 +1281,11 @@ final class DesktopSession implements AutoCloseable {
         }
     }
 
+    private String codecName() {
+        String mime = decoderMime;
+        return mime.isEmpty() ? "" : mime.substring("video/".length());
+    }
+
     private void releaseDecoder() {
         stopOutput = true;
         boolean interrupted = false;
@@ -1293,7 +1298,7 @@ final class DesktopSession implements AutoCloseable {
         }
         outputThread = null;
         outputSize = "";
-        codecName = "";
+        decoderMime = "";
         decoderComponent = "";
         if (decoder != null) {
             decoder.release();
@@ -1586,6 +1591,7 @@ final class DesktopSession implements AutoCloseable {
 
     synchronized void setBitrateKbps(int rate) {
         if (rate != 0 && (rate < 500 || rate > 500_000)) throw new IllegalArgumentException("bitrate out of range");
+        if (customKbps == rate) return;
         customKbps = rate;
         updateStreamProfile(false);
         configure(qualityOptions());
@@ -1659,7 +1665,7 @@ final class DesktopSession implements AutoCloseable {
         return route
                 + " · "
                 + kernel()
-                + (codecName.isEmpty() ? " · 等待视频帧" : " " + codecName)
+                + (decoderMime.isEmpty() ? " · 等待视频帧" : " " + codecName())
                 + "\n"
                 + width
                 + " × "
