@@ -981,7 +981,7 @@ protected:
       }
       localVersion = text(event, "version");
       const int mbps = number(event, "targetMbps");
-      const bool custom = event["customBitrate"].toBool(mbps > 0 && mbps != 8 && mbps != 14 && mbps != 30);
+      const bool custom = event["customBitrate"].toBool(mbps > 0 && mbps != 1 && mbps != 8 && mbps != 14 && mbps != 30);
       lastCustomBitrate = qBound(1, event["customMbps"].toInt(custom ? mbps : 20), maxBitrate);
       setBitrateLabel(mbps, custom);
       setFrameRateLabel(number(event, "targetFps"));
@@ -1246,13 +1246,15 @@ private:
 #ifdef Q_OS_WIN
     quality->setMinimumWidth(310);
 #endif
-    const std::array<std::pair<const char*, int>, 4> presets{
-      { { "自动", 0 }, { "原画 30M", 30 }, { "超清 14M", 14 }, { "高清 8M", 8 } }
+    const std::array<std::pair<const char*, int>, 5> presets{
+      { { "自动", 0 }, { "原画 30M", 30 }, { "超清 14M", 14 }, { "高清 8M", 8 }, { "弱网 1M", 1 } }
     };
     for (const auto& [name, mbps] : presets) {
       auto* preset = quality->addAction(QString::fromUtf8(name), this, [this, value = mbps] {
         setBitrate(value);
       });
+      if (mbps == 1)
+        preset->setProperty("subtitle", "Moonlight 长边最高 960 像素，自动帧率最高 20 fps");
       preset->setData(mbps);
       preset->setCheckable(true);
       bitratePresets.append(preset);

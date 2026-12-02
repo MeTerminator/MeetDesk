@@ -11,6 +11,7 @@ pub(crate) struct VideoProfile {
     auto_percent: u32,
     pub(crate) delivery_cap_kbps: u32,
     low_latency: bool,
+    weak_network: bool,
 }
 
 pub(crate) const MAX_VIDEO_FPS: u32 = 240;
@@ -83,16 +84,21 @@ impl VideoProfile {
             auto_percent,
             delivery_cap_kbps: MAX_VIDEO_MBPS * 1000,
             low_latency: quality == "low",
+            weak_network: preset == "1",
         }
     }
 
     pub(crate) fn size(self, (w, h): (u32, u32)) -> (u32, u32) {
-        // Limit pixels per frame on the latency preset to reduce encode, decode and copy time.
-        let scale = if self.low_latency {
-            (2560.0 / f64::from(w.max(h))).min(1.0)
+        // Scale the encoded image only. The remote desktop retains its geometry.
+        let longest = w.max(h);
+        let limit = if self.weak_network {
+            960
+        } else if self.low_latency {
+            2560
         } else {
-            1.0
+            longest
         };
+        let scale = f64::from(longest.min(limit)) / f64::from(longest.max(1));
         (
             ((f64::from(w) * scale) as u32 & !1).max(2),
             ((f64::from(h) * scale) as u32 & !1).max(2),
@@ -154,5 +160,15 @@ mod tests {
         assert_eq!(low.size((3840, 2160)), (2560, 1440));
         assert_eq!(low.size((1920, 1080)), (1920, 1080));
         assert_eq!(auto.size(portrait), (2160, 3840));
+        let weak = VideoProfile::from_options("custom", |key| {
+            if key == "meetdesk-bitrate-preset" {
+                "1".into()
+            } else {
+                String::new()
+            }
+        });
+        assert_eq!(weak.size((2560, 1440)), (960, 540));
+        assert_eq!(weak.size((1080, 1920)), (540, 960));
+        assert_eq!(weak.size((640, 480)), (640, 480));
     }
 }

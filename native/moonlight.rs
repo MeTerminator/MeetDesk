@@ -332,7 +332,16 @@ impl LatencyControl {
             profile.delivery_cap_kbps = self.delivery_cap_kbps;
         }
         if profile.automatic_fps {
-            profile.fps = profile.fps.min([30, 45, 60, 120, MAX_VIDEO_FPS][self.level]);
+            // Leave more bits for each frame on constrained links. A manual FPS
+            // choice takes precedence over both the bandwidth and latency limits.
+            let budget_kbps = if profile.mbps == 0 {
+                self.delivery_cap_kbps
+            } else {
+                profile.mbps * 1000
+            };
+            let bandwidth_fps = (budget_kbps / 50).max(20);
+            profile.fps = profile.fps.min(bandwidth_fps)
+                .min([30, 45, 60, 120, MAX_VIDEO_FPS][self.level]);
         }
         profile
     }
@@ -838,6 +847,25 @@ mod tests {
             control.observe(sequence, "48 3.8 1 0 5", 60);
         }
         assert_eq!(control.level, 2);
+    }
+
+    #[test]
+    fn low_bandwidth_preserves_frame_detail_unless_fps_is_explicit() {
+        let control = LatencyControl::default();
+        let mut profile = VideoProfile::from_options("custom", |_| String::new());
+        profile.fps = 144;
+        profile.mbps = 1;
+        let weak = control.apply(profile);
+        assert_eq!((weak.fps, weak.bitrate_kbps((1920, 1080))), (20, 1000));
+        assert_eq!(weak.size((1920, 1080)), (1920, 1080));
+        profile.automatic_fps = false;
+        assert_eq!(control.apply(profile).fps, 144);
+
+        profile.mbps = 0;
+        profile.automatic_fps = true;
+        let constrained = LatencyControl { delivery_cap_kbps: 2000, ..Default::default() };
+        assert_eq!(constrained.apply(profile).fps, 40);
+        assert_eq!(control.apply(profile).fps, 144);
     }
 
     #[test]

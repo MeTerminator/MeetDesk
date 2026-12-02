@@ -967,7 +967,7 @@ pub(crate) fn run(
         session.get_option(key.into())
     });
     let preset = session.get_option("meetdesk-bitrate-preset".into());
-    let custom_bitrate = preset == "custom" || !matches!(profile.mbps, 0 | 8 | 14 | 30);
+    let custom_bitrate = preset == "custom" || !matches!(profile.mbps, 0 | 1 | 8 | 14 | 30);
     let saved_custom_mbps = session
         .get_option("meetdesk-bitrate-mbps".into())
         .parse::<u32>()

@@ -134,6 +134,8 @@ Sunshine、Moonlight Qt 及各自使用的 GameStream 协议源码保存在 `ven
 
 控制中心中的目标码率、帧率和被控端分辨率对两个内核生效。RustDesk 按屏幕尺寸将目标码率转换为编码质量，且仍会根据链路自适应。Moonlight 将目标传给 Sunshine，解码后的画面交由同一个会话窗口显示。当前 Sunshine 视频仍通过 GameStream 封装，数据经过现有的加密 RustDesk 会话，RustDesk 自身的视频编码路径可随时接续。
 
+桌面会话的「控制中心 → 画质 → 弱网 1M」适合带宽紧张时操作。Moonlight 保持桌面比例，将视频长边限制为 960 像素；使用自动帧率时最高 20 fps。需要看小字时，可切到「自定义码率」并设为 1 Mbps，以原有串流尺寸发送。手动指定帧率会覆盖自动帧率限制。
+
 ```sh
 bash tools/build-streaming.sh all
 ```
