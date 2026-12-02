@@ -113,6 +113,10 @@ final class DesktopSession implements AutoCloseable {
     private volatile String outputSize = "";
     volatile SunshineStream sunshine;
     private int streamRound;
+    private android.util.Size liveStreamSize;
+    private boolean resizingStream;
+    private final Runnable verifyStreamSize = this::checkStreamSize;
+
     private int portRetries;
     private boolean secureDesktop, useSunshine = true;
     private volatile boolean streaming;
@@ -1039,6 +1043,9 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private synchronized void stopStream() {
+        main.removeCallbacks(verifyStreamSize);
+        liveStreamSize = null;
+        resizingStream = false;
         SunshineStream old = sunshine;
         sunshine = null;
         if (old != null) old.close();
@@ -1110,6 +1117,13 @@ final class DesktopSession implements AutoCloseable {
                 if (!key) return false;
                 releaseDecoder();
             }
+            // Moonlight's setup dimensions describe the original RTSP negotiation.
+            // Keep decoding the old format until an IDR can initialize the resized decoder.
+            if (liveStreamSize != null) {
+                if (!key && decoder == null) return false;
+                w = key ? liveStreamSize.getWidth() : decoderWidth;
+                h = key ? liveStreamSize.getHeight() : decoderHeight;
+            }
             if (!decode(
                     hevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC,
                     data,
@@ -1138,7 +1152,12 @@ final class DesktopSession implements AutoCloseable {
 
     synchronized void streamEnded(SunshineStream source, String reason) {
         if (sunshine != source) return;
+        boolean resizeFailed = resizingStream && !hasRequestedSize();
         stopStream();
+        if (resizeFailed && !isClosed()) {
+            requestStream();
+            return;
+        }
         if (!isClosed()) {
             streamFailure(reason);
             transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
@@ -1547,20 +1566,36 @@ final class DesktopSession implements AutoCloseable {
         configure(qualityOptions());
     }
 
+    private boolean hasRequestedSize() {
+        return outputSize.equals(liveStreamSize.getWidth() + " × " + liveStreamSize.getHeight());
+    }
+
+    private synchronized void checkStreamSize() {
+        if (!resizingStream || isClosed()) return;
+        resizingStream = false;
+        if (!hasRequestedSize()) requestStream();
+    }
+
     private void updateStreamProfile(boolean sizeChanged) {
         // The host accepts sub-Mbps budgets during negotiation, but its live profile starts at 1000 kbps.
-        if (!sizeChanged && sunshine != null && streaming && peerInfo.getMeetdeskLiveDisplay() && bitrateKbps() >= 1000) {
-            transmit(
-                    Message.newBuilder()
-                            .setMisc(
-                                    Misc.newBuilder()
-                                            .setMeetdeskStreamProfile(
-                                                    MeetdeskStreamProfile.newBuilder()
-                                                            .setId(streamRound)
-                                                            .setFps(targetFps())
-                                                            .setBitrateKbps(bitrateKbps())))
-                            .build());
-        } else if (sunshine != null) requestStream();
+        if (sunshine == null) return;
+        if (!streaming || !peerInfo.getMeetdeskLiveDisplay() || bitrateKbps() < 1000
+                || (sizeChanged && (sunshine.stream444 || sunshine.stream10bit))) {
+            requestStream();
+            return;
+        }
+        MeetdeskStreamProfile.Builder profile = MeetdeskStreamProfile.newBuilder()
+                .setId(streamRound).setFps(targetFps()).setBitrateKbps(bitrateKbps());
+        if (sizeChanged) {
+            liveStreamSize = streamSize();
+            resizingStream = true;
+            main.removeCallbacks(verifyStreamSize);
+            main.postDelayed(verifyStreamSize, 5000);
+        }
+        // Include the size on subsequent bitrate updates so the host keeps the resize.
+        if (liveStreamSize != null)
+            profile.setWidth(liveStreamSize.getWidth()).setHeight(liveStreamSize.getHeight());
+        transmit(Message.newBuilder().setMisc(Misc.newBuilder().setMeetdeskStreamProfile(profile)).build());
     }
 
     private OptionMessage.Builder qualityOptions() {
