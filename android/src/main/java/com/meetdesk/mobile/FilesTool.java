@@ -1041,10 +1041,24 @@ final class FilesTool implements DesktopSession.Tool {
         FileLocation destination = location(directory);
         LinearLayout page = openRecordPage("选择要下载的文件");
         selectingDownloads = true;
+        TextView source = new TextView(ui);
+        source.setText("电脑目录  " + directory);
+        source.setSingleLine();
+        source.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        source.setTextColor(0xff536273);
+        page.addView(source);
         ListView list = new ListView(ui);
         list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
         String[] names = candidates.stream().map(FileEntry::getName).toArray(String[]::new);
-        list.setAdapter(new ArrayAdapter<>(ui, android.R.layout.simple_list_item_multiple_choice, names));
+        list.setAdapter(new ArrayAdapter<String>(ui, android.R.layout.simple_list_item_multiple_choice, names) {
+            @Override public android.view.View getView(int position, android.view.View recycled,
+                                                       android.view.ViewGroup parent) {
+                CheckedTextView row = (CheckedTextView) super.getView(position, recycled, parent);
+                row.setSingleLine();
+                row.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+                return row;
+            }
+        });
         for (int i = 0; i < names.length; i++)
             if (initial.checkedDownloads.contains(names[i])) list.setItemChecked(i, true);
         page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
@@ -1058,21 +1072,36 @@ final class FilesTool implements DesktopSession.Tool {
                 if (list.isItemChecked(i)) destination.downloads.add(candidates.get(i));
             if (!destination.downloads.isEmpty()) ui.chooseDownloadFolder(destination);
         });
-        Runnable update = () -> {
-            int count = list.getCheckedItemCount();
-            all.setText(count == candidates.size() ? "取消全选" : "全选");
-            save.setText("选择保存目录 · " + count);
-            save.setEnabled(count > 0);
-        };
+        class Selection {
+            long bytes;
+            void update() {
+                int count = list.getCheckedItemCount();
+                all.setText(count == candidates.size() ? "取消全选" : "全选");
+                String size = android.text.format.Formatter.formatShortFileSize(ui, bytes);
+                save.setText(count == 0 ? "选择保存目录 · 0" : "选择保存目录 · " + count + "项 · " + size);
+                save.setEnabled(count > 0);
+            }
+        }
+        Selection selection = new Selection();
+        for (int i = 0; i < candidates.size(); i++)
+            if (list.isItemChecked(i)) selection.bytes += candidates.get(i).getSize();
         all.setOnClickListener(v -> {
             boolean select = list.getCheckedItemCount() != candidates.size();
-            for (int i = 0; i < candidates.size(); i++) list.setItemChecked(i, select);
-            update.run();
+            selection.bytes = 0;
+            for (int i = 0; i < candidates.size(); i++) {
+                list.setItemChecked(i, select);
+                if (select) selection.bytes += candidates.get(i).getSize();
+            }
+            selection.update();
         });
-        list.setOnItemClickListener((parent, view, position, id) -> update.run());
+        list.setOnItemClickListener((parent, view, position, id) -> {
+            long size = candidates.get(position).getSize();
+            selection.bytes += list.isItemChecked(position) ? size : -size;
+            selection.update();
+        });
         actions.addView(all, new LinearLayout.LayoutParams(-2, -2));
         actions.addView(save, new LinearLayout.LayoutParams(0, -2, 1));
-        update.run();
+        selection.update();
     }
 
     private void startDownload(String full, FileEntry entry, Uri folder, DownloadPart previous) {
