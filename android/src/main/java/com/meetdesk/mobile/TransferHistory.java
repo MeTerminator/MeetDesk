@@ -123,7 +123,22 @@ final class TransferHistory {
         if (view.isAttachedToWindow()) binding.onViewAttachedToWindow(view);
     }
 
-    void show(LinearLayout page, boolean sent, java.util.function.BiConsumer<String, String> open) {
+    static final class Position {
+        final String query;
+        final int row, offset;
+
+        Position(SearchView search, ListView list) {
+            query = search.getQuery().toString();
+            row = list.getFirstVisiblePosition();
+            offset = list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop();
+        }
+    }
+
+    interface OpenRecord {
+        void open(String file, String name, Position position);
+    }
+
+    void show(LinearLayout page, boolean sent, Position restore, OpenRecord open) {
         DateFormat date = DateFormat.getDateTimeInstance();
         ArrayAdapter<JSONArray> rows = new ArrayAdapter<JSONArray>(context, R.layout.transfer_history_row) {
             @Override public View getView(int position, View view, ViewGroup parent) {
@@ -147,6 +162,7 @@ final class TransferHistory {
         page.setFocusableInTouchMode(true);
         page.requestFocus();
         page.addView(search);
+        if (restore != null) search.setQuery(restore.query, false);
         TextView empty = new TextView(context);
         page.addView(empty);
         ListView list = new ListView(context);
@@ -157,7 +173,7 @@ final class TransferHistory {
             JSONArray record = rows.getItem(position);
             String file = record.optString(4);
             if (file.isEmpty()) Toast.makeText(context, "此记录未保存文件位置", Toast.LENGTH_SHORT).show();
-            else open.accept(file, record.optString(1));
+            else open.open(file, record.optString(1), new Position(search, list));
         });
         Runnable refresh = () -> {
             String query = search.getQuery().toString().trim().toLowerCase(Locale.ROOT);
@@ -189,6 +205,13 @@ final class TransferHistory {
                 return true;
             }
         });
-        watch(list, refresh);
+        boolean[] restored = {false};
+        watch(list, () -> {
+            refresh.run();
+            if (restore != null && !restored[0]) {
+                list.setSelectionFromTop(restore.row, restore.offset);
+                restored[0] = true;
+            }
+        });
     }
 }

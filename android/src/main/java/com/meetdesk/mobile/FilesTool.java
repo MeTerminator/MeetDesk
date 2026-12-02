@@ -297,7 +297,7 @@ final class FilesTool implements DesktopSession.Tool {
             if (photosOnly != null) startUpload(photosOnly);
         });
         queueButton = ui.button("传输中 · 0", this::showQueue);
-        Button sent = ui.button("已发送", () -> history.show(openRecordPage("已发送"), true, (target, name) -> {
+        Button sent = ui.button("已发送", () -> history.show(openRecordPage("已发送"), true, null, (target, name, position) -> {
             if (loadingDirectory) ui.toolStatus("正在读取目录，请稍后再试");
             else {
                 showBrowser(true);
@@ -306,9 +306,7 @@ final class FilesTool implements DesktopSession.Tool {
                 browse(target, showHidden || name.startsWith("."));
             }
         }));
-        Button received = ui.button("已接收", () -> history.show(openRecordPage("已接收"), false, (location, name) -> {
-            if (available()) openReceived(Uri.parse(location));
-        }));
+        Button received = ui.button("已接收", () -> showReceived(null));
         for (Button button : new Button[] {queueButton, received, sent}) {
             button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
             button.setPadding(ui.dp(16), 0, ui.dp(16), 0);
@@ -342,6 +340,7 @@ final class FilesTool implements DesktopSession.Tool {
         useDirectory.setVisibility(android.view.View.GONE);
         browser.addView(useDirectory);
         showBrowser(initial.browsing);
+        if (initial.receivedPosition != null) showReceived(initial.receivedPosition);
         showDirectoryLoading(initial.path);
         path.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -454,7 +453,16 @@ final class FilesTool implements DesktopSession.Tool {
         return location;
     }
 
-    private void openReceived(Uri uri) {
+    private void showReceived(TransferHistory.Position restore) {
+        history.show(openRecordPage("已接收"), false, restore, (file, name, position) -> {
+            if (available()) openReceived(Uri.parse(file), position);
+        });
+    }
+
+    private void openReceived(Uri uri, TransferHistory.Position position) {
+        FileLocation resume = location(directory);
+        resume.receivedPosition = position;
+        android.view.View records = recordPage.getChildAt(0);
         task(() -> {
             String mime;
             android.content.ContentResolver resolver = ui.getContentResolver();
@@ -469,8 +477,7 @@ final class FilesTool implements DesktopSession.Tool {
                 return;
             }
             ui.runOnUiThread(() -> {
-                if (!closed && available()) ui.openReceived(uri, mime,
-                        location(directory));
+                if (!closed && available() && records.getParent() == recordPage) ui.openReceived(uri, mime, resume);
             });
         });
     }
