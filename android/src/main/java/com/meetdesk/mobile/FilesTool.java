@@ -282,6 +282,13 @@ final class FilesTool implements DesktopSession.Tool {
         records.setClipToOutline(true);
         historySection.addView(records);
         destination = ui.button("电脑接收目录", () -> chooseDestination(null));
+        destination.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+        destination.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+        destination.setTextColor(0xff202936);
+        android.graphics.drawable.Drawable directoryArrow = ui.getDrawable(R.drawable.file_page_next).mutate();
+        directoryArrow.setBounds(0, 0, ui.dp(16), ui.dp(16));
+        destination.setCompoundDrawablesRelative(null, null, directoryArrow, null);
+        destination.setCompoundDrawablePadding(ui.dp(8));
         destination.setSingleLine();
         destination.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         LinearLayout.LayoutParams locationRow = new LinearLayout.LayoutParams(-1, -2);
@@ -290,16 +297,25 @@ final class FilesTool implements DesktopSession.Tool {
         Button photos = ui.button("发照片或视频", () -> startUpload(true));
         Button filesButton = ui.button("发送文件", () -> startUpload(false));
         Button downloads = ui.button("从电脑下载", () -> showBrowser(true));
-        int[] icons = {android.R.drawable.ic_menu_gallery, R.drawable.device_tool_files, android.R.drawable.stat_sys_download};
+        int[] icons = {R.drawable.file_send_media, R.drawable.file_send_document, R.drawable.file_download_to_phone};
         int index = 0;
         for (Button action : new Button[]{photos, filesButton, downloads}) {
-            android.graphics.drawable.Drawable icon = ui.getDrawable(icons[index++]).mutate();
-            icon.setTint(0xff275edf);
-            icon.setBounds(0, 0, ui.dp(26), ui.dp(26));
-            action.setCompoundDrawables(null, icon, null, null);
-            action.setCompoundDrawablePadding(ui.dp(8));
+            android.graphics.drawable.GradientDrawable circle = new android.graphics.drawable.GradientDrawable();
+            circle.setShape(android.graphics.drawable.GradientDrawable.OVAL);
+            circle.setColor(android.graphics.Color.WHITE);
+            android.graphics.drawable.LayerDrawable icon = new android.graphics.drawable.LayerDrawable(
+                    new android.graphics.drawable.Drawable[]{circle, ui.getDrawable(icons[index++])});
+            int inset = ui.dp(12);
+            icon.setLayerInset(1, inset, inset, inset, inset);
+            icon.setBounds(0, 0, ui.dp(56), ui.dp(56));
+            action.setCompoundDrawablesRelative(null, icon, null, null);
+            action.setCompoundDrawablePadding(ui.dp(7));
             action.setTextSize(14);
-            action.setPadding(ui.dp(2), ui.dp(14), ui.dp(2), ui.dp(8));
+            action.setTextColor(0xff202936);
+            android.util.TypedValue ripple = new android.util.TypedValue();
+            ui.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+            action.setBackgroundResource(ripple.resourceId);
+            action.setPadding(ui.dp(2), ui.dp(8), ui.dp(2), ui.dp(8));
             LinearLayout.LayoutParams cell = new LinearLayout.LayoutParams(0, -2, 1);
             if (index > 1) cell.setMarginStart(ui.dp(6));
             actions.addView(action, cell);
@@ -314,6 +330,7 @@ final class FilesTool implements DesktopSession.Tool {
         Button sent = ui.button("已发送", () -> showSent(null));
         Button received = ui.button("已接收", () -> showReceived(null));
         for (Button button : new Button[] {queueButton, received, sent}) {
+            button.setTextColor(0xff202936);
             button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
             button.setPadding(ui.dp(16), 0, ui.dp(16), 0);
             if (records.getChildCount() > 0) {
