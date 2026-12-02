@@ -133,6 +133,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private final ScrollView landing;
     private final LinearLayout browser, recordPage;
+    private boolean selectingDownloads;
     private final Button useDirectory;
     private Button pendingPicker, pauseQueue, cancelQueue;
     private TextView queueContents;
@@ -339,6 +340,8 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private void showBrowser(boolean show) {
+        selectingDownloads = false;
+        recordPage.removeAllViews();
         queueContents = null;
         pendingPicker = null;
         recordPage.setVisibility(android.view.View.GONE);
@@ -738,7 +741,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     boolean navigateBack() {
         if (recordPage.getVisibility() == android.view.View.VISIBLE) {
-            showBrowser(false);
+            showBrowser(selectingDownloads);
             return true;
         }
         if (closed || browser.getVisibility() != android.view.View.VISIBLE) return false;
@@ -835,6 +838,10 @@ final class FilesTool implements DesktopSession.Tool {
         finishDirectoryLoad();
         if (restore != null && !matches.isEmpty())
             entries.setSelectionFromTop(Math.min(restore.firstRow, matches.size() - 1), restore.top);
+        if (restore != null && restore == initial.current && !initial.checkedDownloads.isEmpty()) {
+            if (browser.getVisibility() == android.view.View.VISIBLE && batch.isEnabled()) selectDownloads();
+            initial.checkedDownloads.clear();
+        }
         if (revealing) {
             String name = revealFile;
             revealDirectory = revealFile = null;
@@ -1015,25 +1022,41 @@ final class FilesTool implements DesktopSession.Tool {
         List<FileEntry> candidates = new ArrayList<>();
         for (FileEntry e : matches)
             if (e.getEntryTypeValue() >= 4 && validName(e.getName())) candidates.add(e);
+        FileLocation destination = location(directory);
+        LinearLayout page = openRecordPage("选择要下载的文件");
+        selectingDownloads = true;
+        ListView list = new ListView(ui);
+        list.setChoiceMode(ListView.CHOICE_MODE_MULTIPLE);
         String[] names = candidates.stream().map(FileEntry::getName).toArray(String[]::new);
-        boolean[] selected = new boolean[names.length];
-        String source = directory;
-        AlertDialog dialog = new AlertDialog.Builder(ui)
-                .setTitle("选择要下载的文件")
-                .setMultiChoiceItems(names, selected, (d, i, checked) -> {
-                    boolean any = false;
-                    for (boolean picked : selected) any |= picked;
-                    ((AlertDialog) d).getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(any);
-                })
-                .setPositiveButton("选择保存目录", (d, w) -> {
-                    FileLocation destination = location(source);
-                    for (int i = 0; i < selected.length; i++)
-                        if (selected[i]) destination.downloads.add(candidates.get(i));
-                    ui.chooseDownloadFolder(destination);
-                })
-                .setNegativeButton("取消", null)
-                .show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(false);
+        list.setAdapter(new ArrayAdapter<>(ui, android.R.layout.simple_list_item_multiple_choice, names));
+        for (int i = 0; i < names.length; i++)
+            if (initial.checkedDownloads.contains(names[i])) list.setItemChecked(i, true);
+        page.addView(list, new LinearLayout.LayoutParams(-1, 0, 1));
+
+        LinearLayout actions = new LinearLayout(ui);
+        page.addView(actions);
+        Button all = new Button(ui);
+        Button save = ui.button("选择保存目录", () -> {
+            destination.downloads.clear();
+            for (int i = 0; i < candidates.size(); i++)
+                if (list.isItemChecked(i)) destination.downloads.add(candidates.get(i));
+            if (!destination.downloads.isEmpty()) ui.chooseDownloadFolder(destination);
+        });
+        Runnable update = () -> {
+            int count = list.getCheckedItemCount();
+            all.setText(count == candidates.size() ? "取消全选" : "全选");
+            save.setText("选择保存目录 · " + count);
+            save.setEnabled(count > 0);
+        };
+        all.setOnClickListener(v -> {
+            boolean select = list.getCheckedItemCount() != candidates.size();
+            for (int i = 0; i < candidates.size(); i++) list.setItemChecked(i, select);
+            update.run();
+        });
+        list.setOnItemClickListener((parent, view, position, id) -> update.run());
+        actions.addView(all, new LinearLayout.LayoutParams(-2, -2));
+        actions.addView(save, new LinearLayout.LayoutParams(0, -2, 1));
+        update.run();
     }
 
     private void startDownload(String full, FileEntry entry, Uri folder, DownloadPart previous) {

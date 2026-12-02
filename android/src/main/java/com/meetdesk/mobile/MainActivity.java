@@ -377,7 +377,11 @@ public final class MainActivity extends Activity {
             if (returnFileLocation != null) {
                 if (result == RESULT_OK && data != null && data.getData() != null)
                     returnFileLocation.downloadFolder = data.getData();
-                else returnFileLocation.downloads.clear();
+                else {
+                    for (hbb.MessageOuterClass.FileEntry entry : returnFileLocation.downloads)
+                        returnFileLocation.checkedDownloads.add(entry.getName());
+                    returnFileLocation.downloads.clear();
+                }
                 resumeFileBrowser();
             }
             return;

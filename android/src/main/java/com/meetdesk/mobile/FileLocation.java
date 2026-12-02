@@ -9,6 +9,7 @@ final class FileLocation {
     final ArrayDeque<Uri> selections = new ArrayDeque<>();
 
     final ArrayDeque<FileEntry> downloads = new ArrayDeque<>();
+    final java.util.Set<String> checkedDownloads = new java.util.HashSet<>();
     Uri downloadFolder;
     boolean browsing;
     final ArrayDeque<FilesTool.DirectoryVisit> previous = new ArrayDeque<>();
