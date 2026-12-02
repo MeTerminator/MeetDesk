@@ -212,11 +212,15 @@ public:
   QString stats;
 
 protected:
-  void paintEvent(QPaintEvent*) override
+  void paintEvent(QPaintEvent* event) override
   {
     QPainter painter(this);
     const QRect destination = frame.isNull() ? QRect{} : area();
-    if (!destination.contains(rect())) painter.fillRect(rect(), QColor("#0b1420"));
+    if (!destination.contains(event->rect())) {
+      const auto margins = event->region().subtracted(QRegion(destination));
+      for (const auto& margin : margins)
+        painter.fillRect(margin, QColor("#0b1420"));
+    }
     if (frame.isNull()) {
       const auto center = rect().center();
       painter.setPen(QColor("#c3d3e3"));
@@ -227,13 +231,17 @@ protected:
     } else {
       if (frame.cacheKey() != lastPaintedImage) {
         lastPaintedImage = frame.cacheKey();
+        scaledFrame = {};
         ++paintedFrames;
       }
       const QSize pixels = (QSizeF(destination.size()) * devicePixelRatioF()).toSize();
       if (!pixels.isEmpty() && (pixels.width() < frame.width() || pixels.height() < frame.height())) {
         // Area resampling includes all contributing texels during minification.
-        painter.drawImage(destination, frame.scaled(pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation));
+        if (scaledFrame.size() != pixels)
+          scaledFrame = frame.scaled(pixels, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+        painter.drawImage(destination, scaledFrame);
       } else {
+        scaledFrame = {};
         painter.setRenderHint(QPainter::SmoothPixmapTransform, pixels != frame.size());
         painter.drawImage(destination, frame);
       }
@@ -330,6 +338,7 @@ protected:
 private:
   bool viewOnly;
   bool localImeDisabled = false;
+  QImage scaledFrame;
 
   void updateInputMethod()
   {
