@@ -17,7 +17,6 @@ final class TerminalTool implements DesktopSession.Tool {
     private final WebView terminal;
     private final LinearLayout keys, controlKeys;
     private LinearLayout compactKeys;
-    private final android.widget.HorizontalScrollView shortcuts;
     private final java.util.function.Consumer<String> status;
     private final ExecutorService sender = Executors.newSingleThreadExecutor();
     private volatile Wire wire;
@@ -100,13 +99,22 @@ final class TerminalTool implements DesktopSession.Tool {
         terminal.setOnKeyListener((view, key, event) -> hardwareCharacter(event));
         terminal.loadUrl(PAGE);
         keys = new LinearLayout(ui);
-        shortcuts = new android.widget.HorizontalScrollView(ui);
-        shortcuts.addView(keys);
-        body.addView(shortcuts);
+        body.addView(keys);
         sessions.add(selected);
         sessionPicker = ui.button("会话 " + selected, this::pickSession);
-        keys.addView(sessionPicker);
-        keys.addView(ui.button("输入行", this::compose));
+        addToolbarButton(sessionPicker);
+        addToolbarButton(ui.button("输入行", this::compose));
+        addToolbarButton(ui.button("复制输出", this::showOutput));
+        addToolbarButton(ui.button("更多", () -> new android.app.AlertDialog.Builder(ui)
+                .setTitle("终端工具")
+                .setItems(new String[]{"Esc", "Tab", "更多按键", "字号"}, (d, i) -> {
+                    switch (i) {
+                        case 0: input("\u001b"); break;
+                        case 1: input("\t"); break;
+                        case 2: extraKeys(); break;
+                        case 3: chooseFontSize(); break;
+                    }
+                }).setNegativeButton("取消", null).show()));
         controlKeys = new LinearLayout(ui);
         body.addView(controlKeys);
         String[] arrows = {"↑", "↓", "→", "←"};
@@ -118,11 +126,15 @@ final class TerminalTool implements DesktopSession.Tool {
         controlKey("Ctrl+C", () -> input("\u0003"));
         controlKey("Ctrl+V", this::pasteClipboard);
         controlKey("Ctrl+Z", () -> input("\u001a"));
-        keys.addView(ui.button("Esc", () -> input("\u001b")));
-        keys.addView(ui.button("Tab", () -> input("\t")));
-        keys.addView(ui.button("更多按键", this::extraKeys));
-        keys.addView(ui.button("复制输出", this::showOutput));
-        keys.addView(ui.button("字号", this::chooseFontSize));
+    }
+
+    private void addToolbarButton(android.widget.Button button) {
+        button.setSingleLine();
+        button.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(ui.dp(2), 0, ui.dp(2), 0);
+        keys.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
     }
 
     private void chooseFontSize() {
@@ -293,7 +305,7 @@ final class TerminalTool implements DesktopSession.Tool {
             body.setOrientation(compact ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL);
             terminal.setLayoutParams(new LinearLayout.LayoutParams(
                     compact ? 0 : -1, compact ? -1 : 0, 1));
-            shortcuts.setVisibility(compact ? android.view.View.GONE : android.view.View.VISIBLE);
+            keys.setVisibility(compact ? android.view.View.GONE : android.view.View.VISIBLE);
             controlKeys.setVisibility(compact || closed ? android.view.View.GONE : android.view.View.VISIBLE);
             actions.setVisibility(compact ? android.view.View.GONE : android.view.View.VISIBLE);
             ((LinearLayout) header.getParent()).removeView(header);
@@ -394,9 +406,9 @@ final class TerminalTool implements DesktopSession.Tool {
         Integer[] ids = sessions.toArray(new Integer[0]);
         java.util.ArrayList<String> labels = new java.util.ArrayList<>();
         for (int id : ids) labels.add(title(id));
-        if (sessions.size() < 8) labels.add("新建会话");
-        if (pids.containsKey(selected)) labels.add("重命名会话");
-        if (selected != 0) labels.add("关闭当前会话");
+        if (!closed && sessions.size() < 8) labels.add("新建会话");
+        if (!closed && pids.containsKey(selected)) labels.add("重命名会话");
+        if (!closed && selected != 0) labels.add("关闭当前会话");
         new android.app.AlertDialog.Builder(ui)
                 .setTitle("终端会话")
                 .setItems(
@@ -564,11 +576,10 @@ final class TerminalTool implements DesktopSession.Tool {
         if (compactKeys != null) compactKeys.setVisibility(android.view.View.GONE);
         controlKeys.removeAllViews();
         controlKeys.setVisibility(android.view.View.GONE);
-        for (int id : sessions) {
-            keys.addView(ui.button(title(id), () -> select(id)));
-        }
-        keys.addView(ui.button("复制输出", this::showOutput));
-        keys.addView(ui.button("字号", this::chooseFontSize));
+        addToolbarButton(sessionPicker);
+        sessionPicker.setEnabled(!sessions.isEmpty());
+        addToolbarButton(ui.button("复制输出", this::showOutput));
+        addToolbarButton(ui.button("字号", this::chooseFontSize));
         actions.removeAllViews();
         actions.addView(ui.button(resumable ? "重新连接终端" : "新建终端连接", reconnect), new LinearLayout.LayoutParams(0, -2, 1));
         actions.addView(ui.button("关闭", dismiss), new LinearLayout.LayoutParams(0, -2, 1));
