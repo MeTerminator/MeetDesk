@@ -98,7 +98,7 @@ final class FilesTool implements DesktopSession.Tool {
         final int id;
         final String name;
         final boolean upload;
-        Uri folder;
+        Uri folder, uploadSource;
         File temp;
         OutputStream out;
         volatile long size, received;
@@ -153,7 +153,8 @@ final class FilesTool implements DesktopSession.Tool {
     private final TransferHistory history;
     private final Button queueButton, upload;
     private final ArrayDeque<Map.Entry<Uri, String>> waiting = new ArrayDeque<>();
-    private final List<String> transferFailures = new ArrayList<>();
+    private final Map<Transfer, String> transferFailures = new LinkedHashMap<>();
+    private LinearLayout failedRows;
     private final Button batch, batchStatus;
     private final int batchTotal;
     private int batchSaved;
@@ -533,6 +534,11 @@ final class FilesTool implements DesktopSession.Tool {
         queueContents.setTextSize(16);
         queueContents.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12));
         items.addView(queueContents);
+        failedRows = new LinearLayout(ui);
+        failedRows.setOrientation(LinearLayout.VERTICAL);
+        items.addView(failedRows);
+        for (Map.Entry<Transfer, String> failure : transferFailures.entrySet())
+            addFailedRow(failure.getKey(), failure.getValue());
         recordPage.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout controls = new LinearLayout(ui);
         recordPage.addView(controls);
@@ -649,10 +655,28 @@ final class FilesTool implements DesktopSession.Tool {
         if (count == 0 && batchTotal == 0) lines.add("暂无进行中的传输");
         if (!transferFailures.isEmpty()) {
             lines.add("本次连接失败的文件 · " + transferFailures.size());
-            lines.addAll(transferFailures);
+            for (int i = 0; i < failedRows.getChildCount(); i++)
+                failedRows.getChildAt(i).setEnabled(count == 0);
         }
         String details = android.text.TextUtils.join("\n\n", lines);
         if (!android.text.TextUtils.equals(queueContents.getText(), details)) queueContents.setText(details);
+    }
+
+    private void addFailedRow(Transfer item, String detail) {
+        String title = (item.upload ? "重试发送" : "重试下载") + " · " + detail;
+        Button button = ui.button(title, () -> {
+            if (closed || !available() || transferFailures.remove(item) == null) return;
+            failedRows.removeView(failedRows.findViewWithTag(item));
+            if (item.upload) {
+                waiting.addLast(new AbstractMap.SimpleImmutableEntry<>(item.uploadSource, item.name));
+                nextTransfer();
+            } else {
+                startDownload(item.remotePath, item.download, item.folder, null, item.chooseSaveLocation);
+            }
+        });
+        button.setTag(item);
+        button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
+        failedRows.addView(button);
     }
 
     static String parentDirectory(String path, String separator) {
@@ -1398,6 +1422,7 @@ final class FilesTool implements DesktopSession.Tool {
             Uri uri = item.getKey();
             String dest = initial.path;
             Transfer j = new Transfer(next.incrementAndGet(), item.getValue(), true);
+            j.uploadSource = uri;
             job = j;
             ui.toolStatus("正在准备 " + j.name);
             task(
@@ -1777,7 +1802,8 @@ final class FilesTool implements DesktopSession.Tool {
         if (j.stopped) return;
         String detail = j.name + " · " + (reason == null || reason.trim().isEmpty() ? "未知错误" : reason);
         ui.runOnUiThread(() -> {
-            if (!closed) transferFailures.add(detail);
+            if (closed || transferFailures.putIfAbsent(j, detail) != null) return;
+            if (queueContents != null) addFailedRow(j, detail);
         });
         finish(j, "传输失败 · " + detail);
     }
