@@ -136,7 +136,9 @@ final class FilesTool implements DesktopSession.Tool {
     private boolean selectingDownloads;
     private final Button useDirectory;
     private Button pendingPicker, pauseQueue, cancelQueue;
-    private TextView queueContents;
+    private TextView queueContents, transferName, transferAmount;
+    private LinearLayout transferCard;
+    private ProgressBar transferProgress;
     private final Button destination;
     private final FileLocation initial;
     private final TransferHistory history;
@@ -414,9 +416,30 @@ final class FilesTool implements DesktopSession.Tool {
     private void showQueue() {
         openRecordPage("传输中");
         ScrollView scroll = new ScrollView(ui);
+        LinearLayout items = new LinearLayout(ui);
+        items.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(items);
+        transferCard = new LinearLayout(ui);
+        transferCard.setOrientation(LinearLayout.VERTICAL);
+        transferCard.setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12));
+        transferCard.setBackground(ui.rounded(android.graphics.Color.WHITE, 12));
+        items.addView(transferCard);
+        transferName = new TextView(ui);
+        transferName.setTextSize(17);
+        transferName.setTextColor(0xff202936);
+        transferName.setSingleLine();
+        transferName.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+        transferCard.addView(transferName);
+        transferProgress = new ProgressBar(ui, null, android.R.attr.progressBarStyleHorizontal);
+        transferCard.addView(transferProgress);
+        transferAmount = new TextView(ui);
+        transferAmount.setTextSize(14);
+        transferAmount.setTextColor(0xff536273);
+        transferCard.addView(transferAmount);
         queueContents = new TextView(ui);
         queueContents.setTextSize(16);
-        scroll.addView(queueContents);
+        queueContents.setPadding(ui.dp(8), ui.dp(12), ui.dp(8), ui.dp(12));
+        items.addView(queueContents);
         recordPage.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout controls = new LinearLayout(ui);
         recordPage.addView(controls);
@@ -503,13 +526,22 @@ final class FilesTool implements DesktopSession.Tool {
         cancelQueue.setEnabled(count > 0);
         pauseQueue.setText(paused ? "全部继续" : "全部暂停");
         ArrayList<String> lines = new ArrayList<>();
-        if (current != null) {
-            long size = current.size;
-            String progress = size <= 0 ? "" : " · " + Math.round(100.0 * current.received / size) + "%";
-            lines.add((current.upload ? "发送" : "接收") + progress + "\n" + current.name);
+        Transfer displayed = current != null ? current : retry;
+        transferCard.setVisibility(displayed == null ? android.view.View.GONE : android.view.View.VISIBLE);
+        if (displayed != null) {
+            transferName.setText(displayed.name);
+            long size = displayed.size;
+            long bytes = displayed.received;
+            String state = paused ? "已暂停" : displayed.upload ? "正在发送" : "正在接收";
+            transferProgress.setIndeterminate(size <= 0 && !paused);
+            int percent = size > 0 ? (int) Math.min(100, Math.round(100.0 * bytes / size)) : 0;
+            transferProgress.setProgress(percent);
+            String amount = android.text.format.Formatter.formatShortFileSize(ui, bytes);
+            if (size > 0) amount += " / " + android.text.format.Formatter.formatShortFileSize(ui, size) + " · " + percent + "%";
+            transferAmount.setText(state + " · " + amount);
         }
-        if (retry != null) lines.add("已暂停 · " + retry.name + (retry.preservePart ? "（继续时核对文件并续传）" : "（继续时重新传输此文件）"));
-        else if (paused) lines.add("队列已暂停");
+        if (retry != null) lines.add(retry.preservePart ? "继续时核对文件并续传" : "继续时重新传输此文件");
+        else if (paused && current == null) lines.add("队列已暂停");
         if (readingSelections) lines.add("正在读取所选文件…");
         for (Map.Entry<Uri, String> item : waiting) lines.add("等待发送 · " + item.getValue());
         for (FileEntry entry : initial.downloads) lines.add("等待接收 · " + entry.getName());
@@ -518,7 +550,9 @@ final class FilesTool implements DesktopSession.Tool {
             lines.add("断线后，重新连接此设备并下载同一文件可继续传输。");
         if (uploadOffsets && current != null && current.upload && current.received > 0)
             lines.add("断线后，在同一远端目录重新选择原文件，可从主机保留的位置继续发送。");
-        queueContents.setText(lines.isEmpty() ? "暂无进行中的传输" : android.text.TextUtils.join("\n\n", lines));
+        if (count == 0) lines.add("暂无进行中的传输");
+        String details = android.text.TextUtils.join("\n\n", lines);
+        if (!android.text.TextUtils.equals(queueContents.getText(), details)) queueContents.setText(details);
     }
 
     static String parentDirectory(String path, String separator) {
