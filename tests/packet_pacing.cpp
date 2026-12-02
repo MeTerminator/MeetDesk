@@ -2,6 +2,12 @@
 
 constexpr auto slow = video::packet_pacing(1024, 4096, 25, 4000, 60);
 static_assert(slow.batch == 1 && slow.packet_interval.count() == 1024000);
+constexpr auto minimum = video::packet_pacing(1200, 2400, 20, 500, 20);
+constexpr auto intermediate = video::packet_pacing(1200, 2400, 20, 750, 20);
+constexpr auto megabit = video::packet_pacing(1200, 2400, 20, 1000, 20);
+static_assert(minimum.batch == 1 && minimum.packet_interval.count() == 9600000);
+static_assert(intermediate.packet_interval.count() == 6400000);
+static_assert(megabit.packet_interval.count() == 4800000);
 constexpr auto fast = video::packet_pacing(1024, 4096, 25, 100000, 60);
 static_assert(fast.batch == 24 && fast.packet_interval < slow.packet_interval);
 constexpr auto keyframe = video::packet_pacing(1024, 102400, 25, 1000, 60);

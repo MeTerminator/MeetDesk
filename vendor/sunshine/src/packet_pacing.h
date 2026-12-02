@@ -28,7 +28,7 @@ namespace video {
   constexpr packet_pacing_t packet_pacing(std::size_t packet_bytes, std::size_t frame_bytes, int fec_percent, int kbps, int fps) {
     const auto data = std::max<std::int64_t>(1, (frame_bytes + packet_bytes - 1) / packet_bytes);
     const auto shards = data + (data * std::clamp(fec_percent, 0, 100) + 99) / 100;
-    const auto budget_ns = static_cast<std::int64_t>(packet_bytes) * 8000000 / (2 * std::clamp(kbps, 1000, 500000));
+    const auto budget_ns = static_cast<std::int64_t>(packet_bytes) * 8000000 / (2 * std::clamp(kbps, 500, 500000));
     const auto deadline_ns = 1000000000LL / std::clamp(fps, 5, 240) / shards;
     const auto ns = std::max<std::int64_t>(1, std::min<std::int64_t>(budget_ns, deadline_ns));
     const auto max_batch = std::clamp<std::size_t>(65536 / packet_bytes, 1, 64);
