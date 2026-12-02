@@ -161,8 +161,14 @@ public final class MainActivity extends Activity {
         page.addView(note);
         setContentView(page);
         if (filePage != null) attachFilePage();
-        if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null)
-            getWindow().getInsetsController().show(WindowInsets.Type.systemBars());
+        if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
+            WindowInsetsController bars = getWindow().getInsetsController();
+            bars.show(WindowInsets.Type.systemBars());
+            if (Build.VERSION.SDK_INT >= 35) {
+                bars.setSystemBarsAppearance(WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS,
+                        WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
+            }
+        }
 
         if (Build.VERSION.SDK_INT >= 35)
             page.setOnApplyWindowInsetsListener(
@@ -577,6 +583,7 @@ public final class MainActivity extends Activity {
         wakeDevices = new JSONArray();
         sharing = null;
         page("可控设备");
+        note.setText("正在读取设备…");
         LinearLayout row = new LinearLayout(this);
         row.setGravity(Gravity.CENTER_VERTICAL);
         View heading = page.getChildAt(0);
@@ -611,7 +618,20 @@ public final class MainActivity extends Activity {
         nav.setBackground(rounded(Color.WHITE, 12));
         Button devices = button("我的设备", this::devicesPage);
         Button profile = button("我的", this::profilePage);
-        (profilePage ? devices : profile).setTextColor(Color.DKGRAY);
+        for (Button tab : new Button[]{devices, profile}) {
+            boolean selected = tab == (profilePage ? profile : devices);
+            int color = selected ? TEAL : 0xff536273;
+            android.graphics.drawable.Drawable icon = getDrawable(
+                    tab == devices ? R.drawable.desktop_device : R.drawable.navigation_profile).mutate();
+            icon.setTint(color);
+            icon.setBounds(0, 0, dp(21), dp(21));
+            tab.setCompoundDrawablesRelative(null, icon, null, null);
+            tab.setGravity(Gravity.CENTER);
+            tab.setPadding(0, dp(4), 0, dp(3));
+            tab.setTextSize(13);
+            tab.setTextColor(color);
+            tab.setSelected(selected);
+        }
         nav.addView(devices, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(profile, new LinearLayout.LayoutParams(0, -2, 1));
         page.addView(nav);
@@ -703,6 +723,7 @@ public final class MainActivity extends Activity {
                                 () -> {
                                     if (account == current && session == null) {
                                         returnToDevice = null;
+                                        note.setVisibility(View.VISIBLE);
                                         note.setText(e.getMessage());
                                     }
                                 });
@@ -743,10 +764,8 @@ public final class MainActivity extends Activity {
         for (String id : thumbnails.snapshot().keySet())
             if (!viewable.contains(id)) thumbnails.remove(id);
         int count = online.size() + offline.size();
-        note.setText(
-                count > 0
-                        ? "共 " + count + " 台其他设备"
-                        : onlineOnly ? "暂无在线设备" : "在另一台电脑登录同一账号后，设备会显示在这里。");
+        note.setVisibility(count == 0 ? View.VISIBLE : View.GONE);
+        if (count == 0) note.setText(onlineOnly ? "暂无在线设备" : "在另一台电脑登录同一账号后，设备会显示在这里。");
         if (returnToDevice != null) {
             String id = returnToDevice;
             returnToDevice = null;
@@ -894,52 +913,62 @@ public final class MainActivity extends Activity {
         boolean online = device.optBoolean("online"), shared = device.optBoolean("sharing");
         LinearLayout box = new LinearLayout(this);
         box.setGravity(Gravity.CENTER_VERTICAL);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(Color.WHITE);
-        bg.setCornerRadius(dp(12));
-        box.setBackground(bg);
-        box.setPadding(dp(14), dp(12), dp(14), dp(10));
+        box.setBackground(rounded(Color.WHITE, 12));
+        box.setClipToOutline(true);
+        box.setMinimumHeight(dp(72));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
         size.topMargin = dp(8);
         group.addView(box, size);
+
+        FrameLayout preview = new FrameLayout(this);
+        preview.setBackgroundColor(online ? 0xffe7eefa : 0xffeff0f2);
+        box.addView(preview, new LinearLayout.LayoutParams(dp(116), -1));
         ImageView icon = new ImageView(this);
         icon.setTag(id);
-        icon.setImageResource(R.drawable.desktop_device);
-        icon.setBackground(rounded(online ? 0xffe7eefa : 0xffeff0f2, 8));
-        icon.setPadding(dp(12), dp(12), dp(12), dp(12));
-        icon.setClipToOutline(true);
+        String platform = device.optString("platform");
+        boolean mobile = "android".equalsIgnoreCase(platform) || "ios".equalsIgnoreCase(platform);
+        icon.setImageResource(mobile ? R.drawable.phone_device : R.drawable.desktop_device);
+        icon.setPadding(dp(16), dp(16), dp(16), dp(16));
         android.graphics.Bitmap thumbnail = online && shared ? thumbnails.get(id) : null;
         if (thumbnail != null) showThumbnail(icon, thumbnail);
-        box.addView(icon, new LinearLayout.LayoutParams(dp(88), dp(56)));
+        preview.addView(icon, new FrameLayout.LayoutParams(-1, -1));
+        TextView state = label(online ? "在线" : "离线", 11, true);
+        state.setTextColor(Color.WHITE);
+        state.setBackground(rounded(online ? 0xff276246 : 0xff535c69, 5));
+        state.setPadding(dp(5), 0, dp(5), 0);
+        FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
+        badge.topMargin = dp(4);
+        badge.setMarginStart(dp(4));
+        preview.addView(state, badge);
+
         LinearLayout text = new LinearLayout(this);
         text.setOrientation(LinearLayout.VERTICAL);
-        text.setPadding(dp(14), 0, 0, 0);
-        text.addView(label(name, 17, true));
-        TextView state =
-                label(
-                        device.optString("platform")
-                                + " · "
-                                + (!online ? "离线" : shared ? "在线" : "在线 · 未开启共享"),
-                        13,
-                        false);
-        if (sameName) state.append(" · ID " + id.substring(Math.max(0, id.length() - 6)));
-        state.setTextColor(online ? 0xff248061 : Color.GRAY);
-        text.addView(state);
+        text.setPaddingRelative(dp(14), dp(8), dp(8), dp(8));
+        TextView title = label(name, 17, true);
+        title.setMaxLines(2);
+        title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        text.addView(title);
+        TextView detail = label(device.optString("platform"), 13, false);
+        if (online && !shared) detail.append(" · 未开启共享");
+        if (sameName) detail.append(" · ID " + id.substring(Math.max(0, id.length() - 6)));
+        detail.setTextColor(0xff536273);
+        text.addView(detail);
         box.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
-        if (online && shared) {
+        if (!online || shared) {
+            ImageView arrow = new ImageView(this);
+            arrow.setImageResource(R.drawable.file_page_next);
+            LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(dp(16), dp(16));
+            end.setMarginEnd(dp(14));
+            box.addView(arrow, end);
             box.setFocusable(true);
-            box.setOnClickListener(v -> deviceActions(id, name, device.optString("platform")));
-            box.addView(label("›", 24, false));
-        } else if (!online) {
-            box.setFocusable(true);
-            box.setOnClickListener(v -> wakeDevice(id, name));
+            if (online) box.setOnClickListener(v -> deviceActions(id, name, device.optString("platform")));
+            else box.setOnClickListener(v -> wakeDevice(id, name));
         }
     }
 
     private void showThumbnail(ImageView icon, android.graphics.Bitmap bitmap) {
         icon.setPadding(0, 0, 0, 0);
-        icon.setBackground(rounded(0xff17212e, 8));
-        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
         icon.setImageBitmap(bitmap);
         icon.setContentDescription("上次桌面预览");
     }
