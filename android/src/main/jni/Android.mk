@@ -14,7 +14,7 @@ include $(CLEAR_VARS)
 LOCAL_MODULE := meetdesk_stream
 MOON := ../../../../vendor/moonlight-qt/moonlight-common-c/moonlight-common-c
 MOON_ABS := $(LOCAL_PATH)/$(MOON)
-LOCAL_SRC_FILES := stream.c $(patsubst $(LOCAL_PATH)/%,%,$(wildcard $(MOON_ABS)/src/*.c) $(wildcard $(MOON_ABS)/enet/*.c)) \
+LOCAL_SRC_FILES := video_batch.c stream.c $(patsubst $(LOCAL_PATH)/%,%,$(wildcard $(MOON_ABS)/src/*.c) $(wildcard $(MOON_ABS)/enet/*.c)) \
     $(MOON)/nanors/rs.c $(MOON)/nanors/deps/obl/oblas_common.c $(MOON)/nanors/deps/obl/oblas_lite.c
 LOCAL_C_INCLUDES := $(MOON_ABS)/src $(MOON_ABS)/enet/include $(MOON_ABS)/nanors $(MOON_ABS)/nanors/deps/obl
 LOCAL_CFLAGS := -DHAS_SOCKLEN_T=1 -DHAVE_CLOCK_GETTIME=1 -DNDEBUG

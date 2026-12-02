@@ -17,6 +17,9 @@ final class StreamRelay implements AutoCloseable {
     // Only the desktop session's wire reader forwards inbound datagrams.
     private final byte[] inboundBytes = new byte[LIMIT];
     private final DatagramPacket inboundPacket = new DatagramPacket(inboundBytes, 0);
+    private android.os.ParcelFileDescriptor videoSocket;
+    private ByteBuffer videoBatch;
+    private final InetAddress loopback;
     private final Wire wire;
     private final int round;
     private final ExecutorService workers = Executors.newCachedThreadPool();
@@ -31,7 +34,7 @@ final class StreamRelay implements AutoCloseable {
         this.wire = wire;
         this.round = round;
         if (port < 35000 || port >= 55000) throw new IOException("串流端口无效");
-        InetAddress loopback = InetAddress.getByName("127.0.0.1");
+        loopback = InetAddress.getByName("127.0.0.1");
         try {
             for (int offset : new int[] {-5, 21}) {
                 ServerSocket server = new ServerSocket(port + offset, 8, loopback);
@@ -41,6 +44,14 @@ final class StreamRelay implements AutoCloseable {
             for (int offset : new int[] {9, 10, 11}) {
                 DatagramSocket socket = new DatagramSocket(port + offset, loopback);
                 udp.put(offset, socket);
+                if (offset == 9 && android.os.Build.VERSION.SDK_INT >= 29) {
+                    try {
+                        videoSocket = android.os.ParcelFileDescriptor.fromDatagramSocket(socket);
+                        videoBatch = ByteBuffer.allocateDirect(8 * (LIMIT + 2));
+                    } catch (UncheckedIOException unavailable) {
+                        // The original socket can still forward individual datagrams.
+                    }
+                }
                 workers.execute(() -> datagrams(socket, offset));
             }
         } catch (IOException | RuntimeException e) {
@@ -163,6 +174,23 @@ final class StreamRelay implements AutoCloseable {
         }
     }
 
+    private static native int sendVideoBatch(int fd, int port, ByteBuffer batch, int size);
+
+    // The duplicate descriptor must stay open until the native send returns.
+    private synchronized boolean forwardBatch(ByteBuffer data, InetSocketAddress endpoint) {
+        if (videoSocket == null || !endpoint.getAddress().equals(loopback)) return false;
+        int start = data.position();
+        int size = data.remaining();
+        if (size > videoBatch.capacity()) return true;
+        videoBatch.clear();
+        videoBatch.put(data);
+        int consumed = sendVideoBatch(videoSocket.getFd(), endpoint.getPort(), videoBatch, size);
+        if (consumed == size) return true;
+        // Resume at the first unsent datagram if the kernel accepted only a prefix.
+        data.position(start + consumed);
+        return false;
+    }
+
     void receive(ByteString payload) {
         ByteBuffer b = payload.asReadOnlyByteBuffer();
         if (closed || b.remaining() < 11 || b.getInt() != round) return;
@@ -172,6 +200,7 @@ final class StreamRelay implements AutoCloseable {
             SocketAddress endpoint = endpoints.get(offset);
             if (socket == null || endpoint == null || id != 0 || (kind == BATCH && offset != 9))
                 return;
+            if (kind == BATCH && forwardBatch(b, (InetSocketAddress) endpoint)) return;
             try {
                 inboundPacket.setSocketAddress(endpoint);
                 for (int count = 0; b.hasRemaining() && count < 8; count++) {
@@ -196,8 +225,12 @@ final class StreamRelay implements AutoCloseable {
         }
     }
 
-    public void close() {
+    public synchronized void close() {
         closed = true;
+        if (videoSocket != null) {
+            try { videoSocket.close(); } catch (IOException ignored) {}
+            videoSocket = null;
+        }
         for (ServerSocket server : listeners.values()) {
             try {
                 server.close();
