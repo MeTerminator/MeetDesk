@@ -325,18 +325,13 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         // Windows maximizes a title bar on the second down. Wait for movement
         // before deciding whether to send one held button or two complete clicks.
         if (secondTap) {
-            if (action == MotionEvent.ACTION_MOVE) {
-                float dx = event.getX() - dragX, dy = event.getY() - dragY;
-                if (!dragging) {
-                    if (Math.hypot(dx, dy) <= touchSlop) return true;
-                    dragging = true;
-                    session.pointer(0, cursorX, cursorY, event.getMetaState());
-                    updateButtons(event.getMetaState());
-                }
-                moveCursor(pointerView, dx, dy, event.getMetaState());
-                dragX = event.getX();
-                dragY = event.getY();
-            } else if (action == MotionEvent.ACTION_UP) {
+            if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+                int meta = event.getMetaState();
+                for (int i = 0; !dragging && i < event.getHistorySize(); i++)
+                    dragTo(event.getHistoricalX(i), event.getHistoricalY(i), meta);
+                dragTo(event.getX(), event.getY(), meta);
+            }
+            if (action == MotionEvent.ACTION_UP) {
                 if (!dragging) {
                     click(1);
                     click(1);
@@ -351,6 +346,19 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             lastTapSource = source;
         }
         return true;
+    }
+
+    private void dragTo(float x, float y, int meta) {
+        float dx = x - dragX, dy = y - dragY;
+        if (!dragging) {
+            if (Math.hypot(dx, dy) <= touchSlop) return;
+            dragging = true;
+            session.pointer(0, cursorX, cursorY, meta);
+            updateButtons(meta);
+        }
+        if (dx != 0 || dy != 0) moveCursor(pointerView, dx, dy, meta);
+        dragX = x;
+        dragY = y;
     }
 
     private void cancelGesture() {
