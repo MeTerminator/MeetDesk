@@ -168,9 +168,14 @@ final class TerminalTool implements DesktopSession.Tool {
             content.setText(text);
             android.widget.ScrollView scroll = new android.widget.ScrollView(ui);
             scroll.addView(content);
+            LinearLayout panel = new LinearLayout(ui);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setFocusableInTouchMode(true);
+            panel.addView(new OutputSearch(ui, content, scroll));
+            panel.addView(scroll, new LinearLayout.LayoutParams(-1, -2, 1));
             outputDialog = new android.app.AlertDialog.Builder(ui)
                     .setTitle(title(id) + (snapshot.optBoolean("truncated") ? " · 最近输出" : " · 输出"))
-                    .setView(scroll)
+                    .setView(panel)
                     .setPositiveButton("复制全部", (d, w) -> {
                         android.content.ClipboardManager manager = ui.getSystemService(android.content.ClipboardManager.class);
                         manager.setPrimaryClip(android.content.ClipData.newPlainText("终端输出", text));
@@ -178,7 +183,7 @@ final class TerminalTool implements DesktopSession.Tool {
                     .setNegativeButton("关闭", null).create();
             outputDialog.setOnDismissListener(d -> { if (outputDialog == d) outputDialog = null; });
             outputDialog.show();
-            scroll.post(() -> scroll.fullScroll(android.view.View.FOCUS_DOWN));
+            scroll.post(() -> scroll.scrollTo(0, content.getBottom()));
         });
     }
 
