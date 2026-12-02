@@ -138,7 +138,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private final LinearLayout landing;
     private final LinearLayout browser, recordPage;
-    private boolean selectingDownloads, choosingDestination;
+    private boolean recordReturnsToBrowser, choosingDestination;
     private final Button useDirectory;
     private Boolean pendingMediaChoice;
     private Button pauseQueue, cancelQueue;
@@ -152,7 +152,9 @@ final class FilesTool implements DesktopSession.Tool {
     private final Button queueButton, upload;
     private final ArrayDeque<Map.Entry<Uri, String>> waiting = new ArrayDeque<>();
     private final List<String> transferFailures = new ArrayList<>();
-    private final Button batch;
+    private final Button batch, batchStatus;
+    private final int batchTotal;
+    private int batchSaved;
     private AlertDialog uploadPrompt;
     private boolean readingSelections, paused;
     private Transfer retry;
@@ -165,6 +167,7 @@ final class FilesTool implements DesktopSession.Tool {
             FileLocation initial,
             TransferHistory history) {
         this.initial = initial;
+        batchTotal = initial.downloadFolder == null ? 0 : initial.downloads.size();
         this.chooseUpload = chooseUpload;
         previousVisits.addAll(initial.previous);
         nextVisits.addAll(initial.forward);
@@ -226,6 +229,9 @@ final class FilesTool implements DesktopSession.Tool {
         LinearLayout transfers = new LinearLayout(ui);
         browser.addView(transfers);
         batch = ui.button("多选下载", this::selectDownloads);
+        batchStatus = ui.button("", this::showQueue);
+        batchStatus.setVisibility(batchTotal > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
+        browser.addView(batchStatus);
         filter = ui.button("筛选文件", () -> setSearchOpen(true));
         directoryMenu = ui.button("更多操作", this::showDirectoryMenu);
         for (Button button : new Button[]{batch, filter, directoryMenu})
@@ -412,7 +418,6 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void showBrowser(boolean show) {
         if (!show) setSearchOpen(false);
-        selectingDownloads = false;
         recordPage.removeAllViews();
         queueContents = null;
         pendingMediaChoice = null;
@@ -423,6 +428,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private LinearLayout openRecordPage(String title) {
+        recordReturnsToBrowser = browser.getVisibility() == android.view.View.VISIBLE;
         setSearchOpen(false);
         queueContents = null;
         landing.setVisibility(android.view.View.GONE);
@@ -576,6 +582,8 @@ final class FilesTool implements DesktopSession.Tool {
         if (retry != null) count++;
         if (readingSelections) count += initial.selections.size();
         queueButton.setText("传输中 · " + count + (transferFailures.isEmpty() ? "" : " · 失败 " + transferFailures.size()));
+        String batchSummary = "本批已保存 " + batchSaved + " / " + batchTotal + " 项";
+        if (batchTotal > 0) batchStatus.setText(batchSummary + " · 查看传输");
         if (count == 0) paused = false;
         if (queueContents == null) return;
         pauseQueue.setEnabled(count > 0);
@@ -606,7 +614,8 @@ final class FilesTool implements DesktopSession.Tool {
             lines.add("断线后，重新连接此设备并下载同一文件可继续传输。");
         if (uploadOffsets && current != null && current.upload && current.received > 0)
             lines.add("断线后，在同一远端目录重新选择原文件，可从主机保留的位置继续发送。");
-        if (count == 0) lines.add("暂无进行中的传输");
+        if (batchTotal > 0) lines.add(batchSummary);
+        if (count == 0 && batchTotal == 0) lines.add("暂无进行中的传输");
         if (!transferFailures.isEmpty()) {
             lines.add("本次连接失败的文件 · " + transferFailures.size());
             lines.addAll(transferFailures);
@@ -854,7 +863,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     boolean navigateBack() {
         if (recordPage.getVisibility() == android.view.View.VISIBLE) {
-            showBrowser(selectingDownloads);
+            showBrowser(recordReturnsToBrowser);
             return true;
         }
         if (closed || browser.getVisibility() != android.view.View.VISIBLE) return false;
@@ -1134,7 +1143,6 @@ final class FilesTool implements DesktopSession.Tool {
             if (e.getEntryTypeValue() >= 4 && validName(e.getName())) candidates.add(e);
         FileLocation destination = location(directory);
         LinearLayout page = openRecordPage("选择要下载的文件");
-        selectingDownloads = true;
         TextView source = new TextView(ui);
         source.setText("电脑目录  " + directory);
         source.setSingleLine();
@@ -1596,6 +1604,7 @@ final class FilesTool implements DesktopSession.Tool {
                 try {
                     Uri saved = saveInFolder(j);
                     history.recordReceived(j.name, j.size, saved, j.folder);
+                    ui.runOnUiThread(() -> batchSaved++);
                     finish(j, "已保存 · " + j.name);
                 } catch (IOException | RuntimeException e) {
                     failTransfer(j, e.getMessage());
