@@ -18,6 +18,7 @@ import org.json.*;
 
 import java.text.DateFormat;
 import java.util.Date;
+import java.util.Locale;
 
 final class TransferHistory {
     final String key;
@@ -140,8 +141,13 @@ final class TransferHistory {
                 return view;
             }
         };
+        SearchView search = new SearchView(context);
+        search.setIconifiedByDefault(false);
+        search.setQueryHint("按文件名或目录筛选");
+        page.setFocusableInTouchMode(true);
+        page.requestFocus();
+        page.addView(search);
         TextView empty = new TextView(context);
-        empty.setText("暂无传输记录");
         page.addView(empty);
         ListView list = new ListView(context);
         list.setAdapter(rows);
@@ -153,16 +159,36 @@ final class TransferHistory {
             if (file.isEmpty()) Toast.makeText(context, "此记录未保存文件位置", Toast.LENGTH_SHORT).show();
             else open.accept(file, record.optString(1));
         });
-        watch(list, () -> {
+        Runnable refresh = () -> {
+            String query = search.getQuery().toString().trim().toLowerCase(Locale.ROOT);
+            int total = 0;
             rows.setNotifyOnChange(false);
             rows.clear();
             JSONArray log = read();
             for (int i = 0; i < log.length(); i++) {
                 JSONArray entry = log.optJSONArray(i);
                 if (entry == null || entry.optBoolean(0) != sent) continue;
-                rows.add(entry);
+                total++;
+                String name = entry.optString(1);
+                String folder = entry.optString(sent ? 4 : 5);
+                if (name.toLowerCase(Locale.ROOT).contains(query)
+                        || folder.toLowerCase(Locale.ROOT).contains(query)) rows.add(entry);
             }
+            search.setVisibility(total == 0 && query.isEmpty() ? View.GONE : View.VISIBLE);
+            empty.setText(total == 0 ? "暂无传输记录" : "没有匹配的传输记录");
             rows.notifyDataSetChanged();
+        };
+        search.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
+            public boolean onQueryTextChange(String text) {
+                refresh.run();
+                return true;
+            }
+
+            public boolean onQueryTextSubmit(String text) {
+                search.clearFocus();
+                return true;
+            }
         });
+        watch(list, refresh);
     }
 }
