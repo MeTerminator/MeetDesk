@@ -131,7 +131,7 @@ final class FilesTool implements DesktopSession.Tool {
         }
     }
 
-    private final ScrollView landing;
+    private final LinearLayout landing;
     private final LinearLayout browser, recordPage;
     private boolean selectingDownloads;
     private final Button useDirectory;
@@ -163,11 +163,14 @@ final class FilesTool implements DesktopSession.Tool {
         this.history = history;
         uploadRecovery = ui.getSharedPreferences("upload-recovery", 0);
         this.ui = ui;
-        landing = new ScrollView(ui);
+        landing = new LinearLayout(ui);
+        landing.setOrientation(LinearLayout.VERTICAL);
         body.addView(landing, new LinearLayout.LayoutParams(-1, 0, 1));
         LinearLayout home = new LinearLayout(ui);
         home.setOrientation(LinearLayout.VERTICAL);
-        landing.addView(home);
+        ScrollView homeScroll = new ScrollView(ui);
+        landing.addView(homeScroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        homeScroll.addView(home);
         LinearLayout actions = new LinearLayout(ui);
         actions.setBaselineAligned(false);
         home.addView(actions);
@@ -254,13 +257,15 @@ final class FilesTool implements DesktopSession.Tool {
         recordsTitle.setTextColor(0xff202936);
         recordsTitle.setPadding(0, ui.dp(20), 0, ui.dp(8));
         home.addView(recordsTitle);
+        records.setBackground(ui.rounded(android.graphics.Color.WHITE, 12));
+        records.setClipToOutline(true);
         home.addView(records);
         destination = ui.button("电脑接收目录", () -> chooseDestination(null));
         destination.setSingleLine();
         destination.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
         LinearLayout.LayoutParams locationRow = new LinearLayout.LayoutParams(-1, -2);
         locationRow.topMargin = ui.dp(16);
-        home.addView(destination, locationRow);
+        landing.addView(destination, locationRow);
         Button photos = ui.button("发照片或视频", () -> startUpload(media));
         Button filesButton = ui.button("发送文件", () -> startUpload(upload));
         Button downloads = ui.button("从电脑下载", () -> showBrowser(true));
@@ -300,6 +305,17 @@ final class FilesTool implements DesktopSession.Tool {
         for (Button button : new Button[] {queueButton, received, sent}) {
             button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
             button.setPadding(ui.dp(16), 0, ui.dp(16), 0);
+            if (records.getChildCount() > 0) {
+                android.view.View divider = new android.view.View(ui);
+                divider.setBackgroundColor(0xffe8edf3);
+                LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(-1, ui.dp(1));
+                line.setMarginStart(ui.dp(16));
+                records.addView(divider, line);
+            }
+            android.graphics.drawable.Drawable arrow = ui.getDrawable(R.drawable.file_page_next).mutate();
+            arrow.setTint(0xff8591a2);
+            arrow.setBounds(0, 0, ui.dp(16), ui.dp(16));
+            button.setCompoundDrawablesRelative(null, null, arrow, null);
             records.addView(button, new LinearLayout.LayoutParams(-1, -2));
         }
         history.bindCounts(sent, received);
