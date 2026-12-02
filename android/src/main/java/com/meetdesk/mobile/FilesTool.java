@@ -1,7 +1,11 @@
 package com.meetdesk.mobile;
 
 import android.app.AlertDialog;
+import android.content.ContentValues;
 import android.database.Cursor;
+import android.os.Build;
+import android.os.Environment;
+import android.provider.MediaStore;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.provider.DocumentsContract;
@@ -99,7 +103,7 @@ final class FilesTool implements DesktopSession.Tool {
         OutputStream out;
         volatile long size, received;
         long nextProgress;
-        boolean sending, finishing;
+        boolean sending, finishing, chooseSaveLocation;
         boolean preservePart;
         DownloadPart part;
         volatile boolean stopped;
@@ -658,8 +662,14 @@ final class FilesTool implements DesktopSession.Tool {
         new AlertDialog.Builder(ui)
                 .setTitle(name)
                 .setItems(
-                        new String[] {"重命名", "删除", "属性"},
+                        folder || Build.VERSION.SDK_INT < 29
+                                ? new String[] {"重命名", "删除", "属性"}
+                                : new String[] {"重命名", "删除", "属性", "另存为…"},
                         (d, which) -> {
+                            if (which == 3) {
+                                download(full, entry, true);
+                                return;
+                            }
                             if (which == 2) {
                                 properties(entry, full);
                                 return;
@@ -1034,12 +1044,13 @@ final class FilesTool implements DesktopSession.Tool {
             boolean drive = entry.getEntryType() == FileType.DirDrive;
             name.setText(entry.getName());
             detail.setText(folder ? (drive ? "磁盘" : "文件夹")
-                    : android.text.format.Formatter.formatShortFileSize(ui, entry.getSize()) + " · 点按下载");
+                    : android.text.format.Formatter.formatShortFileSize(ui, entry.getSize())
+                            + (Build.VERSION.SDK_INT >= 29 ? " · 点按保存到手机下载目录" : " · 点按下载"));
             icon.setImageResource(folder ? R.drawable.device_tool_files : android.R.drawable.stat_sys_download);
             icon.setColorFilter(folder ? 0xff275edf : 0xff536273);
             setOnClickListener(v -> {
                 if (folder) browse(entryPath(entry));
-                else download(entryPath(entry), entry);
+                else download(entryPath(entry), entry, false);
             });
             more.setVisibility(drive ? GONE : VISIBLE);
             more.setContentDescription(entry.getName() + " · 更多操作");
@@ -1061,9 +1072,9 @@ final class FilesTool implements DesktopSession.Tool {
                 && !name.contains("\u0000");
     }
 
-    private void download(String full, FileEntry entry) {
+    private void download(String full, FileEntry entry, boolean chooseSaveLocation) {
         if (!available()) return;
-        startDownload(full, entry, null, null);
+        startDownload(full, entry, null, null, chooseSaveLocation);
     }
 
     private void selectDownloads() {
@@ -1137,9 +1148,10 @@ final class FilesTool implements DesktopSession.Tool {
         selection.update();
     }
 
-    private void startDownload(String full, FileEntry entry, Uri folder, DownloadPart previous) {
+    private void startDownload(String full, FileEntry entry, Uri folder, DownloadPart previous, boolean chooseSaveLocation) {
         Transfer j = new Transfer(next.incrementAndGet(), entry.getName(), false);
         j.folder = folder;
+        j.chooseSaveLocation = chooseSaveLocation;
         j.part = previous == null ? new DownloadPart() : previous;
         j.download = entry;
         j.remotePath = full;
@@ -1193,14 +1205,14 @@ final class FilesTool implements DesktopSession.Tool {
         if (job == null && retry != null) {
             Transfer item = retry;
             retry = null;
-            startDownload(item.remotePath, item.download, item.folder, item.preservePart ? item.part : null);
+            startDownload(item.remotePath, item.download, item.folder, item.preservePart ? item.part : null, item.chooseSaveLocation);
             return;
         }
         if (job == null && !initial.downloads.isEmpty()) {
             FileEntry entry = initial.downloads.removeFirst();
             String prefix = initial.path.endsWith(separator) || initial.path.endsWith("/")
                     ? initial.path : initial.path + separator;
-            startDownload(prefix + entry.getName(), entry, initial.downloadFolder, null);
+            startDownload(prefix + entry.getName(), entry, initial.downloadFolder, null, false);
             return;
         }
         if (job == null && !waiting.isEmpty()) {
@@ -1459,6 +1471,21 @@ final class FilesTool implements DesktopSession.Tool {
                 }
                 return;
             }
+            if (!j.chooseSaveLocation && Build.VERSION.SDK_INT >= 29) {
+                Uri saved;
+                try {
+                    saved = saveInDownloads(j);
+                } catch (IOException | RuntimeException failure) {
+                    if (closed) throw failure;
+                    saved = null;
+                    ui.toolStatus("无法写入手机下载目录，请选择保存位置");
+                }
+                if (saved != null) {
+                    history.recordReceived(j.name, j.size, saved, null);
+                    finish(j, "已保存到 Download/MeetDesk · " + j.name);
+                    return;
+                }
+            }
             File completed = j.part.file;
             j.part.file = null;
             job = null;
@@ -1493,13 +1520,44 @@ final class FilesTool implements DesktopSession.Tool {
         return j.received;
     }
 
+    private String downloadMime(String name) {
+        int dot = name.lastIndexOf('.');
+        String extension = dot < 0 ? "" : name.substring(dot + 1).toLowerCase(Locale.ROOT);
+        String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+        return mime == null ? "application/octet-stream" : mime;
+    }
+
+    @android.annotation.TargetApi(29)
+    private Uri saveInDownloads(Transfer j) throws IOException {
+        android.content.ContentResolver resolver = ui.getContentResolver();
+        ContentValues values = new ContentValues();
+        values.put(MediaStore.Downloads.DISPLAY_NAME, j.name);
+        values.put(MediaStore.Downloads.MIME_TYPE, downloadMime(j.name));
+        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MeetDesk");
+        values.put(MediaStore.Downloads.IS_PENDING, 1);
+        Uri file = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+        if (file == null) throw new IOException("无法创建下载文件");
+        try {
+            try (InputStream input = new FileInputStream(j.part.file);
+                    OutputStream output = resolver.openOutputStream(file)) {
+                if (output == null) throw new IOException("无法写入下载文件");
+                copy(input, output, j);
+            }
+            values.clear();
+            values.put(MediaStore.Downloads.IS_PENDING, 0);
+            if (resolver.update(file, values, null, null) != 1) throw new IOException("无法发布下载文件");
+            return file;
+        } catch (IOException | RuntimeException failure) {
+            try { resolver.delete(file, null, null); }
+            catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+            throw failure;
+        }
+    }
+
     private Uri saveInFolder(Transfer j) throws IOException {
         android.content.ContentResolver resolver = ui.getContentResolver();
         Uri parent = DocumentsContract.buildDocumentUriUsingTree(j.folder, DocumentsContract.getTreeDocumentId(j.folder));
-        String extension = android.webkit.MimeTypeMap.getFileExtensionFromUrl(Uri.encode(j.name));
-        String mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension.toLowerCase(Locale.ROOT));
-        Uri file = DocumentsContract.createDocument(resolver, parent,
-                mime == null ? "application/octet-stream" : mime, j.name);
+        Uri file = DocumentsContract.createDocument(resolver, parent, downloadMime(j.name), j.name);
         if (file == null) throw new IOException("无法创建文件");
         try {
             try (OutputStream output = resolver.openOutputStream(file, "w");

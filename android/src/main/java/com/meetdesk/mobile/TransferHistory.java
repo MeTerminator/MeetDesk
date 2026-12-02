@@ -38,7 +38,7 @@ final class TransferHistory {
             // The provider can finish writing before its metadata is available.
         }
         try {
-            context.getContentResolver().takePersistableUriPermission(grant,
+            if (grant != null) context.getContentResolver().takePersistableUriPermission(grant,
                     android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
         } catch (SecurityException ignored) {
             // Some providers only grant access for the current task.
