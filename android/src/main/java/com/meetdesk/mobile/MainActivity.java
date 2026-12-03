@@ -2458,6 +2458,42 @@ public final class MainActivity extends Activity {
         return String.format(java.util.Locale.ROOT, "约 %.2f GB/小时", mbps * 0.45);
     }
 
+    private void bitrateOptions(DesktopSession active) {
+        Runnable parent = optionsParent;
+        int[] rates = {0, 8, 14, 30, 80};
+        String[] names = {"自动 · 跟随画质与分辨率", "高清", "超清", "原画", "高细节", "输入自定义码率"};
+        ArrayAdapter<String> rows = new ArrayAdapter<>(this, android.R.layout.select_dialog_item);
+        AlertDialog dialog = withDisplayBack(new AlertDialog.Builder(this)
+                .setTitle(active.videoBudgetTitle())
+                .setAdapter(rows, (d, index) -> {
+                    if (session != active) return;
+                    if (index < rates.length) active.bitrateMbps(rates[index]);
+                    else withOptionsParent(() -> withOptionsParent(parent, () -> bitrateOptions(active)),
+                            () -> customVideoBitrate(active));
+                }), active).create();
+        showSessionMenu(dialog);
+        trackDesktopDialog(dialog);
+        displayMenus.watch(dialog.getListView(), () -> {
+            int budget = active.selectedVideoBudget();
+            String current = budget > 0 ? DesktopSession.formatBitrate(budget) : "自动";
+            dialog.setTitle(active.videoBudgetTitle() + " · 当前 " + current);
+            boolean presetSelected = false;
+            rows.setNotifyOnChange(false);
+            rows.clear();
+            for (int i = 0; i < rates.length; i++) {
+                int rate = i == 0 ? active.automaticVideoBudget() : rates[i] * 1000;
+                String label = names[i];
+                if (rate > 0) label += " · " + DesktopSession.formatBitrate(rate)
+                        + "（" + hourlyVideoUsage(rate / 1000.0) + "）";
+                boolean selected = active.automaticBitrate() ? i == 0 : i > 0 && rate == budget;
+                if (selected) presetSelected = true;
+                rows.add(selected ? label + " · 当前" : label);
+            }
+            rows.add(names[rates.length] + (presetSelected ? "" : " · " + current + " · 当前"));
+            rows.notifyDataSetChanged();
+        });
+    }
+
     private void customVideoBitrate(DesktopSession active) {
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
@@ -2494,6 +2530,7 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("取消", null), active).create();
         showSessionMenu(dialog);
         trackDesktopDialog(dialog);
+        displayMenus.watch(rate, () -> dialog.setTitle(active.videoBudgetTitle() + " · 0.5–500 Mbps"));
         Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
         submitOnDone(rate, apply);
         Runnable update = () -> {
@@ -2651,25 +2688,7 @@ public final class MainActivity extends Activity {
                             kernels.setTitle(title);
                         });
                     } else if (index == 3) {
-                        int[] rates = {0, 8, 14, 30, 80};
-                        String[] labels = {"自动 · 跟随画质与分辨率", "高清", "超清", "原画", "高细节", "输入自定义码率"};
-                        boolean presetSelected = false;
-                        for (int i = 0; i < rates.length; i++) {
-                            int rate = i == 0 ? active.automaticVideoBudget() : rates[i] * 1000;
-                            boolean selected = active.automaticBitrate() ? i == 0 : i > 0 && rate == active.bitrateKbps();
-                            if (rate > 0) labels[i] += " · " + DesktopSession.formatBitrate(rate) + "（" + hourlyVideoUsage(rate / 1000.0) + "）";
-                            if (selected) {
-                                labels[i] += " · 当前";
-                                presetSelected = true;
-                            }
-                        }
-                        int budget = active.selectedVideoBudget();
-                        String current = budget > 0 ? DesktopSession.formatBitrate(budget) : "自动";
-                        if (!presetSelected) labels[rates.length] += " · " + current + " · 当前";
-                        options(active.videoBudgetTitle() + " · 当前 " + current, labels, n -> {
-                            if (n < rates.length) active.bitrateMbps(rates[n]);
-                            else customVideoBitrate(active);
-                        });
+                        bitrateOptions(active);
                     } else if (index == 4) {
                         networkStatus(active, id, name);
                     } else if (index == 5) {
