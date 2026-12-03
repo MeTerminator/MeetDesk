@@ -35,6 +35,7 @@ public final class MainActivity extends Activity {
     private DesktopPointer desktopPointer;
     private GamepadMapping gamepad;
     private View sessionBar, toolbarHandle;
+    private PictureInPictureParams desktopPipParams = new PictureInPictureParams.Builder().build();
     private DisplaySwitcher displaySwitcher;
     private Dialog detailsDialog;
     private String returnToDevice;
@@ -148,6 +149,7 @@ public final class MainActivity extends Activity {
         gamepad = null;
         main.removeCallbacks(hideToolbar);
         sessionBar = null;
+        desktopPipParams = new PictureInPictureParams.Builder().build();
         displaySwitcher = null;
         returnToTerminal = null;
         toolbarHandle = null;
@@ -1849,6 +1851,12 @@ public final class MainActivity extends Activity {
                             public void display(int w, int h) {
                                 main.post(
                                         () -> {
+                                            if (page != canvas.getParent() || w <= 0 || h <= 0) return;
+                                            android.util.Rational aspect = new android.util.Rational(w, h);
+                                            if (w * 100L > h * 239L) aspect = new android.util.Rational(239, 100);
+                                            if (h * 100L > w * 239L) aspect = new android.util.Rational(100, 239);
+                                            desktopPipParams = new PictureInPictureParams.Builder().setAspectRatio(aspect).build();
+                                            if (isInPictureInPictureMode()) setPictureInPictureParams(desktopPipParams);
                                             extent[0] = w;
                                             extent[1] = h;
                                             fit.run();
@@ -2290,10 +2298,7 @@ public final class MainActivity extends Activity {
                                     .hasSystemFeature(
                                             android.content.pm.PackageManager
                                                     .FEATURE_PICTURE_IN_PICTURE)) {
-                                enterPictureInPictureMode(
-                                        new PictureInPictureParams.Builder()
-                                                .setAspectRatio(new android.util.Rational(16, 9))
-                                                .build());
+                                enterPictureInPictureMode(desktopPipParams);
                             } else Toast.makeText(this, "此设备不支持小窗模式", Toast.LENGTH_SHORT).show();
                             break;
                         case 3:
@@ -2789,6 +2794,14 @@ public final class MainActivity extends Activity {
         super.onPictureInPictureModeChanged(small, config);
         if (session != null && sessionBar != null) {
             main.removeCallbacks(hideToolbar);
+            if (desktopPointer != null) {
+                if (small) desktopPointer.suspendInput();
+                desktopPointer.showInputOverlay(!small);
+            }
+            if (gamepad != null) {
+                if (small) gamepad.focusLost();
+                gamepad.showInputOverlay(!small);
+            }
             toolbarHandle.setVisibility(View.GONE);
             sessionBar.setVisibility(small ? View.GONE : View.VISIBLE);
             refreshDisplaySwitcher();

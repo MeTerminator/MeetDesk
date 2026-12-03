@@ -255,6 +255,10 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     }
 
 
+    void showInputOverlay(boolean show) {
+        if (overlay != null) overlay.setVisibility(show ? android.view.View.VISIBLE : android.view.View.GONE);
+    }
+
     boolean overlayVisible() {
         return overlay != null;
     }

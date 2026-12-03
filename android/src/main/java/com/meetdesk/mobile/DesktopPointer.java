@@ -73,6 +73,10 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         return bounds;
     }
 
+    void showInputOverlay(boolean show) {
+        if (mousePad != null) mousePad.setVisibility(show ? android.view.View.VISIBLE : android.view.View.GONE);
+    }
+
     boolean mousePadVisible() {
         return mousePad != null;
     }
