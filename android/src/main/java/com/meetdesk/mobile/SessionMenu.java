@@ -71,7 +71,12 @@ final class SessionMenu {
         android.graphics.drawable.GradientDrawable background = new android.graphics.drawable.GradientDrawable();
         background.setColor(Color.WHITE);
         float radius = ui.dp(16);
-        background.setCornerRadii(new float[]{radius, radius, radius, radius, 0, 0, 0, 0});
+        float[] bottomCorners = {radius, radius, radius, radius, 0, 0, 0, 0};
+        float[] sideCorners = {radius, radius, 0, 0, 0, 0, radius, radius};
+        panel.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            android.view.View owner = ui.getWindow().getDecorView();
+            background.setCornerRadii(owner.getWidth() > owner.getHeight() ? sideCorners : bottomCorners);
+        });
         panel.setBackground(background);
         sheet.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
         int pad = ui.dp(12);
@@ -242,7 +247,7 @@ final class SessionMenu {
         }
         sheet.setContentView(panel);
         sheet.getWindow().setGravity(Gravity.BOTTOM);
-        ui.showToolDialog(sheet, .67f);
+        ui.showSessionMenu(sheet);
         ui.trackDesktopDialog(sheet);
     }
 

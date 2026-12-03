@@ -1552,18 +1552,26 @@ public final class MainActivity extends Activity {
     }
 
     void showToolDialog(Dialog dialog) {
-        showToolDialog(dialog, .8f);
+        showToolDialog(dialog, false);
     }
 
-    void showToolDialog(Dialog dialog, float fraction) {
+    void showSessionMenu(Dialog dialog) {
+        showToolDialog(dialog, true);
+    }
+
+    private void showToolDialog(Dialog dialog, boolean sessionMenu) {
+        float fraction = sessionMenu ? .67f : .8f;
         View owner = getWindow().getDecorView();
         Window window = dialog.getWindow();
         View decor = window.getDecorView();
         android.graphics.Rect visible = new android.graphics.Rect();
         ViewTreeObserver.OnGlobalLayoutListener resize = () -> {
             decor.getWindowVisibleDisplayFrame(visible);
-            int preferred = Math.round(owner.getHeight() * fraction);
-            int available = visible.height();
+            boolean side = sessionMenu && owner.getWidth() > owner.getHeight();
+            int width = side ? Math.min(owner.getWidth() / 2,
+                    Math.max(dp(300), Math.min(dp(420), Math.round(owner.getWidth() * .36f)))) : -1;
+            int preferred = side ? owner.getHeight() : Math.round(owner.getHeight() * fraction);
+            int available = visible.isEmpty() ? owner.getHeight() : visible.height();
             if (Build.VERSION.SDK_INT >= 30 && decor.getRootWindowInsets() != null
                     && !decor.getRootWindowInsets().isVisible(WindowInsets.Type.ime())) {
                 // A floating dialog can keep reporting its old, IME-clipped visible frame.
@@ -1573,8 +1581,14 @@ public final class MainActivity extends Activity {
                 available = metrics.getBounds().height() - bars.top - bars.bottom;
             }
             int height = Math.min(preferred, available);
-            if (height > 0 && window.getAttributes().height != height)
-                window.setLayout(-1, height);
+            WindowManager.LayoutParams attrs = window.getAttributes();
+            int gravity = sessionMenu ? (side ? Gravity.RIGHT | Gravity.CENTER_VERTICAL : Gravity.BOTTOM) : attrs.gravity;
+            if (height > 0 && (attrs.width != width || attrs.height != height || attrs.gravity != gravity)) {
+                attrs.width = width;
+                attrs.height = height;
+                attrs.gravity = gravity;
+                window.setAttributes(attrs);
+            }
         };
         if (Build.VERSION.SDK_INT >= 30) {
             decor.setWindowInsetsAnimationCallback(new WindowInsetsAnimation.Callback(
@@ -1605,6 +1619,7 @@ public final class MainActivity extends Activity {
         });
         window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
         window.setLayout(-1, Math.round(owner.getHeight() * fraction));
+        if (sessionMenu) resize.onGlobalLayout();
         dialog.show();
     }
 
