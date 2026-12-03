@@ -91,8 +91,8 @@ final class TransferHistory {
         }
     }
 
-    void bindCounts(android.widget.Button sent, android.widget.Button received) {
-        watch(sent, () -> {
+    void watchCounts(View owner, java.util.function.BiConsumer<Integer, Integer> counts) {
+        watch(owner, () -> {
             JSONArray log = read();
             int uploads = 0, downloads = 0;
             for (int i = 0; i < log.length(); i++) {
@@ -101,8 +101,7 @@ final class TransferHistory {
                 if (entry.optBoolean(0)) uploads++;
                 else downloads++;
             }
-            sent.setText("已发送 · " + uploads);
-            received.setText("已接收 · " + downloads);
+            counts.accept(uploads, downloads);
         });
     }
 

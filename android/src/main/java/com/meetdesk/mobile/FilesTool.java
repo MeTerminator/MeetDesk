@@ -164,6 +164,7 @@ final class FilesTool implements DesktopSession.Tool {
     private FileLocation downloadBatch;
     private int batchTotal;
     private int batchSaved, received, uploaded;
+    private int sentHistoryCount, receivedHistoryCount;
     private boolean singleDownload;
     private AlertDialog uploadPrompt, exitPrompt;
     private boolean readingSelections, paused;
@@ -357,7 +358,13 @@ final class FilesTool implements DesktopSession.Tool {
             button.setCompoundDrawablesRelative(null, null, arrow, null);
             records.addView(button, new LinearLayout.LayoutParams(-1, -2));
         }
-        history.bindCounts(sent, received);
+        history.watchCounts(landing, (uploads, downloadsCount) -> {
+            sentHistoryCount = uploads;
+            receivedHistoryCount = downloadsCount;
+            sent.setText("已发送 · " + uploads);
+            received.setText("已接收 · " + downloadsCount);
+            if (queueContents != null) renderQueue();
+        });
         readingSelections = !initial.selections.isEmpty();
         renderQueue();
         FrameLayout contents = new FrameLayout(ui);
@@ -783,8 +790,8 @@ final class FilesTool implements DesktopSession.Tool {
         directoryTransferStatus.setVisibility(singleDownload || batchTotal > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
         if (count == 0) paused = false;
         if (queueContents == null) return;
-        viewSent.setVisibility(count == 0 && uploaded > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
-        boolean showReceived = count == 0 && received > 0;
+        viewSent.setVisibility(count == 0 && sentHistoryCount > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
+        boolean showReceived = count == 0 && receivedHistoryCount > 0;
         viewReceived.setVisibility(showReceived ? android.view.View.VISIBLE : android.view.View.GONE);
         int activeControls = count > 0 ? android.view.View.VISIBLE : android.view.View.GONE;
         pauseQueue.setVisibility(activeControls);
