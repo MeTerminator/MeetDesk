@@ -29,9 +29,10 @@ final class FilesTool implements DesktopSession.Tool {
     private DirectoryVisit departure, returningTo;
 
     static final class DirectoryVisit {
-        final String path, filter, firstName;
+        final String path, filter;
         final boolean hidden, filterOpen;
-        final int order, firstRow, top;
+        final int order;
+        final FileLocation.ListPosition position;
 
         DirectoryVisit(FilesTool tool) {
             path = tool.directory;
@@ -39,25 +40,7 @@ final class FilesTool implements DesktopSession.Tool {
             hidden = tool.showHidden;
             filterOpen = tool.searchRow.getVisibility() == android.view.View.VISIBLE;
             order = tool.sortOrder;
-            firstRow = tool.entries.getFirstVisiblePosition();
-            android.view.View first = tool.entries.getChildAt(0);
-            firstName = first != null && firstRow >= 0 && firstRow < tool.matches.size()
-                    ? tool.matches.get(firstRow).getName() : null;
-            top = first == null ? 0 : first.getTop() - tool.entries.getPaddingTop();
-        }
-
-        void restoreScroll(ListView list, List<FileEntry> matches) {
-            if (matches.isEmpty()) return;
-            int row = Math.max(0, Math.min(firstRow, matches.size() - 1));
-            if (firstName != null && !firstName.equals(matches.get(row).getName())) {
-                for (int i = 0; i < matches.size(); i++) {
-                    if (firstName.equals(matches.get(i).getName())) {
-                        row = i;
-                        break;
-                    }
-                }
-            }
-            list.setSelectionFromTop(row, top);
+            position = new FileLocation.ListPosition(tool.entries);
         }
     }
     private boolean showHidden, requestedHidden;
@@ -1161,7 +1144,7 @@ final class FilesTool implements DesktopSession.Tool {
         finishDirectoryLoad();
         if (restore != null) {
             searchRow.setVisibility(restore.filterOpen ? android.view.View.VISIBLE : android.view.View.GONE);
-            restore.restoreScroll(entries, matches);
+            restore.position.restore(entries);
         }
         if (restore != null && restore == initial.current && !initial.checkedDownloads.isEmpty()) {
             if (browser.getVisibility() == android.view.View.VISIBLE && batch.isEnabled()) selectDownloads();
@@ -1438,6 +1421,8 @@ final class FilesTool implements DesktopSession.Tool {
         Runnable collect = () -> {
             destination.downloadFilter = search.getText().toString();
             destination.reviewSelectedDownloads = selectedOnly.isChecked();
+            if (selectedOnly.isChecked()) destination.reviewPosition = new FileLocation.ListPosition(list);
+            else destination.downloadPosition = new FileLocation.ListPosition(list);
             destination.downloads.clear();
             for (FileEntry entry : candidates)
                 if (checked.contains(entry.getName())) destination.downloads.add(entry);
@@ -1462,7 +1447,6 @@ final class FilesTool implements DesktopSession.Tool {
         FileFilterLayout.arrange(picker, filterBar, search, results, title, scope, actions, summary);
         class Selection {
             long bytes;
-            int first, top;
 
             void reload() {
                 list.clearChoices();
@@ -1502,14 +1486,24 @@ final class FilesTool implements DesktopSession.Tool {
             if (checked.contains(entry.getName())) selection.bytes += entry.getSize();
         selectedOnly.setOnCheckedChangeListener((button, enabled) -> {
             if (enabled) {
-                selection.first = list.getFirstVisiblePosition();
-                selection.top = list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop() - list.getPaddingTop();
+                destination.downloadPosition = new FileLocation.ListPosition(list);
+                ui.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                        .hideSoftInputFromWindow(search.getWindowToken(), 0);
             }
-            if (enabled) ui.getSystemService(android.view.inputmethod.InputMethodManager.class)
-                    .hideSoftInputFromWindow(search.getWindowToken(), 0);
             filterBar.setVisibility(enabled ? android.view.View.GONE : android.view.View.VISIBLE);
             selection.reload();
-            list.setSelectionFromTop(enabled ? 0 : selection.first, enabled ? 0 : selection.top);
+            if (!enabled && destination.downloadPosition != null) {
+                FileLocation.ListPosition previous = destination.downloadPosition;
+                // ListView reconciles checked rows during layout and can override an earlier scroll.
+                list.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+                    public boolean onPreDraw() {
+                        list.getViewTreeObserver().removeOnPreDrawListener(this);
+                        if (selectedOnly.isChecked() || list.getCount() == 0) return true;
+                        previous.restore(list);
+                        return false;
+                    }
+                });
+            } else list.setSelection(0);
         });
         all.setOnClickListener(v -> {
             boolean select = list.getCheckedItemCount() != rows.getCount();
@@ -1546,6 +1540,11 @@ final class FilesTool implements DesktopSession.Tool {
         });
         if (restoring && initial.reviewSelectedDownloads && !checked.isEmpty()) selectedOnly.setChecked(true);
         else selection.reload();
+        if (restoring) {
+            destination.downloadPosition = initial.downloadPosition;
+            FileLocation.ListPosition position = selectedOnly.isChecked() ? initial.reviewPosition : initial.downloadPosition;
+            if (position != null) position.restore(list);
+        }
     }
 
     private void startDownload(String full, FileEntry entry, FileLocation batchLocation, DownloadPart previous, boolean chooseSaveLocation) {
