@@ -49,6 +49,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final List<FileEntry> listed = new ArrayList<>();
     private final List<FileEntry> matches = new ArrayList<>();
     private String query = "";
+    private String addressFile, addressReadError;
     private String revealDirectory, revealFile, revealFilter, locatedFile;
     private int editId;
     private Runnable onEditDone;
@@ -234,7 +235,15 @@ final class FilesTool implements DesktopSession.Tool {
         go = ui.button("前往", () -> {
             ui.getSystemService(android.view.inputmethod.InputMethodManager.class)
                     .hideSoftInputFromWindow(path.getWindowToken(), 0);
-            browse(enteredDirectory(path.getText().toString(), separator));
+            String target = enteredDirectory(path.getText().toString(), separator);
+            String normalized = hostPath(target);
+            int cut = normalized.lastIndexOf(separator);
+            boolean absolute = normalized.startsWith(separator)
+                    || (separator.equals("\\") && normalized.length() >= 3
+                    && normalized.charAt(1) == ':' && normalized.charAt(2) == '\\');
+            addressFile = !choosingDestination && absolute && cut >= 0 && cut + 1 < normalized.length()
+                    ? normalized.substring(cut + 1) : null;
+            browse(target);
         });
         path.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO
                 | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
@@ -1159,8 +1168,18 @@ final class FilesTool implements DesktopSession.Tool {
         }
     }
 
+    private void directoryReadError(String reason) {
+        if (closed) return;
+        if (addressFile != null && addressReadError == null) {
+            // Keep the departure visit intact until the parent confirms a matching file.
+            addressReadError = reason;
+            readDirectory(parentDirectory(path.getText().toString(), separator), true);
+        } else directoryFailed(addressReadError == null ? reason : addressReadError);
+    }
+
     private void directoryFailed(String reason) {
         if (closed) return;
+        addressFile = addressReadError = null;
         if (revealDirectory != null && sentPosition != null) sentDirectory = directory;
         revealDirectory = revealFile = null;
         if (departure != null && departure.filterOpen) searchRow.setVisibility(android.view.View.VISIBLE);
@@ -1257,6 +1276,10 @@ final class FilesTool implements DesktopSession.Tool {
         returningTo = visit;
         requestedHidden = includeHidden;
         showDirectoryLoading(target);
+        readDirectory(target, includeHidden);
+    }
+
+    private void readDirectory(String target, boolean includeHidden) {
         task(() -> {
             try {
                 action(FileAction.newBuilder().setReadDir(ReadDir.newBuilder().setPath(target).setIncludeHidden(includeHidden)));
@@ -1303,6 +1326,30 @@ final class FilesTool implements DesktopSession.Tool {
         if (restore != null && restore == initial.current && !restore.path.equals(dir.getPath())) {
             if (!separator.equals("\\") || !restore.path.equalsIgnoreCase(dir.getPath())) return;
         }
+        boolean checkingAddress = addressReadError != null;
+        if (checkingAddress) {
+            String parent = parentDirectory(path.getText().toString(), separator);
+            String reply = hostPath(dir.getPath());
+            if (!(separator.equals("\\") ? reply.equalsIgnoreCase(parent) : reply.equals(parent))) return;
+            FileEntry match = null;
+            for (FileEntry item : dir.getEntriesList()) {
+                if (item.getEntryTypeValue() < 4) continue;
+                if (item.getName().equals(addressFile)) {
+                    match = item;
+                    break;
+                }
+                if (separator.equals("\\") && item.getName().equalsIgnoreCase(addressFile)) match = item;
+            }
+            if (match == null) {
+                directoryFailed(addressReadError);
+                return;
+            }
+            requestedHidden = showHidden || match.getIsHidden() || match.getName().startsWith(".");
+            revealDirectory = dir.getPath();
+            revealFile = match.getName();
+            revealFilter = !changed && matchesName(match, query.toLowerCase(Locale.ROOT)) ? query : "";
+        }
+        addressFile = addressReadError = null;
         if (restore != null) {
             if (restoringQueueOrigin != null && restore == restoringQueueOrigin.current) {
                 previousVisits.clear();
@@ -1333,8 +1380,10 @@ final class FilesTool implements DesktopSession.Tool {
             initial.receiveDirectory = directory;
         haveDirectory = true;
         listed.clear();
-        for (FileEntry item : dir.getEntriesList())
+        for (FileEntry item : dir.getEntriesList()) {
+            if (checkingAddress && !showHidden && item.getIsHidden()) continue;
             if (item.getEntryType() == FileType.DirDrive || validName(item.getName())) listed.add(item);
+        }
         boolean revealing = directory.equals(revealDirectory)
                 || (separator.equals("\\") && directory.equalsIgnoreCase(revealDirectory));
         if (revealing) {
@@ -2043,7 +2092,7 @@ final class FilesTool implements DesktopSession.Tool {
         }
         if (r.hasError()) {
             if (j != null && r.getError().getId() == j.id) failTransfer(j, r.getError().getError());
-            else if (r.getError().getId() == 0) ui.runOnUiThread(() -> directoryFailed(r.getError().getError()));
+            else if (r.getError().getId() == 0) ui.runOnUiThread(() -> directoryReadError(r.getError().getError()));
             else ui.toolStatus(r.getError().getError());
             return;
         }
