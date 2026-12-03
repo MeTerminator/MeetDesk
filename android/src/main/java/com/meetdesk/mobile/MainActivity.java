@@ -67,7 +67,7 @@ public final class MainActivity extends Activity {
         resetToolbarTimer();
     }
 
-    private Runnable reconnectDesktop;
+    private java.util.function.Consumer<DesktopSession.VideoSettings> reconnectDesktop;
     private DesktopSession microphonePermission;
     final KernelMenu kernelMenu = new KernelMenu();
     private final KernelMenu displayMenus = new KernelMenu();
@@ -1288,7 +1288,7 @@ public final class MainActivity extends Activity {
                         String appId = app.getKey();
                         list.addView(button(app.getValue(), () -> {
                             sheet.dismiss();
-                            desktop(id, name, true, -1, false, appId);
+                            desktop(id, name, true, -1, false, appId, null);
                         }));
                     }
                 };
@@ -1715,14 +1715,11 @@ public final class MainActivity extends Activity {
     }
 
     private void desktop(String id, String name, boolean control, int shortcut) {
-        desktop(id, name, control, shortcut, false);
+        desktop(id, name, control, shortcut, false, null, null);
     }
 
-    private void desktop(String id, String name, boolean control, int shortcut, boolean relayOnly) {
-        desktop(id, name, control, shortcut, relayOnly, null);
-    }
-
-    private void desktop(String id, String name, boolean control, int shortcut, boolean relayOnly, String appId) {
+    private void desktop(String id, String name, boolean control, int shortcut, boolean relayOnly, String appId,
+            DesktopSession.VideoSettings resumeVideo) {
         main.removeCallbacks(heartbeat);
         page(name);
         page.removeAllViews();
@@ -1899,13 +1896,14 @@ public final class MainActivity extends Activity {
                                             if (isDestroyed()
                                                     || isFinishing()
                                                     || page != canvas.getParent()) return;
+                                            DesktopSession.VideoSettings videoSettings = session.videoSettings();
                                             session = null;
                                             for (Dialog dialog : desktopDialogs) dialog.dismiss();
                                             desktopDialogs.clear();
-                                            Runnable reconnect = reconnectDesktop;
+                                            java.util.function.Consumer<DesktopSession.VideoSettings> reconnect = reconnectDesktop;
                                             reconnectDesktop = null;
                                             if (reconnect != null && foreground) {
-                                                reconnect.run();
+                                                reconnect.accept(videoSettings);
                                                 return;
                                             }
                                             boolean interrupted = foreground && returnToDevice == null
@@ -1918,7 +1916,7 @@ public final class MainActivity extends Activity {
                                                         .setTitle(name + " · 连接已断开")
                                                         .setMessage(message)
                                                         .setPositiveButton("重新连接", (d, w) ->
-                                                                desktop(id, name, control, -1, relayOnly))
+                                                                desktop(id, name, control, -1, relayOnly, null, videoSettings))
                                                         .setNegativeButton("返回设备列表", null);
                                                 if (terminalDialog != null && id.equals(terminalDevice)) {
                                                     prompt.setNeutralButton("返回终端", (d, w) -> {
@@ -1937,7 +1935,8 @@ public final class MainActivity extends Activity {
         active.launchApp = appId;
         sessionApps = new WindowsApps(this, prefs, shortcutsKey(id));
         active.cursor = cursor;
-        active.videoProfile = videoProfile();
+        if (resumeVideo == null) active.videoProfile = videoProfile();
+        else active.restoreVideoSettings(resumeVideo);
         active.preferHdr = prefs.getBoolean("sunshineHdr", false);
         active.trueColor = prefs.getBoolean("sunshineTrueColor", false);
         active.softwareDecode = prefs.getBoolean("softwareDecode", false);
@@ -2313,7 +2312,8 @@ public final class MainActivity extends Activity {
                             active.setMuted(!active.muted);
                             break;
                         case 4:
-                            reconnectDesktop = () -> desktop(id, name, !active.control, -1, active.forceRelay);
+                            reconnectDesktop = settings -> desktop(id, name, !active.control, -1,
+                                    active.forceRelay, null, settings);
                             active.close();
                             break;
                         case 5:
@@ -2599,14 +2599,8 @@ public final class MainActivity extends Activity {
             network.setNeutralButton(
                     active.forceRelay ? "恢复自动连接" : "本次仅使用中继",
                     (d, w) -> {
-                        reconnectDesktop =
-                                () ->
-                                        desktop(
-                                                id,
-                                                name,
-                                                active.control,
-                                                -1,
-                                                !active.forceRelay);
+                        reconnectDesktop = settings -> desktop(id, name, active.control, -1,
+                                !active.forceRelay, null, settings);
                         active.close();
                     });
         AlertDialog dialog = withDisplayBack(network, active).create();

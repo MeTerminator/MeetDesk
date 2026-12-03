@@ -307,6 +307,28 @@ final class DesktopSession implements AutoCloseable {
         this.ui = ui;
     }
 
+    static final class VideoSettings {
+        final VideoProfile profile;
+        final int customKbps;
+        final boolean useSunshine;
+
+        VideoSettings(VideoProfile profile, int customKbps, boolean useSunshine) {
+            this.profile = profile;
+            this.customKbps = customKbps;
+            this.useSunshine = useSunshine;
+        }
+    }
+
+    synchronized VideoSettings videoSettings() {
+        return new VideoSettings(videoProfile, customKbps, useSunshine);
+    }
+
+    void restoreVideoSettings(VideoSettings settings) {
+        videoProfile = settings.profile;
+        customKbps = settings.customKbps;
+        useSunshine = settings.useSunshine;
+    }
+
     void startPreview(Surface surface) {
         if (!"view".equals(mode)) throw new IllegalStateException("预览需要观看授权");
         preview = true;
