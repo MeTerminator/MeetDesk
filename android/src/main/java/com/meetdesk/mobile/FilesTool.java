@@ -9,6 +9,7 @@ import android.provider.MediaStore;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.provider.DocumentsContract;
+import android.view.inputmethod.EditorInfo;
 import android.widget.*;
 
 import com.google.protobuf.ByteString;
@@ -245,11 +246,11 @@ final class FilesTool implements DesktopSession.Tool {
                     ? normalized.substring(cut + 1) : null;
             browse(target);
         });
-        path.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO
-                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
-                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        path.setImeOptions(EditorInfo.IME_ACTION_GO
+                | EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         path.setOnEditorActionListener((field, action, event) -> {
-            if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
+            if (action != EditorInfo.IME_ACTION_GO) return false;
             if (go.isEnabled()) go.performClick();
             return true;
         });
@@ -961,9 +962,9 @@ final class FilesTool implements DesktopSession.Tool {
         if (!available()) return;
         EditText field = new EditText(ui);
         field.setSingleLine(true);
-        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
-                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
-                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
+        field.setImeOptions(EditorInfo.IME_ACTION_DONE
+                | EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | EditorInfo.IME_FLAG_NO_FULLSCREEN);
         field.setText(initial);
         int dot = initial.lastIndexOf('.');
         int end = keepExtension && dot > 0 && dot < initial.length() - 1 ? dot : initial.length();
@@ -973,8 +974,13 @@ final class FilesTool implements DesktopSession.Tool {
                 .setView(field)
                 .setNegativeButton("取消", null)
                 .setPositiveButton("确定", null)
-                .show();
-        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                .create();
+        field.requestFocus();
+        dialog.getWindow().setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE);
+        dialog.show();
+        Button confirm = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        MainActivity.submitOnDone(field, confirm);
+        confirm.setOnClickListener(v -> {
             String name = field.getText().toString();
             String error = destinationNameError(name, separator.equals("\\"));
             if (error != null) {
@@ -1068,11 +1074,10 @@ final class FilesTool implements DesktopSession.Tool {
             }));
         }
         details.addView(ui.button("复制路径", () -> copyPath(full)));
-        details.addView(ui.button("重命名", () -> {
+        details.addView(ui.button("重命名", () -> nameDialog("重命名", name, !folder, (id, n) -> {
             showBrowser(true);
-            nameDialog("重命名", name, !folder, (id, n) -> FileAction.newBuilder()
-                    .setRename(FileRename.newBuilder().setId(id).setPath(full).setNewName(n)));
-        }));
+            return FileAction.newBuilder().setRename(FileRename.newBuilder().setId(id).setPath(full).setNewName(n));
+        })));
         Button delete = ui.button("删除", () -> new AlertDialog.Builder(ui)
                 .setMessage("删除" + name + "？")
                 .setNegativeButton("取消", null)

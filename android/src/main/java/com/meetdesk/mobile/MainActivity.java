@@ -187,6 +187,17 @@ public final class MainActivity extends Activity {
                     });
     }
 
+    static void submitOnDone(EditText field, Button confirm) {
+        field.setOnEditorActionListener((v, action, event) -> {
+            boolean enter = event != null && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER);
+            if (!enter && action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+            if (confirm.isEnabled() && (event == null || event.getAction() == KeyEvent.ACTION_UP))
+                confirm.performClick();
+            return true;
+        });
+    }
+
     Button button(String title, Runnable action) {
         Button b = new Button(this);
         b.setText(title);
@@ -2471,14 +2482,7 @@ public final class MainActivity extends Activity {
         showSessionMenu(dialog);
         trackDesktopDialog(dialog);
         Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        rate.setOnEditorActionListener((v, action, event) -> {
-            boolean enter = event != null && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
-                    || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER);
-            if (!enter && action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
-            if (apply.isEnabled() && (event == null || event.getAction() == KeyEvent.ACTION_UP))
-                apply.performClick();
-            return true;
-        });
+        submitOnDone(rate, apply);
         Runnable update = () -> {
             int kbps = DesktopSession.parseCustomMbps(rate.getText().toString());
             apply.setEnabled(kbps > 0);
