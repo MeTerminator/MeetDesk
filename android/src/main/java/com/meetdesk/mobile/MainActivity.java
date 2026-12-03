@@ -1390,9 +1390,10 @@ public final class MainActivity extends Activity {
                                                 if (terminalDialog != dialog) return;
                                                 terminalSession = null;
                                                 if (foreground && !isFinishing() && !isDestroyed()) {
-                                                    status.setText("连接已结束 · 上次输出只读");
-                                                    if (reason != null && !reason.isEmpty() && !"会话已结束".equals(reason))
-                                                        Toast.makeText(MainActivity.this, reason, Toast.LENGTH_LONG).show();
+                                                    String cause = reason == null || reason.isEmpty() || "会话已结束".equals(reason)
+                                                            ? "连接已结束" : reason;
+                                                    status.setMaxLines(3);
+                                                    status.setText("上次输出只读 · " + cause);
                                                     ((TerminalTool) controller).showTranscript(terminalActions,
                                                             () -> {
                                                                 dialog.dismiss();

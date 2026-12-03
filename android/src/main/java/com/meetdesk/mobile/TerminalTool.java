@@ -31,6 +31,7 @@ final class TerminalTool implements DesktopSession.Tool {
     private int selected = 1, nextId = 2;
     private boolean resumable;
     private final java.util.Map<Integer, String> titles = new java.util.HashMap<>();
+    private final java.util.Map<Integer, String> connectionStates = new java.util.HashMap<>();
     private final java.util.Map<Integer, Integer> pids = new java.util.HashMap<>();
     private android.widget.Button disconnect;
     private android.app.AlertDialog composer, outputDialog, fontDialog;
@@ -405,7 +406,12 @@ final class TerminalTool implements DesktopSession.Tool {
     private void pickSession() {
         Integer[] ids = sessions.toArray(new Integer[0]);
         java.util.ArrayList<String> labels = new java.util.ArrayList<>();
-        for (int id : ids) labels.add(title(id));
+        for (int id : ids) {
+            String state = closed ? "只读记录" : connectionStates.getOrDefault(id, "正在连接");
+            int pid = pids.getOrDefault(id, 0);
+            labels.add(title(id) + (id == selected ? " · 当前" : "") + "\n" + state
+                    + (pid > 0 ? " · PID " + pid : ""));
+        }
         if (!closed && sessions.size() < 8) labels.add("新建会话");
         if (!closed && pids.containsKey(selected)) labels.add("重命名会话");
         if (!closed && selected != 0) labels.add("关闭当前会话");
@@ -448,6 +454,7 @@ final class TerminalTool implements DesktopSession.Tool {
         if (closed || !sessions.remove(id)) return;
         titles.remove(id);
         pids.remove(id);
+        connectionStates.remove(id);
         String key = titleKey(id);
         preferences.edit().remove(key).remove(key + "|pid").apply();
         script("removeSession(" + id + ")");
@@ -533,6 +540,12 @@ final class TerminalTool implements DesktopSession.Tool {
                 resumable = opened.getServiceId().startsWith("mdterm1-");
                 int openedId = opened.getTerminalId();
                 pids.put(openedId, opened.getPid());
+                String state = "已连接";
+                if (opened.getReplayTerminalOutput() || opened.getMessage().startsWith("Reconnected to existing terminal"))
+                    state = "已接回原进程";
+                else if (opened.getMessage().startsWith("Terminal opened"))
+                    state = "新建进程";
+                connectionStates.put(openedId, state);
                 String key = titleKey(openedId);
                 if (resumable && opened.getPid() != 0 && opened.getPid() == preferences.getInt(key + "|pid", 0)) {
                     String saved = preferences.getString(key, null);
