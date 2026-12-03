@@ -1524,7 +1524,9 @@ public final class MainActivity extends Activity {
                             && !isFinishing() && !isDestroyed()) {
                         FileLocation resume = fileBrowser.reconnectLocation();
                         FileLocation unfinished = fileBrowser.unfinishedDownloadSelection();
+                        FileLocation uploads = fileBrowser.unfinishedUploads();
                         String summary = fileBrowser.interruptedSummary();
+                        if (uploads != null) summary += "\n\n电脑接收目录 · " + uploads.path;
                         fileBrowser = null;
                         status.setText("文件连接已断开 · " + reason);
                         body.removeAllViews();
@@ -1534,6 +1536,10 @@ public final class MainActivity extends Activity {
                         if (unfinished != null) {
                             String review = "重选未完成下载 · " + unfinished.checkedDownloads.size() + " 项";
                             body.addView(button(review, () -> reconnectFiles(unfinished)));
+                        }
+                        if (uploads != null) {
+                            String retry = "重试未完成上传 · " + uploads.selections.size() + " 项";
+                            body.addView(button(retry, () -> reconnectFiles(uploads)));
                         }
                         body.addView(button("重新连接", () -> reconnectFiles(resume)));
                         leaveDisconnectedFiles = () -> finishFilePage(location.device);

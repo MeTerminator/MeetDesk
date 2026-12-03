@@ -166,6 +166,8 @@ final class FilesTool implements DesktopSession.Tool {
     private boolean readingSelections, paused;
     private int selectionGeneration;
     private Transfer retry;
+    // The transport worker can release its job before the UI receives the disconnect.
+    private Transfer unconfirmedUpload;
     private final List<Uri> selections;
 
     FilesTool(
@@ -638,6 +640,7 @@ final class FilesTool implements DesktopSession.Tool {
             j.preservePart = requeue && downloadOffsets;
             j.stopped = true;
             job = null;
+            if (!requeue && unconfirmedUpload == j) unconfirmedUpload = null;
             j.setUploadPaused(false);
         }
         if (requeue) retry = j;
@@ -677,6 +680,26 @@ final class FilesTool implements DesktopSession.Tool {
         return resume;
     }
 
+    FileLocation unfinishedUploads() {
+        LinkedHashSet<Uri> remaining = new LinkedHashSet<>();
+        if (unconfirmedUpload != null) remaining.add(unconfirmedUpload.uploadSource);
+        for (Map.Entry<Uri, String> item : waiting) remaining.add(item.getKey());
+        if (readingSelections) remaining.addAll(initial.selections);
+        for (Transfer failed : transferFailures.keySet()) {
+            if (failed.upload) remaining.add(failed.uploadSource);
+        }
+        if (remaining.isEmpty()) return null;
+        // Browsing can move elsewhere while uploads keep their original destination.
+        FileLocation resume = new FileLocation(initial.device, initial.name, initial.path);
+        resume.browsing = true;
+        resume.receiveDirectory = initial.receiveDirectory;
+        resume.current = initial.current;
+        resume.previous.addAll(initial.previous);
+        resume.forward.addAll(initial.forward);
+        resume.selections.addAll(remaining);
+        return resume;
+    }
+
     FileLocation unfinishedDownloadSelection() {
         if (downloadBatch.current == null) return null;
         FileLocation selection = new FileLocation(initial.device, initial.name, downloadBatch.path);
@@ -703,6 +726,7 @@ final class FilesTool implements DesktopSession.Tool {
         ArrayList<String> lines = new ArrayList<>();
         lines.add("本次已确认发送 " + uploaded + " 项 · 已保存到手机 " + received + " 项");
         Transfer active = job != null ? job : retry;
+        if (active == null) active = unconfirmedUpload;
         if (active != null) lines.add("未确认完成 · " + active.name);
         for (Map.Entry<Uri, String> item : waiting) lines.add("等待发送 · " + item.getValue());
         for (FileEntry entry : downloadBatch.downloads) lines.add("等待接收 · " + entry.getName());
@@ -1678,6 +1702,7 @@ final class FilesTool implements DesktopSession.Tool {
             String dest = initial.path;
             Transfer j = new Transfer(next.incrementAndGet(), item.getValue(), true);
             j.uploadSource = uri;
+            unconfirmedUpload = j;
             job = j;
             ui.toolStatus("正在准备 " + j.name);
             task(
@@ -1909,7 +1934,10 @@ final class FilesTool implements DesktopSession.Tool {
             if (j.upload) {
                 forgetUpload(j);
                 history.recordSent(j.name, j.size, initial.path);
-                ui.runOnUiThread(() -> uploaded++);
+                ui.runOnUiThread(() -> {
+                    uploaded++;
+                    if (unconfirmedUpload == j) unconfirmedUpload = null;
+                });
                 finish(j, "上传完成 · " + j.name);
                 refreshDirectory();
                 return;
@@ -2076,6 +2104,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void recordFailure(Transfer item, String detail) {
         if (closed || transferFailures.putIfAbsent(item, detail) != null) return;
+        if (unconfirmedUpload == item) unconfirmedUpload = null;
         if (queueContents != null) addFailedRow(item, detail);
     }
 
@@ -2088,6 +2117,9 @@ final class FilesTool implements DesktopSession.Tool {
             } catch (Exception ignored) {
             }
             if (userCanceled) {
+                ui.runOnUiThread(() -> {
+                    if (unconfirmedUpload == j) unconfirmedUpload = null;
+                });
                 forgetUpload(j);
                 finish(j, "传输已取消");
             } else {
