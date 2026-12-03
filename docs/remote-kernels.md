@@ -29,3 +29,11 @@
 - [桌面内核状态解释](../desktop/qt/VideoKernel.h) 和 [Qt 菜单绑定](../desktop/qt/RemoteWindow.cpp)
 - [桌面视频协商](../native/moonlight.rs) 和 [Qt 指令处理](../native/qt_session.rs)
 - [Android 会话与能力判断](../android/src/main/java/com/meetdesk/mobile/DesktopSession.java)、[动态菜单](../android/src/main/java/com/meetdesk/mobile/KernelMenu.java) 和 [Sunshine 协商](../android/src/main/java/com/meetdesk/mobile/SunshineStream.java)
+
+## Mac 控制 Windows 时的指针边缘
+
+MeT-ASUS 主屏为 2560 × 1440，Windows 显示缩放为 150%。在 Mac 的 Qt 远控画面控件中，将串流缩放到 640 × 360，上下各留 20 像素空白，向可见画面的左上、中部和右下位置注入鼠标移动。
+
+旧版点击坐标换算把画面右下角映射为 (2556, 1436)。用原 Windows 测试主机运行真实控制会话，在具备每显示器 DPI 感知的线程中回读物理指针，实际落点为 (2555, 1435)。仅更新 Qt 后，同一会话发出的右下坐标为 (2559, 1439)，原 Windows 主机落在 (2558, 1438)。
+
+Windows 端现将每个目标像素映射到其绝对输入坐标区间的中心。另将修改后的 Rust 换算函数用于上述 Qt 控件生成的三个位置，在 MeT-ASUS 上通过独立程序调用 SendInput 并用 GetPhysicalCursorPos 回读，分别得到 (0, 0)、(1277, 717)、(2559, 1439)。这组结果验证了 Windows 输入换算，尚待用重新构建的完整主机复测。

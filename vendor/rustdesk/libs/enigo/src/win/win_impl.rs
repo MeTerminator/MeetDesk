@@ -46,8 +46,35 @@ fn to_absolute(v: i32, origin: i32, extent: i32) -> Option<i32> {
     if extent <= 0 {
         return None;
     }
-    let abs = (v as i64 - origin as i64) * 65535 / extent as i64;
+    // Aim at the pixel center: Windows truncates absolute * extent / 65536.
+    let pixel = (v as i64 - origin as i64).clamp(0, extent as i64 - 1);
+    let abs = (pixel * 65536 + 32768) / extent as i64;
     Some(abs.clamp(0, 65535) as i32)
+}
+
+#[cfg(test)]
+mod coordinate_tests {
+    use super::to_absolute;
+
+    #[test]
+    fn windows_absolute_move_reaches_each_requested_pixel() {
+        for extent in [1, 1920, 2560, 3840, 7680, 65536] {
+            let origin = -1920;
+            for pixel in 0..extent {
+                let abs = to_absolute(origin + pixel, origin, extent).unwrap();
+                assert_eq!(i64::from(abs) * i64::from(extent) / 65536, i64::from(pixel));
+            }
+            assert_eq!(
+                to_absolute(i32::MIN, origin, extent),
+                to_absolute(origin, origin, extent)
+            );
+            assert_eq!(
+                to_absolute(i32::MAX, origin, extent),
+                to_absolute(origin + extent - 1, origin, extent)
+            );
+        }
+        assert_eq!(to_absolute(0, 0, 0), None);
+    }
 }
 
 fn keybd_event(mut flags: u32, vk: u16, scan: u16) -> DWORD {

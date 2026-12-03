@@ -611,9 +611,14 @@ private:
       return;
     const int inputWidth = qMax(1, qRound(remote.width() / (macPeer ? 1.0 : remoteScale)));
     const int inputHeight = qMax(1, qRound(remote.height() / (macPeer ? 1.0 : remoteScale)));
-    last = QPoint(
-      remote.x() + qBound(0, int((point.x() - canvas.x()) * inputWidth / canvas.width()), inputWidth - 1),
-      remote.y() + qBound(0, int((point.y() - canvas.y()) * inputHeight / canvas.height()), inputHeight - 1));
+    // Map the first and last visible pixel to the corresponding remote desktop edges.
+    auto mapPixel = [](qreal offset, int visible, int target) {
+      if (visible <= 1) return 0;
+      const qreal fraction = qBound(0.0, offset / (visible - 1), 1.0);
+      return qRound(fraction * (target - 1));
+    };
+    last = remote.topLeft() + QPoint(mapPixel(point.x() - canvas.x(), canvas.width(), inputWidth),
+                                    mapPixel(point.y() - canvas.y(), canvas.height(), inputHeight));
     if (action == 1) {
       buttons.insert(button);
       sendMouse(0, last, event->modifiers());
