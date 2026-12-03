@@ -233,7 +233,7 @@ final class FilesTool implements DesktopSession.Tool {
         go = ui.button("前往", () -> {
             ui.getSystemService(android.view.inputmethod.InputMethodManager.class)
                     .hideSoftInputFromWindow(path.getWindowToken(), 0);
-            browse(path.getText().toString());
+            browse(enteredDirectory(path.getText().toString(), separator));
         });
         path.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
         path.setOnEditorActionListener((field, action, event) -> {
@@ -874,6 +874,16 @@ final class FilesTool implements DesktopSession.Tool {
         button.setTag(item);
         button.setGravity(android.view.Gravity.START | android.view.Gravity.CENTER_VERTICAL);
         failedRows.addView(button);
+    }
+
+    static String enteredDirectory(String value, String separator) {
+        // Explorer's Copy as path encloses the entire path in double quotes.
+        if (separator.equals("\\")) {
+            String trimmed = value.trim();
+            if (trimmed.length() > 2 && trimmed.startsWith("\"") && trimmed.endsWith("\""))
+                return trimmed.substring(1, trimmed.length() - 1);
+        }
+        return value;
     }
 
     static String parentDirectory(String path, String separator) {

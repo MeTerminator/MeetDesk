@@ -178,6 +178,14 @@ public class InteroperabilityTest {
     }
 
     @Test
+    public void acceptsExplorerCopyAsPathWithoutChangingLiteralUnixPaths() {
+        assertEquals("C:\\Program Files", FilesTool.enteredDirectory("  \"C:\\Program Files\"  ", "\\"));
+        assertEquals("\\\\server\\share", FilesTool.enteredDirectory("\"\\\\server\\share\"", "\\"));
+        assertEquals("folder ", FilesTool.enteredDirectory("folder ", "\\"));
+        assertEquals("\"folder\"", FilesTool.enteredDirectory("\"folder\"", "/"));
+    }
+
+    @Test
     public void parentDirectoryNavigatesDriveListAndFilesystemRoots() {
         assertEquals("/", FilesTool.parentDirectory("D:\\", "\\"));
         assertEquals("/", FilesTool.parentDirectory("/", "\\"));
