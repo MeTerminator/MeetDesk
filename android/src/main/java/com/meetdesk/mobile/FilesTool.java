@@ -29,7 +29,7 @@ final class FilesTool implements DesktopSession.Tool {
     private DirectoryVisit departure, returningTo;
 
     static final class DirectoryVisit {
-        final String path, filter;
+        final String path, filter, firstName;
         final boolean hidden;
         final int order, firstRow, top;
 
@@ -40,7 +40,23 @@ final class FilesTool implements DesktopSession.Tool {
             order = tool.sortOrder;
             firstRow = tool.entries.getFirstVisiblePosition();
             android.view.View first = tool.entries.getChildAt(0);
+            firstName = first != null && firstRow >= 0 && firstRow < tool.matches.size()
+                    ? tool.matches.get(firstRow).getName() : null;
             top = first == null ? 0 : first.getTop() - tool.entries.getPaddingTop();
+        }
+
+        void restoreScroll(ListView list, List<FileEntry> matches) {
+            if (matches.isEmpty()) return;
+            int row = Math.max(0, Math.min(firstRow, matches.size() - 1));
+            if (firstName != null && !firstName.equals(matches.get(row).getName())) {
+                for (int i = 0; i < matches.size(); i++) {
+                    if (firstName.equals(matches.get(i).getName())) {
+                        row = i;
+                        break;
+                    }
+                }
+            }
+            list.setSelectionFromTop(row, top);
         }
     }
     private boolean showHidden, requestedHidden;
@@ -1124,8 +1140,7 @@ final class FilesTool implements DesktopSession.Tool {
         sortEntries();
         updateMatches(changed);
         finishDirectoryLoad();
-        if (restore != null && !matches.isEmpty())
-            entries.setSelectionFromTop(Math.min(restore.firstRow, matches.size() - 1), restore.top);
+        if (restore != null) restore.restoreScroll(entries, matches);
         if (restore != null && restore == initial.current && !initial.checkedDownloads.isEmpty()) {
             if (browser.getVisibility() == android.view.View.VISIBLE && batch.isEnabled()) selectDownloads();
             initial.checkedDownloads.clear();
