@@ -76,10 +76,12 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
         0x1000, 0x2000, 0x4000, 0x8000, 0x100, 0x200, 0x10, 0x20, 1, 2, 4, 8
     };
 
-    private static ControllerSlots.Pad controller(SunshineStream stream, int device) {
-        return stream != null && stream.supportsGamepad()
-                ? stream.controllers.acquire(device)
-                : null;
+    private static ControllerSlots.Pad eventController(
+            ControllerSlots slots, int id, boolean allowConnect) {
+        ControllerSlots.Pad pad = slots.find(id);
+        // Android can dispatch queued input after the device removal callback.
+        if (pad != null || !allowConnect || (id >= 0 && InputDevice.getDevice(id) == null)) return pad;
+        return slots.acquire(id);
     }
 
     GamepadMapping(MainActivity ui, DesktopSession session, DesktopPointer pointer) {
@@ -448,9 +450,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
                     && code != KeyEvent.KEYCODE_BUTTON_R2) return false;
             SunshineStream stream = session.sunshine;
             if (stream == null || !stream.supportsGamepad()) return false;
-            // A delayed key-up from an unplugged controller must not reclaim its player slot.
-            ControllerSlots.Pad pad = down ? stream.controllers.acquire(event.getDeviceId())
-                    : stream.controllers.find(event.getDeviceId());
+            ControllerSlots.Pad pad = eventController(stream.controllers, event.getDeviceId(), down);
             if (pad == null) return !down;
             if (code == KeyEvent.KEYCODE_BUTTON_L2) {
                 if (!hasTrigger(device, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE))
@@ -497,7 +497,8 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
         float rightY = stick(event, MotionEvent.AXIS_RZ, MotionEvent.AXIS_RY);
         if (!enabled) {
             SunshineStream stream = session.sunshine;
-            ControllerSlots.Pad pad = controller(stream, id);
+            if (stream == null || !stream.supportsGamepad()) return false;
+            ControllerSlots.Pad pad = eventController(stream.controllers, id, true);
             if (pad == null) return false;
             pad.lx = axis(x);
             pad.ly = axis(-y);
@@ -663,7 +664,8 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     void connectController(int device) {
         if (enabled) return;
         SunshineStream stream = session.sunshine;
-        ControllerSlots.Pad pad = controller(stream, device);
+        if (stream == null || !stream.supportsGamepad()) return;
+        ControllerSlots.Pad pad = stream.controllers.acquire(device);
         if (pad != null) stream.controllers.update(pad);
     }
 
