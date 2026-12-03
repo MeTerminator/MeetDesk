@@ -436,6 +436,12 @@ final class FilesTool implements DesktopSession.Tool {
             refreshDirectory();
             return true;
         });
+        if (!directory.isEmpty() && !(separator.equals("\\") && directory.equals("/"))) {
+            menu.getMenu().add("复制当前目录路径").setOnMenuItemClickListener(item -> {
+                copyPath(hostPath(directory));
+                return true;
+            });
+        }
         menu.getMenu().add("排序").setOnMenuItemClickListener(item -> {
             chooseSortOrder();
             return true;
@@ -929,8 +935,12 @@ final class FilesTool implements DesktopSession.Tool {
         useDirectory.setEnabled(enabled);
     }
 
+    private String hostPath(String path) {
+        return separator.equals("\\") ? path.replace('/', '\\') : path;
+    }
+
     private String child(String name) {
-        String base = separator.equals("\\") ? directory.replace('/', '\\') : directory;
+        String base = hostPath(directory);
         return base + (base.endsWith(separator) ? "" : separator) + name;
     }
 
@@ -994,6 +1004,12 @@ final class FilesTool implements DesktopSession.Tool {
         });
     }
 
+    private void copyPath(String full) {
+        android.content.ClipboardManager clipboard = ui.getSystemService(android.content.ClipboardManager.class);
+        clipboard.setPrimaryClip(android.content.ClipData.newPlainText("电脑路径", full));
+        if (Build.VERSION.SDK_INT < 33) Toast.makeText(ui, "已复制路径", Toast.LENGTH_SHORT).show();
+    }
+
     private void properties(FileEntry entry, String full) {
         String type;
         switch (entry.getEntryType()) {
@@ -1010,6 +1026,7 @@ final class FilesTool implements DesktopSession.Tool {
         if (modified > 0 && modified <= Long.MAX_VALUE / 1000)
             info.append("\n修改时间 · ").append(java.text.DateFormat.getDateTimeInstance().format(new Date(modified * 1000)));
         new AlertDialog.Builder(ui).setTitle(entry.getName()).setMessage(info)
+                .setNeutralButton("复制路径", (dialog, which) -> copyPath(full))
                 .setPositiveButton("关闭", null).show();
     }
 
@@ -1931,7 +1948,7 @@ final class FilesTool implements DesktopSession.Tool {
         j.uploadModified = now;
         if (hash == null) return;
         String fingerprint = Base64.getEncoder().encodeToString(hash.digest());
-        String path = separator.equals("\\") ? directory.replace('/', '\\') : directory;
+        String path = hostPath(directory);
         String scope = new org.json.JSONArray().put(history.key).put(path).put(j.name).toString();
         j.recoveryKey = Base64.getEncoder().encodeToString(hash.digest(
                 scope.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
