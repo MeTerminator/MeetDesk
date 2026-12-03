@@ -156,7 +156,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     private static final String LAYOUT_NAMES = "screenLayoutNames";
     private static final String CURRENT_LAYOUT = "currentScreenLayout";
 
-    private String currentLayout() {
+    String currentLayout() {
         return prefs.getString(CURRENT_LAYOUT, DEFAULT_LAYOUT);
     }
 

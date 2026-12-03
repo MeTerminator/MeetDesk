@@ -56,6 +56,7 @@ final class SessionMenu {
             DesktopSession session,
             String[] actions,
             DesktopPointer pointer,
+            GamepadMapping mapping,
             java.util.function.Supplier<String> touchRequirement,
             IntConsumer choose) {
         String key = session.control ? "controlMenuPins" : "viewMenuPins";
@@ -107,7 +108,7 @@ final class SessionMenu {
                                                                 .putStringSet(key, next)
                                                                 .apply();
                                                         sheet.dismiss();
-                                                        show(ui, prefs, session, actions, pointer, touchRequirement, choose);
+                                                        show(ui, prefs, session, actions, pointer, mapping, touchRequirement, choose);
                                                     })
                                             .create();
                             edit.show();
@@ -135,7 +136,7 @@ final class SessionMenu {
 
         String[] groups = {"操作方式", "会话设置", "工具与连接"};
         int[][] order = session.control ? new int[][]{
-                {18, 5, 12, 13, 20, 9, 21, 22, 23, 24},
+                {9, 24, 21, 5, 12, 13, 20, 18, 22, 23},
                 {0, 1, 2, 3, 4, 6, 7, 14, MICROPHONE},
                 {16, 17, 19, 8, 25, 10, 11}
         } : new int[][]{{0, 1, 2, 3, 4, 5, 6, 7}};
@@ -155,6 +156,21 @@ final class SessionMenu {
                     continue;
                 }
                 if (i >= actions.length || pins.contains(pinKey(i))) continue;
+                if (session.control && i == 9) {
+                    android.widget.Switch toggle = new android.widget.Switch(ui);
+                    toggle.setText("启用屏幕按键映射");
+                    toggle.setMinHeight(ui.dp(48));
+                    toggle.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+                    toggle.setChecked(mapping.overlayVisible());
+                    toggle.setOnClickListener(v -> {
+                        choose.accept(i);
+                        toggle.setChecked(mapping.overlayVisible());
+                        actions[i] = mapping.overlayVisible() ? "隐藏屏幕按键" : "显示屏幕按键";
+                        ui.kernelMenu.refresh();
+                    });
+                    section.addView(toggle);
+                    continue;
+                }
                 if (session.control && (i == 12 || i == 13)) {
                     boolean tablet = i == 12;
                     android.widget.Switch toggle = new android.widget.Switch(ui);
@@ -180,6 +196,12 @@ final class SessionMenu {
                 Button button = action(ui, sheet, actions, choose, i, touchRequirement);
                 button.setTextColor(0xff202a36);
                 button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                if (session.control && (i == 21 || i == 24)) {
+                    ui.kernelMenu.watch(button, () -> {
+                        button.setVisibility(mapping.overlayVisible() ? android.view.View.VISIBLE : android.view.View.GONE);
+                        button.setText(i == 24 ? "切换操控方案 · " + mapping.currentLayout() : "编辑当前方案");
+                    });
+                }
                 section.addView(button);
             }
             if (section.getChildCount() == 0) continue;
