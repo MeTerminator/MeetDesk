@@ -1275,6 +1275,16 @@ final class DesktopSession implements AutoCloseable {
                             ? next + phaseError / 8 : sourceDeadlineNs;
                     if (presentationNs < now || presentationNs > now + 90_000_000L) {
                         sourceDeadlineNs = presentationNs = now + marginNs;
+                    } else if (control && lanDirect && source != null && stepUs * 1000 <= 2 * periodNs) {
+                        // After a late frame the playout clock can stay ahead. Preserve
+                        // 1.75 frame periods for jitter and ease back without a jump.
+                        long leadBudgetNs = periodNs + 3 * periodNs / 4;
+                        long excessNs = presentationNs - now - leadBudgetNs;
+                        if (excessNs > 0) {
+                            long adjustmentNs = Math.min(excessNs, periodNs / 64);
+                            presentationNs -= adjustmentNs;
+                            sourceDeadlineNs -= adjustmentNs;
+                        }
                     }
                 }
                 lastPtsUs = info.presentationTimeUs;
