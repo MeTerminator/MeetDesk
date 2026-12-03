@@ -179,6 +179,7 @@ final class FilesTool implements DesktopSession.Tool {
     FilesTool(
             MainActivity ui,
             LinearLayout body,
+            android.view.View pageHeading,
             java.util.function.BiConsumer<FileLocation, Boolean> chooseUpload,
             FileLocation initial,
             TransferHistory history) {
@@ -235,7 +236,9 @@ final class FilesTool implements DesktopSession.Tool {
                     .hideSoftInputFromWindow(path.getWindowToken(), 0);
             browse(enteredDirectory(path.getText().toString(), separator));
         });
-        path.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO);
+        path.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_GO
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         path.setOnEditorActionListener((field, action, event) -> {
             if (action != android.view.inputmethod.EditorInfo.IME_ACTION_GO) return false;
             if (go.isEnabled()) go.performClick();
@@ -250,11 +253,32 @@ final class FilesTool implements DesktopSession.Tool {
         nav.addView(upload, new LinearLayout.LayoutParams(0, -2, 1));
         for (int i = 0; i < nav.getChildCount(); i++)
             nav.getChildAt(i).setPadding(ui.dp(2), 0, ui.dp(2), 0);
+        LinearLayout directoryActions = new LinearLayout(ui);
+        directoryActions.setOrientation(LinearLayout.VERTICAL);
+        directoryToolbar.addView(directoryActions);
         LinearLayout transfers = new LinearLayout(ui);
-        directoryToolbar.addView(transfers);
+        directoryActions.addView(transfers);
+        if (Build.VERSION.SDK_INT >= 30) {
+            path.setOnFocusChangeListener((v, focused) -> {
+                if (!focused) {
+                    pageHeading.setVisibility(android.view.View.VISIBLE);
+                    directoryActions.setVisibility(android.view.View.VISIBLE);
+                }
+                directoryToolbar.requestApplyInsets();
+            });
+            directoryToolbar.setOnApplyWindowInsetsListener((v, insets) -> {
+                boolean editingPath = path.hasFocus() && insets.isVisible(android.view.WindowInsets.Type.ime())
+                        && ui.getResources().getConfiguration().orientation
+                        == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+                int visibility = editingPath ? android.view.View.GONE : android.view.View.VISIBLE;
+                pageHeading.setVisibility(visibility);
+                directoryActions.setVisibility(visibility);
+                return insets;
+            });
+        }
         batch = ui.button("多选下载", this::selectDownloads);
         directoryTransferStatus = ui.button("", this::showQueue);
-        directoryToolbar.addView(directoryTransferStatus);
+        directoryActions.addView(directoryTransferStatus);
         filter = ui.button("筛选文件", () -> setSearchOpen(true));
         directoryMenu = ui.button("更多操作", this::showDirectoryMenu);
         for (Button button : new Button[]{batch, filter, directoryMenu})

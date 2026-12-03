@@ -1535,7 +1535,7 @@ public final class MainActivity extends Activity {
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
         panel.addView(body, new LinearLayout.LayoutParams(-1, 0, 1));
-        fileBrowser = new FilesTool(this, body, this::chooseUpload, location,
+        fileBrowser = new FilesTool(this, body, heading, this::chooseUpload, location,
                 new TransferHistory(this, account.base + "|" + prefs.getString("user", "") + "|" + location.device));
         filePage = panel;
         toolNote = status;
@@ -1559,6 +1559,7 @@ public final class MainActivity extends Activity {
                         String summary = fileBrowser.interruptedSummary();
                         if (uploads != null) summary += "\n\n电脑接收目录 · " + uploads.path;
                         fileBrowser = null;
+                        heading.setVisibility(View.VISIBLE);
                         status.setText("文件连接已断开 · " + reason);
                         body.removeAllViews();
                         ScrollView details = new ScrollView(MainActivity.this);
