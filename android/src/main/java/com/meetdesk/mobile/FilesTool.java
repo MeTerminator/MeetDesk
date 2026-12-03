@@ -173,10 +173,11 @@ final class FilesTool implements DesktopSession.Tool {
     private final ArrayDeque<Map.Entry<Uri, String>> waiting = new ArrayDeque<>();
     private final Map<Transfer, String> transferFailures = new LinkedHashMap<>();
     private LinearLayout failedRows;
-    private final Button batch, batchStatus;
+    private final Button batch, directoryTransferStatus;
     private FileLocation downloadBatch;
     private int batchTotal;
-    private int batchSaved, uploaded;
+    private int batchSaved, received, uploaded;
+    private boolean singleDownload;
     private AlertDialog uploadPrompt, exitPrompt;
     private boolean readingSelections, paused;
     private int selectionGeneration;
@@ -260,9 +261,8 @@ final class FilesTool implements DesktopSession.Tool {
         LinearLayout transfers = new LinearLayout(ui);
         directoryToolbar.addView(transfers);
         batch = ui.button("多选下载", this::selectDownloads);
-        batchStatus = ui.button("", this::showQueue);
-        batchStatus.setVisibility(batchTotal > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
-        directoryToolbar.addView(batchStatus);
+        directoryTransferStatus = ui.button("", this::showQueue);
+        directoryToolbar.addView(directoryTransferStatus);
         filter = ui.button("筛选文件", () -> setSearchOpen(true));
         directoryMenu = ui.button("更多操作", this::showDirectoryMenu);
         for (Button button : new Button[]{batch, filter, directoryMenu})
@@ -705,11 +705,17 @@ final class FilesTool implements DesktopSession.Tool {
         int count = pendingTransfers();
         queueButton.setText("传输中 · " + count + (transferFailures.isEmpty() ? "" : " · 失败 " + transferFailures.size()));
         String batchSummary = "本批已保存 " + batchSaved + " / " + batchTotal + " 项";
-        if (batchTotal > 0) batchStatus.setText(batchSummary + " · 查看传输");
+        if (singleDownload) {
+            String status = "本次已接收 " + received + " 项";
+            if (count > 0) status = paused ? "已暂停" : "传输中 · " + count;
+            else if (!transferFailures.isEmpty()) status += " · 失败 " + transferFailures.size();
+            directoryTransferStatus.setText(status + " · 查看传输");
+        } else if (batchTotal > 0) directoryTransferStatus.setText(batchSummary + " · 查看传输");
+        directoryTransferStatus.setVisibility(singleDownload || batchTotal > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
         if (count == 0) paused = false;
         if (queueContents == null) return;
         viewSent.setVisibility(count == 0 && uploaded > 0 ? android.view.View.VISIBLE : android.view.View.GONE);
-        boolean showReceived = count == 0 && batchSaved > 0;
+        boolean showReceived = count == 0 && received > 0;
         viewReceived.setVisibility(showReceived ? android.view.View.VISIBLE : android.view.View.GONE);
         int activeControls = count > 0 ? android.view.View.VISIBLE : android.view.View.GONE;
         pauseQueue.setVisibility(activeControls);
@@ -744,8 +750,9 @@ final class FilesTool implements DesktopSession.Tool {
             boolean completed = count == 0 && batchSaved == batchTotal;
             lines.add(completed ? "下载完成 · " + batchSummary : batchSummary);
         }
+        if (received > batchSaved) lines.add("本次已接收 " + received + " 项");
         if (uploaded > 0) lines.add("本次已发送 " + uploaded + " 项");
-        if (count == 0 && batchTotal == 0 && uploaded == 0) lines.add("暂无进行中的传输");
+        if (count == 0 && batchTotal == 0 && uploaded == 0 && received == 0) lines.add("暂无进行中的传输");
         if (!transferFailures.isEmpty()) {
             lines.add("本次连接失败的文件 · " + transferFailures.size());
             for (int i = 0; i < failedRows.getChildCount(); i++)
@@ -1438,7 +1445,6 @@ final class FilesTool implements DesktopSession.Tool {
             downloadBatch = destination;
             batchTotal = destination.downloads.size();
             batchSaved = 0;
-            batchStatus.setVisibility(android.view.View.VISIBLE);
             showBrowser(true);
             showQueue();
             nextTransfer();
@@ -1536,6 +1542,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void startDownload(String full, FileEntry entry, FileLocation batchLocation, DownloadPart previous, boolean chooseSaveLocation) {
         Transfer j = new Transfer(next.incrementAndGet(), entry.getName(), false);
+        singleDownload = batchLocation == null;
         j.batchLocation = batchLocation;
         j.chooseSaveLocation = chooseSaveLocation;
         j.part = previous == null ? new DownloadPart() : previous;
@@ -1870,7 +1877,7 @@ final class FilesTool implements DesktopSession.Tool {
                 try {
                     Uri saved = saveInFolder(j, folder);
                     history.recordReceived(j.name, j.size, saved, folder);
-                    recordBatchSave(j);
+                    recordDownloadSave(j);
                     finish(j, "已保存 · " + j.name);
                 } catch (IOException | RuntimeException e) {
                     failTransfer(j, e.getMessage());
@@ -1892,7 +1899,7 @@ final class FilesTool implements DesktopSession.Tool {
                 }
                 if (saved != null) {
                     history.recordReceived(j.name, j.size, saved, null);
-                    recordBatchSave(j);
+                    recordDownloadSave(j);
                     finish(j, "已保存到 Download/MeetDesk · " + j.name);
                     return;
                 }
@@ -1994,8 +2001,9 @@ final class FilesTool implements DesktopSession.Tool {
         ui.toolStatus((j.upload ? "正在发送 " : "正在接收 ") + j.name + " · " + percent + "%");
     }
 
-    private void recordBatchSave(Transfer j) {
-        if (j.batchLocation != null) ui.runOnUiThread(() -> {
+    private void recordDownloadSave(Transfer j) {
+        ui.runOnUiThread(() -> {
+            received++;
             if (j.batchLocation == downloadBatch) batchSaved++;
         });
     }
