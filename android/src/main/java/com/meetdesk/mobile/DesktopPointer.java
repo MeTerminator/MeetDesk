@@ -345,12 +345,30 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
 
     private void moveCursor(View view, float dx, float dy, int meta) {
-        cursorX = Math.max(0, Math.min(1, cursorX + dx / view.getWidth()));
-        cursorY = Math.max(0, Math.min(1, cursorY + dy / view.getHeight()));
+        float scale = viewport.picture.getScaleX();
+        cursorX = Math.max(0, Math.min(1, cursorX + dx / (view.getWidth() * scale)));
+        cursorY = Math.max(0, Math.min(1, cursorY + dy / (view.getHeight() * scale)));
         session.pointer(0, cursorX, cursorY, meta);
     }
 
+    private final android.graphics.Matrix gestureScale = new android.graphics.Matrix();
+
     private boolean trackpadTouch(View source, MotionEvent event) {
+        // Android delivers video touches in unscaled view coordinates. Gesture thresholds
+        // and the separate floating touchpad both use physical screen pixels.
+        float scale = viewport.picture.getScaleX();
+        if (source != pointerView || scale == 1f) return trackpadMotion(source, event);
+        MotionEvent scaled = MotionEvent.obtain(event);
+        try {
+            gestureScale.setScale(scale, scale);
+            scaled.transform(gestureScale);
+            return trackpadMotion(source, scaled);
+        } finally {
+            scaled.recycle();
+        }
+    }
+
+    private boolean trackpadMotion(View source, MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
             if (padButtons != 0 || gestureOwner != null || (lastTapSource != null && lastTapSource != source)) cancelGesture();
