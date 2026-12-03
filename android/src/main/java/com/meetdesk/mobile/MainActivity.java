@@ -2405,6 +2405,9 @@ public final class MainActivity extends Activity {
         content.setPadding(dp(24), 0, dp(24), 0);
         EditText rate = new EditText(this);
         rate.setSingleLine(true);
+        rate.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
         rate.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
         int budget = active.selectedVideoBudget();
         rate.setHint("0.5–500 Mbps");
@@ -2413,11 +2416,23 @@ public final class MainActivity extends Activity {
         content.addView(rate);
         TextView estimate = label("", 14, false);
         content.addView(estimate);
+        content.setGravity(Gravity.CENTER_VERTICAL);
+        content.addOnLayoutChangeListener((v, l, t, r, b, oldL, oldT, oldR, oldB) -> {
+            boolean landscape = getResources().getConfiguration().orientation
+                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+            int orientation = landscape ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
+            if (content.getOrientation() == orientation) return;
+            content.setOrientation(orientation);
+            rate.setLayoutParams(new LinearLayout.LayoutParams(landscape ? dp(102) : -1, -2));
+            estimate.setPaddingRelative(landscape ? dp(8) : 0, 0, 0, 0);
+            estimate.setLayoutParams(new LinearLayout.LayoutParams(landscape ? 0 : -1, -2, landscape ? 1f : 0f));
+        });
         AlertDialog dialog = withDisplayBack(new AlertDialog.Builder(this)
                 .setTitle(active.videoBudgetTitle() + " · 0.5–500 Mbps")
                 .setView(content)
                 .setPositiveButton("应用", (d, w) -> active.setBitrateKbps(DesktopSession.parseCustomMbps(rate.getText().toString())))
-                .setNegativeButton("取消", null), active).show();
+                .setNegativeButton("取消", null), active).create();
+        showSessionMenu(dialog);
         trackDesktopDialog(dialog);
         Runnable update = () -> {
             int kbps = DesktopSession.parseCustomMbps(rate.getText().toString());
