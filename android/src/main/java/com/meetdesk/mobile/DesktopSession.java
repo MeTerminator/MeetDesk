@@ -1558,6 +1558,18 @@ final class DesktopSession implements AutoCloseable {
         return customKbps > 0 ? customKbps : defaultBitrateKbps();
     }
 
+    int automaticVideoBudget() {
+        return streaming ? defaultBitrateKbps() : videoProfile.fixedKbps;
+    }
+
+    int selectedVideoBudget() {
+        return automaticBitrate() ? automaticVideoBudget() : customKbps;
+    }
+
+    String videoBudgetTitle() {
+        return streaming ? "目标视频码率" : "参考视频码率";
+    }
+
     int defaultBitrateKbps() {
         return videoProfile.defaultKbps(width, height, targetFps(), lanDirect && useSunshine && !preview);
     }
@@ -1743,13 +1755,19 @@ final class DesktopSession implements AutoCloseable {
     }
 
     String profileChoice(VideoProfile profile) {
-        if (!streaming || width <= 0 || height <= 0) return profile.title;
-        android.util.Size size = streamSize(profile);
+        if (!ready || width <= 0 || height <= 0) return profile.title;
         int fps = profile.framesPerSecond(peerInfo, currentDisplay);
+        String title = profile.title.split(" · ", 2)[0];
+        if (!streaming) {
+            int budget = profile.fixedKbps > 0 ? profile.fixedKbps : customKbps;
+            return title + " · " + Math.min(144, fps) + " FPS\n桌面 " + width + " × " + height
+                    + (budget > 0 ? " · 参考码率 " + formatBitrate(budget) : " · 自动码率");
+        }
+        android.util.Size size = streamSize(profile);
         int kbps = profile.fixedKbps > 0 || automaticBitrate()
                 ? profile.defaultKbps(width, height, fps, lanDirect && useSunshine && !preview)
                 : customKbps;
-        return profile.title.split(" · ", 2)[0] + " · " + (profile.fps == 0 ? fps : profile.fps)
+        return title + " · " + (profile.fps == 0 ? fps : profile.fps)
                 + " FPS\n目标 " + size.getWidth() + " × " + size.getHeight() + " · "
                 + formatBitrate(kbps) + (profile.fps > fps ? " · 主机限 " + fps + " FPS" : "");
     }
