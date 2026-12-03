@@ -133,11 +133,26 @@ final class SessionMenu {
         scroll.addView(tools);
         panel.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
 
-        for (int i : first)
-            if (pins.contains(pinKey(i))) addShortcut(ui, quick, action(ui, sheet, actions, choose, i, touchRequirement));
+        int[] icons = {R.drawable.session_exit, R.drawable.session_rotate,
+                session.muted ? R.drawable.session_muted : R.drawable.session_sound,
+                session.control ? R.drawable.session_watch : R.drawable.toolbar_controls, R.drawable.session_pip};
+        for (int slot = 0; slot < first.length; slot++) {
+            int i = first[slot];
+            if (!pins.contains(pinKey(i))) continue;
+            Button button = action(ui, sheet, actions, choose, i, touchRequirement);
+            if (i == 3) {
+                button.setText("声音");
+                button.setContentDescription(session.muted ? "声音已关闭，点按开启" : "声音已开启，点按静音");
+            }
+            if (!session.control && i == 4) {
+                button.setText("控制模式");
+                button.setContentDescription(actions[i]);
+            }
+            addShortcut(ui, quick, button, icons[slot], i == 3 && !session.muted);
+        }
         for (int i = 0; i < actions.length; i++)
             if (!defaults.contains(String.valueOf(i)) && pins.contains(pinKey(i)))
-                addShortcut(ui, quick, action(ui, sheet, actions, choose, i, touchRequirement));
+                addShortcut(ui, quick, action(ui, sheet, actions, choose, i, touchRequirement), 0, false);
 
         String[] groups = {"操作方式", "会话设置", "工具与连接"};
         int[][] order = session.control ? new int[][]{
@@ -283,18 +298,26 @@ final class SessionMenu {
         return modes;
     }
 
-    private static void addShortcut(MainActivity ui, LinearLayout row, Button button) {
+    private static void addShortcut(MainActivity ui, LinearLayout row, Button button, int icon, boolean highlighted) {
         button.setMinWidth(ui.dp(60));
         button.setMinimumWidth(ui.dp(60));
         button.setSingleLine();
-        button.setTextSize(13);
-        button.setPadding(ui.dp(6), 0, ui.dp(6), 0);
+        button.setTextSize(12);
+        int ink = highlighted ? Color.WHITE : 0xff202a36;
+        button.setTextColor(ink);
+        button.setPadding(ui.dp(4), ui.dp(7), ui.dp(4), ui.dp(4));
+        if (icon != 0) {
+            android.graphics.drawable.Drawable glyph = ui.getDrawable(icon).mutate();
+            glyph.setTint(ink);
+            glyph.setBounds(0, 0, ui.dp(22), ui.dp(22));
+            button.setCompoundDrawables(null, glyph, null, null);
+        }
         android.graphics.drawable.GradientDrawable fill = new android.graphics.drawable.GradientDrawable();
-        fill.setColor(0xfff2f5fa);
+        fill.setColor(highlighted ? 0xff285ed0 : 0xfff2f5fa);
         fill.setCornerRadius(ui.dp(8));
         button.setBackground(new android.graphics.drawable.RippleDrawable(
                 android.content.res.ColorStateList.valueOf(0x22275edf), fill, null));
-        LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(-2, ui.dp(48), 1);
+        LinearLayout.LayoutParams slot = new LinearLayout.LayoutParams(-2, ui.dp(60), 1);
         slot.setMarginEnd(ui.dp(4));
         row.addView(button, slot);
     }
