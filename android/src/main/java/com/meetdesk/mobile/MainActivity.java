@@ -67,7 +67,7 @@ public final class MainActivity extends Activity {
         resetToolbarTimer();
     }
 
-    private java.util.function.Consumer<DesktopSession.VideoSettings> reconnectDesktop;
+    private java.util.function.Consumer<DesktopSession.PlaybackSettings> reconnectDesktop;
     private DesktopSession microphonePermission;
     final KernelMenu kernelMenu = new KernelMenu();
     private final KernelMenu displayMenus = new KernelMenu();
@@ -1719,7 +1719,7 @@ public final class MainActivity extends Activity {
     }
 
     private void desktop(String id, String name, boolean control, int shortcut, boolean relayOnly, String appId,
-            DesktopSession.VideoSettings resumeVideo) {
+            DesktopSession.PlaybackSettings resumePlayback) {
         main.removeCallbacks(heartbeat);
         page(name);
         page.removeAllViews();
@@ -1896,14 +1896,14 @@ public final class MainActivity extends Activity {
                                             if (isDestroyed()
                                                     || isFinishing()
                                                     || page != canvas.getParent()) return;
-                                            DesktopSession.VideoSettings videoSettings = session.videoSettings();
+                                            DesktopSession.PlaybackSettings playbackSettings = session.playbackSettings();
                                             session = null;
                                             for (Dialog dialog : desktopDialogs) dialog.dismiss();
                                             desktopDialogs.clear();
-                                            java.util.function.Consumer<DesktopSession.VideoSettings> reconnect = reconnectDesktop;
+                                            java.util.function.Consumer<DesktopSession.PlaybackSettings> reconnect = reconnectDesktop;
                                             reconnectDesktop = null;
                                             if (reconnect != null && foreground) {
-                                                reconnect.accept(videoSettings);
+                                                reconnect.accept(playbackSettings);
                                                 return;
                                             }
                                             boolean interrupted = foreground && returnToDevice == null
@@ -1916,7 +1916,7 @@ public final class MainActivity extends Activity {
                                                         .setTitle(name + " · 连接已断开")
                                                         .setMessage(message)
                                                         .setPositiveButton("重新连接", (d, w) ->
-                                                                desktop(id, name, control, -1, relayOnly, null, videoSettings))
+                                                                desktop(id, name, control, -1, relayOnly, null, playbackSettings))
                                                         .setNegativeButton("返回设备列表", null);
                                                 if (terminalDialog != null && id.equals(terminalDevice)) {
                                                     prompt.setNeutralButton("返回终端", (d, w) -> {
@@ -1935,8 +1935,8 @@ public final class MainActivity extends Activity {
         active.launchApp = appId;
         sessionApps = new WindowsApps(this, prefs, shortcutsKey(id));
         active.cursor = cursor;
-        if (resumeVideo == null) active.videoProfile = videoProfile();
-        else active.restoreVideoSettings(resumeVideo);
+        if (resumePlayback == null) active.videoProfile = videoProfile();
+        else active.restorePlaybackSettings(resumePlayback);
         active.preferHdr = prefs.getBoolean("sunshineHdr", false);
         active.trueColor = prefs.getBoolean("sunshineTrueColor", false);
         active.softwareDecode = prefs.getBoolean("softwareDecode", false);

@@ -307,26 +307,28 @@ final class DesktopSession implements AutoCloseable {
         this.ui = ui;
     }
 
-    static final class VideoSettings {
+    static final class PlaybackSettings {
         final VideoProfile profile;
         final int customKbps;
-        final boolean useSunshine;
+        final boolean useSunshine, muted;
 
-        VideoSettings(VideoProfile profile, int customKbps, boolean useSunshine) {
+        PlaybackSettings(VideoProfile profile, int customKbps, boolean useSunshine, boolean muted) {
             this.profile = profile;
             this.customKbps = customKbps;
             this.useSunshine = useSunshine;
+            this.muted = muted;
         }
     }
 
-    synchronized VideoSettings videoSettings() {
-        return new VideoSettings(videoProfile, customKbps, useSunshine);
+    synchronized PlaybackSettings playbackSettings() {
+        return new PlaybackSettings(videoProfile, customKbps, useSunshine, muted);
     }
 
-    void restoreVideoSettings(VideoSettings settings) {
+    void restorePlaybackSettings(PlaybackSettings settings) {
         videoProfile = settings.profile;
         customKbps = settings.customKbps;
         useSunshine = settings.useSunshine;
+        muted = settings.muted;
     }
 
     void startPreview(Surface surface) {
@@ -643,7 +645,8 @@ final class DesktopSession implements AutoCloseable {
         OptionMessage options =
                 OptionMessage.newBuilder()
                         .setDisableClipboardValue(2)
-                        .setDisableAudioValue(!muted && tool == null && !mode.equals("tunnel") ? 1 : 2)
+                        .setDisableAudio(muted || tool != null || mode.equals("tunnel")
+                                ? OptionMessage.BoolOption.Yes : OptionMessage.BoolOption.No)
                         .setShowRemoteCursorValue(2)
                         .setCustomFps(rustDeskFps())
                         .setImageQuality(preview ? ImageQuality.Low : ImageQuality.NotSet)
