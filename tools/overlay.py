@@ -381,7 +381,10 @@ replace(
 replace(
     connection,
     "                    if let Err(err) = conn.stream.send(&value as &Message).await {",
-    '''                    if conn.inner.moonlight_active.load(std::sync::atomic::Ordering::Relaxed) {
+    '''                    // SwitchDisplay shares this queue with frames and still applies to Moonlight.
+                    if conn.inner.moonlight_active.load(std::sync::atomic::Ordering::Relaxed)
+                        && matches!(&value.union, Some(message::Union::VideoFrame(_)))
+                    {
                         continue;
                     }
                     if let Err(err) = conn.stream.send(&value as &Message).await {''',

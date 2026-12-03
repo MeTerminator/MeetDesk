@@ -118,6 +118,13 @@ final class DesktopSession implements AutoCloseable {
     private boolean resizingStream;
     private final Runnable verifyStreamSize = this::checkStreamSize;
 
+    private boolean waitingForDisplayMode;
+    private final Runnable resumeAfterResolutionChange = () -> {
+        synchronized (this) {
+            if (waitingForDisplayMode && !isClosed()) requestStream();
+        }
+    };
+
     private int portRetries;
     private boolean secureDesktop, useSunshine = true;
     private volatile boolean streaming;
@@ -724,12 +731,15 @@ final class DesktopSession implements AutoCloseable {
             peerInfo = withDisplayList(peerInfo, peer);
             displayCount = peer.getDisplaysCount();
             ui.screensChanged(false);
+            boolean sizeChanged = false;
             if (currentDisplay < peer.getDisplaysCount()) {
                 DisplayInfo d = peer.getDisplays(currentDisplay);
+                sizeChanged = width != d.getWidth() || height != d.getHeight();
                 embeddedCursor = d.getCursorEmbedded();
                 display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
             }
-            if (updateDisplayFps(previousFps) && sunshine != null) requestStream();
+            boolean fpsChanged = updateDisplayFps(previousFps);
+            if ((sizeChanged && useSunshine) || (fpsChanged && sunshine != null)) requestStream();
         } else if (cursor != null && msg.hasCursorData()) {
             cursor.define(msg.getCursorData());
         } else if (cursor != null && msg.hasCursorId()) {
@@ -1050,6 +1060,8 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private synchronized void stopStream() {
+        waitingForDisplayMode = false;
+        main.removeCallbacks(resumeAfterResolutionChange);
         main.removeCallbacks(verifyStreamSize);
         liveStreamSize = null;
         resizingStream = false;
@@ -1745,7 +1757,16 @@ final class DesktopSession implements AutoCloseable {
                                         : OptionMessage.BoolOption.No));
     }
 
-    void resolution(Resolution size) {
+    synchronized void resolution(Resolution size) {
+        if (!control || !ready || isClosed()) return;
+        if (useSunshine && (width != size.getWidth() || height != size.getHeight())) {
+            // Older hosts suspend native desktop capture and its mode notifications during Sunshine.
+            // Resume it until the host reports the actual desktop geometry.
+            stopStream();
+            streamRound++;
+            waitingForDisplayMode = true;
+            main.postDelayed(resumeAfterResolutionChange, 5000);
+        }
         send(
                 Message.newBuilder()
                         .setMisc(
