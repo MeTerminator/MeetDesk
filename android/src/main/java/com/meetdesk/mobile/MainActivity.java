@@ -70,6 +70,7 @@ public final class MainActivity extends Activity {
     private Runnable reconnectDesktop;
     private DesktopSession microphonePermission;
     final KernelMenu kernelMenu = new KernelMenu();
+    private final KernelMenu displayMenus = new KernelMenu();
     private Runnable refreshMicrophone, refreshNetwork;
     private android.content.ClipboardManager clipboard;
     private String lastClip;
@@ -1783,7 +1784,12 @@ public final class MainActivity extends Activity {
                                 });
                             }
 
-                            public void kernelChanged() { main.post(kernelMenu::refresh); }
+                            public void kernelChanged() {
+                                main.post(() -> {
+                                    kernelMenu.refresh();
+                                    displayMenus.refresh();
+                                });
+                            }
 
                             public void gamepadsReady() {
                                 main.post(() -> {
@@ -1860,6 +1866,7 @@ public final class MainActivity extends Activity {
                                             extent[0] = w;
                                             extent[1] = h;
                                             fit.run();
+                                            displayMenus.refresh();
                                         });
                             }
 
@@ -2604,12 +2611,18 @@ public final class MainActivity extends Activity {
                     if (index == 0) {
                         DesktopSession.VideoProfile[] profiles =
                                 DesktopSession.VideoProfile.values();
-                        String[] titles = new String[profiles.length];
-                        for (int i = 0; i < titles.length; i++) titles[i] = active.profileChoice(profiles[i]);
+                        ArrayAdapter<DesktopSession.VideoProfile> choices = new ArrayAdapter<DesktopSession.VideoProfile>(
+                                this, android.R.layout.select_dialog_singlechoice, profiles) {
+                            @Override public View getView(int position, View recycled, ViewGroup parent) {
+                                TextView row = (TextView) super.getView(position, recycled, parent);
+                                row.setText(active.profileChoice(getItem(position)));
+                                return row;
+                            }
+                        };
                         AlertDialog quality = withDisplayBack(new AlertDialog.Builder(this)
                                 .setTitle("画质与帧率")
                                 .setSingleChoiceItems(
-                                        titles,
+                                        choices,
                                         active.videoProfile.ordinal(),
                                         (d, n) -> {
                                             active.setProfile(profiles[n]);
@@ -2617,6 +2630,7 @@ public final class MainActivity extends Activity {
                                         }), active).create();
                         showSessionMenu(quality);
                         trackDesktopDialog(quality);
+                        displayMenus.watch(quality.getListView(), choices::notifyDataSetChanged);
                     } else if (index == 1) {
                         chooseDisplay(active);
                     } else if (index == 2) {
@@ -2721,7 +2735,7 @@ public final class MainActivity extends Activity {
         showSessionMenu(dialog);
         trackDesktopDialog(dialog);
         ListView list = dialog.getListView();
-        kernelMenu.watch(list, () -> {
+        displayMenus.watch(list, () -> {
             java.util.List<hbb.MessageOuterClass.Resolution> reported = active.resolutions.getResolutionsList();
             if (!modes.equals(reported)) {
                 modes.clear();
