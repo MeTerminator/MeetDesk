@@ -95,6 +95,7 @@ public final class MainActivity extends Activity {
     private TextView toolNote;
     private LinearLayout filePage;
     private FilesTool fileBrowser;
+    private Runnable leaveDisconnectedFiles;
     private SharedPreferences prefs;
     private EncryptedPassword savedLogin;
     private LinearLayout page, list;
@@ -1467,7 +1468,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openFilePage(FileLocation location) {
-        if (toolSession != null) return;
+        if (filePage != null || toolSession != null) return;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setBackgroundColor(0xfff3f5f8);
@@ -1517,33 +1518,56 @@ public final class MainActivity extends Activity {
             public void ended(String reason) {
                 main.post(() -> {
                     if (filePage != panel) return;
-                    if (panel.getParent() instanceof ViewGroup) ((ViewGroup) panel.getParent()).removeView(panel);
-                    filePage = null;
-                    fileBrowser = null;
                     toolSession = null;
                     toolNote = null;
-                    page.setVisibility(View.VISIBLE);
-                    page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
-                    page.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
-                    if (isFinishing() || isDestroyed()) return;
-                    if (returnFileLocation != null) resumeFileBrowser();
-                    else {
-                        updateDesktopStreamCoverage();
-                        if (foreground && session == null) {
-                            returnToDevice = location.device;
-                            refresh();
-                        }
-                        if (reason != null && !"会话已结束".equals(reason))
-                            Toast.makeText(MainActivity.this, reason, Toast.LENGTH_SHORT).show();
-                    }
+                    if (foreground && returnFileLocation == null && reason != null && !"会话已结束".equals(reason)
+                            && !isFinishing() && !isDestroyed()) {
+                        FileLocation resume = fileBrowser.reconnectLocation();
+                        String summary = fileBrowser.interruptedSummary();
+                        fileBrowser = null;
+                        status.setText("文件连接已断开 · " + reason);
+                        body.removeAllViews();
+                        ScrollView details = new ScrollView(MainActivity.this);
+                        details.addView(label(summary, 16, false));
+                        body.addView(details, new LinearLayout.LayoutParams(-1, 0, 1));
+                        body.addView(button("重新连接", () -> {
+                            detachFilePage();
+                            openFilePage(resume);
+                        }));
+                        leaveDisconnectedFiles = () -> finishFilePage(location.device);
+                    } else finishFilePage(location.device);
                 });
             }
         });
         toolSession.start(null);
     }
 
+    private void detachFilePage() {
+        if (filePage.getParent() instanceof ViewGroup) ((ViewGroup) filePage.getParent()).removeView(filePage);
+        filePage = null;
+        fileBrowser = null;
+        leaveDisconnectedFiles = null;
+        page.setVisibility(View.VISIBLE);
+        page.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_AUTO);
+        page.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+    }
+
+    private void finishFilePage(String device) {
+        detachFilePage();
+        if (isFinishing() || isDestroyed()) return;
+        if (returnFileLocation != null) resumeFileBrowser();
+        else {
+            updateDesktopStreamCoverage();
+            if (foreground && session == null) {
+                returnToDevice = device;
+                refresh();
+            }
+        }
+    }
+
     private void backFromFiles() {
-        if (fileBrowser != null && !fileBrowser.navigateBack()) fileBrowser.requestExit(toolSession::close);
+        if (leaveDisconnectedFiles != null) leaveDisconnectedFiles.run();
+        else if (fileBrowser != null && !fileBrowser.navigateBack()) fileBrowser.requestExit(toolSession::close);
     }
 
     private void closeTunnelDialogs() {

@@ -670,6 +670,26 @@ final class FilesTool implements DesktopSession.Tool {
                 + (retry == null ? 0 : 1) + (readingSelections ? initial.selections.size() : 0);
     }
 
+    FileLocation reconnectLocation() {
+        FileLocation resume = location(haveDirectory ? directory : initial.path);
+        if (!haveDirectory) resume.current = initial.current;
+        if (recordPage.getVisibility() == android.view.View.VISIBLE) resume.browsing = recordReturnsToBrowser;
+        return resume;
+    }
+
+    String interruptedSummary() {
+        ArrayList<String> lines = new ArrayList<>();
+        lines.add("本次已确认发送 " + uploaded + " 项 · 已保存到手机 " + received + " 项");
+        Transfer active = job != null ? job : retry;
+        if (active != null) lines.add("未确认完成 · " + active.name);
+        for (Map.Entry<Uri, String> item : waiting) lines.add("等待发送 · " + item.getValue());
+        for (FileEntry entry : downloadBatch.downloads) lines.add("等待接收 · " + entry.getName());
+        if (readingSelections) lines.add("尚未读取完所选文件");
+        for (String detail : transferFailures.values()) lines.add("失败 · " + detail);
+        if (lines.size() > 1) lines.add("重新连接后，可在原目录重新选择需要传输的文件。");
+        return android.text.TextUtils.join("\n\n", lines);
+    }
+
     void requestExit(Runnable exit) {
         if (exitPrompt != null || closed) return;
         if (pendingTransfers() == 0) {
@@ -2082,7 +2102,6 @@ final class FilesTool implements DesktopSession.Tool {
             if (uploadPrompt != null) uploadPrompt.dismiss();
             if (files.isShutdown()) return;
             Transfer interrupted = job != null ? job : retry;
-            retry = null;
             if (interrupted != null) files.execute(() -> keepInterrupted(interrupted));
             files.shutdown();
         });
