@@ -1056,6 +1056,7 @@ final class DesktopSession implements AutoCloseable {
         if (old != null) old.close();
         if (streaming) {
             streaming = false;
+            ui.fps(surfaceFps());
             ui.kernelChanged();
             if (cursor != null) cursor.display(width, height, !embeddedCursor);
             releaseDecoder();
@@ -1139,6 +1140,7 @@ final class DesktopSession implements AutoCloseable {
                     source)) return false;
             if (!streaming) {
                 streaming = true;
+                ui.fps(surfaceFps());
                 if (videoCovered) updateCoveredStream();
                 ui.kernelChanged();
                 if (cursor != null) cursor.display(width, height, true);
@@ -1626,6 +1628,7 @@ final class DesktopSession implements AutoCloseable {
     synchronized void setVideoCovered(boolean covered) {
         if (videoCovered == covered || isClosed()) return;
         videoCovered = covered;
+        ui.fps(surfaceFps());
         configure(qualityOptions().setCustomFps(rustDeskFps()));
         updateCoveredStream();
     }
@@ -1764,8 +1767,11 @@ final class DesktopSession implements AutoCloseable {
         String title = profile.title.split(" · ", 2)[0];
         if (!streaming) {
             int budget = profile.fixedKbps > 0 ? profile.fixedKbps : customKbps;
-            return title + " · " + Math.min(144, fps) + " FPS\n桌面 " + width + " × " + height
-                    + (budget > 0 ? " · 参考码率 " + formatBitrate(budget) : " · 自动码率");
+            int requested = profile.fps == 0 ? fps : profile.fps;
+            int effective = Math.min(144, fps);
+            return title + " · " + requested + " FPS\n桌面 " + width + " × " + height
+                    + (budget > 0 ? " · 参考码率 " + formatBitrate(budget) : " · 自动码率")
+                    + (effective < requested ? " · 生效 " + effective + " FPS" : "");
         }
         android.util.Size size = streamSize(profile);
         int kbps = profile.fixedKbps > 0 || automaticBitrate()
@@ -1776,6 +1782,11 @@ final class DesktopSession implements AutoCloseable {
                 + formatBitrate(kbps) + (profile.fps > fps ? " · 主机限 " + fps + " FPS" : "");
     }
 
+    int surfaceFps() {
+        if (videoCovered) return 5;
+        return streaming ? targetFps() : rustDeskFps();
+    }
+
     private int rustDeskFps() {
         // The compatibility host ignores custom rates above video_qos::MAX_FPS.
         return videoCovered ? 5 : Math.min(144, targetFps());
@@ -1784,7 +1795,7 @@ final class DesktopSession implements AutoCloseable {
     private boolean updateDisplayFps(int previousFps) {
         int rate = targetFps();
         if (rate == previousFps) return false;
-        ui.fps(rate);
+        ui.fps(surfaceFps());
         configure(OptionMessage.newBuilder().setCustomFps(rustDeskFps()));
         return true;
     }
@@ -1797,7 +1808,7 @@ final class DesktopSession implements AutoCloseable {
         android.util.Size previousSize = sunshine == null ? null : streamSize();
         videoProfile = profile;
         if (profile.fixedKbps > 0) customKbps = 0;
-        ui.fps(targetFps());
+        ui.fps(surfaceFps());
         if (previousSize != null) updateStreamProfile(!previousSize.equals(streamSize()));
         configure(qualityOptions().setCustomFps(rustDeskFps()));
     }

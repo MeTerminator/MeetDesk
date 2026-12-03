@@ -1924,7 +1924,7 @@ public final class MainActivity extends Activity {
                                 if (Build.VERSION.SDK_INT >= 30) {
                                     holder.getSurface()
                                             .setFrameRate(
-                                                    active.targetFps(),
+                                                    active.surfaceFps(),
                                                     Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE);
                                 }
                                 active.start(holder.getSurface());
