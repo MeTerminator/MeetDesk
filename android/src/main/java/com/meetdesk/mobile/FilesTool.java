@@ -890,8 +890,20 @@ final class FilesTool implements DesktopSession.Tool {
                 field.setError(error);
                 return;
             }
+            if (initial.equals(name)) {
+                dialog.dismiss();
+                return;
+            }
+            for (FileEntry entry : listed) {
+                String existing = entry.getName();
+                if (existing.equals(initial)) continue;
+                if (existing.equals(name) || (separator.equals("\\") && existing.equalsIgnoreCase(name))) {
+                    field.setError("当前目录已有同名文件或文件夹");
+                    return;
+                }
+            }
             dialog.dismiss();
-            if (!initial.equals(name)) task(() -> action.submit(name));
+            task(() -> action.submit(name));
         });
     }
 
