@@ -65,7 +65,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final List<FileEntry> listed = new ArrayList<>();
     private final List<FileEntry> matches = new ArrayList<>();
     private String query = "";
-    private String revealDirectory, revealFile;
+    private String revealDirectory, revealFile, locatedFile;
     private int sortOrder;
     private final EditText path, searchField;
     private final LinearLayout searchRow;
@@ -471,6 +471,10 @@ final class FilesTool implements DesktopSession.Tool {
             setSearchOpen(false);
             sentPosition = null;
             sentDirectory = null;
+            if (locatedFile != null) {
+                locatedFile = null;
+                rows.notifyDataSetChanged();
+            }
         }
         recordPage.removeAllViews();
         queueContents = null;
@@ -1136,7 +1140,10 @@ final class FilesTool implements DesktopSession.Tool {
             if (item.getEntryType() == FileType.DirDrive || validName(item.getName())) listed.add(item);
         boolean revealing = directory.equals(revealDirectory)
                 || (separator.equals("\\") && directory.equalsIgnoreCase(revealDirectory));
-        if (revealing) query = "";
+        if (revealing) {
+            query = "";
+            locatedFile = revealFile;
+        } else if (changed) locatedFile = null;
         sortEntries();
         updateMatches(changed);
         finishDirectoryLoad();
@@ -1265,9 +1272,12 @@ final class FilesTool implements DesktopSession.Tool {
         void bind(FileEntry entry, boolean folder) {
             boolean drive = entry.getEntryType() == FileType.DirDrive;
             name.setText(entry.getName());
-            detail.setText(folder ? (drive ? "磁盘" : "文件夹")
+            boolean located = !folder && entry.getName().equals(locatedFile);
+            name.setTextColor(located ? 0xff275edf : 0xff202936);
+            String description = folder ? (drive ? "磁盘" : "文件夹")
                     : android.text.format.Formatter.formatShortFileSize(ui, entry.getSize())
-                            + (Build.VERSION.SDK_INT >= 29 ? " · 点按保存到手机下载目录" : " · 点按下载"));
+                            + (Build.VERSION.SDK_INT >= 29 ? " · 点按保存到手机下载目录" : " · 点按下载");
+            detail.setText(located ? "已定位 · " + description : description);
             icon.setImageResource(folder ? R.drawable.device_tool_files : android.R.drawable.stat_sys_download);
             icon.setColorFilter(folder ? 0xff275edf : 0xff536273);
             setOnClickListener(v -> {
