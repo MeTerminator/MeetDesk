@@ -1976,6 +1976,7 @@ public final class MainActivity extends Activity {
             desktopPointer = pointer;
             pointer.trackpad(prefs.getBoolean("trackpad", false));
             pointer.attach(video);
+            pointer.setMousePadLeft(prefs.getBoolean("virtualMouseLeft", false));
             if (prefs.getBoolean("showVirtualMouse", false)) pointer.toggleMousePad(canvas);
             desktopKeyboard = new DesktopKeyboard(active, video);
             gamepad = new GamepadMapping(this, active, pointer);

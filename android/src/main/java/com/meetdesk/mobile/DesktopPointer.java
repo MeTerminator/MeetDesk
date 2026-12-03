@@ -56,6 +56,23 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private final DesktopViewport viewport;
     private android.widget.LinearLayout mousePad, padKeys;
 
+    private boolean mousePadLeft;
+
+    void setMousePadLeft(boolean left) {
+        mousePadLeft = left;
+        if (mousePad != null) mousePad.setLayoutParams(mousePadBounds());
+    }
+
+    private android.widget.FrameLayout.LayoutParams mousePadBounds() {
+        float density = mousePad.getResources().getDisplayMetrics().density;
+        int side = mousePadLeft ? android.view.Gravity.LEFT : android.view.Gravity.RIGHT;
+        android.widget.FrameLayout.LayoutParams bounds = new android.widget.FrameLayout.LayoutParams(
+                Math.round(100 * density), Math.round(110 * density), side | android.view.Gravity.CENTER_VERTICAL);
+        int margin = Math.round(6 * density);
+        bounds.setMargins(margin, 0, margin, 0);
+        return bounds;
+    }
+
     boolean mousePadVisible() {
         return mousePad != null;
     }
@@ -78,13 +95,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         float density = canvas.getResources().getDisplayMetrics().density;
         shape.setCornerRadius(12 * density);
         mousePad.setBackground(shape);
-        android.widget.FrameLayout.LayoutParams bounds =
-                new android.widget.FrameLayout.LayoutParams(
-                        Math.round(100 * density),
-                        Math.round(110 * density),
-                        android.view.Gravity.RIGHT | android.view.Gravity.CENTER_VERTICAL);
-        bounds.rightMargin = Math.round(6 * density);
-        canvas.addView(mousePad, bounds);
+        canvas.addView(mousePad, mousePadBounds());
         android.widget.TextView pad = new android.widget.TextView(canvas.getContext());
         pad.setGravity(android.view.Gravity.CENTER);
         pad.setTextColor(android.graphics.Color.WHITE);

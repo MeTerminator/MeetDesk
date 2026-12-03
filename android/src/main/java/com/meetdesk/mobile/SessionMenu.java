@@ -188,6 +188,20 @@ final class SessionMenu {
                     section.addView(help);
                     continue;
                 }
+                if (session.control && i == 13) {
+                    android.widget.Switch dock = new android.widget.Switch(ui);
+                    dock.setText("虚拟鼠标靠左显示");
+                    dock.setMinHeight(ui.dp(48));
+                    dock.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+                    dock.setChecked(prefs.getBoolean("virtualMouseLeft", false));
+                    dock.setOnCheckedChangeListener((button, left) -> {
+                        pointer.setMousePadLeft(left);
+                        prefs.edit().putBoolean("virtualMouseLeft", left).apply();
+                    });
+                    ui.kernelMenu.watch(dock, () -> dock.setVisibility(pointer.mousePadVisible()
+                            ? android.view.View.VISIBLE : android.view.View.GONE));
+                    section.addView(dock);
+                }
                 if (i >= actions.length || pins.contains(pinKey(i))) continue;
                 if (session.control && i == 9) {
                     android.widget.Switch toggle = new android.widget.Switch(ui);
