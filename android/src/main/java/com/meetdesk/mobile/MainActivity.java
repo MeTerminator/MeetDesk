@@ -249,6 +249,7 @@ public final class MainActivity extends Activity {
     }
 
     private FileLocation returnFileLocation;
+    private Runnable resumeDesktopAfterFiles;
 
     private void chooseUpload(FileLocation location, boolean media) {
         returnFileLocation = location;
@@ -1617,7 +1618,12 @@ public final class MainActivity extends Activity {
         if (returnFileLocation != null) resumeFileBrowser();
         else {
             updateDesktopStreamCoverage();
-            if (foreground && session == null) {
+            Runnable resume = resumeDesktopAfterFiles;
+            resumeDesktopAfterFiles = null;
+            if (foreground && resume != null) {
+                if (session == null) resume.run();
+                else reconnectDesktop = ignored -> resume.run();
+            } else if (foreground && session == null) {
                 returnToDevice = device;
                 refresh();
             }
@@ -1993,6 +1999,10 @@ public final class MainActivity extends Activity {
                             public void surfaceDestroyed(SurfaceHolder holder) {
                                 displays.unregisterDisplayListener(displayListener);
                                 if (radio != null && radio.isHeld()) radio.release();
+                                if (session == active && pickingFile && returnFileLocation != null) {
+                                    DesktopSession.PlaybackSettings playback = active.playbackSettings();
+                                    resumeDesktopAfterFiles = () -> desktop(id, name, control, -1, relayOnly, null, playback);
+                                }
                                 active.close();
                             }
                         });
@@ -2888,6 +2898,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         foreground = false;
+        if (!pickingFile) resumeDesktopAfterFiles = null;
         returnToDevice = null;
         if (detailsDialog != null) detailsDialog.dismiss();
         main.removeCallbacks(heartbeat);
