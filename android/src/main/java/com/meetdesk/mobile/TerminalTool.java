@@ -18,6 +18,7 @@ final class TerminalTool implements DesktopSession.Tool {
     private final LinearLayout keys, controlKeys;
     private LinearLayout compactKeys;
     private final java.util.function.Consumer<String> status;
+    private final java.util.function.Consumer<String> openResult;
     private final ExecutorService sender = Executors.newSingleThreadExecutor();
     private volatile Wire wire;
     private volatile int cols = 80, rows = 24;
@@ -39,9 +40,11 @@ final class TerminalTool implements DesktopSession.Tool {
     private final String selectedKey;
     private final java.util.HashSet<Integer> pendingReplay = new java.util.HashSet<>();
 
-    TerminalTool(MainActivity ui, LinearLayout body, String selectedKey, java.util.function.Consumer<String> status) {
+    TerminalTool(MainActivity ui, LinearLayout body, String selectedKey, java.util.function.Consumer<String> status,
+            java.util.function.Consumer<String> openResult) {
         this.ui = ui;
         this.status = status;
+        this.openResult = openResult;
         this.selectedKey = selectedKey;
         preferences = ui.getSharedPreferences("terminal-tabs", 0);
         fontSize = preferences.getInt("fontSize", 14);
@@ -453,10 +456,10 @@ final class TerminalTool implements DesktopSession.Tool {
     private void finished(int id, String message) {
         if (closed || !sessions.remove(id)) return;
         titles.remove(id);
-        pids.remove(id);
+        boolean hadOpened = pids.remove(id) != null;
         connectionStates.remove(id);
         String key = titleKey(id);
-        preferences.edit().remove(key).remove(key + "|pid").apply();
+        if (hadOpened) preferences.edit().remove(key).remove(key + "|pid").apply();
         script("removeSession(" + id + ")");
         if (id == selected) select(sessions.isEmpty() ? 0 : sessions.iterator().next());
         status.accept(message);
@@ -530,13 +533,18 @@ final class TerminalTool implements DesktopSession.Tool {
         } else if (res.hasError()) {
             status.accept(res.getError().getMessage());
         } else if (res.hasOpened() && !res.getOpened().getSuccess()) {
-            ui.runOnUiThread(
-                    () -> finished(res.getOpened().getTerminalId(), res.getOpened().getMessage()));
+            ui.runOnUiThread(() -> {
+                if (destroyed) return;
+                String reason = res.getOpened().getMessage();
+                openResult.accept(reason.isEmpty() ? "主机未能打开终端" : reason);
+                finished(res.getOpened().getTerminalId(), reason);
+            });
         } else if (res.hasOpened()) {
             TerminalOpened opened = res.getOpened();
             if (opened.getReplayTerminalOutput()) pendingReplay.add(opened.getTerminalId());
             ui.runOnUiThread(() -> {
                 if (destroyed) return;
+                openResult.accept(null);
                 resumable = opened.getServiceId().startsWith("mdterm1-");
                 int openedId = opened.getTerminalId();
                 pids.put(openedId, opened.getPid());

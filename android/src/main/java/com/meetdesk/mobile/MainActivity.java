@@ -26,7 +26,8 @@ public final class MainActivity extends Activity {
     private Account account;
     private DesktopSession session, toolSession, terminalSession;
     private final java.util.Map<String, Dialog> tunnelDialogs = new java.util.HashMap<>();
-    private Dialog terminalDialog;
+    private Dialog terminalDialog, retainedTerminal;
+    private TextView retainedTerminalStatus;
     private boolean terminalVisible;
     private Button returnToTerminal;
     private String terminalDevice;
@@ -1305,6 +1306,24 @@ public final class MainActivity extends Activity {
                         }));
     }
 
+    private void releaseRetainedTerminal() {
+        if (retainedTerminal != null) retainedTerminal.dismiss();
+        retainedTerminal = null;
+        retainedTerminalStatus = null;
+    }
+
+    private boolean restoreTerminalTranscript(Dialog attempt, String reason) {
+        if (retainedTerminal == null || terminalDialog != attempt || !foreground || isFinishing() || isDestroyed()) return false;
+        terminalDialog = retainedTerminal;
+        terminalSession = null;
+        retainedTerminalStatus.setText("上次输出只读 · " + reason);
+        retainedTerminal = null;
+        retainedTerminalStatus = null;
+        attempt.dismiss();
+        terminalDialog.show();
+        return true;
+    }
+
     private void tool(String id, String name, String mode) {
         tool(id, name, mode, null);
     }
@@ -1365,7 +1384,13 @@ public final class MainActivity extends Activity {
         DesktopSession.Tool controller;
         switch (mode) {
             case "terminal":
-                controller = new TerminalTool(this, body, account.base + "|" + account.device + "|" + id, message -> runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show()));
+                controller = new TerminalTool(this, body, account.base + "|" + account.device + "|" + id,
+                        message -> runOnUiThread(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show()),
+                        error -> {
+                            if (terminalDialog != dialog) return;
+                            if (error == null) releaseRetainedTerminal();
+                            else restoreTerminalTranscript(dialog, error);
+                        });
                 break;
             default:
                 controller = new TunnelTool(this, body, message -> runOnUiThread(() -> status.setText(message)));
@@ -1392,12 +1417,16 @@ public final class MainActivity extends Activity {
                                                 if (foreground && !isFinishing() && !isDestroyed()) {
                                                     String cause = reason == null || reason.isEmpty() || "会话已结束".equals(reason)
                                                             ? "连接已结束" : reason;
+                                                    if (restoreTerminalTranscript(dialog, cause)) return;
                                                     status.setMaxLines(3);
                                                     status.setText("上次输出只读 · " + cause);
                                                     ((TerminalTool) controller).showTranscript(terminalActions,
                                                             () -> {
-                                                                dialog.dismiss();
-                                                                main.post(() -> tool(id, name, "terminal"));
+                                                                retainedTerminal = dialog;
+                                                                retainedTerminalStatus = status;
+                                                                dialog.hide();
+                                                                terminalDialog = null;
+                                                                tool(id, name, "terminal");
                                                             }, dialog::dismiss);
                                                     return;
                                                 }
@@ -1441,6 +1470,7 @@ public final class MainActivity extends Activity {
             if (terminal) {
                 ((TerminalTool) controller).destroy();
                 if (terminalDialog == dialog) {
+                    if (restoreTerminalTranscript(dialog, "已取消重连")) return;
                     terminalDialog = null;
                     terminalVisible = false;
                     updateDesktopStreamCoverage();
@@ -2773,6 +2803,7 @@ public final class MainActivity extends Activity {
         if (detailsDialog != null) detailsDialog.dismiss();
         main.removeCallbacks(heartbeat);
         if (session != null && !pickingFile) session.close();
+        releaseRetainedTerminal();
         if (terminalDialog != null && terminalSession == null) terminalDialog.dismiss();
         if (terminalSession != null && !pickingFile) terminalSession.close();
         if (toolSession != null && !pickingFile)
@@ -2790,6 +2821,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        releaseRetainedTerminal();
         closeTunnelDialogs();
         if (terminalDialog != null) terminalDialog.dismiss();
         if (terminalSession != null) terminalSession.close();
