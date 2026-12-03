@@ -13,7 +13,7 @@ final class FileLocation {
     final ArrayDeque<FileEntry> downloads = new ArrayDeque<>();
     final java.util.Set<String> checkedDownloads = new java.util.HashSet<>();
     String downloadFilter = "";
-    boolean reviewSelectedDownloads;
+    boolean reviewSelectedDownloads, reopenDownloadSelection;
     ListPosition downloadPosition, reviewPosition;
 
     static final class ListPosition {

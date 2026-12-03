@@ -143,6 +143,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final LinearLayout browser, recordPage;
     private TransferHistory.Position sentPosition;
     private java.util.function.Supplier<TransferHistory.Position> currentHistory;
+    private java.util.function.Supplier<FileLocation> downloadDraft;
     private String sentDirectory;
     private FileLocation queueBrowserOrigin, restoringQueueOrigin;
     private boolean sentFromQueue, restoreAfterLoad;
@@ -480,6 +481,7 @@ final class FilesTool implements DesktopSession.Tool {
             }
         }
         currentHistory = null;
+        downloadDraft = null;
         recordPage.removeAllViews();
         queueContents = null;
         pendingMediaChoice = null;
@@ -500,6 +502,7 @@ final class FilesTool implements DesktopSession.Tool {
         landing.setVisibility(android.view.View.GONE);
         browser.setVisibility(android.view.View.GONE);
         currentHistory = null;
+        downloadDraft = null;
         recordPage.removeAllViews();
         recordPage.setVisibility(android.view.View.VISIBLE);
         TextView heading = new TextView(ui);
@@ -701,6 +704,8 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     FileLocation reconnectLocation() {
+        if (downloadDraft != null) return downloadDraft.get();
+        if (!haveDirectory && initial.reopenDownloadSelection) return initial;
         FileLocation resume = location(haveDirectory ? directory : initial.path);
         if (!haveDirectory) resume.current = initial.current;
         if (recordPage.getVisibility() == android.view.View.VISIBLE) {
@@ -745,7 +750,7 @@ final class FilesTool implements DesktopSession.Tool {
         selection.downloadPosition = downloadBatch.downloadPosition;
         selection.reviewSelectedDownloads = true;
         // A second connection can fail before it receives the directory for review.
-        selection.checkedDownloads.addAll(downloadBatch.checkedDownloads);
+        if (!downloadBatch.reopenDownloadSelection) selection.checkedDownloads.addAll(downloadBatch.checkedDownloads);
         for (FileEntry entry : downloadBatch.downloads) selection.checkedDownloads.add(entry.getName());
         Transfer active = job != null ? job : retry;
         if (active != null && active.batchLocation == downloadBatch) selection.checkedDownloads.add(active.name);
@@ -1297,9 +1302,10 @@ final class FilesTool implements DesktopSession.Tool {
             restoreQueueDirectory();
             return;
         }
-        if (restore != null && restore == initial.current && !initial.checkedDownloads.isEmpty()) {
-            if (browser.getVisibility() == android.view.View.VISIBLE && batch.isEnabled()) selectDownloads();
+        if (restore != null && restore == initial.current && (initial.reopenDownloadSelection || !initial.checkedDownloads.isEmpty())) {
+            if (browser.getVisibility() == android.view.View.VISIBLE && (batch.isEnabled() || initial.reopenDownloadSelection)) selectDownloads();
             initial.checkedDownloads.clear();
+            initial.reopenDownloadSelection = false;
         }
         if (revealing) {
             String name = revealFile;
@@ -1546,7 +1552,7 @@ final class FilesTool implements DesktopSession.Tool {
         EditText search = new EditText(ui);
         search.setSingleLine();
         search.setHint("按文件名筛选");
-        boolean restoring = !initial.checkedDownloads.isEmpty();
+        boolean restoring = initial.reopenDownloadSelection || !initial.checkedDownloads.isEmpty();
         search.setText(restoring ? initial.downloadFilter : query);
         page.setFocusableInTouchMode(true);
         page.requestFocus();
@@ -1588,11 +1594,21 @@ final class FilesTool implements DesktopSession.Tool {
         page.addView(actions);
         Button all = new Button(ui);
         boolean publicDownloads = Build.VERSION.SDK_INT >= 29;
-        Runnable collect = () -> {
+        Runnable rememberPicker = () -> {
             destination.downloadFilter = search.getText().toString();
             destination.reviewSelectedDownloads = selectedOnly.isChecked();
             if (selectedOnly.isChecked()) destination.reviewPosition = new FileLocation.ListPosition(list);
             else destination.downloadPosition = new FileLocation.ListPosition(list);
+        };
+        downloadDraft = () -> {
+            rememberPicker.run();
+            destination.reopenDownloadSelection = true;
+            destination.checkedDownloads.clear();
+            destination.checkedDownloads.addAll(checked);
+            return destination;
+        };
+        Runnable collect = () -> {
+            rememberPicker.run();
             destination.downloads.clear();
             for (FileEntry entry : candidates)
                 if (checked.contains(entry.getName())) destination.downloads.add(entry);
