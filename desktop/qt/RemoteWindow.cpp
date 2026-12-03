@@ -209,7 +209,14 @@ public:
   }
   enum class Sizing { Fit, Actual, Stretch };
   Sizing sizing = Sizing::Fit;
-  QString stats;
+  void setStats(const QString& value)
+  {
+    if (stats == value)
+      return;
+    const auto oldBounds = statsBounds();
+    stats = value;
+    update(oldBounds.united(statsBounds()));
+  }
 
 protected:
   void paintEvent(QPaintEvent* event) override
@@ -246,13 +253,9 @@ protected:
         painter.drawImage(destination, frame);
       }
     }
-    if (!stats.isEmpty()) {
+    const auto box = statsBounds();
+    if (event->region().intersects(box)) {
       painter.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-      const auto bounds = painter.fontMetrics().boundingRect(rect(), Qt::AlignLeft, stats);
-      const QRect box(width() - bounds.width() - 32,
-                      height() - bounds.height() - 30,
-                      bounds.width() + 20,
-                      bounds.height() + 16);
       painter.fillRect(box, QColor(4, 13, 24, 215));
       painter.setPen(Qt::white);
       painter.drawText(box.adjusted(10, 8, -10, -8), Qt::AlignLeft, stats);
@@ -338,6 +341,16 @@ protected:
 private:
   bool viewOnly;
   bool localImeDisabled = false;
+  QString stats;
+  QRect statsBounds() const
+  {
+    if (stats.isEmpty())
+      return {};
+    const QFontMetrics metrics(QFontDatabase::systemFont(QFontDatabase::FixedFont), this);
+    const auto bounds = metrics.boundingRect(rect(), Qt::AlignLeft, stats);
+    return QRect(width() - bounds.width() - 32, height() - bounds.height() - 30,
+                 bounds.width() + 20, bounds.height() + 16);
+  }
   QImage scaledFrame;
 
   void updateInputMethod()
@@ -1940,11 +1953,12 @@ private:
       if (moonlight) send({{"action", "debugPaint"}, {"tenths", qRound((screen->paintedFrames - lastPaintCount) * 10000.0 / elapsedMs)}});
       lastPaintCount = screen->paintedFrames;
     }
+    const auto speedLabel = moonlight ? QStringLiteral("实收视频码率") : QStringLiteral("接收速率");
     const NetworkRows rows{
       { "当前引擎", kernel },
       { "输出帧率", fps },
       { "本机绘制帧率", valueOrDash(paintFps) },
-      { "带宽占用", valueOrDash(speed) },
+      { speedLabel, valueOrDash(speed) },
       { "视频丢帧率", sample(3, "%") },
       { "组帧 / 解码", QString("%1 / %2").arg(sample(5, " ms"), sample(4, " ms")) },
       { "被控端处理", sample(6, " ms") },
@@ -1976,13 +1990,10 @@ private:
     }
     networkDetails->setText(html + "</table>");
 #endif
-    const auto overlay = showStats ? QString("%1\n%2\n%3\n%4\n%5\n%6\n%7\n目标 %8")
-        .arg(time, kernel, valueOrDash(channel).replace(" · ", " "), fps, valueOrDash(speed), observedDelay, resolutionText, bitrate)
+    const auto overlay = showStats ? QString("%1\n%2\n%3\n%4\n%5\n%6\n%7\n目标码率 %8")
+        .arg(time, kernel, valueOrDash(channel).replace(" · ", " "), fps, speedLabel + " " + valueOrDash(speed), observedDelay, resolutionText, bitrate)
       : QString();
-    if (screen->stats != overlay) {
-      screen->stats = overlay;
-      screen->update();
-    }
+    screen->setStats(overlay);
   }
 };
 
