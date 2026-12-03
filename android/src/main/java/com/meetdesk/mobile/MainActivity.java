@@ -2495,21 +2495,24 @@ public final class MainActivity extends Activity {
                                                 !active.forceRelay);
                         active.close();
                     });
-        AlertDialog dialog = withDisplayBack(network, active).show();
+        AlertDialog dialog = withDisplayBack(network, active).create();
+        // Leave the exposed desktop at its normal brightness while comparing video quality.
+        dialog.getWindow().setDimAmount(0f);
+        showSessionMenu(dialog);
         Button action = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-        Runnable refresh = new Runnable() {
-            public void run() {
-                dialog.setMessage(active.diagnostics());
-                boolean retry = active.canRetryStream();
-                action.setText(retry ? "重试 Sunshine" : "关闭");
-                action.setOnClickListener(v -> {
-                    if (retry) {
-                        active.retryFailedStream();
-                        run();
-                    } else dialog.dismiss();
-                });
-            }
+        TextView details = dialog.findViewById(android.R.id.message);
+        Runnable refresh = () -> {
+            String sample = active.diagnostics();
+            if (!android.text.TextUtils.equals(details.getText(), sample)) details.setText(sample);
+            String label = active.canRetryStream() ? "重试 Sunshine" : "关闭";
+            if (!android.text.TextUtils.equals(action.getText(), label)) action.setText(label);
         };
+        action.setOnClickListener(v -> {
+            if (active.canRetryStream()) {
+                active.retryFailedStream();
+                refresh.run();
+            } else dialog.dismiss();
+        });
         refresh.run();
         refreshNetwork = refresh;
         dialog.setOnDismissListener(d -> {
