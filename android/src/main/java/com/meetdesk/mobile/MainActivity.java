@@ -1523,6 +1523,7 @@ public final class MainActivity extends Activity {
                     if (foreground && returnFileLocation == null && reason != null && !"会话已结束".equals(reason)
                             && !isFinishing() && !isDestroyed()) {
                         FileLocation resume = fileBrowser.reconnectLocation();
+                        FileLocation unfinished = fileBrowser.unfinishedDownloadSelection();
                         String summary = fileBrowser.interruptedSummary();
                         fileBrowser = null;
                         status.setText("文件连接已断开 · " + reason);
@@ -1530,16 +1531,22 @@ public final class MainActivity extends Activity {
                         ScrollView details = new ScrollView(MainActivity.this);
                         details.addView(label(summary, 16, false));
                         body.addView(details, new LinearLayout.LayoutParams(-1, 0, 1));
-                        body.addView(button("重新连接", () -> {
-                            detachFilePage();
-                            openFilePage(resume);
-                        }));
+                        if (unfinished != null) {
+                            String review = "重选未完成下载 · " + unfinished.checkedDownloads.size() + " 项";
+                            body.addView(button(review, () -> reconnectFiles(unfinished)));
+                        }
+                        body.addView(button("重新连接", () -> reconnectFiles(resume)));
                         leaveDisconnectedFiles = () -> finishFilePage(location.device);
                     } else finishFilePage(location.device);
                 });
             }
         });
         toolSession.start(null);
+    }
+
+    private void reconnectFiles(FileLocation location) {
+        detachFilePage();
+        openFilePage(location);
     }
 
     private void detachFilePage() {

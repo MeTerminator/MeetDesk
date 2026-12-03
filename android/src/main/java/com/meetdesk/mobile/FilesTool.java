@@ -677,6 +677,28 @@ final class FilesTool implements DesktopSession.Tool {
         return resume;
     }
 
+    FileLocation unfinishedDownloadSelection() {
+        if (downloadBatch.current == null) return null;
+        FileLocation selection = new FileLocation(initial.device, initial.name, downloadBatch.path);
+        selection.current = downloadBatch.current;
+        selection.browsing = true;
+        selection.receiveDirectory = initial.receiveDirectory;
+        selection.previous.addAll(downloadBatch.previous);
+        selection.forward.addAll(downloadBatch.forward);
+        selection.downloadFilter = downloadBatch.downloadFilter;
+        selection.downloadPosition = downloadBatch.downloadPosition;
+        selection.reviewSelectedDownloads = true;
+        // A second connection can fail before it receives the directory for review.
+        selection.checkedDownloads.addAll(downloadBatch.checkedDownloads);
+        for (FileEntry entry : downloadBatch.downloads) selection.checkedDownloads.add(entry.getName());
+        Transfer active = job != null ? job : retry;
+        if (active != null && active.batchLocation == downloadBatch) selection.checkedDownloads.add(active.name);
+        for (Transfer failed : transferFailures.keySet()) {
+            if (failed.batchLocation == downloadBatch) selection.checkedDownloads.add(failed.name);
+        }
+        return selection.checkedDownloads.isEmpty() ? null : selection;
+    }
+
     String interruptedSummary() {
         ArrayList<String> lines = new ArrayList<>();
         lines.add("本次已确认发送 " + uploaded + " 项 · 已保存到手机 " + received + " 项");
