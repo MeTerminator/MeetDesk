@@ -46,7 +46,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     boolean trackpad, tablet;
     private GestureDetector gestures;
     private View gestureOwner, lastTapSource, pointerView;
-    private boolean secondTap, dragging, directPressed;
+    private boolean secondTap, dragging, directPressed, heldButtonStroke;
     private int directDevice = Integer.MIN_VALUE, directMeta, touchSlop;
     private float touchX, touchY, downRawX, downRawY;
     private final Runnable holdDirect = this::pressDirect;
@@ -62,7 +62,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
 
     void toggleMousePad(android.widget.FrameLayout canvas) {
         if (mousePad != null) {
-            if (gestureOwner == mousePad.getChildAt(0) || lastTapSource == mousePad.getChildAt(0)) cancelGesture();
+            if (heldButtonStroke || gestureOwner == mousePad.getChildAt(0) || lastTapSource == mousePad.getChildAt(0)) cancelGesture();
             padButtons = 0;
             updateButtons(0);
             canvas.removeView(mousePad);
@@ -324,16 +324,36 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private boolean trackpadTouch(View source, MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            if (gestureOwner != null || (lastTapSource != null && lastTapSource != source)) cancelGesture();
+            if (padButtons != 0 || gestureOwner != null || (lastTapSource != null && lastTapSource != source)) cancelGesture();
             lastTapSource = null;
             gestureOwner = source;
+            heldButtonStroke = padButtons != 0;
+            if (heldButtonStroke) {
+                dragX = event.getX();
+                dragY = event.getY();
+            }
         } else if (source != gestureOwner) {
             return true;
         }
         if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_POINTER_UP
-                || (action == MotionEvent.ACTION_POINTER_DOWN && dragging)) {
+                || (action == MotionEvent.ACTION_POINTER_DOWN && (dragging || heldButtonStroke))) {
             // Once a finger leaves a scroll, the remaining contact must not move the cursor.
             cancelGesture();
+            return true;
+        }
+        // A separate finger holds the virtual button. Repeated strokes only move
+        // the pointer, even if the moving finger pauses before or between strokes.
+        if (heldButtonStroke) {
+            if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+                float x = event.getX(), y = event.getY();
+                if (x != dragX || y != dragY) moveCursor(pointerView, x - dragX, y - dragY, event.getMetaState());
+                dragX = x;
+                dragY = y;
+            }
+            if (action == MotionEvent.ACTION_UP) {
+                heldButtonStroke = false;
+                gestureOwner = null;
+            }
             return true;
         }
         // A second finger can turn a pending double tap into a two-finger scroll.
@@ -395,6 +415,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         gestureOwner = null;
         lastTapSource = null;
         secondTap = false;
+        heldButtonStroke = false;
         dragging = false;
         if (gestures != null) {
             long now = android.os.SystemClock.uptimeMillis();

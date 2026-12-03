@@ -2243,7 +2243,7 @@ public final class MainActivity extends Activity {
                         String guide;
                         if (!active.control) guide = "双指张开或捏合可缩放画面。放大后，双指同向滑动可查看其他区域。";
                         else if (pointer.tablet) guide = "每个触点都会传给远端。用一根或多根手指操作，手势效果由远端应用决定。";
-                        else if (pointer.trackpad) guide = "单指滑动移动指针，轻点左击，长按右击。\n\n" + pointer.windowGestureHint() + "抬手松开窗口。原地快速点两下是双击。\n\n双指同向滑动可滚动页面。";
+                        else if (pointer.trackpad) guide = "单指滑动移动指针，轻点左击，长按右击。\n\n" + pointer.windowGestureHint() + "抬手松开窗口。原地快速点两下是双击。\n\n长距离拖动时，打开「虚拟鼠标」，一指按住「左键」，另一指可在画面上反复滑动。松开左键即可放下窗口。\n\n双指同向滑动可滚动页面。";
                         else guide = "轻点可在该位置左击，按住并移动可拖拽。\n\n双指张开或捏合可缩放画面，放大后双指同向滑动可移动视野。";
                         if (active.displayCount > 1) guide += "\n\n在左侧屏幕编号上向上滑动可切到下一屏，向下滑动可切到上一屏，轻点可选择显示屏。";
                         trackDesktopDialog(withDisplayBack(new AlertDialog.Builder(this)
