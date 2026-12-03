@@ -24,7 +24,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final MainActivity ui;
     private final ListView entries;
     private final TextView empty;
-    private final Button filter, directoryMenu, go, up, back, forward;
+    private final Button filter, sort, directoryMenu, go, up, back, forward;
     private final ArrayDeque<DirectoryVisit> previousVisits = new ArrayDeque<>();
     private final ArrayDeque<DirectoryVisit> nextVisits = new ArrayDeque<>();
     private DirectoryVisit departure, returningTo;
@@ -195,6 +195,7 @@ final class FilesTool implements DesktopSession.Tool {
         requestedHidden = returningTo != null && returningTo.hidden;
         selections = new ArrayList<>(initial.selections);
         this.history = history;
+        sortOrder = ui.getSharedPreferences("file-browser", 0).getInt("sort-order", 0);
         uploadRecovery = ui.getSharedPreferences("upload-recovery", 0);
         this.ui = ui;
         landing = new LinearLayout(ui);
@@ -290,9 +291,12 @@ final class FilesTool implements DesktopSession.Tool {
         directoryTransferStatus = ui.button("", this::showQueue);
         directoryActions.addView(directoryTransferStatus);
         filter = ui.button("筛选文件", () -> setSearchOpen(true));
+        sort = ui.button("排序", this::chooseSortOrder);
         directoryMenu = ui.button("更多操作", this::showDirectoryMenu);
-        for (Button button : new Button[]{batch, filter, directoryMenu})
+        for (Button button : new Button[]{batch, filter, sort, directoryMenu}) {
+            button.setPadding(ui.dp(2), 0, ui.dp(2), 0);
             transfers.addView(button, new LinearLayout.LayoutParams(0, -2, 1));
+        }
         searchRow = new LinearLayout(ui);
         searchRow.setVisibility(android.view.View.GONE);
         LinearLayout directoryPicker = new LinearLayout(ui);
@@ -452,10 +456,6 @@ final class FilesTool implements DesktopSession.Tool {
                 return true;
             });
         }
-        menu.getMenu().add("排序").setOnMenuItemClickListener(item -> {
-            chooseSortOrder();
-            return true;
-        });
         menu.getMenu().add(showHidden ? "不显示隐藏项" : "显示隐藏项").setOnMenuItemClickListener(item -> {
             browse(directory, !showHidden);
             return true;
@@ -474,16 +474,19 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private void chooseSortOrder() {
-        new AlertDialog.Builder(ui)
-                .setTitle("目录排序")
-                .setSingleChoiceItems(new String[] {"名称 A–Z", "名称 Z–A", "最近修改", "文件从大到小"},
-                        sortOrder, (dialog, which) -> {
-                            sortOrder = which;
-                            sortEntries();
-                            updateMatches(true);
-                            dialog.dismiss();
-                        })
-                .setNegativeButton("取消", null).show();
+        PopupMenu menu = new PopupMenu(ui, sort);
+        String[] orders = {"名称 A–Z", "名称 Z–A", "最近修改", "文件从大到小"};
+        for (int i = 0; i < orders.length; i++)
+            menu.getMenu().add(1, i, i, orders[i]).setChecked(i == sortOrder);
+        menu.getMenu().setGroupCheckable(1, true, true);
+        menu.setOnMenuItemClickListener(item -> {
+            sortOrder = item.getItemId();
+            ui.getSharedPreferences("file-browser", 0).edit().putInt("sort-order", sortOrder).apply();
+            sortEntries();
+            updateMatches(true);
+            return true;
+        });
+        menu.show();
     }
 
     private void startUpload(boolean photos) {
@@ -1144,6 +1147,7 @@ final class FilesTool implements DesktopSession.Tool {
         batch.setEnabled(confirmed && listed.stream().anyMatch(e -> e.getEntryTypeValue() >= 4 && validName(e.getName())));
         filter.setEnabled(confirmed);
         directoryMenu.setEnabled(confirmed);
+        sort.setEnabled(confirmed);
         setDirectoryWritable(confirmed && (!separator.equals("\\") || !directory.equals("/")));
         boolean showRows = confirmed && !matches.isEmpty();
         entries.setVisibility(showRows ? android.view.View.VISIBLE : android.view.View.GONE);
