@@ -172,6 +172,12 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         this.viewport = viewport;
     }
 
+    String windowGestureHint() {
+        if (tablet) return "多根手指可直接操作远端应用。";
+        if (trackpad) return "拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。";
+        return "按住窗口标题栏并滑动，即可拖动窗口。";
+    }
+
     void trackpad(boolean enabled) {
         release();
         tablet = false;

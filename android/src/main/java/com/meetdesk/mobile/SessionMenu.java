@@ -156,7 +156,7 @@ final class SessionMenu {
 
         String[] groups = {"操作方式", "会话设置", "工具与连接"};
         int[][] order = session.control ? new int[][]{
-                {9, 24, 21, 5, 12, 13, 20, 18, 22, 23},
+                {9, 24, 21, 5, 12, 13, 18, 22, 23},
                 {0, 1, 2, 3, 4, 6, 7, 14, MICROPHONE},
                 {16, 17, 19, 8, 25, 10, 11}
         } : new int[][]{{0, 1, 2, 3, 4, 5, 6, 7}};
@@ -173,6 +173,19 @@ final class SessionMenu {
                         sheet.dismiss();
                         choose.accept(5);
                     }));
+                    LinearLayout help = new LinearLayout(ui);
+                    help.setGravity(Gravity.CENTER_VERTICAL);
+                    help.setPadding(ui.dp(8), ui.dp(4), ui.dp(4), ui.dp(4));
+                    TextView hint = new TextView(ui);
+                    hint.setTextSize(13);
+                    hint.setTextColor(0xff526273);
+                    help.addView(hint, new LinearLayout.LayoutParams(0, -2, 1));
+                    ui.kernelMenu.watch(hint, () -> hint.setText(pointer.windowGestureHint()));
+                    if (!pins.contains(pinKey(20))) {
+                        Button guide = action(ui, sheet, actions, choose, 20, touchRequirement);
+                        help.addView(guide);
+                    }
+                    section.addView(help);
                     continue;
                 }
                 if (i >= actions.length || pins.contains(pinKey(i))) continue;
