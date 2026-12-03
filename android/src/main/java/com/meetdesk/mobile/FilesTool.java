@@ -488,7 +488,10 @@ final class FilesTool implements DesktopSession.Tool {
     private LinearLayout openRecordPage(String title) {
         if (recordPage.getVisibility() != android.view.View.VISIBLE)
             recordReturnsToBrowser = browser.getVisibility() == android.view.View.VISIBLE;
-        setSearchOpen(false);
+        if (browser.isShown()) {
+            ui.getSystemService(android.view.inputmethod.InputMethodManager.class)
+                    .hideSoftInputFromWindow(browser.getWindowToken(), 0);
+        }
         queueContents = null;
         landing.setVisibility(android.view.View.GONE);
         browser.setVisibility(android.view.View.GONE);
@@ -1067,7 +1070,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void requestDirectory(String target, boolean includeHidden, DirectoryVisit visit) {
         if (wire == null || loadingDirectory || closed) return;
-        setSearchOpen(false);
+        if (!directory.equals(target)) setSearchOpen(false);
         departure = haveDirectory ? new DirectoryVisit(this) : null;
         returningTo = visit;
         requestedHidden = includeHidden;
