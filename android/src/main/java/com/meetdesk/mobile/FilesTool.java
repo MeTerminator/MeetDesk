@@ -30,13 +30,14 @@ final class FilesTool implements DesktopSession.Tool {
 
     static final class DirectoryVisit {
         final String path, filter, firstName;
-        final boolean hidden;
+        final boolean hidden, filterOpen;
         final int order, firstRow, top;
 
         DirectoryVisit(FilesTool tool) {
             path = tool.directory;
             filter = tool.query;
             hidden = tool.showHidden;
+            filterOpen = tool.searchRow.getVisibility() == android.view.View.VISIBLE;
             order = tool.sortOrder;
             firstRow = tool.entries.getFirstVisiblePosition();
             android.view.View first = tool.entries.getChildAt(0);
@@ -1002,6 +1003,7 @@ final class FilesTool implements DesktopSession.Tool {
         if (closed) return;
         if (revealDirectory != null && sentPosition != null) sentDirectory = directory;
         revealDirectory = revealFile = null;
+        if (departure != null && departure.filterOpen) searchRow.setVisibility(android.view.View.VISIBLE);
         departure = returningTo = null;
         String failed = path.getText().toString();
         finishDirectoryLoad();
@@ -1070,8 +1072,8 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void requestDirectory(String target, boolean includeHidden, DirectoryVisit visit) {
         if (wire == null || loadingDirectory || closed) return;
-        if (!directory.equals(target)) setSearchOpen(false);
         departure = haveDirectory ? new DirectoryVisit(this) : null;
+        if (!directory.equals(target)) setSearchOpen(false);
         returningTo = visit;
         requestedHidden = includeHidden;
         showDirectoryLoading(target);
@@ -1157,7 +1159,10 @@ final class FilesTool implements DesktopSession.Tool {
         sortEntries();
         updateMatches(changed);
         finishDirectoryLoad();
-        if (restore != null) restore.restoreScroll(entries, matches);
+        if (restore != null) {
+            searchRow.setVisibility(restore.filterOpen ? android.view.View.VISIBLE : android.view.View.GONE);
+            restore.restoreScroll(entries, matches);
+        }
         if (restore != null && restore == initial.current && !initial.checkedDownloads.isEmpty()) {
             if (browser.getVisibility() == android.view.View.VISIBLE && batch.isEnabled()) selectDownloads();
             initial.checkedDownloads.clear();
