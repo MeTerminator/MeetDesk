@@ -1081,7 +1081,13 @@ final class DesktopSession implements AutoCloseable {
         }
     }
 
+    synchronized boolean kernelSelected(boolean sunshineRequested) {
+        return sunshineRequested ? streaming : !useSunshine;
+    }
+
     synchronized void selectKernel(boolean enabled) {
+        // A manual connection attempt while on fallback also serves as a retry.
+        if (kernelSelected(enabled)) return;
         useSunshine = enabled;
         streamIssue = "";
         requestStream();

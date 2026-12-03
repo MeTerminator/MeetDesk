@@ -2180,7 +2180,7 @@ public final class MainActivity extends Activity {
         options(title, items, null, selection);
     }
 
-    private void options(String title, String[] items, java.util.function.IntFunction<String> reason,
+    private AlertDialog options(String title, String[] items, java.util.function.IntFunction<String> reason,
             java.util.function.IntConsumer selection) {
         Runnable parent = optionsParent;
         DesktopSession owner = session;
@@ -2212,6 +2212,7 @@ public final class MainActivity extends Activity {
             window.setLayout(-1, -2);
         }
         if (adapter != null) kernelMenu.watch(menu.getListView(), adapter::refresh);
+        return menu;
     }
 
     private void sessionOptions(
@@ -2619,16 +2620,22 @@ public final class MainActivity extends Activity {
                     } else if (index == 1) {
                         chooseDisplay(active);
                     } else if (index == 2) {
-                        String title = active.kernel();
-                        if (!active.streamDetails().isEmpty())
-                            title += " · " + active.streamDetails();
-                        if (!active.peerInfo.getMeetdeskEmbeddedStream())
-                            title += " · 主机未提供 Sunshine";
-                        options(
-                                title,
+                        AlertDialog kernels = options(
+                                "串流内核",
                                 new String[] {"使用 RustDesk", "连接 Sunshine"},
-                                n -> n == 1 ? active.streamStartRequirement() : "",
+                                n -> {
+                                    if (active.kernelSelected(n == 1)) return "当前";
+                                    return n == 1 ? active.streamStartRequirement() : "";
+                                },
                                 n -> active.selectKernel(n == 1));
+                        kernelMenu.watch(kernels.getListView(), () -> {
+                            String title = active.kernel();
+                            if (!active.streamDetails().isEmpty())
+                                title += " · " + active.streamDetails();
+                            if (!active.peerInfo.getMeetdeskEmbeddedStream())
+                                title += " · 主机未提供 Sunshine";
+                            kernels.setTitle(title);
+                        });
                     } else if (index == 3) {
                         int[] rates = {0, 8, 14, 30, 80};
                         String[] labels = {"自动 · 跟随画质与分辨率", "高清", "超清", "原画", "高细节", "输入自定义码率"};
