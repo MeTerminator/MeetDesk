@@ -75,23 +75,30 @@ def main():
     finally:
         shell("setprop", tag, previous)
 
-    samples = []
-    pattern = r"^\s*([\d.]+).*?MeetDeskVideo:\s*(.*?) · (\d+\s*×\s*\d+) · ([\d.]+) FPS · ([\d.]+) Mbps"
+    streams = set()
+    rates = []
+    pattern = (r"^\s*([\d.]+).*?MeetDeskVideo:\s*(.*?) · (\d+\s*×\s*\d+) · "
+               r"([\d.]+) FPS · ([\d.]+) Mbps(?: · (\S+) (\S+))?")
     for line in logs.splitlines():
         match = re.search(pattern, line)
         if match and float(match[1]) >= start + 2:
-            timestamp, route, size, fps, mbps = match.groups()
-            samples.append((timestamp, route, size.replace(" ", ""), fps, mbps))
-    if not samples:
+            _, route, size, fps, mbps, backend, codec = match.groups()
+            streams.add((route, size.replace(" ", ""), backend, codec))
+            rates.append((float(fps), float(mbps)))
+    if not rates:
         raise SystemExit("No video statistics. Open a remote desktop or viewing session and retry.")
-    if len({(s[1], s[2]) for s in samples}) != 1:
-        raise SystemExit("Resolution or transport changed during measurement.")
+    if len(streams) != 1:
+        raise SystemExit("Route, resolution, streaming backend or codec changed during measurement.")
+    route, resolution, backend, codec = streams.pop()
+    frame_rates, bitrates = zip(*rates)
     report = {
-        "route": samples[0][1],
-        "resolution": samples[0][2],
-        "samples": len(samples),
-        "median_codec_render_fps": statistics.median(float(s[3]) for s in samples),
-        "median_video_payload_mbps": statistics.median(float(s[4]) for s in samples),
+        "route": route,
+        "resolution": resolution,
+        "backend": backend,
+        "codec": codec,
+        "samples": len(rates),
+        "median_codec_render_fps": statistics.median(frame_rates),
+        "median_video_payload_mbps": statistics.median(bitrates),
     }
     if len(presented) > 1:
         gaps = sorted((b - a) / 1e6 for a, b in zip(presented, presented[1:]))
