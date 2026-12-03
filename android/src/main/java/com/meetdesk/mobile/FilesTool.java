@@ -1602,8 +1602,9 @@ final class FilesTool implements DesktopSession.Tool {
             addView(mark);
             name.setTextSize(16);
             name.setTextColor(0xff202936);
-            name.setSingleLine();
-            name.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);
+            name.setBreakStrategy(android.text.Layout.BREAK_STRATEGY_SIMPLE);
+            name.setHyphenationFrequency(android.text.Layout.HYPHENATION_FREQUENCY_NONE);
+            name.setPaddingRelative(0, ui.dp(4), 0, ui.dp(4));
             addView(name, new LayoutParams(0, -2, 1));
             size.setTextSize(13);
             size.setTextColor(0xff536273);
