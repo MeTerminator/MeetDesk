@@ -2149,12 +2149,16 @@ public final class MainActivity extends Activity {
         if (parent != null) builder.setNeutralButton("返回", (d, w) -> back.run());
         AlertDialog menu = builder.create();
         if (parent != null) menu.setOnCancelListener(d -> back.run());
-        menu.show();
+        if (owner != null) {
+            showSessionMenu(menu);
+            trackDesktopDialog(menu);
+        } else {
+            menu.show();
+            Window window = menu.getWindow();
+            window.setGravity(Gravity.BOTTOM);
+            window.setLayout(-1, -2);
+        }
         if (adapter != null) kernelMenu.watch(menu.getListView(), adapter::refresh);
-        if (owner != null) trackDesktopDialog(menu);
-        Window window = menu.getWindow();
-        window.setGravity(Gravity.BOTTOM);
-        window.setLayout(-1, -2);
     }
 
     private void sessionOptions(
@@ -2529,7 +2533,7 @@ public final class MainActivity extends Activity {
                                 DesktopSession.VideoProfile.values();
                         String[] titles = new String[profiles.length];
                         for (int i = 0; i < titles.length; i++) titles[i] = active.profileChoice(profiles[i]);
-                        trackDesktopDialog(withDisplayBack(new AlertDialog.Builder(this)
+                        AlertDialog quality = withDisplayBack(new AlertDialog.Builder(this)
                                 .setTitle("画质与帧率")
                                 .setSingleChoiceItems(
                                         titles,
@@ -2537,7 +2541,9 @@ public final class MainActivity extends Activity {
                                         (d, n) -> {
                                             active.setProfile(profiles[n]);
                                             d.dismiss();
-                                        }), active).show());
+                                        }), active).create();
+                        showSessionMenu(quality);
+                        trackDesktopDialog(quality);
                     } else if (index == 1) {
                         chooseDisplay(active);
                     } else if (index == 2) {
