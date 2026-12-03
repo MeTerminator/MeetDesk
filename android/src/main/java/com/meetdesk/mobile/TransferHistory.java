@@ -123,10 +123,12 @@ final class TransferHistory {
     }
 
     static final class Position {
+        final boolean sent;
         final String query;
         final int row, offset;
 
-        Position(SearchView search, ListView list) {
+        Position(boolean sent, SearchView search, ListView list) {
+            this.sent = sent;
             query = search.getQuery().toString();
             row = list.getFirstVisiblePosition();
             offset = list.getChildCount() == 0 ? 0 : list.getChildAt(0).getTop();
@@ -141,7 +143,7 @@ final class TransferHistory {
         return value.replace('\\', '/').toLowerCase(Locale.ROOT);
     }
 
-    void show(LinearLayout page, boolean sent, Position restore, OpenRecord open) {
+    java.util.function.Supplier<Position> show(LinearLayout page, boolean sent, Position restore, OpenRecord open) {
         DateFormat date = DateFormat.getDateTimeInstance();
         ArrayAdapter<JSONArray> rows = new ArrayAdapter<JSONArray>(context, R.layout.transfer_history_row) {
             @Override public View getView(int position, View view, ViewGroup parent) {
@@ -178,6 +180,7 @@ final class TransferHistory {
         results.addView(empty, new FrameLayout.LayoutParams(-1, -2));
         FileFilterLayout.arrange(picker, search, results, page.getChildAt(0));
         list.setEmptyView(empty);
+        java.util.function.Supplier<Position> positionNow = () -> new Position(sent, search, list);
         list.setOnItemClickListener((parent, view, position, id) -> {
             JSONArray record = rows.getItem(position);
             String file = record.optString(4);
@@ -185,7 +188,7 @@ final class TransferHistory {
             else {
                 context.getSystemService(android.view.inputmethod.InputMethodManager.class)
                         .hideSoftInputFromWindow(search.getWindowToken(), 0);
-                open.open(file, record.optString(1), new Position(search, list));
+                open.open(file, record.optString(1), positionNow.get());
             }
         });
         Runnable refresh = () -> {
@@ -228,5 +231,6 @@ final class TransferHistory {
                 restored[0] = true;
             }
         });
+        return positionNow;
     }
 }

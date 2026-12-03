@@ -142,6 +142,7 @@ final class FilesTool implements DesktopSession.Tool {
     private final LinearLayout landing;
     private final LinearLayout browser, recordPage;
     private TransferHistory.Position sentPosition;
+    private java.util.function.Supplier<TransferHistory.Position> currentHistory;
     private String sentDirectory;
     private FileLocation queueBrowserOrigin, restoringQueueOrigin;
     private boolean sentFromQueue, restoreAfterLoad;
@@ -389,9 +390,10 @@ final class FilesTool implements DesktopSession.Tool {
         sentFromQueue = initial.sentFromQueue;
         queueBrowserOrigin = initial.queueBrowserOrigin;
         if (readingSelections) showQueue();
-        else if (initial.receivedPosition != null) {
-            historyFromQueue = initial.receivedFromQueue;
-            showReceived(initial.receivedPosition);
+        else if (initial.historyPosition != null) {
+            historyFromQueue = initial.historyFromQueue;
+            if (initial.historyPosition.sent) showSent(initial.historyPosition);
+            else showReceived(initial.historyPosition);
         }
         showDirectoryLoading(initial.path);
         path.addTextChangedListener(new android.text.TextWatcher() {
@@ -477,6 +479,7 @@ final class FilesTool implements DesktopSession.Tool {
                 rows.notifyDataSetChanged();
             }
         }
+        currentHistory = null;
         recordPage.removeAllViews();
         queueContents = null;
         pendingMediaChoice = null;
@@ -496,6 +499,7 @@ final class FilesTool implements DesktopSession.Tool {
         queueContents = null;
         landing.setVisibility(android.view.View.GONE);
         browser.setVisibility(android.view.View.GONE);
+        currentHistory = null;
         recordPage.removeAllViews();
         recordPage.setVisibility(android.view.View.VISIBLE);
         TextView heading = new TextView(ui);
@@ -522,7 +526,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private void showSent(TransferHistory.Position restore) {
-        history.show(openRecordPage("已发送"), true, restore, (target, name, position) -> {
+        currentHistory = history.show(openRecordPage("已发送"), true, restore, (target, name, position) -> {
             if (loadingDirectory) {
                 ui.toolStatus("正在读取目录，请稍后再试");
                 return;
@@ -544,15 +548,15 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private void showReceived(TransferHistory.Position restore) {
-        history.show(openRecordPage("已接收"), false, restore, (file, name, position) -> {
+        currentHistory = history.show(openRecordPage("已接收"), false, restore, (file, name, position) -> {
             if (available()) openReceived(Uri.parse(file), position);
         });
     }
 
     private void openReceived(Uri uri, TransferHistory.Position position) {
         FileLocation resume = location(directory);
-        resume.receivedPosition = position;
-        resume.receivedFromQueue = historyFromQueue;
+        resume.historyPosition = position;
+        resume.historyFromQueue = historyFromQueue;
         resume.browsing = recordReturnsToBrowser;
         android.view.View records = recordPage.getChildAt(0);
         task(() -> {
@@ -699,7 +703,13 @@ final class FilesTool implements DesktopSession.Tool {
     FileLocation reconnectLocation() {
         FileLocation resume = location(haveDirectory ? directory : initial.path);
         if (!haveDirectory) resume.current = initial.current;
-        if (recordPage.getVisibility() == android.view.View.VISIBLE) resume.browsing = recordReturnsToBrowser;
+        if (recordPage.getVisibility() == android.view.View.VISIBLE) {
+            resume.browsing = recordReturnsToBrowser;
+            if (currentHistory != null) {
+                resume.historyPosition = currentHistory.get();
+                resume.historyFromQueue = historyFromQueue;
+            }
+        }
         return resume;
     }
 
