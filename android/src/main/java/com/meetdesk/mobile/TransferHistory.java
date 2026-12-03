@@ -39,7 +39,7 @@ final class TransferHistory {
         }
     }
 
-    void recordReceived(String remoteName, long size, Uri file, Uri grant) {
+    String recordReceived(String remoteName, long size, Uri file, Uri grant) {
         ContentResolver resolver = context.getContentResolver();
         String name = remoteName;
         String folder = "";
@@ -73,6 +73,7 @@ final class TransferHistory {
             // Some providers only grant access for the current task.
         }
         record(false, name, size, file.toString(), folder);
+        return name;
     }
 
     void recordSent(String name, long size, String directory) {

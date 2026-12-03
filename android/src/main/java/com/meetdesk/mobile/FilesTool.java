@@ -1019,7 +1019,19 @@ final class FilesTool implements DesktopSession.Tool {
         if (Build.VERSION.SDK_INT < 33) Toast.makeText(ui, "已复制路径", Toast.LENGTH_SHORT).show();
     }
 
-    private void properties(FileEntry entry, String full) {
+    private static final String DOWNLOAD_DIRECTORY = Environment.DIRECTORY_DOWNLOADS + "/MeetDesk";
+
+    private void showEntryDetails(FileEntry entry) {
+        if (!available()) return;
+        String name = entry.getName();
+        String full = entryPath(entry);
+        boolean folder = entry.getEntryTypeValue() < 4;
+        LinearLayout page = openRecordPage(folder ? "文件夹详情" : "文件详情");
+        ScrollView scroll = new ScrollView(ui);
+        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        LinearLayout details = new LinearLayout(ui);
+        details.setOrientation(LinearLayout.VERTICAL);
+        scroll.addView(details);
         String type;
         switch (entry.getEntryType()) {
             case Dir: type = "文件夹"; break;
@@ -1027,75 +1039,55 @@ final class FilesTool implements DesktopSession.Tool {
             case FileLink: type = "文件链接"; break;
             default: type = "文件"; break;
         }
-        StringBuilder info = new StringBuilder(full).append("\n类型 · ").append(type);
+        StringBuilder info = new StringBuilder("电脑路径 · ").append(full).append("\n类型 · ").append(type);
         if (entry.getIsHidden()) info.append("\n属性 · 隐藏");
         if (entry.getEntryTypeValue() >= 4)
             info.append("\n大小 · ").append(java.text.NumberFormat.getIntegerInstance().format(entry.getSize())).append(" 字节");
         long modified = entry.getModifiedTime();
         if (modified > 0 && modified <= Long.MAX_VALUE / 1000)
             info.append("\n修改时间 · ").append(java.text.DateFormat.getDateTimeInstance().format(new Date(modified * 1000)));
-        new AlertDialog.Builder(ui).setTitle(entry.getName()).setMessage(info)
-                .setNeutralButton("复制路径", (dialog, which) -> copyPath(full))
-                .setPositiveButton("关闭", null).show();
-    }
-
-    private void itemMenu(FileEntry entry) {
-        String name = entry.getName();
-        String full = entryPath(entry);
-        boolean folder = entry.getEntryTypeValue() < 4;
-        if (!available()) return;
-        new AlertDialog.Builder(ui)
-                .setTitle(name)
-                .setItems(
-                        folder || Build.VERSION.SDK_INT < 29
-                                ? new String[] {"重命名", "删除", "属性"}
-                                : new String[] {"重命名", "删除", "属性", "另存为…"},
-                        (d, which) -> {
-                            if (which == 3) {
-                                download(full, entry, true);
-                                return;
-                            }
-                            if (which == 2) {
-                                properties(entry, full);
-                                return;
-                            }
-                            if (which == 0)
-                                nameDialog("重命名", name, !folder, (id, n) -> FileAction.newBuilder()
-                                        .setRename(FileRename.newBuilder().setId(id).setPath(full).setNewName(n)));
-                            else
-                                new AlertDialog.Builder(ui)
-                                        .setMessage("删除" + name + "？")
-                                        .setNegativeButton("取消", null)
-                                        .setPositiveButton(
-                                                "删除",
-                                                (dialog, w) ->
-                                                        task(
-                                                                () -> {
-                                                                    FileAction.Builder a =
-                                                                            FileAction.newBuilder();
-                                                                    if (folder)
-                                                                        a.setRemoveDir(
-                                                                                FileRemoveDir
-                                                                                        .newBuilder()
-                                                                                        .setId(
-                                                                                                next
-                                                                                                        .incrementAndGet())
-                                                                                        .setPath(
-                                                                                                full));
-                                                                    else
-                                                                        a.setRemoveFile(
-                                                                                FileRemoveFile
-                                                                                        .newBuilder()
-                                                                                        .setId(
-                                                                                                next
-                                                                                                        .incrementAndGet())
-                                                                                        .setPath(
-                                                                                                full));
-                                                                    action(a);
-                                                                }))
-                                        .show();
-                        })
-                .show();
+        TextView metadata = new TextView(ui);
+        metadata.setText(info);
+        metadata.setTextIsSelectable(true);
+        metadata.setTextColor(0xff202936);
+        metadata.setTextSize(16);
+        metadata.setPadding(ui.dp(12), ui.dp(12), ui.dp(12), ui.dp(12));
+        details.addView(metadata);
+        if (!folder) {
+            boolean publicDownloads = Build.VERSION.SDK_INT >= 29;
+            Button save = ui.button(publicDownloads ? "下载到 " + DOWNLOAD_DIRECTORY : "下载到手机", () -> {
+                showBrowser(true);
+                download(full, entry, false);
+            });
+            save.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xff275edf));
+            save.setTextColor(android.graphics.Color.WHITE);
+            details.addView(save);
+            if (publicDownloads) details.addView(ui.button("另存为…", () -> {
+                showBrowser(true);
+                download(full, entry, true);
+            }));
+        }
+        details.addView(ui.button("复制路径", () -> copyPath(full)));
+        details.addView(ui.button("重命名", () -> {
+            showBrowser(true);
+            nameDialog("重命名", name, !folder, (id, n) -> FileAction.newBuilder()
+                    .setRename(FileRename.newBuilder().setId(id).setPath(full).setNewName(n)));
+        }));
+        Button delete = ui.button("删除", () -> new AlertDialog.Builder(ui)
+                .setMessage("删除" + name + "？")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("删除", (dialog, which) -> {
+                    showBrowser(true);
+                    task(() -> {
+                        int id = next.incrementAndGet();
+                        FileAction.Builder remove = FileAction.newBuilder();
+                        if (folder) remove.setRemoveDir(FileRemoveDir.newBuilder().setId(id).setPath(full));
+                        else remove.setRemoveFile(FileRemoveFile.newBuilder().setId(id).setPath(full));
+                        action(remove);
+                    });
+                }).show());
+        delete.setTextColor(0xffac2b28);
+        details.addView(delete);
     }
 
     private boolean available() {
@@ -1542,9 +1534,9 @@ final class FilesTool implements DesktopSession.Tool {
             boolean canManage = !drive && !choosingDestination;
             more.setVisibility(canManage ? VISIBLE : GONE);
             more.setContentDescription(entry.getName() + " · 更多操作");
-            more.setOnClickListener(v -> itemMenu(entry));
+            more.setOnClickListener(v -> showEntryDetails(entry));
             setOnLongClickListener(!canManage ? null : v -> {
-                itemMenu(entry);
+                showEntryDetails(entry);
                 return true;
             });
             setLongClickable(canManage);
@@ -1761,7 +1753,7 @@ final class FilesTool implements DesktopSession.Tool {
                 all.setText(filtered ? (everyVisible ? "取消选中匹配项" : "全选匹配项") : (everyVisible ? "取消全选" : "全选"));
                 String size = android.text.format.Formatter.formatShortFileSize(ui, bytes);
                 if (publicDownloads) {
-                    summary.setText("已选 " + count + " 项 · " + size + "   保存到 Download/MeetDesk");
+                    summary.setText("已选 " + count + " 项 · " + size + "   保存到 " + DOWNLOAD_DIRECTORY);
                     download.setEnabled(count > 0);
                 } else save.setText(count == 0 ? "选择保存目录 · 0" : "选择保存目录 · " + count + "项 · " + size);
                 save.setEnabled(count > 0);
@@ -2181,9 +2173,9 @@ final class FilesTool implements DesktopSession.Tool {
             if (folder != null) {
                 try {
                     Uri saved = saveInFolder(j, folder);
-                    history.recordReceived(j.name, j.size, saved, folder);
+                    String savedName = history.recordReceived(j.name, j.size, saved, folder);
                     recordDownloadSave(j);
-                    finish(j, "已保存 · " + j.name);
+                    finish(j, "已保存 · " + savedName);
                 } catch (IOException | RuntimeException e) {
                     failTransfer(j, e.getMessage());
                 }
@@ -2203,9 +2195,9 @@ final class FilesTool implements DesktopSession.Tool {
                     ui.toolStatus("无法写入手机下载目录，请选择保存位置");
                 }
                 if (saved != null) {
-                    history.recordReceived(j.name, j.size, saved, null);
+                    String savedName = history.recordReceived(j.name, j.size, saved, null);
                     recordDownloadSave(j);
-                    finish(j, "已保存到 Download/MeetDesk · " + j.name);
+                    finish(j, "已保存到 " + DOWNLOAD_DIRECTORY + " · " + savedName);
                     return;
                 }
             }
@@ -2256,7 +2248,7 @@ final class FilesTool implements DesktopSession.Tool {
         ContentValues values = new ContentValues();
         values.put(MediaStore.Downloads.DISPLAY_NAME, j.name);
         values.put(MediaStore.Downloads.MIME_TYPE, downloadMime(j.name));
-        values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/MeetDesk");
+        values.put(MediaStore.Downloads.RELATIVE_PATH, DOWNLOAD_DIRECTORY);
         values.put(MediaStore.Downloads.IS_PENDING, 1);
         Uri file = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
         if (file == null) throw new IOException("无法创建下载文件");
