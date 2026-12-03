@@ -54,7 +54,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private int firstTapMeta;
 
     private final DesktopViewport viewport;
-    private android.widget.LinearLayout mousePad;
+    private android.widget.LinearLayout mousePad, padKeys;
 
     boolean mousePadVisible() {
         return mousePad != null;
@@ -67,6 +67,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             updateButtons(0);
             canvas.removeView(mousePad);
             mousePad = null;
+            padKeys = null;
             return;
         }
         mousePad = new android.widget.LinearLayout(canvas.getContext());
@@ -79,7 +80,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         mousePad.setBackground(shape);
         android.widget.FrameLayout.LayoutParams bounds =
                 new android.widget.FrameLayout.LayoutParams(
-                        Math.round(86 * density),
+                        Math.round(100 * density),
                         Math.round(110 * density),
                         android.view.Gravity.RIGHT | android.view.Gravity.CENTER_VERTICAL);
         bounds.rightMargin = Math.round(6 * density);
@@ -90,26 +91,39 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         pad.setText("触控板");
         mousePad.addView(pad, new android.widget.LinearLayout.LayoutParams(-1, 0, 1));
         pad.setOnTouchListener(this::trackpadTouch);
-        android.widget.LinearLayout buttons = new android.widget.LinearLayout(canvas.getContext());
-        mousePad.addView(buttons);
+        padKeys = new android.widget.LinearLayout(canvas.getContext());
+        mousePad.addView(padKeys);
         for (int i = 0; i < 2; i++) {
             final int button = i == 0 ? 1 : 2;
-            android.widget.TextView key = new android.widget.TextView(canvas.getContext());
+            android.widget.Button key = new android.widget.Button(canvas.getContext());
             key.setText(i == 0 ? "左键" : "右键");
             key.setTextColor(android.graphics.Color.WHITE);
-            key.setGravity(android.view.Gravity.CENTER);
-            buttons.addView(
-                    key,
-                    new android.widget.LinearLayout.LayoutParams(0, Math.round(40 * density), 1));
-            key.setOnTouchListener(
-                    (v, event) -> {
-                        int action = event.getActionMasked();
-                        if (action == MotionEvent.ACTION_DOWN) padButtons |= button;
-                        else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
-                            padButtons &= ~button;
-                        updateButtons(event.getMetaState());
-                        return true;
-                    });
+            key.setPadding(0, 0, 0, 0);
+            key.setBackgroundTintList(new android.content.res.ColorStateList(
+                    new int[][] {{android.R.attr.state_pressed}, {}},
+                    new int[] {0xff2165b6, 0xff424e5b}));
+            padKeys.addView(key, new android.widget.LinearLayout.LayoutParams(0, Math.round(48 * density), 1));
+            key.setOnClickListener(v -> click(button, 0));
+            key.setOnTouchListener(new View.OnTouchListener() {
+                int finger = -1;
+
+                @Override public boolean onTouch(View v, MotionEvent event) {
+                    int action = event.getActionMasked();
+                    if (action == MotionEvent.ACTION_DOWN) {
+                        finger = event.getPointerId(0);
+                        padButtons |= button;
+                        key.setPressed(true);
+                    } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP
+                            || (action == MotionEvent.ACTION_POINTER_UP
+                            && event.getPointerId(event.getActionIndex()) == finger)) {
+                        finger = -1;
+                        padButtons &= ~button;
+                        key.setPressed(false);
+                    }
+                    updateButtons(event.getMetaState());
+                    return true;
+                }
+            });
         }
     }
 
@@ -451,6 +465,9 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         deviceButtons.clear();
         overlayGeneration++;
         overlayButtons = padButtons = 0;
+        if (padKeys != null) {
+            for (int i = 0; i < padKeys.getChildCount(); i++) padKeys.getChildAt(i).setPressed(false);
+        }
         clearDirect();
         cancelGesture();
         wheelX = wheelY = relativeX = relativeY = 0;
