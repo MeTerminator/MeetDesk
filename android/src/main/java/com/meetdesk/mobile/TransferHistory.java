@@ -138,6 +138,10 @@ final class TransferHistory {
         void open(String file, String name, Position position);
     }
 
+    private static String searchablePath(String value) {
+        return value.replace('\\', '/').toLowerCase(Locale.ROOT);
+    }
+
     void show(LinearLayout page, boolean sent, Position restore, OpenRecord open) {
         DateFormat date = DateFormat.getDateTimeInstance();
         ArrayAdapter<JSONArray> rows = new ArrayAdapter<JSONArray>(context, R.layout.transfer_history_row) {
@@ -158,7 +162,7 @@ final class TransferHistory {
         };
         SearchView search = new SearchView(context);
         search.setIconifiedByDefault(false);
-        search.setQueryHint("按文件名或目录筛选");
+        search.setQueryHint("按文件名或路径筛选");
         page.setFocusableInTouchMode(true);
         page.requestFocus();
         LinearLayout picker = new LinearLayout(context);
@@ -186,7 +190,7 @@ final class TransferHistory {
             }
         });
         Runnable refresh = () -> {
-            String query = search.getQuery().toString().trim().toLowerCase(Locale.ROOT);
+            String query = searchablePath(search.getQuery().toString().trim());
             int total = 0;
             rows.setNotifyOnChange(false);
             rows.clear();
@@ -197,8 +201,9 @@ final class TransferHistory {
                 total++;
                 String name = entry.optString(1);
                 String folder = entry.optString(sent ? 4 : 5);
-                if (name.toLowerCase(Locale.ROOT).contains(query)
-                        || folder.toLowerCase(Locale.ROOT).contains(query)) rows.add(entry);
+                String path = searchablePath(folder);
+                if (!path.isEmpty() && !path.endsWith("/")) path += "/";
+                if ((path + searchablePath(name)).contains(query)) rows.add(entry);
             }
             search.setVisibility(total == 0 && query.isEmpty() ? View.GONE : View.VISIBLE);
             empty.setText(total == 0 ? "暂无传输记录" : "没有匹配的传输记录");
@@ -207,6 +212,7 @@ final class TransferHistory {
         search.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
             public boolean onQueryTextChange(String text) {
                 refresh.run();
+                list.setSelection(0);
                 return true;
             }
 
