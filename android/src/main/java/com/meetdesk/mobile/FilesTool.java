@@ -403,7 +403,7 @@ final class FilesTool implements DesktopSession.Tool {
             return true;
         });
         menu.getMenu().add("新建目录").setEnabled(useDirectory.isEnabled()).setOnMenuItemClickListener(item -> {
-            nameDialog("新建目录", "", name -> action(FileAction.newBuilder().setCreate(
+            nameDialog("新建目录", "", false, name -> action(FileAction.newBuilder().setCreate(
                     FileDirCreate.newBuilder().setId(next.incrementAndGet()).setPath(child(name)))));
             return true;
         });
@@ -866,27 +866,32 @@ final class FilesTool implements DesktopSession.Tool {
         void submit(String name) throws Exception;
     }
 
-    private void nameDialog(String title, String initial, NamedAction action) {
+    private void nameDialog(String title, String initial, boolean keepExtension, NamedAction action) {
         if (!available()) return;
         EditText field = new EditText(ui);
         field.setSingleLine(true);
+        field.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
         field.setText(initial);
-        field.selectAll();
-        new AlertDialog.Builder(ui)
+        int dot = initial.lastIndexOf('.');
+        int end = keepExtension && dot > 0 && dot < initial.length() - 1 ? dot : initial.length();
+        field.setSelection(0, end);
+        AlertDialog dialog = new AlertDialog.Builder(ui)
                 .setTitle(title)
                 .setView(field)
                 .setNegativeButton("取消", null)
-                .setPositiveButton(
-                        "确定",
-                        (d, w) -> {
-                            String name = field.getText().toString();
-                            if (!validName(name)) {
-                                ui.toolStatus("文件名无效");
-                                return;
-                            }
-                            task(() -> action.submit(name));
-                        })
+                .setPositiveButton("确定", null)
                 .show();
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name = field.getText().toString();
+            if (!validName(name)) {
+                field.setError("文件名无效");
+                return;
+            }
+            dialog.dismiss();
+            if (!initial.equals(name)) task(() -> action.submit(name));
+        });
     }
 
     private void properties(FileEntry entry, String full) {
@@ -931,7 +936,7 @@ final class FilesTool implements DesktopSession.Tool {
                             if (which == 0)
                                 nameDialog(
                                         "重命名",
-                                        name,
+                                        name, !folder,
                                         n ->
                                                 action(
                                                         FileAction.newBuilder()
