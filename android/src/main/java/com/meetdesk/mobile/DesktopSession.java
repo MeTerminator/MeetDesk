@@ -1836,8 +1836,10 @@ final class DesktopSession implements AutoCloseable {
         if (!ready || width <= 0 || height <= 0) return profile.title;
         int fps = profile.framesPerSecond(peerInfo, currentDisplay);
         String title = profile.title.split(" · ", 2)[0];
+        // A different fixed-budget preset starts at its default. The active preset keeps its override.
+        boolean useDefault = automaticBitrate() || (profile != videoProfile && profile.fixedKbps > 0);
         if (!streaming) {
-            int budget = profile.fixedKbps > 0 ? profile.fixedKbps : customKbps;
+            int budget = useDefault ? profile.fixedKbps : customKbps;
             int requested = profile.fps == 0 ? fps : profile.fps;
             int effective = Math.min(144, fps);
             return title + " · " + requested + " FPS\n桌面 " + width + " × " + height
@@ -1845,7 +1847,7 @@ final class DesktopSession implements AutoCloseable {
                     + (effective < requested ? " · 生效 " + effective + " FPS" : "");
         }
         android.util.Size size = streamSize(profile);
-        int kbps = profile.fixedKbps > 0 || automaticBitrate()
+        int kbps = useDefault
                 ? profile.defaultKbps(width, height, fps, lanDirect && useSunshine && !preview)
                 : customKbps;
         return title + " · " + (profile.fps == 0 ? fps : profile.fps)
@@ -1872,10 +1874,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     synchronized void setProfile(VideoProfile profile) {
-        if (profile == videoProfile) {
-            if (profile.fixedKbps > 0 && !automaticBitrate()) bitrateMbps(0);
-            return;
-        }
+        if (profile == videoProfile) return;
         android.util.Size previousSize = sunshine == null ? null : streamSize();
         videoProfile = profile;
         if (profile.fixedKbps > 0) customKbps = 0;
