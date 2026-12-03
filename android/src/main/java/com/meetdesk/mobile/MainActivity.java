@@ -2125,7 +2125,7 @@ public final class MainActivity extends Activity {
             items = java.util.Arrays.copyOf(items, items.length + 1);
             items[items.length - 1] = "启动 Windows 应用";
         }
-        SessionMenu.show(this, prefs, active, items, pointer.trackpad,
+        SessionMenu.show(this, prefs, active, items, pointer,
                 () -> pointer.tablet ? "" : active.touchRequirement(),
                 index -> withOptionsParent(() -> sessionOptions(active, id, name, pointer, canvas), () -> {
                     if (session != active) return;

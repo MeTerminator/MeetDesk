@@ -55,7 +55,7 @@ final class SessionMenu {
             SharedPreferences prefs,
             DesktopSession session,
             String[] actions,
-            boolean trackpad,
+            DesktopPointer pointer,
             java.util.function.Supplier<String> touchRequirement,
             IntConsumer choose) {
         String key = session.control ? "controlMenuPins" : "viewMenuPins";
@@ -107,7 +107,7 @@ final class SessionMenu {
                                                                 .putStringSet(key, next)
                                                                 .apply();
                                                         sheet.dismiss();
-                                                        show(ui, prefs, session, actions, trackpad, touchRequirement, choose);
+                                                        show(ui, prefs, session, actions, pointer, touchRequirement, choose);
                                                     })
                                             .create();
                             edit.show();
@@ -148,13 +148,35 @@ final class SessionMenu {
             section.setOrientation(LinearLayout.VERTICAL);
             for (int i : order[group]) {
                 if (session.control && i == 5) {
-                    section.addView(pointerModes(ui, trackpad, () -> {
+                    section.addView(pointerModes(ui, pointer, () -> {
                         sheet.dismiss();
                         choose.accept(5);
                     }));
                     continue;
                 }
                 if (i >= actions.length || pins.contains(pinKey(i))) continue;
+                if (session.control && (i == 12 || i == 13)) {
+                    boolean tablet = i == 12;
+                    android.widget.Switch toggle = new android.widget.Switch(ui);
+                    String label = tablet ? "平板多点触控" : "虚拟鼠标";
+                    toggle.setMinHeight(ui.dp(48));
+                    toggle.setPadding(ui.dp(12), 0, ui.dp(12), 0);
+                    toggle.setOnClickListener(v -> {
+                        if (!tablet || touchRequirement.get().isEmpty()) choose.accept(i);
+                        actions[5] = pointer.trackpad ? "切换到屏幕触控" : "切换到鼠标指针";
+                        actions[12] = pointer.tablet ? "退出平板触控" : "平板多点触控";
+                        actions[13] = pointer.mousePadVisible() ? "隐藏虚拟鼠标" : "显示虚拟鼠标";
+                        ui.kernelMenu.refresh();
+                    });
+                    ui.kernelMenu.watch(toggle, () -> {
+                        String reason = tablet ? touchRequirement.get() : "";
+                        toggle.setEnabled(reason.isEmpty());
+                        toggle.setText(reason.isEmpty() ? label : label + "（" + reason + "）");
+                        toggle.setChecked(tablet ? pointer.tablet : pointer.mousePadVisible());
+                    });
+                    section.addView(toggle);
+                    continue;
+                }
                 Button button = action(ui, sheet, actions, choose, i, touchRequirement);
                 button.setTextColor(0xff202a36);
                 button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
@@ -202,7 +224,7 @@ final class SessionMenu {
         ui.trackDesktopDialog(sheet);
     }
 
-    private static RadioGroup pointerModes(MainActivity ui, boolean trackpad, Runnable change) {
+    private static RadioGroup pointerModes(MainActivity ui, DesktopPointer pointer, Runnable change) {
         RadioGroup modes = new RadioGroup(ui);
         modes.setOrientation(LinearLayout.HORIZONTAL);
         modes.setBackground(ui.rounded(0xfff2f5fa, 10));
@@ -210,19 +232,27 @@ final class SessionMenu {
         modes.setPadding(inset, inset, inset, inset);
         String[] labels = {"屏幕触控", "鼠标指针"};
         for (int i = 0; i < labels.length; i++) {
-            boolean active = i == (trackpad ? 1 : 0);
+            boolean trackpadMode = i == 1;
             RadioButton button = new RadioButton(ui);
             button.setId(android.view.View.generateViewId());
             button.setButtonDrawable(null);
             button.setText(labels[i]);
             button.setGravity(Gravity.CENTER);
             button.setPadding(0, 0, 0, 0);
-            button.setTextColor(active ? 0xff225bc7 : 0xff526273);
-            if (active) button.setBackground(ui.rounded(Color.WHITE, 8));
+            button.setOnClickListener(v -> {
+                if (pointer.trackpad != trackpadMode) change.run();
+            });
             modes.addView(button, new RadioGroup.LayoutParams(0, ui.dp(48), 1));
-            if (active) modes.check(button.getId());
         }
-        modes.setOnCheckedChangeListener((group, id) -> change.run());
+        ui.kernelMenu.watch(modes, () -> {
+            for (int i = 0; i < modes.getChildCount(); i++) {
+                RadioButton button = (RadioButton) modes.getChildAt(i);
+                boolean active = i == (pointer.trackpad ? 1 : 0);
+                if (active) modes.check(button.getId());
+                button.setTextColor(active ? 0xff225bc7 : 0xff526273);
+                button.setBackground(active ? ui.rounded(Color.WHITE, 8) : null);
+            }
+        });
         return modes;
     }
 
@@ -251,6 +281,7 @@ final class SessionMenu {
                     sheet.dismiss();
                     choose.accept(i);
                 });
+        if (i == 5 && labels.length > 12) ui.kernelMenu.watch(button, () -> button.setText(labels[i]));
         if (i == 12) ui.kernelMenu.watch(button, () -> {
             String reason = touchRequirement.get();
             button.setEnabled(reason.isEmpty());
