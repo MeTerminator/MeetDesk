@@ -143,7 +143,8 @@ final class FilesTool implements DesktopSession.Tool {
     private final LinearLayout browser, recordPage;
     private TransferHistory.Position sentPosition;
     private String sentDirectory;
-    private android.view.View sentQueueOrigin;
+    private FileLocation queueBrowserOrigin, restoringQueueOrigin;
+    private boolean sentFromQueue, restoreAfterLoad;
     private boolean recordReturnsToBrowser, historyFromQueue, choosingDestination;
     private final Button useDirectory;
     private Boolean pendingMediaChoice;
@@ -378,6 +379,8 @@ final class FilesTool implements DesktopSession.Tool {
         showBrowser(initial.browsing);
         sentPosition = initial.sentPosition;
         sentDirectory = initial.sentDirectory;
+        sentFromQueue = initial.sentFromQueue;
+        queueBrowserOrigin = initial.queueBrowserOrigin;
         if (readingSelections) showQueue();
         else if (initial.receivedPosition != null) {
             historyFromQueue = initial.receivedFromQueue;
@@ -502,6 +505,8 @@ final class FilesTool implements DesktopSession.Tool {
         location.receiveDirectory = initial.receiveDirectory;
         location.sentPosition = sentPosition;
         location.sentDirectory = sentDirectory;
+        location.sentFromQueue = sentFromQueue;
+        location.queueBrowserOrigin = queueBrowserOrigin;
         location.browsing = browser.getVisibility() == android.view.View.VISIBLE;
         location.previous.addAll(previousVisits);
         location.forward.addAll(nextVisits);
@@ -515,7 +520,11 @@ final class FilesTool implements DesktopSession.Tool {
                 ui.toolStatus("正在读取目录，请稍后再试");
                 return;
             }
-            sentQueueOrigin = historyFromQueue ? (recordReturnsToBrowser ? browser : landing) : null;
+            // Locating a sent file reuses the directory browser behind the queue.
+            // Keep its original visit until the user leaves the queue.
+            sentFromQueue = historyFromQueue;
+            if (sentFromQueue && recordReturnsToBrowser && queueBrowserOrigin == null && haveDirectory)
+                queueBrowserOrigin = location(directory);
             historyFromQueue = false;
             showBrowser(true);
             sentPosition = position;
@@ -1083,8 +1092,13 @@ final class FilesTool implements DesktopSession.Tool {
         revealDirectory = revealFile = null;
         if (departure != null && departure.filterOpen) searchRow.setVisibility(android.view.View.VISIBLE);
         departure = returningTo = null;
+        restoringQueueOrigin = null;
         String failed = path.getText().toString();
         finishDirectoryLoad();
+        if (restoreAfterLoad) {
+            restoreQueueDirectory();
+            return;
+        }
         String message = "无法读取" + (failed.isEmpty() ? "目录" : " " + failed) + " · " + reason;
         path.setError(message);
         Toast.makeText(ui, message, Toast.LENGTH_LONG).show();
@@ -1111,7 +1125,10 @@ final class FilesTool implements DesktopSession.Tool {
             if (historyFromQueue) {
                 historyFromQueue = false;
                 showQueue();
-            } else showBrowser(recordReturnsToBrowser);
+            } else {
+                showBrowser(recordReturnsToBrowser);
+                if (recordReturnsToBrowser && queueBrowserOrigin != null) restoreQueueDirectory();
+            }
             return true;
         }
         if (closed || browser.getVisibility() != android.view.View.VISIBLE) return false;
@@ -1133,14 +1150,26 @@ final class FilesTool implements DesktopSession.Tool {
             revealDirectory = revealFile = null;
             showBrowser(false);
             showSent(restore);
-            historyFromQueue = sentQueueOrigin != null;
-            recordReturnsToBrowser = sentQueueOrigin == browser;
-            sentQueueOrigin = null;
+            historyFromQueue = sentFromQueue;
+            recordReturnsToBrowser = sentFromQueue && queueBrowserOrigin != null;
+            sentFromQueue = false;
             return true;
         }
         if (choosingDestination || previousVisits.isEmpty()) showBrowser(false);
         else revisit(previousVisits);
         return true;
+    }
+
+    private void restoreQueueDirectory() {
+        if (loadingDirectory) {
+            restoreAfterLoad = true;
+            return;
+        }
+        FileLocation origin = queueBrowserOrigin;
+        queueBrowserOrigin = null;
+        restoreAfterLoad = false;
+        restoringQueueOrigin = origin;
+        requestDirectory(origin.path, origin.current.hidden, origin.current);
     }
 
     private void revisit(ArrayDeque<DirectoryVisit> visits) {
@@ -1202,7 +1231,12 @@ final class FilesTool implements DesktopSession.Tool {
             if (!separator.equals("\\") || !restore.path.equalsIgnoreCase(dir.getPath())) return;
         }
         if (restore != null) {
-            if (restore != initial.current) {
+            if (restoringQueueOrigin != null && restore == restoringQueueOrigin.current) {
+                previousVisits.clear();
+                previousVisits.addAll(restoringQueueOrigin.previous);
+                nextVisits.clear();
+                nextVisits.addAll(restoringQueueOrigin.forward);
+            } else if (restore != initial.current) {
                 boolean backward = previousVisits.peekLast() == restore;
                 (backward ? previousVisits : nextVisits).removeLast();
                 if (departure != null) (backward ? nextVisits : previousVisits).addLast(departure);
@@ -1240,6 +1274,11 @@ final class FilesTool implements DesktopSession.Tool {
         if (restore != null) {
             searchRow.setVisibility(restore.filterOpen ? android.view.View.VISIBLE : android.view.View.GONE);
             restore.position.restore(entries);
+        }
+        restoringQueueOrigin = null;
+        if (restoreAfterLoad) {
+            restoreQueueDirectory();
+            return;
         }
         if (restore != null && restore == initial.current && !initial.checkedDownloads.isEmpty()) {
             if (browser.getVisibility() == android.view.View.VISIBLE && batch.isEnabled()) selectDownloads();
