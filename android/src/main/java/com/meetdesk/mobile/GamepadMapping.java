@@ -447,8 +447,11 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
                     && code != KeyEvent.KEYCODE_BUTTON_L2
                     && code != KeyEvent.KEYCODE_BUTTON_R2) return false;
             SunshineStream stream = session.sunshine;
-            ControllerSlots.Pad pad = controller(stream, event.getDeviceId());
-            if (pad == null) return false;
+            if (stream == null || !stream.supportsGamepad()) return false;
+            // A delayed key-up from an unplugged controller must not reclaim its player slot.
+            ControllerSlots.Pad pad = down ? stream.controllers.acquire(event.getDeviceId())
+                    : stream.controllers.find(event.getDeviceId());
+            if (pad == null) return !down;
             if (code == KeyEvent.KEYCODE_BUTTON_L2) {
                 if (!hasTrigger(device, MotionEvent.AXIS_LTRIGGER, MotionEvent.AXIS_BRAKE))
                     pad.lt = down ? 255 : 0;

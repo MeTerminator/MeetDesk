@@ -49,6 +49,8 @@ public class ControllerSlotsTest {
         pads.update(second);
         assertSame(first, pads.acquire(51));
         pads.remove(51);
+        assertNull(pads.find(51));
+        assertSame(second, pads.find(94));
         assertFalse(pads.update(first));
         pads.update(second);
         assertEquals(0, pads.acquire(35).player);

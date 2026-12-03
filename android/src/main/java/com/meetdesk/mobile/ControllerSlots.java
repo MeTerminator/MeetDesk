@@ -29,18 +29,22 @@ final class ControllerSlots {
         return number >= 0 && number < players.length ? players[number] : null;
     }
 
+    synchronized Pad find(int device) {
+        for (Pad pad : players) if (pad != null && pad.device == device) return pad;
+        return null;
+    }
+
     synchronized Pad acquire(int device) {
-        int available = -1;
+        Pad existing = find(device);
+        if (existing != null) return existing;
         for (int i = 0; i < players.length; i++) {
-            Pad pad = players[i];
-            if (pad != null && pad.device == device) return pad;
-            if (pad == null && available < 0) available = i;
+            if (players[i] != null) continue;
+            Pad pad = new Pad(device, i);
+            players[i] = pad;
+            activeMask |= 1 << i;
+            return pad;
         }
-        if (available < 0) return null;
-        Pad pad = new Pad(device, available);
-        players[available] = pad;
-        activeMask |= 1 << available;
-        return pad;
+        return null;
     }
 
     boolean update(Pad pad) {
