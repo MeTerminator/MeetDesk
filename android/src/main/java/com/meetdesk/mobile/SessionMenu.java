@@ -55,6 +55,7 @@ final class SessionMenu {
             SharedPreferences prefs,
             DesktopSession session,
             String[] actions,
+            boolean trackpad,
             java.util.function.Supplier<String> touchRequirement,
             IntConsumer choose) {
         String key = session.control ? "controlMenuPins" : "viewMenuPins";
@@ -106,7 +107,7 @@ final class SessionMenu {
                                                                 .putStringSet(key, next)
                                                                 .apply();
                                                         sheet.dismiss();
-                                                        show(ui, prefs, session, actions, touchRequirement, choose);
+                                                        show(ui, prefs, session, actions, trackpad, touchRequirement, choose);
                                                     })
                                             .create();
                             edit.show();
@@ -134,7 +135,7 @@ final class SessionMenu {
 
         String[] groups = {"操作方式", "会话设置", "工具与连接"};
         int[][] order = session.control ? new int[][]{
-                {5, 12, 13, 20, 18, 9, 21, 22, 23, 24},
+                {18, 5, 12, 13, 20, 9, 21, 22, 23, 24},
                 {0, 1, 2, 3, 4, 6, 7, 14, MICROPHONE},
                 {16, 17, 19, 8, 25, 10, 11}
         } : new int[][]{{0, 1, 2, 3, 4, 5, 6, 7}};
@@ -146,6 +147,13 @@ final class SessionMenu {
             LinearLayout section = new LinearLayout(ui);
             section.setOrientation(LinearLayout.VERTICAL);
             for (int i : order[group]) {
+                if (session.control && i == 5) {
+                    section.addView(pointerModes(ui, trackpad, () -> {
+                        sheet.dismiss();
+                        choose.accept(5);
+                    }));
+                    continue;
+                }
                 if (i >= actions.length || pins.contains(pinKey(i))) continue;
                 Button button = action(ui, sheet, actions, choose, i, touchRequirement);
                 button.setTextColor(0xff202a36);
@@ -192,6 +200,30 @@ final class SessionMenu {
         sheet.getWindow().setGravity(Gravity.BOTTOM);
         ui.showToolDialog(sheet, .67f);
         ui.trackDesktopDialog(sheet);
+    }
+
+    private static RadioGroup pointerModes(MainActivity ui, boolean trackpad, Runnable change) {
+        RadioGroup modes = new RadioGroup(ui);
+        modes.setOrientation(LinearLayout.HORIZONTAL);
+        modes.setBackground(ui.rounded(0xfff2f5fa, 10));
+        int inset = ui.dp(3);
+        modes.setPadding(inset, inset, inset, inset);
+        String[] labels = {"屏幕触控", "鼠标指针"};
+        for (int i = 0; i < labels.length; i++) {
+            boolean active = i == (trackpad ? 1 : 0);
+            RadioButton button = new RadioButton(ui);
+            button.setId(android.view.View.generateViewId());
+            button.setButtonDrawable(null);
+            button.setText(labels[i]);
+            button.setGravity(Gravity.CENTER);
+            button.setPadding(0, 0, 0, 0);
+            button.setTextColor(active ? 0xff225bc7 : 0xff526273);
+            if (active) button.setBackground(ui.rounded(Color.WHITE, 8));
+            modes.addView(button, new RadioGroup.LayoutParams(0, ui.dp(48), 1));
+            if (active) modes.check(button.getId());
+        }
+        modes.setOnCheckedChangeListener((group, id) -> change.run());
+        return modes;
     }
 
     private static void addShortcut(MainActivity ui, LinearLayout row, Button button) {
