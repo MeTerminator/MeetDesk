@@ -1229,7 +1229,11 @@ final class DesktopSession implements AutoCloseable {
         long marginNs = control ? 24_000_000L : 32_000_000L;
         try {
             while (!stopOutput && !isClosed()) {
-                int index = codec.dequeueOutputBuffer(info, 10000);
+                int fps = source == null ? rustDeskFps() : targetFps();
+                // MediaCodec wakes this wait when a frame is ready. Bound idle waits so
+                // changing decoders can still join the output thread promptly.
+                long waitUs = Math.min(32_000, Math.max(10_000, 500_000 / fps));
+                int index = codec.dequeueOutputBuffer(info, waitUs);
                 if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
                     MediaFormat format = codec.getOutputFormat();
                     int w = format.getInteger(MediaFormat.KEY_WIDTH);
@@ -1260,7 +1264,7 @@ final class DesktopSession implements AutoCloseable {
                     sourceDeadlineNs += stepUs * 1000;
                     // Absorb capture jitter around the requested cadence. Follow larger
                     // source gaps and reset the clock after a transport stall.
-                    long periodNs = 1_000_000_000L / (source == null ? rustDeskFps() : targetFps());
+                    long periodNs = 1_000_000_000L / fps;
                     long next = presentationNs + periodNs;
                     long phaseError = sourceDeadlineNs - next;
                     presentationNs = Math.abs(phaseError) < periodNs
