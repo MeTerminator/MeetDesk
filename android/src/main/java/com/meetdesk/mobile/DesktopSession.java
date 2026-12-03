@@ -1757,6 +1757,10 @@ final class DesktopSession implements AutoCloseable {
                                         : OptionMessage.BoolOption.No));
     }
 
+    synchronized Resolution desktopResolution() {
+        return Resolution.newBuilder().setWidth(width).setHeight(height).build();
+    }
+
     synchronized void resolution(Resolution size) {
         if (!control || !ready || isClosed()) return;
         if (useSunshine && (width != size.getWidth() || height != size.getHeight())) {

@@ -2689,18 +2689,52 @@ public final class MainActivity extends Activity {
                             }
                         });
                     } else {
-                        java.util.List<hbb.MessageOuterClass.Resolution> sizes =
-                                active.resolutions.getResolutionsList();
-                        if (sizes.isEmpty()) {
-                            Toast.makeText(this, "被控端没有报告可切换的分辨率", Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        String[] titles = new String[sizes.size()];
-                        for (int i = 0; i < titles.length; i++)
-                            titles[i] = sizes.get(i).getWidth() + " × " + sizes.get(i).getHeight();
-                        options("分辨率", titles, n -> active.resolution(sizes.get(n)));
+                        resolutionOptions(active);
                     }
                 });
+    }
+
+    private void resolutionOptions(DesktopSession active) {
+        if (active.resolutions.getResolutionsCount() == 0) {
+            hbb.MessageOuterClass.Resolution current = active.desktopResolution();
+            Toast.makeText(this, "当前 " + current.getWidth() + " × " + current.getHeight()
+                    + "，主机没有报告可切换的分辨率", Toast.LENGTH_LONG).show();
+            return;
+        }
+        java.util.List<hbb.MessageOuterClass.Resolution> modes = new java.util.ArrayList<>();
+        ArrayAdapter<String> labels = new ArrayAdapter<>(this, android.R.layout.select_dialog_singlechoice);
+        AlertDialog dialog = withDisplayBack(new AlertDialog.Builder(this)
+                .setTitle("分辨率")
+                .setSingleChoiceItems(labels, -1, (picker, index) -> {
+                    hbb.MessageOuterClass.Resolution chosen = modes.get(index);
+                    if (session == active && active.resolutions.getResolutionsList().contains(chosen)
+                            && !active.desktopResolution().equals(chosen)) active.resolution(chosen);
+                    picker.dismiss();
+                }), active).create();
+        showSessionMenu(dialog);
+        trackDesktopDialog(dialog);
+        ListView list = dialog.getListView();
+        kernelMenu.watch(list, () -> {
+            java.util.List<hbb.MessageOuterClass.Resolution> reported = active.resolutions.getResolutionsList();
+            if (!modes.equals(reported)) {
+                modes.clear();
+                modes.addAll(reported);
+                labels.setNotifyOnChange(false);
+                labels.clear();
+                for (hbb.MessageOuterClass.Resolution size : modes)
+                    labels.add(size.getWidth() + " × " + size.getHeight());
+                labels.notifyDataSetChanged();
+            }
+            hbb.MessageOuterClass.Resolution current = active.desktopResolution();
+            int selected = modes.indexOf(current);
+            int previous = list.getCheckedItemPosition();
+            if (selected != previous) {
+                if (selected >= 0) list.setItemChecked(selected, true);
+                else list.setItemChecked(previous, false);
+            }
+            dialog.setTitle(selected >= 0 ? "分辨率" : "分辨率 · 当前 " + current.getWidth() + " × " + current.getHeight());
+        });
+        if (list.getCheckedItemPosition() >= 0) list.setSelection(list.getCheckedItemPosition());
     }
 
     private WindowsUnlock unlockFor(DesktopSession active) throws java.security.GeneralSecurityException {
