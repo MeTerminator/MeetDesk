@@ -49,7 +49,9 @@ final class FilesTool implements DesktopSession.Tool {
     private final List<FileEntry> listed = new ArrayList<>();
     private final List<FileEntry> matches = new ArrayList<>();
     private String query = "";
-    private String revealDirectory, revealFile, locatedFile;
+    private String revealDirectory, revealFile, revealFilter, locatedFile;
+    private int editId;
+    private Runnable onEditDone;
     private int sortOrder;
     private final EditText path, searchField;
     private final LinearLayout searchRow;
@@ -403,8 +405,8 @@ final class FilesTool implements DesktopSession.Tool {
             return true;
         });
         menu.getMenu().add("新建目录").setEnabled(useDirectory.isEnabled()).setOnMenuItemClickListener(item -> {
-            nameDialog("新建目录", "", false, name -> action(FileAction.newBuilder().setCreate(
-                    FileDirCreate.newBuilder().setId(next.incrementAndGet()).setPath(child(name)))));
+            nameDialog("新建目录", "", false, (id, name) -> FileAction.newBuilder().setCreate(
+                    FileDirCreate.newBuilder().setId(id).setPath(child(name))));
             return true;
         });
         if (!choosingDestination)
@@ -517,6 +519,7 @@ final class FilesTool implements DesktopSession.Tool {
             sentDirectory = target;
             revealDirectory = target;
             revealFile = name;
+            revealFilter = "";
             browse(target, showHidden || name.startsWith("."));
         });
     }
@@ -863,7 +866,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private interface NamedAction {
-        void submit(String name) throws Exception;
+        FileAction.Builder request(int id, String name);
     }
 
     private void nameDialog(String title, String initial, boolean keepExtension, NamedAction action) {
@@ -903,7 +906,22 @@ final class FilesTool implements DesktopSession.Tool {
                 }
             }
             dialog.dismiss();
-            task(() -> action.submit(name));
+            editId = next.incrementAndGet();
+            FileAction.Builder request = action.request(editId, name);
+            String editedDirectory = directory;
+            String filterAtSubmit = query;
+            onEditDone = () -> {
+                if (loadingDirectory || !directory.equals(editedDirectory) || !query.equals(filterAtSubmit)
+                        || browser.getVisibility() != android.view.View.VISIBLE) {
+                    refreshDirectory();
+                    return;
+                }
+                revealDirectory = directory;
+                revealFile = name;
+                revealFilter = name.toLowerCase(Locale.ROOT).contains(query.toLowerCase(Locale.ROOT)) ? query : name;
+                browse(directory, showHidden || name.startsWith("."));
+            };
+            task(() -> action(request));
         });
     }
 
@@ -947,19 +965,8 @@ final class FilesTool implements DesktopSession.Tool {
                                 return;
                             }
                             if (which == 0)
-                                nameDialog(
-                                        "重命名",
-                                        name, !folder,
-                                        n ->
-                                                action(
-                                                        FileAction.newBuilder()
-                                                                .setRename(
-                                                                        FileRename.newBuilder()
-                                                                                .setId(
-                                                                                        next
-                                                                                                .incrementAndGet())
-                                                                                .setPath(full)
-                                                                                .setNewName(n))));
+                                nameDialog("重命名", name, !folder, (id, n) -> FileAction.newBuilder()
+                                        .setRename(FileRename.newBuilder().setId(id).setPath(full).setNewName(n)));
                             else
                                 new AlertDialog.Builder(ui)
                                         .setMessage("删除" + name + "？")
@@ -1220,7 +1227,7 @@ final class FilesTool implements DesktopSession.Tool {
         boolean revealing = directory.equals(revealDirectory)
                 || (separator.equals("\\") && directory.equalsIgnoreCase(revealDirectory));
         if (revealing) {
-            query = "";
+            query = revealFilter;
             locatedFile = revealFile;
         } else if (changed) locatedFile = null;
         sortEntries();
@@ -1354,7 +1361,7 @@ final class FilesTool implements DesktopSession.Tool {
         void bind(FileEntry entry, boolean folder) {
             boolean drive = entry.getEntryType() == FileType.DirDrive;
             name.setText(entry.getName());
-            boolean located = !folder && entry.getName().equals(locatedFile);
+            boolean located = entry.getName().equals(locatedFile);
             name.setTextColor(located ? 0xff275edf : 0xff202936);
             String description = folder ? (drive ? "磁盘" : "文件夹")
                     : android.text.format.Formatter.formatShortFileSize(ui, entry.getSize())
@@ -1913,10 +1920,18 @@ final class FilesTool implements DesktopSession.Tool {
             else ui.toolStatus(r.getError().getError());
             return;
         }
-        if (j == null) {
-            if (r.hasDone()) refreshDirectory();
+        if (r.hasDone() && (j == null || r.getDone().getId() != j.id)) {
+            ui.runOnUiThread(() -> {
+                if (closed) return;
+                if (r.getDone().getId() == editId && onEditDone != null) {
+                    Runnable locate = onEditDone;
+                    onEditDone = null;
+                    locate.run();
+                } else refreshDirectory();
+            });
             return;
         }
+        if (j == null) return;
         if (r.hasDigest() && r.getDigest().getId() == j.id) {
             if (!j.upload) {
                 synchronized (j) {
