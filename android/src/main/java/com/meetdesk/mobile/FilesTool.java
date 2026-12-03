@@ -885,8 +885,9 @@ final class FilesTool implements DesktopSession.Tool {
                 .show();
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
             String name = field.getText().toString();
-            if (!validName(name)) {
-                field.setError("文件名无效");
+            String error = destinationNameError(name, separator.equals("\\"));
+            if (error != null) {
+                field.setError(error);
                 return;
             }
             dialog.dismiss();
@@ -1365,6 +1366,25 @@ final class FilesTool implements DesktopSession.Tool {
         }
     }
 
+    private static final java.util.regex.Pattern WINDOWS_DEVICE_NAME =
+            java.util.regex.Pattern.compile("(?i)(CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³]) *");
+
+    static String destinationNameError(String name, boolean windows) {
+        if (!validName(name)) return "文件名无效";
+        if (!windows) return null;
+        if (name.endsWith(" ") || name.endsWith(".")) return "Windows 文件名末尾不能是空格或句点";
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            if (c < 32) return "Windows 文件名不能包含控制字符";
+            if ("<>:\"|?*".indexOf(c) >= 0) return "Windows 文件名不能包含「" + c + "」";
+        }
+        int dot = name.indexOf('.');
+        String stem = dot < 0 ? name : name.substring(0, dot);
+        if (WINDOWS_DEVICE_NAME.matcher(stem).matches())
+            return "这是 Windows 保留的设备名称";
+        return null;
+    }
+
     static boolean validName(String name) {
         return name != null && !name.isEmpty()
                 && !name.equals(".")
@@ -1653,11 +1673,11 @@ final class FilesTool implements DesktopSession.Tool {
             try (Cursor c = ui.getContentResolver().query(
                     uri, new String[] {OpenableColumns.DISPLAY_NAME}, null, null, null)) {
                 String name = c != null && c.moveToFirst() ? c.getString(0) : null;
-                if (validName(name)) {
+                reason = name == null ? "无法读取文件名" : destinationNameError(name, separator.equals("\\"));
+                if (reason == null) {
                     selected.add(new AbstractMap.SimpleImmutableEntry<>(uri, name));
                     continue;
                 }
-                reason = name == null ? "无法读取文件名" : "文件名不可用于传输";
             } catch (SecurityException denied) {
                 reason = "文件读取权限已失效";
             } catch (RuntimeException unavailable) {

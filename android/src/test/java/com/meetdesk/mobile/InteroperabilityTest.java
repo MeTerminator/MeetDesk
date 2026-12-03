@@ -19,6 +19,18 @@ import java.util.concurrent.*;
 
 public class InteroperabilityTest {
     @Test
+    public void destinationNamesFollowTheRemotePlatform() {
+        for (String name : new String[]{"aux", "Con.txt", "NUL.tar.gz", "com¹.pdf", "LpT3", "NUL .txt",
+                "report?", "report:stream", "file.", "name ", "x\ty"}) {
+            assertNotNull(name, FilesTool.destinationNameError(name, true));
+            assertNull(name, FilesTool.destinationNameError(name, false));
+        }
+        for (String name : new String[]{".settings", "Résumé 2.txt", "console", "COM10.log", "report.v2"})
+            assertNull(name, FilesTool.destinationNameError(name, true));
+        assertNotNull(FilesTool.destinationNameError("../file", false));
+    }
+
+    @Test
     public void relayPayloadKeepsItsBoundsAndContentsAcrossWireReads() throws Exception {
         try (ServerSocket server = new ServerSocket(0, 1, InetAddress.getLoopbackAddress());
                 Wire sender = new Wire(new Socket(server.getInetAddress(), server.getLocalPort()));
