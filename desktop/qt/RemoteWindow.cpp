@@ -102,8 +102,24 @@ modifiers(Qt::KeyboardModifiers mods)
 }
 
 QString
-keyName(int key)
+keyName(int key, bool remoteIme)
 {
+  if (remoteIme) {
+    switch (key) {
+      case Qt::Key_Henkan:
+        return "VK_CONVERT";
+      case Qt::Key_Kana_Lock:
+        return "VK_KANA";
+      case Qt::Key_Kanji:
+        return "VK_KANJI";
+      case Qt::Key_Hangul:
+        return "VK_HANGUL";
+      case Qt::Key_Hangul_Hanja:
+        return "VK_HANJA";
+      default:
+        break;
+    }
+  }
   if (key >= Qt::Key_A && key <= Qt::Key_Z)
     return QString(QChar('a' + key - Qt::Key_A));
   if (key >= Qt::Key_0 && key <= Qt::Key_9)
@@ -523,7 +539,7 @@ private:
       if (event->isAutoRepeat() && (!down || event->key() == Qt::Key_CapsLock))
         return;
       if (!down && !pressedScans.contains(scan)) return;
-      const auto source = keyName(event->key());
+      const auto source = keyName(event->key(), localImeDisabled);
       const auto target = mappedKey(source);
       auto output = pressedScans.value(scan, scan);
       if (down && source != target) {
@@ -541,7 +557,7 @@ private:
 #endif
     const auto physical = identity(event);
     // Repeats and releases must use the name originally sent on key-down.
-    const auto name = down ? pressed.value(physical, mappedKey(keyName(event->key())))
+    const auto name = down ? pressed.value(physical, mappedKey(keyName(event->key(), localImeDisabled)))
                            : pressed.value(physical);
     const auto typed = event->text();
     const bool shortcut = event->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier);
