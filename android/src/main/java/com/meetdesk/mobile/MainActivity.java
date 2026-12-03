@@ -275,7 +275,6 @@ public final class MainActivity extends Activity {
             returnFileLocation = location;
             pickingFile = true;
             startActivityForResult(view, 6);
-            toolSession.close();
         } catch (android.content.ActivityNotFoundException | SecurityException error) {
             pickingFile = false;
             returnFileLocation = null;
@@ -378,7 +377,8 @@ public final class MainActivity extends Activity {
         super.onActivityResult(request, result, data);
         if (request == 6) {
             pickingFile = false;
-            resumeFileBrowser();
+            if (toolSession != null) returnFileLocation = null;
+            else resumeFileBrowser();
             return;
         }
         if (request == 5) {

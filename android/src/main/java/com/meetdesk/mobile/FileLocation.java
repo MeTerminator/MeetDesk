@@ -45,7 +45,7 @@ final class FileLocation {
 
     Uri downloadFolder;
     String receiveDirectory;
-    boolean browsing;
+    boolean browsing, receivedFromQueue;
     TransferHistory.Position receivedPosition, sentPosition;
     String sentDirectory;
     final ArrayDeque<FilesTool.DirectoryVisit> previous = new ArrayDeque<>();

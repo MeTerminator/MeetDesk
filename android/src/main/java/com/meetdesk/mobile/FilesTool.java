@@ -379,7 +379,10 @@ final class FilesTool implements DesktopSession.Tool {
         sentPosition = initial.sentPosition;
         sentDirectory = initial.sentDirectory;
         if (readingSelections) showQueue();
-        else if (initial.receivedPosition != null) showReceived(initial.receivedPosition);
+        else if (initial.receivedPosition != null) {
+            historyFromQueue = initial.receivedFromQueue;
+            showReceived(initial.receivedPosition);
+        }
         showDirectoryLoading(initial.path);
         path.addTextChangedListener(new android.text.TextWatcher() {
             public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
@@ -533,6 +536,7 @@ final class FilesTool implements DesktopSession.Tool {
     private void openReceived(Uri uri, TransferHistory.Position position) {
         FileLocation resume = location(directory);
         resume.receivedPosition = position;
+        resume.receivedFromQueue = historyFromQueue;
         resume.browsing = recordReturnsToBrowser;
         android.view.View records = recordPage.getChildAt(0);
         task(() -> {
