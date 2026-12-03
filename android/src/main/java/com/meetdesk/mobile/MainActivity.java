@@ -1938,6 +1938,23 @@ public final class MainActivity extends Activity {
         });
         returnToTerminal.setVisibility(id.equals(terminalDevice) ? View.VISIBLE : View.GONE);
         toolbarAction(bar, "操作", R.drawable.toolbar_controls, () -> sessionOptions(active, id, name, pointer, canvas));
+        LinearLayout desktopPage = page;
+        desktopPage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            boolean side = getResources().getConfiguration().orientation
+                    == android.content.res.Configuration.ORIENTATION_LANDSCAPE;
+            int orientation = side ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
+            if (desktopPage.getOrientation() == orientation) return;
+            desktopPage.setOrientation(orientation);
+            canvas.setLayoutParams(new LinearLayout.LayoutParams(side ? 0 : -1, side ? -1 : 0, 1));
+            bar.setOrientation(side ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            bar.setLayoutParams(new LinearLayout.LayoutParams(side ? dp(80) : -1, side ? -1 : -2));
+            // In portrait, actions run left to right. The side rail starts with the control menu.
+            for (int i = bar.getChildCount() - 1; i >= 0; i--) {
+                View button = bar.getChildAt(i);
+                button.setLayoutParams(new LinearLayout.LayoutParams(side ? -1 : 0, side ? 0 : dp(52), 1));
+                bar.bringChildToFront(button);
+            }
+        });
     }
 
     private Button toolbarAction(LinearLayout bar, String title, int icon, Runnable action) {
@@ -1950,6 +1967,11 @@ public final class MainActivity extends Activity {
         button.setTextSize(12);
         button.setAutoSizeTextTypeUniformWithConfiguration(10, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         button.setPadding(0, dp(4), 0, dp(2));
+        button.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (b - t == ob - ot) return;
+            int inset = Math.max(0, (b - t - dp(52)) / 2);
+            button.setPadding(0, inset + dp(4), 0, inset + dp(2));
+        });
         button.setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0);
         bar.addView(button, new LinearLayout.LayoutParams(0, dp(52), 1));
         return button;
