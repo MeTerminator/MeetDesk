@@ -2408,6 +2408,7 @@ public final class MainActivity extends Activity {
         rate.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE
                 | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN
                 | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI);
+        rate.setImeActionLabel("应用", android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         rate.setInputType(android.text.InputType.TYPE_CLASS_NUMBER | android.text.InputType.TYPE_NUMBER_FLAG_DECIMAL);
         int budget = active.selectedVideoBudget();
         rate.setHint("0.5–500 Mbps");
@@ -2434,9 +2435,18 @@ public final class MainActivity extends Activity {
                 .setNegativeButton("取消", null), active).create();
         showSessionMenu(dialog);
         trackDesktopDialog(dialog);
+        Button apply = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
+        rate.setOnEditorActionListener((v, action, event) -> {
+            boolean enter = event != null && (event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                    || event.getKeyCode() == KeyEvent.KEYCODE_NUMPAD_ENTER);
+            if (!enter && action != android.view.inputmethod.EditorInfo.IME_ACTION_DONE) return false;
+            if (apply.isEnabled() && (event == null || event.getAction() == KeyEvent.ACTION_UP))
+                apply.performClick();
+            return true;
+        });
         Runnable update = () -> {
             int kbps = DesktopSession.parseCustomMbps(rate.getText().toString());
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(kbps > 0);
+            apply.setEnabled(kbps > 0);
             estimate.setText(kbps > 0 ? "预计视频流量 · " + hourlyVideoUsage(kbps / 1000.0)
                     : "请输入 0.5 至 500 Mbps，最多三位小数");
         };
@@ -2578,14 +2588,19 @@ public final class MainActivity extends Activity {
                     } else if (index == 3) {
                         int[] rates = {0, 8, 14, 30, 80};
                         String[] labels = {"自动 · 跟随画质与分辨率", "高清", "超清", "原画", "高细节", "输入自定义码率"};
+                        boolean presetSelected = false;
                         for (int i = 0; i < rates.length; i++) {
                             int rate = i == 0 ? active.automaticVideoBudget() : rates[i] * 1000;
                             boolean selected = active.automaticBitrate() ? i == 0 : i > 0 && rate == active.bitrateKbps();
                             if (rate > 0) labels[i] += " · " + DesktopSession.formatBitrate(rate) + "（" + hourlyVideoUsage(rate / 1000.0) + "）";
-                            if (selected) labels[i] += " · 当前";
+                            if (selected) {
+                                labels[i] += " · 当前";
+                                presetSelected = true;
+                            }
                         }
                         int budget = active.selectedVideoBudget();
                         String current = budget > 0 ? DesktopSession.formatBitrate(budget) : "自动";
+                        if (!presetSelected) labels[rates.length] += " · " + current + " · 当前";
                         options(active.videoBudgetTitle() + " · 当前 " + current, labels, n -> {
                             if (n < rates.length) active.bitrateMbps(rates[n]);
                             else customVideoBitrate(active);
