@@ -229,6 +229,7 @@ final class DesktopSession implements AutoCloseable {
     volatile VideoProfile videoProfile = VideoProfile.HIGH;
     private volatile long videoBytes, inputFrames;
     private long previousInputFrames;
+    private final DecoderTiming decoderTiming = new DecoderTiming();
     private volatile String measuredVideo = "等待视频采样";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable sampleVideo = this::videoStats;
@@ -992,6 +993,7 @@ final class DesktopSession implements AutoCloseable {
         int length = payload.remaining();
         if (buffer == null || length > buffer.capacity()) throw new IOException("解码缓冲区不足");
         buffer.put(payload);
+        decoderTiming.submit(pts, System.nanoTime());
         decoder.queueInputBuffer(index, 0, length, pts, 0);
         videoBytes += length;
         inputFrames++;
@@ -1276,7 +1278,9 @@ final class DesktopSession implements AutoCloseable {
                     }
                 }
                 lastPtsUs = info.presentationTimeUs;
-                codec.releaseOutputBuffer(index, Math.max(now, presentationNs));
+                long scheduled = Math.max(now, presentationNs);
+                codec.releaseOutputBuffer(index, scheduled);
+                decoderTiming.output(info.presentationTimeUs, now, scheduled);
             }
         } catch (RuntimeException e) {
             if (!stopOutput && !isClosed()) {
@@ -1303,6 +1307,7 @@ final class DesktopSession implements AutoCloseable {
             }
         }
         outputThread = null;
+        decoderTiming.reset();
         outputSize = "";
         decoderMime = "";
         decoderComponent = "";
@@ -1695,7 +1700,7 @@ final class DesktopSession implements AutoCloseable {
                 + " FPS · "
                 + (streaming ? formatBitrate(bitrateKbps()) : rustDeskBudgetKbps() > 0
                         ? "参考码率 " + formatBitrate(rustDeskBudgetKbps()) : "自动码率")
-                + "\n" + measuredVideo
+                + "\n" + measuredVideo + decoderTiming.summary()
                 + (streaming && sunshine != null ? "\n" + sunshine.frames.summary() : "")
                 + (streaming && sunshine != null ? "\nSunshine 码流色彩采样 " + (sunshine.stream444 ? "4:4:4" : "4:2:0") : "")
                 + (streaming && sunshine != null ? "\n" + sunshine.dynamicRange(preferHdr && hdrDisplay) : "")
