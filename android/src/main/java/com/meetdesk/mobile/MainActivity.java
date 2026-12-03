@@ -1976,6 +1976,7 @@ public final class MainActivity extends Activity {
             desktopPointer = pointer;
             pointer.trackpad(prefs.getBoolean("trackpad", false));
             pointer.attach(video);
+            if (prefs.getBoolean("showVirtualMouse", false)) pointer.toggleMousePad(canvas);
             desktopKeyboard = new DesktopKeyboard(active, video);
             gamepad = new GamepadMapping(this, active, pointer);
         }
@@ -2383,6 +2384,7 @@ public final class MainActivity extends Activity {
                             break;
                         case 13:
                             pointer.toggleMousePad(canvas);
+                            prefs.edit().putBoolean("showVirtualMouse", pointer.mousePadVisible()).apply();
                             break;
                         case 12:
                             if (!pointer.tablet(!pointer.tablet))
