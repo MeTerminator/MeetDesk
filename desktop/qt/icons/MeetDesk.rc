@@ -1,0 +1,22 @@
+#include <winver.h>
+
+1 ICON "MeetDesk.ico"
+
+1 VERSIONINFO
+FILETYPE VFT_APP
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "FileDescription", "MeetDesk\0"
+            VALUE "InternalName", "MeetDesk\0"
+            VALUE "OriginalFilename", "MeetDesk.exe\0"
+            VALUE "ProductName", "MeetDesk\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

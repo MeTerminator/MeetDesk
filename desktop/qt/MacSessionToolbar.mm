@@ -12,6 +12,27 @@
 #include <QTimer>
 #include <QWidgetAction>
 
+@interface MeetDeskReopenHandler : NSObject {
+@public
+  std::function<void()> reopen;
+}
+@end
+
+@implementation MeetDeskReopenHandler
+- (void)handleReopen:(NSAppleEventDescriptor *)event reply:(NSAppleEventDescriptor *)reply
+{
+  reopen();
+}
+@end
+
+void installMeetDeskMacReopenHandler(std::function<void()> reopen)
+{
+  static MeetDeskReopenHandler *handler = [MeetDeskReopenHandler new];
+  handler->reopen = std::move(reopen);
+  [[NSAppleEventManager sharedAppleEventManager] setEventHandler:handler
+      andSelector:@selector(handleReopen:reply:) forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
+}
+
 void activateMeetDeskMacApp()
 {
   [NSApp activateIgnoringOtherApps:YES];

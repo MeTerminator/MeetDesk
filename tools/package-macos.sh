@@ -5,11 +5,11 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)"
 version="${version:-0.0.0}"
 
-desktop_app="${MEETDESK_DESKTOP_APP:-$root/bin/desktop/meetdesk.app}"
-meetdesk_bin="$desktop_app/Contents/MacOS/meetdesk"
+desktop_app="${MEETDESK_DESKTOP_APP:-$root/bin/desktop/MeetDesk.app}"
+meetdesk_bin="$desktop_app/Contents/MacOS/MeetDesk"
 core_bin="$desktop_app/Contents/MacOS/meetdesk-core"
 native_bin="${MEETDESK_NATIVE_BIN:-$root/bin/meetdesk-native}"
-icon_png="${MEETDESK_ICON_PNG:-$root/vendor/rustdesk/res/mac-icon.png}"
+icon_png="${MEETDESK_ICON_PNG:-}"
 sign_identity="${MACOS_CODESIGN_IDENTITY:--}"
 out_dir="${MEETDESK_DIST_DIR:-$root/dist}"
 streaming_dir="${MEETDESK_STREAMING_DIR:-$root/bin/streaming}"
@@ -72,7 +72,7 @@ cp "$root/vendor/sunshine/LICENSE" "$resources_dir/Sunshine-LICENSE.txt"
 cp "$root/vendor/sunshine/NOTICE" "$resources_dir/Sunshine-NOTICE.txt"
 
 cp -f "$native_bin" "$macos_dir/meetdesk-native"
-chmod 755 "$macos_dir/meetdesk" "$macos_dir/meetdesk-core" "$macos_dir/meetdesk-native"
+chmod 755 "$macos_dir/MeetDesk" "$macos_dir/meetdesk-core" "$macos_dir/meetdesk-native"
 
 # Bundle any non-system dynamic libraries referenced by the executables.
 bundle_dylibs() {
@@ -101,11 +101,11 @@ bundle_dylibs() {
     done < <(otool -L "$target" | tail -n +2 | awk '{print $1}')
 }
 
-bundle_dylibs "$macos_dir/meetdesk"
+bundle_dylibs "$macos_dir/MeetDesk"
 bundle_dylibs "$macos_dir/meetdesk-core"
 bundle_dylibs "$macos_dir/meetdesk-native"
 
-# Generate MeetDesk.icns from PNG if available.
+# An explicit packaging override replaces the icon already in the Qt bundle.
 if [[ -f "$icon_png" ]]; then
     tmp_iconset="$(mktemp -d "${TMPDIR:-/tmp}/meetdesk-icon.XXXXXX")/MeetDesk.iconset"
     mkdir -p "$tmp_iconset"
@@ -129,7 +129,7 @@ cat > "$contents_dir/Info.plist" <<PLIST
     <key>CFBundleDisplayName</key>
     <string>MeetDesk</string>
     <key>CFBundleExecutable</key>
-    <string>meetdesk</string>
+    <string>MeetDesk</string>
     <key>CFBundleIconFile</key>
     <string>MeetDesk</string>
     <key>CFBundleIdentifier</key>
@@ -175,7 +175,7 @@ for helper in "$helpers_dir/Moonlight.app" "$helpers_dir/Sunshine.app"; do
 done
 codesign "${sign_args[@]}" "$macos_dir/meetdesk-core"
 codesign "${sign_args[@]}" "$macos_dir/meetdesk-native"
-codesign "${sign_args[@]}" "$macos_dir/meetdesk"
+codesign "${sign_args[@]}" "$macos_dir/MeetDesk"
 for plugin in "$contents_dir"/PlugIns/*/*.dylib; do
     [[ ! -f "$plugin" ]] || codesign "${sign_args[@]}" "$plugin"
 done

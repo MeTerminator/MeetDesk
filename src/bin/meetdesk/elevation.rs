@@ -90,7 +90,7 @@ mod windows {
 
     pub(in super::super) fn relaunch() -> io::Result<bool> {
         let file: Vec<_> = std::env::current_exe()?
-            .with_file_name("meetdesk.exe")
+            .with_file_name("MeetDesk.exe")
             .as_os_str()
             .encode_wide()
             .chain([0])

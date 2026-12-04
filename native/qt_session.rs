@@ -908,7 +908,9 @@ pub(crate) fn run(
     let program = std::env::var_os("MEETDESK_QT_FRONTEND")
         .map(PathBuf::from)
         .unwrap_or(std::env::current_exe()?.with_file_name(if cfg!(windows) {
-            "meetdesk.exe"
+            "MeetDesk.exe"
+        } else if cfg!(target_os = "macos") {
+            "MeetDesk"
         } else {
             "meetdesk"
         }));

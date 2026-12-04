@@ -11,6 +11,7 @@ class QMenu;
 class QWidget;
 
 void activateMeetDeskMacApp();
+void installMeetDeskMacReopenHandler(std::function<void()> reopen);
 void setMeetDeskMacSessionActivationPolicy();
 void revealMeetDeskFileInFinder(const QString& path);
 

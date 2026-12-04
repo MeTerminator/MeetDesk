@@ -6,7 +6,7 @@ MeetDesk 采用 AGPL-3.0-or-later，见[项目许可证](LICENSE)。下列组件
 
 | 组件 | 在 MeetDesk 中的用途 | 许可证与版权记录 | 上游来源 |
 | --- | --- | --- | --- |
-| RustDesk 客户端 | 原生远程会话、画面、输入、剪贴板和文件传输 | [GNU AGPL v3 许可证文本](vendor/rustdesk/LICENCE)及[源码声明](vendor/rustdesk) | [rustdesk/rustdesk](https://github.com/rustdesk/rustdesk) |
+| RustDesk 客户端 | 原生远程会话、画面、输入、剪贴板、文件传输及 macOS、Windows 桌面端临时图标 | [GNU AGPL v3 许可证文本](vendor/rustdesk/LICENCE)及[源码声明](vendor/rustdesk) | [rustdesk/rustdesk](https://github.com/rustdesk/rustdesk) |
 | RustDesk Server OSS | `hbbs` 信令与 `hbbr` 中继 | [GNU AGPL v3 许可证文本](vendor/rustdesk-server/LICENSE)及[源码声明](vendor/rustdesk-server) | [rustdesk/rustdesk-server](https://github.com/rustdesk/rustdesk-server) |
 | RustDesk `hbb_common` | 协议、连接和配置共用代码，客户端与服务端各包含一个版本 | [客户端副本](vendor/rustdesk/libs/hbb_common)与[服务端副本](vendor/rustdesk-server/libs/hbb_common)未附单独的许可证文件，适用条款待确认 | [rustdesk/hbb_common](https://github.com/rustdesk/hbb_common) |
 | Sunshine | 被控端采集、编码与 GameStream 服务 | [GNU GPL v3 许可证文本](vendor/sunshine/LICENSE)及[上游 NOTICE](vendor/sunshine/NOTICE) | [SunshineStream/Sunshine](https://github.com/SunshineStream/Sunshine) |

@@ -12,7 +12,7 @@ MeetDesk 是面向个人设备的自托管远程桌面。电脑和安卓设备�
 ## 快速开始
 
 1. 按[服务端部署说明](#服务端部署)准备 MeetDesk 账号服务和 RustDesk 信令、中继服务，并按[构建说明](#构建)准备客户端。
-2. 在控制端和被控端打开 MeetDesk，填写同一个账号服务 HTTPS 地址并登录同一账号。macOS 打开 `MeetDesk.app`，Windows 运行 `meetdesk.exe`，Linux 运行 `meetdesk`。使用私有 CA 时，可通过客户端参数 `--ca /path/to/ca.pem` 指定 CA 证书。
+2. 在控制端和被控端打开 MeetDesk，填写同一个账号服务 HTTPS 地址并登录同一账号。macOS 打开 `MeetDesk.app`，Windows 运行 `MeetDesk.exe`，Linux 运行 `meetdesk`。使用私有 CA 时，可通过客户端参数 `--ca /path/to/ca.pem` 指定 CA 证书。
 3. 在被控电脑的「设置」中开启「允许同账号设备访问本机」，并保持客户端运行。macOS 首次开启时按提示授予录屏和辅助功能权限。
 4. 在控制端打开设备卡片，选择「进入桌面」「观看模式」「文件传输」「端口映射」或「终端」。账号服务持续核验会话。关闭访问或移除设备会撤销授权。
 5. 退出登录或关闭 MeetDesk 窗口会结束本机登录和远程访问。
@@ -41,7 +41,7 @@ RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在
 
 ### 构建设备控制台
 
-- **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。`bin/desktop/meetdesk.app` 是打包用的中间产物。执行 `MEETDESK_NATIVE_BIN=/path/to/meetdesk-native bash tools/package-macos.sh`，将同架构的原生引擎和 `bin/streaming/` 下的串流组件打入 `dist/MeetDesk.app` 和 DMG。完成后启动 `dist/MeetDesk.app`。最低 macOS 版本取决于构建时使用的 Qt。
+- **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。`bin/desktop/MeetDesk.app` 是打包用的中间产物。执行 `MEETDESK_NATIVE_BIN=/path/to/meetdesk-native bash tools/package-macos.sh`，将同架构的原生引擎和 `bin/streaming/` 下的串流组件打入 `dist/MeetDesk.app` 和 DMG。完成后启动 `dist/MeetDesk.app`。最低 macOS 版本取决于构建时使用的 Qt。
 - **Windows**：安装同架构且包含 SVG 模块的 Qt 6.5 或更新版本、CMake、Visual Studio C++ 工具链及 Rust MSVC 工具链。在 Visual Studio Developer PowerShell 中执行 `powershell -File tools/build-desktop-windows.ps1 -QtDir C:/Qt/6.x.x/msvc2022_64`，把路径替换为实际的 Qt 安装目录。脚本将 Qt 应用、Rust 核心及 Qt 运行库部署到 `bin/desktop/`。
 - **Linux**：使用 Qt 6（含 SVG）、CMake、Rust 和原生引擎开发库。在 Debian 13 运行 `bash tools/build-desktop-linux.sh`，然后运行 `bin/linux/meetdesk`。执行 `bash tools/package-linux.sh` 可生成当前架构的 Debian 包；用 `sudo apt install ./dist/MeetDesk-0.2.0-$(dpkg --print-architecture).deb` 安装。在已登录的图形会话中启动 MeetDesk。
 
@@ -67,6 +67,8 @@ sudo apt install build-essential cmake clang nasm libclang-dev pkg-config protob
 桌面应用在同级目录启动 Rust 核心和 RustDesk 会话引擎。可用 `--engine PATH` 指定会话程序。
 
 登录时勾选「保存账号和密码」，下次打开客户端可直接点击「登录」。主界面的「退出登录」会结束当前登录，已保存的凭据可继续使用。要移除已保存的凭据，取消勾选后登录一次。
+
+macOS 和 Windows 关闭主窗口后仍可按原有共享权限接受远程连接。点击 macOS Dock 或菜单栏图标、Windows 系统托盘图标可恢复窗口。在应用菜单或托盘菜单选择「退出 MeetDesk」可结束后台运行。「设置 → 常规 → 开机自启动」会在当前用户登录系统后后台启动客户端；已保存账号和密码时，客户端会尝试自动登录。
 
 macOS 将服务器地址、账号和密码保存在 MeetDesk 数据目录下的 `saved-login.json`，默认路径为 `~/Library/Application Support/MeetDesk/saved-login.json`。密码以明文保存，文件权限仅允许当前用户读写。此前使用钥匙串保存过密码的用户，升级后需要重新输入密码并勾选一次。Windows 和 Linux 使用系统凭据库，Linux 需要运行支持 Secret Service 的凭据库。
 
@@ -156,7 +158,7 @@ macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。�
 
 | 包内程序 | 职责 |
 | --- | --- |
-| `meetdesk.exe` | Qt 桌面入口，启动控制台和会话窗口 |
+| `MeetDesk.exe` | Qt 桌面入口，启动控制台和会话窗口 |
 | `meetdesk-core.exe` | MeetDesk 客户端核心，负责登录、设备列表和会话进程管理 |
 | `meetdesk-rustdesk.exe` | RustDesk 会话引擎，处理远控连接和文件传输；被控端局域网直连时放行此程序 |
 | `streaming/sunshine/meetdesk-sunshine.exe` | 被控端采集、编码和发送画面 |
@@ -164,7 +166,7 @@ macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。�
 
 三个引擎由客户端按需启动。串流程序与各自的 DLL、插件和资源放在同一组件目录。便携版按会话启动 Sunshine，打包时省略独立安装脚本和 Windows 服务启动器。
 
-先构建 Qt 控制台。将同一架构的 `meetdesk-native.exe` 和编译好的 Windows `streaming/` 放入 `bin/`，保留脚本生成的 `bin/desktop/`，执行 `python tools/package-windows.py` 生成便携 ZIP。将完整目录解压到普通用户可写的位置，双击 `meetdesk.exe`。便携包通过同级的 `portable.dat` 启用便携模式，将设备身份、RustDesk 配置和 Moonlight 的本地设置保存在同级 `data/` 目录。也可用 `--portable` 启用该模式。
+先构建 Qt 控制台。将同一架构的 `meetdesk-native.exe` 和编译好的 Windows `streaming/` 放入 `bin/`，保留脚本生成的 `bin/desktop/`，执行 `python tools/package-windows.py` 生成便携 ZIP。将完整目录解压到普通用户可写的位置，双击 `MeetDesk.exe`。便携包通过同级的 `portable.dat` 启用便携模式，将设备身份、RustDesk 配置和 Moonlight 的本地设置保存在同级 `data/` 目录。也可用 `--portable` 启用该模式。
 
 Windows 默认用普通权限启动。登录页和设备主界面的「以管理员身份重启」会发起系统 UAC 确认。确认后旧实例结束会话，新实例接着启动，需要重新登录。取消 UAC 会回到原窗口。防火墙放行与驱动安装属于 Windows 系统配置。
 
@@ -196,9 +198,9 @@ Windows 11 x64 被控端在「设置 → 音频」中安装 MeetDesk 音频驱�
 
 ## 客户端远程调试
 
-在已授权的远程终端中，从被控端客户端目录运行 `cmd /c "meetdesk.exe --diagnostics-json | more"`，可读取当前桌面的显示器、刷新率、缩放比例、随包驱动文件和会话日志目录。两端任一端可在「设置 → 杂项 → 会话调试」开启串流日志。主机和控制端的日志分别记录视频转发队列收到的累计字节数（`relay_video_bytes`）和未能入队的累计字节数（`relay_queue_drop_bytes`）。可比较同一会话相邻样本的增量，检查哪一端出现队列积压。Windows 虚拟屏操作失败时，控制端提示会显示被控端返回的失败阶段和错误码（如有）。
+在已授权的远程终端中，从被控端客户端目录运行 `cmd /c "MeetDesk.exe --diagnostics-json | more"`，可读取当前桌面的显示器、刷新率、缩放比例、随包驱动文件和会话日志目录。两端任一端可在「设置 → 杂项 → 会话调试」开启串流日志。主机和控制端的日志分别记录视频转发队列收到的累计字节数（`relay_video_bytes`）和未能入队的累计字节数（`relay_queue_drop_bytes`）。可比较同一会话相邻样本的增量，检查哪一端出现队列积压。Windows 虚拟屏操作失败时，控制端提示会显示被控端返回的失败阶段和错误码（如有）。
 
-MSVC 构建会在 Qt 构建目录生成与客户端匹配的 `meetdesk.pdb`。需要断点调试时，在目标电脑运行 Visual Studio Remote Debugger，使用 Windows 身份验证，从开发机附加到目标窗口对应的 `meetdesk.exe` 进程，并加载同次构建的 PDB。
+MSVC 构建会在 Qt 构建目录生成与客户端匹配的 `MeetDesk.pdb`。需要断点调试时，在目标电脑运行 Visual Studio Remote Debugger，使用 Windows 身份验证，从开发机附加到目标窗口对应的 `MeetDesk.exe` 进程，并加载同次构建的 PDB。
 
 ## 项目文档与许可证
 

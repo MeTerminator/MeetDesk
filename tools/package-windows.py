@@ -33,7 +33,7 @@ def main():
 
     desktop = args.desktop or args.bin / "desktop"
     streaming = args.streaming or args.bin / "streaming"
-    for name in ("meetdesk.exe", "meetdesk-core.exe", "Qt6Widgets.dll", "qt.conf"):
+    for name in ("MeetDesk.exe", "meetdesk-core.exe", "Qt6Widgets.dll", "qt.conf"):
         if not (desktop / name).is_file():
             parser.error(f"missing {desktop / name}; run tools/build-desktop-windows.ps1 first")
     if not any(desktop.glob("**/platforms/qwindows.dll")):
@@ -43,10 +43,11 @@ def main():
     files["meetdesk-rustdesk.exe"] = args.bin / "meetdesk-native.exe"
     files.pop("sciter.dll", None)
     # Qt deployment writes the platform plugin path into qt.conf. Preserve that layout.
-    files.update({
-        path.relative_to(desktop).as_posix(): path
-        for path in desktop.rglob("*") if path.is_file()
-    })
+    for path in desktop.rglob("*"):
+        if path.is_file():
+            name = path.relative_to(desktop).as_posix()
+            # Incremental installs on Windows may retain the old on-disk casing.
+            files["MeetDesk.exe" if name.lower() == "meetdesk.exe" else name] = path
     for component, program in (("moonlight", "Moonlight.exe"), ("sunshine", "sunshine.exe")):
         directory = streaming / component
         if not (directory / program).is_file():

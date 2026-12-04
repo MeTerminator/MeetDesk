@@ -353,7 +353,9 @@ impl Panel {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         {
             let executable = std::env::current_exe()?.with_file_name(if cfg!(windows) {
-                "meetdesk.exe"
+                "MeetDesk.exe"
+            } else if cfg!(target_os = "macos") {
+                "MeetDesk"
             } else {
                 "meetdesk"
             });

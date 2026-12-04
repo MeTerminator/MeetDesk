@@ -19,6 +19,11 @@
 #endif
 
 #include <QApplication>
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+#include "DesktopStartup.h"
+#include <QMenuBar>
+#include <QSystemTrayIcon>
+#endif
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QDialog>
@@ -221,7 +226,8 @@ private:
 
 class DesktopWindow final : public QMainWindow {
 public:
-    explicit DesktopWindow(const QStringList &arguments)
+    explicit DesktopWindow(const QStringList &arguments, bool background)
+        : startupLogin(background)
     {
         setWindowTitle("MeetDesk");
         resize(960, 630);
@@ -271,14 +277,92 @@ public:
 #else
         const auto program = QStringLiteral("/meetdesk-core");
 #endif
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        auto *menu = new QMenu(this);
+        menu->addAction("打开 MeetDesk", this, &DesktopWindow::showDesktop);
+        auto *quit = menu->addAction("退出 MeetDesk", this, &DesktopWindow::quitDesktop);
+#ifdef Q_OS_MACOS
+        // Keep a native Quit action available even when the Dock window is hidden.
+        auto *appMenu = menuBar()->addMenu("MeetDesk");
+        auto *macQuit = appMenu->addAction("退出 MeetDesk", this, &DesktopWindow::quitDesktop);
+        macQuit->setMenuRole(QAction::QuitRole);
+        QTimer::singleShot(0, this, [this] {
+            installMeetDeskMacReopenHandler([this] { showDesktop(); });
+        });
+#endif
+        quit->setMenuRole(QAction::NoRole);
+        auto *tray = new QSystemTrayIcon(QIcon(":/icons/MeetDesk.png"), this);
+        tray->setToolTip("MeetDesk");
+#ifdef Q_OS_WIN
+        tray->setContextMenu(menu);
+#endif
+        connect(tray, &QSystemTrayIcon::activated, this, [this, menu](QSystemTrayIcon::ActivationReason reason) {
+#ifdef Q_OS_MACOS
+            if (reason == QSystemTrayIcon::Context) menu->popup(QCursor::pos());
+#endif
+            if (reason == QSystemTrayIcon::Trigger || reason == QSystemTrayIcon::DoubleClick)
+                showDesktop();
+        });
+        tray->show();
+        qApp->setQuitOnLastWindowClosed(false);
+        qApp->installEventFilter(this);
+#endif
         core.start(QCoreApplication::applicationDirPath() + program, arguments);
         render();
     }
 
+    void showDesktop()
+    {
+        if (closing) return;
+        setWindowState(windowState() & ~Qt::WindowMinimized);
+        show();
+#ifdef Q_OS_MACOS
+        activateMeetDeskMacApp();
+#endif
+        auto *target = QApplication::activeModalWidget();
+        if (!target) target = this;
+        target->raise();
+        target->activateWindow();
+    }
+
+    void quitDesktop()
+    {
+        quitRequested = true;
+        close();
+    }
+
 protected:
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (object == qApp && event->type() == QEvent::Quit) {
+            quitRequested = true;
+            if (core.state() != QProcess::NotRunning) {
+                quitDesktop();
+                return true;
+            }
+        }
+        return QMainWindow::eventFilter(object, event);
+    }
+#endif
+
     void closeEvent(QCloseEvent *event) override
     {
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        if (!quitRequested && !qApp->isSavingSession()
+#ifdef Q_OS_WIN
+            && QSystemTrayIcon::isSystemTrayAvailable()
+#endif
+        ) {
+            hide();
+            event->ignore();
+            return;
+        }
+#endif
         if (core.state() == QProcess::NotRunning) {
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+            QTimer::singleShot(0, qApp, &QCoreApplication::quit);
+#endif
             event->accept();
             return;
         }
@@ -286,6 +370,7 @@ protected:
         if (closing)
             return;
         closing = true;
+        quitRequested = true;
         poll.stop();
         centralWidget()->setEnabled(false);
         core.write("{\"action\":\"shutdown\"}\n");
@@ -377,10 +462,14 @@ private:
                 }
             }
             if (flag(state, "closeWindow")) {
-                close();
+                quitDesktop();
                 return;
             }
             render();
+            if (startupLogin) {
+                startupLogin = false;
+                if (rememberLogin->isChecked() && account().isEmpty()) login->click();
+            }
         }
     }
 
@@ -446,9 +535,13 @@ private:
         login = new QPushButton("登录");
         login->setProperty("kind", "primary");
         layout->addWidget(login);
-        auto *networkButton = new QPushButton("网络设置");
-        connect(networkButton, &QPushButton::clicked, this, [this] { settingsDialog(true); });
-        layout->addWidget(networkButton);
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        auto *loginSettings = new QPushButton("设置");
+#else
+        auto *loginSettings = new QPushButton("网络设置");
+#endif
+        connect(loginSettings, &QPushButton::clicked, this, [this] { settingsDialog(true); });
+        layout->addWidget(loginSettings);
         loginElevate = elevationButton();
         layout->addWidget(loginElevate);
         loginNotice = plainLabel();
@@ -842,7 +935,7 @@ private:
         }
     }
 
-    void settingsDialog(bool networkOnly = false)
+    void settingsDialog(bool beforeLogin = false)
     {
         const auto user = account();
         const auto local = device(value(user, "deviceId"));
@@ -859,6 +952,17 @@ private:
         tabs->addTab(infoPage, "信息");
         tabs->addTab(securityPage, "安全");
         tabs->addTab(miscPage, "杂项");
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        auto *general = new QWidget;
+        auto *generalLayout = new QVBoxLayout(general);
+        auto *startup = new QCheckBox("开机自启动");
+        startup->setChecked(DesktopStartup::enabled());
+        generalLayout->addWidget(startup);
+        generalLayout->addWidget(plainLabel("登录系统后在后台启动。已保存账号和密码时会自动登录。"));
+        generalLayout->addStretch();
+        tabs->insertTab(0, general, "常规");
+        tabs->setCurrentWidget(general);
+#endif
         auto *security = new QVBoxLayout(securityPage);
         auto *misc = new QVBoxLayout(miscPage);
         auto *information = new QFormLayout(infoPage);
@@ -874,7 +978,7 @@ private:
         auto *audio = new QCheckBox("使用 MeetDesk 虚拟扬声器和麦克风");
         audio->setChecked(QFile::exists(audioFlag));
         auto *audioPage = new QWidget;
-        tabs->insertTab(2, audioPage, "音频");
+        tabs->insertTab(tabs->indexOf(miscPage), audioPage, "音频");
         auto *audioLayout = new QVBoxLayout(audioPage);
         audioLayout->addWidget(audio);
         const auto installer = QCoreApplication::applicationDirPath() + "/audio-driver/InstallAudio.exe";
@@ -895,10 +999,15 @@ private:
         const auto initialKeyboard = keyboard->prefs;
         auto *networkPage = new QWidget;
         tabs->insertTab(tabs->indexOf(miscPage), networkPage, "网络");
-        if (networkOnly) {
+        if (beforeLogin) {
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+            for (int i = 0; i < tabs->count(); ++i)
+                tabs->setTabVisible(i, tabs->widget(i) == networkPage || tabs->widget(i) == general);
+#else
             for (int i = 0; i < tabs->count(); ++i)
                 tabs->setTabVisible(i, tabs->widget(i) == networkPage);
             tabs->setCurrentWidget(networkPage);
+#endif
         }
         auto *network = new QFormLayout(networkPage);
         auto *mode = new QComboBox;
@@ -967,8 +1076,14 @@ private:
 #endif
             changed |= initialKeyboard.mapping != keyboard->prefs.mapping
                 || initialKeyboard.localShortcuts != keyboard->prefs.localShortcuts;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+            changed |= startup->isChecked() != DesktopStartup::enabled();
+#endif
             save->setEnabled(changed);
         };
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+        connect(startup, &QCheckBox::toggled, &dialog, updateSave);
+#endif
         keyboard->changed = updateSave;
         connect(mode, &QComboBox::currentIndexChanged, &dialog, updateSave);
         connect(proxyAddress, &QLineEdit::textChanged, &dialog, updateSave);
@@ -1024,6 +1139,12 @@ private:
                 QMessageBox::warning(&dialog, "键盘设置", "无法保存键盘设置，请检查目录权限。");
                 return;
             }
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+            if (startup->isChecked() != DesktopStartup::enabled() && !DesktopStartup::setEnabled(startup->isChecked())) {
+                QMessageBox::warning(&dialog, "开机自启动", "无法更新当前用户的登录启动项。");
+                return;
+            }
+#endif
             dialog.accept();
         });
         connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
@@ -1114,6 +1235,8 @@ private:
         }
     }
 
+    bool startupLogin;
+    bool quitRequested = false;
     QProcess core;
     QTimer poll;
     QTimer wallpaperTimer;
@@ -1175,7 +1298,10 @@ int main(int argc, char **argv)
         setMeetDeskMacSessionActivationPolicy();
 #endif
     app.setApplicationName("MeetDesk");
-    const auto arguments = QCoreApplication::arguments().mid(1);
+#ifdef Q_OS_WIN
+    app.setWindowIcon(QIcon(":/icons/MeetDesk.png"));
+#endif
+    auto arguments = QCoreApplication::arguments().mid(1);
     const bool sessionMode = arguments.value(0) == "--meetdesk-session";
     if (arguments == QStringList{"--diagnostics-json"}) {
         QJsonArray screens;
@@ -1222,7 +1348,15 @@ int main(int argc, char **argv)
     // Session windows are child processes and do not receive the desktop arguments.
     const auto directory = QFileInfo(NetworkPreferences::fileName()).absoluteDir();
     qputenv("MEETDESK_KEYBOARD_SETTINGS", directory.filePath("keyboard.ini").toUtf8());
-    DesktopWindow window(arguments);
-    window.show();
+    bool background = false;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    background = arguments.removeAll("--background") > 0;
+#endif
+    DesktopWindow window(arguments, background);
+    if (!background
+#ifdef Q_OS_WIN
+        || !QSystemTrayIcon::isSystemTrayAvailable()
+#endif
+    ) window.show();
     return app.exec();
 }
