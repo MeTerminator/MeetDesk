@@ -13,6 +13,8 @@ static LEASES: LazyLock<Mutex<HashMap<String, Weak<DisplayLease>>>> =
 
 pub(super) struct DisplayLease {
     grant: String,
+    #[cfg(target_os = "macos")]
+    pub previous_display: Mutex<Option<String>>,
     pub owner: i32,
     pub selected: AtomicUsize,
     pub exclusive: AtomicBool,
@@ -29,6 +31,8 @@ impl DisplayLease {
         }
         let lease = Arc::new(Self {
             grant: grant.to_owned(),
+            #[cfg(target_os = "macos")]
+            previous_display: Mutex::new(None),
             owner,
             selected: AtomicUsize::new(usize::MAX),
             exclusive: AtomicBool::new(false),

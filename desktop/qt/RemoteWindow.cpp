@@ -202,6 +202,7 @@ public:
   QRect remote;
   double remoteScale = 1.0;
   bool macPeer = false;
+  bool layoutPending = false;
 
   void setPeerPlatform(const QString& platform)
   {
@@ -582,7 +583,7 @@ private:
 
   void pointer(QMouseEvent* event, int action)
   {
-    if (viewOnly || frame.isNull() || remote.isEmpty())
+    if (viewOnly || (layoutPending && action != 2) || frame.isNull() || remote.isEmpty())
       return;
     const auto canvas = area();
     const auto point = event->position();
@@ -720,6 +721,7 @@ public:
       withSymbol(superScreen, "eye.slash");
       virtualOnlyAction = displayMenu->addAction("切换至超级屏", this, [this] {
         virtualOnlyAction->setEnabled(false);
+        screen->layoutPending = screen->macPeer;
         send({ { "action", "virtualDisplay" }, { "index", -3 }, { "enabled", !virtualOnly } });
       });
       withSymbol(virtualOnlyAction, "display");
@@ -901,6 +903,7 @@ protected:
       superEnabled = false;
       virtualOnly = false;
       virtualOnlySupported = false;
+      screen->layoutPending = false;
       if (virtualOnlyAction) {
         virtualOnlyAction->setEnabled(false);
         virtualOnlyAction->setText("切换至超级屏");
@@ -950,6 +953,7 @@ protected:
         const bool moonlight = kernel.streaming();
         if (activeMoonlight != moonlight) {
           activeMoonlight = moonlight;
+          applyRemoteCursor();
           notices.append(kernel.state == "secure-desktop" ? "Windows 安全桌面 · 由 RustDesk 显示"
               : moonlight ? "已切换到 Moonlight 引擎" : "已切换到 RustDesk 引擎");
         }
@@ -977,6 +981,7 @@ protected:
     } else if (type == "peer") {
       remotePlatform = text(event, "platform");
       screen->setPeerPlatform(remotePlatform);
+      applyRemoteCursor();
       remoteVersion = text(event, "version");
       isWindows = remotePlatform == "Windows";
       if (secureAttention) {
@@ -1012,6 +1017,8 @@ protected:
       refreshDisplay();
       updateVirtualDisplay();
     } else if (type == "message" && virtualOnlyAction && text(event, "kind").startsWith("meetdesk-virtual-only-")) {
+      if (screen->layoutPending) screen->frame = {};
+      screen->layoutPending = false;
       setVirtualOnly(text(event, "kind") == "meetdesk-virtual-only-on");
       removeVirtual->setEnabled(!virtualOnly && !ownedDisplays.isEmpty());
       refreshDisplay();
@@ -1028,7 +1035,10 @@ protected:
         superScreen->setEnabled(curtainSupported);
       }
       if (kind == "meetdesk-display-updated" || kind == "meetdesk-virtual-display-error") {
-        if (kind == "meetdesk-virtual-display-error") virtualOnlyAction->setEnabled(virtualOnlySupported);
+        if (kind == "meetdesk-virtual-display-error") {
+          screen->layoutPending = false;
+          virtualOnlyAction->setEnabled(virtualOnlySupported);
+        }
         createTimeout->stop();
         virtualDisplay->setProperty("busy", false);
         updateVirtualDisplay();
@@ -1164,7 +1174,7 @@ private:
   {
     if (!screen || viewOnly)
       return;
-    if (embeddedCursor) {
+    if (embeddedCursor || (activeMoonlight && screen->macPeer)) {
       screen->setCursor(Qt::BlankCursor);
       return;
     }

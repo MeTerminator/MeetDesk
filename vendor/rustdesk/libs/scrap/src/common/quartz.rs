@@ -116,6 +116,7 @@ impl Display {
         Ok(quartz::Display::online()
             .map_err(|_| io::Error::from(io::ErrorKind::Other))?
             .into_iter()
+            .filter(|d| d.is_active())
             .map(Display)
             .collect())
     }

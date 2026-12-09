@@ -2046,7 +2046,11 @@ impl Connection {
         if crate::meetdesk_session::active() {
             let supported = unsafe { meetdesk_display_supported() };
             platform_additions.insert("meetdesk_native_displays".into(), supported.into());
-            platform_additions.insert("meetdesk_virtual_only".into(), supported.into());
+            #[cfg(target_os = "macos")]
+            let virtual_only = unsafe { meetdesk_virtual_only_supported() };
+            #[cfg(windows)]
+            let virtual_only = supported;
+            platform_additions.insert("meetdesk_virtual_only".into(), virtual_only.into());
             platform_additions.insert("meetdesk_privacy_curtain".into(), cfg!(windows).into());
             platform_additions.insert("meetdesk_display_handoff".into(), true.into());
             if let Some(lease) = &self.display_lease {
@@ -4065,6 +4069,23 @@ impl Connection {
                             let virtual_only = t.display == -3;
                             let exclusive = t.display == -2 || virtual_only;
                             let on = t.on;
+                            #[cfg(target_os = "macos")]
+                            let removing: Vec<String> = if !on && !exclusive {
+                                let key = (-3_i32).checked_sub(t.display);
+                                owned_displays(owner).into_iter().filter_map(|(name, value)| {
+                                    (t.display >= 0 || value.as_i64() == key.map(i64::from)).then_some(name)
+                                }).collect()
+                            } else { Vec::new() };
+                            #[cfg(target_os = "macos")]
+                            if previous.as_ref().is_some_and(|name| removing.contains(name)) {
+                                // Stop capturing the device before dropping its virtual display handle.
+                                let screens = display_service::get_sync_displays();
+                                if let Some(target) = screens.iter().position(|d| !removing.contains(&d.name)) {
+                                    if let Some(server) = self.server.upgrade() {
+                                        self.switch_display_to(target, server);
+                                    }
+                                }
+                            }
                             #[cfg(windows)]
                             let target = std::ffi::CString::new(previous.clone().unwrap_or_default()).ok();
                             let (ok, detail) = tokio::task::spawn_blocking(move || unsafe {
@@ -4077,7 +4098,6 @@ impl Connection {
                                 } else {
                                     meetdesk_display_change(owner, exclusive, on)
                                 };
-                                #[cfg(windows)]
                                 if !ok && (t.display >= -2 || virtual_only) {
                                     return (false, std::ffi::CStr::from_ptr(meetdesk_display_failure()).to_string_lossy().into_owned());
                                 }
@@ -4125,20 +4145,51 @@ impl Connection {
                                 text: if detail.is_empty() { text.into() } else { format!("被控端虚拟显示器操作失败：{detail}") },
                                 ..Default::default()
                             });
-                            let layout_reply = if ok && virtual_only { Some(reply) } else {
+                            #[cfg(target_os = "macos")]
+                            let previous = if ok && exclusive {
+                                self.display_lease.as_ref().and_then(|lease| {
+                                    let mut saved = lease.previous_display.lock().unwrap();
+                                    if on {
+                                        if saved.is_none() { *saved = previous; }
+                                        None
+                                    } else { saved.take() }
+                                })
+                            } else { previous };
+                            let publish_layout = virtual_only || cfg!(target_os = "macos");
+                            let layout_reply = if ok && publish_layout { Some(reply) } else {
                                 self.send(reply).await;
                                 None
                             };
                             if ok && !(cfg!(windows) && exclusive && !virtual_only) {
-                                if let Ok((displays, primary)) = display_service::update_get_sync_displays_on_login().await {
+                                #[cfg(windows)]
+                                let layout = display_service::update_get_sync_displays_on_login().await;
+                                #[cfg(target_os = "macos")]
+                                let layout = {
+                                    let mut attempts = 0;
+                                    loop {
+                                        let result = display_service::update_get_sync_displays_on_login().await;
+                                        if result.as_ref().is_ok_and(|(screens, _)| !screens.is_empty()
+                                            && (!exclusive || !on || screens.len() == 1)
+                                            && screens.iter().all(|d| !removing.contains(&d.name))) { break result; }
+                                        if attempts == 10 {
+                                            self.send_close_reason_no_retry("无法确认切换后的显示器布局，会话已结束").await;
+                                            return false;
+                                        }
+                                        attempts += 1;
+                                        tokio::time::sleep(Duration::from_millis(100)).await;
+                                    }
+                                };
+                                if let Ok((displays, primary)) = layout {
                                     let selected = previous.as_ref().and_then(|name| displays.iter().position(|d| &d.name == name));
-                                    let primary = if exclusive { primary } else { selected.unwrap_or(primary) };
-                                    if !exclusive && selected == Some(self.display_idx) { return true; }
+                                    let primary = if exclusive && (on || cfg!(windows)) { primary } else { selected.unwrap_or(primary) };
+                                    if !publish_layout && !exclusive && selected == Some(self.display_idx) { return true; }
                                     if let Some(server) = self.server.upgrade() {
                                         self.switch_display_to(primary, server);
                                     }
                                     self.refresh_video_display(Some(primary));
-                                    if virtual_only {
+                                    if publish_layout {
+                                        #[cfg(target_os = "macos")]
+                                        self.retina.set_displays(&displays);
                                         if let Some(display) = displays.get(primary).cloned() {
                                             // Older broadcasts from either queue can describe the temporary extended desktop.
                                             self.layout_published = Some(Instant::now());
@@ -4942,7 +4993,10 @@ impl Connection {
         }
         // For versions greater than 1.2.4, a `CaptureDisplays` message will be sent immediately.
         // Unnecessary capturers will be removed then.
-        if !crate::common::is_support_multi_ui_session(&self.lr.version) {
+        // A MeetDesk Mac viewer watches one monitor. Host-initiated switches
+        // have no following CaptureDisplays request to remove the old service.
+        if (cfg!(target_os = "macos") && self.meetdesk_grant.is_some() && display_idx != self.display_idx)
+            || !crate::common::is_support_multi_ui_session(&self.lr.version) {
             lock.subscribe(&old_service_name, self.inner.clone(), false);
         }
         lock.subscribe(&new_service_name, self.inner.clone(), true);
@@ -7145,8 +7199,9 @@ extern "C" {
     fn meetdesk_extra_name(owner: i32, slot: u32, out: *mut std::ffi::c_char, capacity: u32) -> i32;
     fn meetdesk_extra_remove(owner: i32, key: i32) -> bool;
     fn meetdesk_display_supported() -> bool;
+    #[cfg(target_os = "macos")]
+    fn meetdesk_virtual_only_supported() -> bool;
     fn meetdesk_display_change(owner: i32, exclusive: bool, on: bool) -> bool;
-    #[cfg(windows)]
     fn meetdesk_display_failure() -> *const std::ffi::c_char;
     fn meetdesk_display_release(owner: i32);
 }

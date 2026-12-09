@@ -385,7 +385,7 @@ pub fn run() -> ResultType<()> {
                     })
             };
             #[cfg(target_os = "macos")]
-            let result = run_with_main_queue(run_host);
+            let result = run_with_main_queue(run_host, true);
             #[cfg(not(target_os = "macos"))]
             let result = run_host();
             stop_helpers();
@@ -418,12 +418,17 @@ pub fn run() -> ResultType<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn run_with_main_queue(work: impl FnOnce() -> ResultType<()> + Send + 'static) -> ResultType<()> {
+fn run_with_main_queue(work: impl FnOnce() -> ResultType<()> + Send + 'static, host: bool) -> ResultType<()> {
     use core_foundation::runloop::{kCFRunLoopDefaultMode, CFRunLoopRunInMode};
     // RustDesk posts remote input to the main queue. Finder also uses this
     // run loop for file transfers while the network session runs on a worker.
     let worker = std::thread::spawn(work);
     while !worker.is_finished() {
+        if host {
+            extern "C" { fn meetdesk_pump_display_events(); }
+            unsafe { meetdesk_pump_display_events(); }
+            continue;
+        }
         unsafe { CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, 0) };
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -465,7 +470,7 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
         let run_session = move || crate::meetdesk_qt_session::run(controller, target, name, tool, relay);
         #[cfg(target_os = "macos")]
         if tool == Mode::Control {
-            return run_with_main_queue(run_session);
+            return run_with_main_queue(run_session, false);
         }
         return run_session();
     }
