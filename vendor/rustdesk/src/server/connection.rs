@@ -361,6 +361,7 @@ impl TerminalUserToken {
 pub struct Connection {
     #[cfg(any(windows, target_os = "macos"))]
     display_lease: Option<Arc<display_lease::DisplayLease>>,
+    layout_published: Option<Instant>,
     inner: ConnInner,
     display_idx: usize,
     stream: super::Stream,
@@ -512,6 +513,14 @@ impl Subscriber for ConnInner {
     }
 }
 
+fn obsolete_layout(published: Option<Instant>, queued: Instant, msg: &Message) -> bool {
+    published.is_some_and(|t| queued <= t) && match &msg.union {
+        Some(message::Union::PeerInfo(_)) => true,
+        Some(message::Union::Misc(m)) => matches!(&m.union, Some(misc::Union::SwitchDisplay(_))),
+        _ => false,
+    }
+}
+
 const TEST_DELAY_TIMEOUT: Duration = Duration::from_secs(1);
 const SEC30: Duration = Duration::from_secs(30);
 const H1: Duration = Duration::from_secs(3600);
@@ -587,6 +596,7 @@ impl Connection {
             trusted_device: None,
             // Defer display enumeration until login succeeds. Monitor login replaces this
             // with the primary index returned with the refreshed display snapshot.
+            layout_published: None,
             display_idx: 0,
             stream,
             server,
@@ -1104,6 +1114,7 @@ impl Connection {
                     }
                 }
                 Some((instant, value)) = rx_video.recv() => {
+                    if obsolete_layout(conn.layout_published, instant, &value) { continue; }
                     if !conn.video_ack_required {
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
@@ -1115,6 +1126,7 @@ impl Connection {
                     }
                 },
                 Some((instant, value)) = rx.recv() => {
+                    if obsolete_layout(conn.layout_published, instant, &value) { continue; }
                     let latency = instant.elapsed().as_millis() as i64;
                     #[allow(unused_mut)]
                     let mut msg = value;
@@ -4113,7 +4125,10 @@ impl Connection {
                                 text: if detail.is_empty() { text.into() } else { format!("被控端虚拟显示器操作失败：{detail}") },
                                 ..Default::default()
                             });
-                            self.send(reply).await;
+                            let layout_reply = if ok && virtual_only { Some(reply) } else {
+                                self.send(reply).await;
+                                None
+                            };
                             if ok && !(cfg!(windows) && exclusive && !virtual_only) {
                                 if let Ok((displays, primary)) = display_service::update_get_sync_displays_on_login().await {
                                     let selected = previous.as_ref().and_then(|name| displays.iter().position(|d| &d.name == name));
@@ -4123,11 +4138,21 @@ impl Connection {
                                         self.switch_display_to(primary, server);
                                     }
                                     self.refresh_video_display(Some(primary));
-                                    if let Some(changed) = video_service::make_display_changed_msg(primary, None, self.video_source()) {
+                                    if virtual_only {
+                                        if let Some(display) = displays.get(primary).cloned() {
+                                            // Older broadcasts from either queue can describe the temporary extended desktop.
+                                            self.layout_published = Some(Instant::now());
+                                            self.send(display_service::displays_to_msg(displays)).await;
+                                            if let Some(changed) = video_service::make_display_changed_msg(primary, Some(display), self.video_source()) {
+                                                self.send(changed).await;
+                                            }
+                                        }
+                                    } else if let Some(changed) = video_service::make_display_changed_msg(primary, None, self.video_source()) {
                                         self.send(changed).await;
                                     }
                                 }
                             }
+                            if let Some(reply) = layout_reply { self.send(reply).await; }
                         }
                     }
                     #[cfg(windows)]
@@ -7926,6 +7951,27 @@ mod test {
             &list(&["111111111", "123456789", "222222222"]),
             "123456789@example.com:21116"
         ));
+    }
+
+    #[test]
+    fn virtual_only_updates_pointer_bounds_on_switch_and_restore() {
+        let published = Instant::now();
+        let stale = published - Duration::from_millis(1);
+        let later = published + Duration::from_millis(1);
+        let mut list = Message::new();
+        list.set_peer_info(PeerInfo::default());
+        let mut misc = Misc::new();
+        misc.set_switch_display(SwitchDisplay { x: 3840, width: 2560, height: 1440, ..Default::default() });
+        let mut switch = Message::new();
+        switch.set_misc(misc);
+        for msg in [list, switch] {
+            assert!(obsolete_layout(Some(published), stale, &msg));
+            assert!(!obsolete_layout(Some(published), later, &msg));
+            assert!(!obsolete_layout(None, stale, &msg));
+        }
+        let mut frame = Message::new();
+        frame.set_video_frame(VideoFrame::default());
+        assert!(!obsolete_layout(Some(published), stale, &frame));
     }
 
     #[cfg(target_os = "macos")]

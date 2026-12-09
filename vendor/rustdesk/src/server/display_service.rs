@@ -632,11 +632,11 @@ pub fn new() -> GenericService {
     svc.sp
 }
 
-fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
+pub(super) fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
     let mut pi = PeerInfo {
         ..Default::default()
     };
-    pi.displays = displays.clone();
+    pi.displays = displays;
 
     #[cfg(windows)]
     if crate::meetdesk_session::active() {

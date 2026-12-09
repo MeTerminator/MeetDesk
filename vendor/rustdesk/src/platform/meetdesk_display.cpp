@@ -176,16 +176,23 @@ bool separateVirtualClone(const Topology& before, const std::wstring& instance) 
     return false;
 }
 
-LONG changeMttVddMode(PCWSTR device, const MeetDeskDisplayMode& preferred) {
+LONG changeMttVddMode(PCWSTR device, const MeetDeskDisplayMode& preferred, bool exclusive) {
     DEVMODEW selected{};
+    DEVMODEW lowerRefresh{};
     DEVMODEW candidate{};
     candidate.dmSize = sizeof(candidate);
     for (DWORD index = 0; EnumDisplaySettingsW(device, index, &candidate); ++index) {
         const DWORD rate = candidate.dmDisplayFrequency;
-        if (candidate.dmPelsWidth != preferred.Width || candidate.dmPelsHeight != preferred.Height ||
-            rate <= 1 || UINT64(rate) * preferred.Denominator < preferred.VSync) continue;
+        if (candidate.dmPelsWidth != preferred.Width || candidate.dmPelsHeight != preferred.Height || rate <= 1) continue;
+        if (UINT64(rate) * preferred.Denominator < preferred.VSync) {
+            if (rate > lowerRefresh.dmDisplayFrequency) lowerRefresh = candidate;
+            continue;
+        }
         if (!selected.dmSize || rate < selected.dmDisplayFrequency) selected = candidate;
     }
+    // In virtual-only mode preserve the input coordinate space when the virtual
+    // monitor supports the original resolution but has a lower refresh ceiling.
+    if (!selected.dmSize && exclusive) selected = lowerRefresh;
     if (!selected.dmSize) return DISP_CHANGE_BADMODE;
 
     DEVMODEW active{};
@@ -459,7 +466,7 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
                     mode.dmPelsWidth = primary.dmPelsWidth;
                     mode.dmPelsHeight = primary.dmPelsHeight;
                     mode.dmDisplayFrequency = primary.dmDisplayFrequency;
-                    const LONG result = usesMttVdd ? changeMttVddMode(source.viewGdiDeviceName, preferred) :
+                    const LONG result = usesMttVdd ? changeMttVddMode(source.viewGdiDeviceName, preferred, exclusive) :
                         ChangeDisplaySettingsExW(source.viewGdiDeviceName, &mode, nullptr, 0, nullptr);
                     // Keep MttVDD's active mode when it has no usable match for the primary.
                     if (result != DISP_CHANGE_SUCCESSFUL && !(usesMttVdd && result == DISP_CHANGE_BADMODE)) {
