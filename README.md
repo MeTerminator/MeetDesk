@@ -11,7 +11,7 @@ MeetDesk 是面向个人设备的自托管远程桌面。电脑和安卓设备�
 
 ## 快速开始
 
-1. 按[服务端部署说明](#服务端部署)准备 MeetDesk 账号服务和 RustDesk 信令、中继服务，并按[构建说明](#构建)准备客户端。
+1. 按[服务端部署说明](#服务端部署)准备 MeetDesk 账号服务和 RustDesk 信令、中继服务，从 [v0.2.0 发布页](https://github.com/MeTerminator/MeetDesk/releases/tag/v0.2.0) 下载 macOS arm64 或 Windows x64 客户端。其他平台见[构建说明](#构建)。
 2. 在控制端和被控端打开 MeetDesk，填写同一个账号服务 HTTPS 地址并登录同一账号。macOS 打开 `MeetDesk.app`，Windows 运行 `MeetDesk.exe`，Linux 运行 `meetdesk`。使用私有 CA 时，可通过客户端参数 `--ca /path/to/ca.pem` 指定 CA 证书。
 3. 在被控电脑的「设置」中开启「允许同账号设备访问本机」，并保持客户端运行。macOS 首次开启时按提示授予录屏和辅助功能权限。
 4. 在控制端打开设备卡片，选择「进入桌面」「观看模式」「文件传输」「端口映射」或「终端」。账号服务持续核验会话。关闭访问或移除设备会撤销授权。
@@ -107,20 +107,75 @@ adb install -r build/outputs/apk/debug/MeetDesk-debug.apk
 | `hbbs` | RustDesk 设备登记、信令和打洞协调 |
 | `hbbr` | 设备无法直连时转发会话流量 |
 
-### 账号服务
+下面以在同一台 amd64 主机上部署三个服务为例。将示例域名 `desk.example.com` 替换为你的域名，让客户端能解析并访问它。为该域名准备有效的 TLS 证书链和 PEM 私钥。账号服务也可部署在另一台主机上，此时客户端登录时使用账号服务域名，配置中的信令和中继地址仍指向传输主机。
 
-`meetdesk-server` 提供 `/v1` 登录、设备和会话授权 API。两端客户端都使用账号服务的 HTTPS 地址，例如 `https://accounts.example.com`。信令、画面、声音、输入和文件流量走客户端直连或 `hbbr` 中继。账号服务与信令、中继可以部署在不同主机和域名，无需彼此建立网络连接。
+### 1. 下载并解压完整服务端
 
-1. 构建账号服务时执行 `cargo build --locked --release --no-default-features --bin meetdesk-server`。部署 `target/release/meetdesk-server` 和 [配置模板](meetdesk-server.example.json) 即可。账号服务的构建无需 Qt、RustDesk 或串流组件。
-2. 将模板复制为 `meetdesk-server.json`，填写账号和独立密码。`transport.rendezvous` 和 `transport.relay` 填写**客户端可访问的传输地址**，例如 `transport.example.com:21116` 和 `transport.example.com:21117`。将 `hbbs` 生成的 `id_ed25519.pub` 填入 `transport.key`。传输私钥留在传输主机上。
-3. 由现有 Web 服务器提供 HTTPS 时，把整个 `/v1/` 路径转发给账号服务并保留原路径，将 `listen` 设为 `127.0.0.1:8080`，移除 `tlsCert` 和 `tlsKey`。如果由账号服务直接提供 HTTPS，使用模板的 `0.0.0.0:8443` 和有效的证书链、私钥路径。
-4. 在持久、可写目录运行 `./meetdesk-server /path/to/meetdesk-server.json`。`devicesFile` 建议使用绝对路径，且所在目录必须可写。限制配置和私钥的读取权限，并保持一个常驻实例，因为登录状态和会话授权保存在进程内存中。部署后可用 `curl -i https://accounts.example.com/v1/devices` 检查路由，未登录时应返回 `401`。
+在 [v0.2.0 发布页](https://github.com/MeTerminator/MeetDesk/releases/tag/v0.2.0) 选择文件名含 `Server` 的包。以下命令用于首次部署。请在持久、可写的目录操作，后面的命令都从解压出的服务端目录运行。
+
+**Linux amd64**
+
+```sh
+umask 077
+curl -fLO https://github.com/MeTerminator/MeetDesk/releases/download/v0.2.0/MeetDesk-Server-0.2.0-linux-amd64.tar.gz
+tar -xzf MeetDesk-Server-0.2.0-linux-amd64.tar.gz
+cd MeetDesk-Server-0.2.0-linux-amd64
+cp meetdesk-server.example.json meetdesk-server.json
+```
+
+**Windows amd64（PowerShell）**
+
+```powershell
+$package = "MeetDesk-Server-0.2.0-windows-amd64.zip"
+Invoke-WebRequest "https://github.com/MeTerminator/MeetDesk/releases/download/v0.2.0/$package" -OutFile $package
+Expand-Archive -Path $package -DestinationPath .
+Set-Location .\MeetDesk-Server-0.2.0-windows-amd64
+Copy-Item meetdesk-server.example.json meetdesk-server.json
+```
+
+### 2. 启动信令和中继，取得公钥
+
+在防火墙和云安全组放行 `21115/TCP`、`21116/TCP+UDP`、`21117/TCP`。如果服务器在路由器后面，也要将这些端口转发到它。打开两个终端，进入**同一个服务端目录**，先在第一个终端启动信令，等目录中出现 `id_ed25519.pub` 后，再在第二个终端启动中继。保持两个进程运行。
+
+| 操作 | Linux | Windows PowerShell |
+| --- | --- | --- |
+| 终端 1 · 启动信令 | `./hbbs -k _ -r desk.example.com:21117` | `.\hbbs.exe -k _ -r desk.example.com:21117` |
+| 终端 2 · 启动中继 | `./hbbr -k _` | `.\hbbr.exe -k _` |
+| 终端 3 · 读取公钥 | `cat id_ed25519.pub` | `Get-Content .\id_ed25519.pub` |
+
+### 3. 配置并启动账号服务
+
+在第三个终端所在的服务端目录编辑 `meetdesk-server.json`。保留模板的其他字段，填写下列值。
+
+| 配置项 | 填写内容 |
+| --- | --- |
+| `accounts` | 把示例用户名 `owner` 和占位密码换成客户端登录用的账号和独立强密码。 |
+| `transport.rendezvous` | 信令地址，例如 `desk.example.com:21116`。 |
+| `transport.relay` | 中继地址，例如 `desk.example.com:21117`，与上一步的 `hbbs -r` 一致。 |
+| `transport.key` | 上一步读出的整行公钥文本。私钥 `id_ed25519` 留在传输主机上。 |
+| `devicesFile` | 保存设备登记信息的可写文件，建议使用绝对路径。 |
+
+**直接提供 HTTPS** 时，保留模板的 `listen` 值 `0.0.0.0:8443`，将 `tlsCert` 和 `tlsKey` 分别设为证书链和私钥的实际路径，并放行 `8443/TCP`。Windows 的 JSON 路径可以使用正斜杠，例如 `C:/MeetDesk/certs/fullchain.pem`。
+
+**已有 HTTPS 反向代理** 时，可由代理对外监听 `443/TCP`。若代理与账号服务同机，将 `listen` 改为 `127.0.0.1:8080`，移除 `tlsCert` 和 `tlsKey` 两个字段。在代理中将该域名的 `/` 及其子路径原样转发到 `http://127.0.0.1:8080`，包括整个 `/v1/`。
+
+保存后启动一个账号服务实例，并保持运行。
+
+| Linux | Windows PowerShell |
+| --- | --- |
+| `./meetdesk-server ./meetdesk-server.json` | `.\meetdesk-server.exe .\meetdesk-server.json` |
+
+### 4. 从客户端验证部署
+
+1. 从客户端所在网络访问 `https://desk.example.com:8443/`，应能打开 MeetDesk 首页。使用上述反向代理时，地址为 `https://desk.example.com/`。
+2. 在同一浏览器打开该地址下的 `/v1/devices`。未登录时应返回 HTTP `401`。也可运行 `curl -i https://desk.example.com:8443/v1/devices` 查看状态码；Windows PowerShell 使用 `curl.exe`。
+3. 在控制端和被控端填写同一个 HTTPS 地址，使用配置的账号登录。在被控端开启「允许同账号设备访问本机」，从控制端的设备卡片进入桌面，确认能建立会话。
+
+长期运行时，将三个进程交给系统进程管理器，保持与首次启动相同的工作目录。限制账号配置和私钥的读取权限，备份配置、设备登记文件以及信令服务生成的密钥和数据库。升级时保留这些文件。
 
 在浏览器访问账号服务的 `/` 可打开首页。服务优先返回进程运行目录中的 `index.html`，文件更新后刷新浏览器即可看到。没有该文件时，可通过配置中的 `indexHtml` 字符串设置首页 HTML。两者都未设置时，服务返回内置的 MeetDesk 欢迎页和 GitHub 仓库链接。通过反向代理访问首页时，也需要转发 `/`。
 
 ### 信令和中继
-
-在传输主机的同一个持久目录运行 `hbbs -k _ -r transport.example.com:21117` 与 `hbbr -k _`。客户端需要能访问 `21115/TCP`、`21116/TCP+UDP` 和 `21117/TCP`。`hbbs` 的 `-r` 地址应与账号服务下发的中继地址一致。
 
 如使用 WSS，把反向代理的 TLS 地址填到 `transport.rendezvous` 与 `transport.relay`，分别转发到 OSS 的 `21118` 和 `21119`。开启 `transport.websocket`，并在 `transport.registration` 填写原生注册地址。
 
