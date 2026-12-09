@@ -14,6 +14,7 @@ fn build_windows() {
     build.cpp(true).std("c++17").file(loopback).file(display).file(file).file(file2).compile("windows");
     println!("cargo:rerun-if-changed={display}");
     println!("cargo:rustc-link-lib=Swdevice");
+    println!("cargo:rustc-link-lib=Advapi32");
     println!("cargo:rustc-link-lib=Newdev");
     println!("cargo:rustc-link-lib=Cfgmgr32");
     println!("cargo:rustc-link-lib=WtsApi32");

@@ -182,6 +182,8 @@ Android 控制端可从「操作 → 显示 → 虚拟显示屏」添加扩展�
 
 Windows x64 便携包在 `display-driver/` 中附带签名的 Virtual Display Driver。首次创建显示器时可在被控端选择「以管理员身份重启」，并确认 Windows 的驱动安装提示。控制端与被控端均更新后，P2P 连接会先使用同一会话授权登录，再接管当前显示器。交接期间窗口保留最后一帧。
 
+首次使用 MttVDD 超级屏时，Windows 被控端会自动配置机器级硬件指针，避免远程画面重复显示鼠标。首次写入需要管理员权限；已有的较大指针尺寸会保留。
+
 默认驱动来自 [Virtual Display Driver 25.7.23](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/25.7.23)。如需使用自建的 MeetDeskDisplay，可在安装 WDK 的 Visual Studio Developer PowerShell 中运行 `tools/build-display-windows.ps1`，完成硬件驱动签名后，将 INF、DLL、CAT 放入 `bin/display-driver/` 再打包。
 
 ## 网络和代理

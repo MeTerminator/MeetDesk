@@ -210,6 +210,35 @@ bool failed(const char* operation, unsigned long code) {
     displayFailure = std::string(operation) + " (" + std::to_string(code) + ")";
     return false;
 }
+
+bool configureMttVddCursor() {
+    constexpr wchar_t path[] = L"SOFTWARE\\MikeTheTech\\VirtualDisplayDriver";
+    const struct { const wchar_t* name; DWORD value; bool minimum; } settings[] = {
+        {L"CURSORMAXX", 128, true}, {L"CURSORMAXY", 128, true},
+        {L"ALPHACURSORSUPPORT", 1, false}, {L"HARDWARECURSOR", 1, false},
+    };
+    for (const auto& setting : settings) {
+        DWORD current = 0, bytes = sizeof(current);
+        LSTATUS rc = RegGetValueW(HKEY_LOCAL_MACHINE, path, setting.name,
+            RRF_RT_REG_DWORD | RRF_SUBKEY_WOW6464KEY, nullptr, &current, &bytes);
+        if (rc == ERROR_SUCCESS && (setting.minimum ? current >= setting.value : current == setting.value))
+            continue;
+        if (rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND && rc != ERROR_UNSUPPORTED_TYPE && rc != ERROR_MORE_DATA)
+            return failed("Read MttVDD hardware cursor settings", rc);
+
+        HKEY key{};
+        rc = RegCreateKeyExW(HKEY_LOCAL_MACHINE, path, 0, nullptr, REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE | KEY_WOW64_64KEY, nullptr, &key, nullptr);
+        if (rc == ERROR_SUCCESS) {
+            rc = RegSetValueExW(key, setting.name, 0, REG_DWORD,
+                reinterpret_cast<const BYTE*>(&setting.value), sizeof(setting.value));
+            RegCloseKey(key);
+        }
+        if (rc != ERROR_SUCCESS) return failed("Configure MttVDD hardware cursor (administrator required)", rc);
+    }
+    return true;
+}
+
 void CALLBACK created(HSWDEVICE, HRESULT result, PVOID context, PCWSTR) {
     std::unique_ptr<std::promise<HRESULT>> completion(static_cast<std::promise<HRESULT>*>(context));
     completion->set_value(result);
@@ -393,6 +422,8 @@ extern "C" bool meetdesk_display_change(int owner, bool exclusive, bool on) {
     auto inf = driverInf();
     if (inf.empty()) return failed("display-driver package", ERROR_FILE_NOT_FOUND);
     const bool usesMttVdd = inf.stem() == L"MttVDD";
+    // MttVDD reads the machine settings when the software adapter starts.
+    if (exclusive && usesMttVdd && !configureMttVddCursor()) return false;
     BOOL reboot = FALSE;
     // On a previously provisioned host PnP can bind even without elevation.
     const DWORD installError = DiInstallDriverW(nullptr, inf.c_str(), 0, &reboot) ? ERROR_SUCCESS : GetLastError();
