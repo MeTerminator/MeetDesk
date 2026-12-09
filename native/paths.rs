@@ -84,6 +84,7 @@ async fn serve(socket: TcpStream, server: ServerPtr) {
 
 #[derive(Default)]
 pub(crate) struct HostPaths {
+    lan_addresses: Option<watch::Receiver<Vec<SocketAddr>>>,
     mapping: Option<Mapping>,
     reversed: HashSet<(String, SocketAddr)>,
     answered: HashMap<(String, String), time::Instant>,
@@ -155,29 +156,32 @@ impl HostPaths {
         }
     }
 
-    pub(crate) fn offer(&self, enable_ipv6: bool) -> Option<DirectHost> {
+    pub(crate) fn offer(&mut self, enable_ipv6: bool) -> Option<DirectHost> {
         let (port, _) = HOST.get()?;
         let (_, key) = Config::get_key_pair();
-        let mut lan = port
-            .iter()
-            .flat_map(|port| local_networks().map(move |(ip, _)| SocketAddr::new(ip, *port)))
-            .filter(|addr| lan_candidate(*addr) && (enable_ipv6 || addr.is_ipv4()))
-            .collect::<Vec<_>>();
-        lan.sort_unstable();
-        lan.dedup();
-        if enable_ipv6 && lan.len() > 16 {
-            // Reserve space for each family on machines with many virtual interfaces.
-            let mut preferred = lan
-                .iter()
-                .copied()
-                .filter(|addr| global_ipv6_candidate(*addr))
-                .take(8)
-                .collect::<Vec<_>>();
-            lan.retain(|addr| !preferred.contains(addr));
-            preferred.extend(lan.into_iter().take(16 - preferred.len()));
-            lan = preferred;
-        }
-        lan.truncate(16);
+        let lan = match *port {
+            Some(port) => self.lan_addresses.get_or_insert_with(|| {
+                let (tx, rx) = watch::channel(Vec::new());
+                // Interface discovery can take several seconds on Windows. Keep it off
+                // the authorization heartbeat, including the very first discovery.
+                tokio::spawn(async move {
+                    loop {
+                        match tokio::task::spawn_blocking(move || host_lan_addresses(port, enable_ipv6)).await {
+                            Ok(addresses) => {
+                                if tx.send(addresses).is_err() { break; }
+                            }
+                            Err(error) => log::warn!("MeetDesk interface discovery failed: {error}"),
+                        }
+                        tokio::select! {
+                            _ = tx.closed() => break,
+                            _ = time::sleep(Duration::from_secs(5)) => {}
+                        }
+                    }
+                });
+                rx
+            }).borrow().clone(),
+            None => Vec::new(),
+        };
         Some(DirectHost {
             key: crate::encode64(key),
             lan,
@@ -352,6 +356,25 @@ pub(crate) async fn ice(
         "P2P/ICE IPv4"
     };
     Ok((stream, pk, transport))
+}
+
+fn host_lan_addresses(port: u16, enable_ipv6: bool) -> Vec<SocketAddr> {
+    let mut lan: Vec<_> = local_networks()
+        .map(|(ip, _)| SocketAddr::new(ip, port))
+        .filter(|addr| lan_candidate(*addr) && (enable_ipv6 || addr.is_ipv4()))
+        .collect();
+    lan.sort_unstable();
+    lan.dedup();
+    if enable_ipv6 && lan.len() > 16 {
+        // Reserve space for each family on machines with many virtual interfaces.
+        let mut preferred: Vec<_> = lan.iter().copied()
+            .filter(|addr| global_ipv6_candidate(*addr)).take(8).collect();
+        lan.retain(|addr| !preferred.contains(addr));
+        preferred.extend(lan.into_iter().take(16 - preferred.len()));
+        lan = preferred;
+    }
+    lan.truncate(16);
+    lan
 }
 
 fn local_networks() -> impl Iterator<Item = (IpAddr, u8)> {
