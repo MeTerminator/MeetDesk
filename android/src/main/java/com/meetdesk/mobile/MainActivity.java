@@ -34,15 +34,17 @@ public final class MainActivity extends Activity {
     private DesktopKeyboard desktopKeyboard;
     private DesktopPointer desktopPointer;
     private GamepadMapping gamepad;
-    private View sessionBar, toolbarHandle;
+    private View sessionBar, toolbarHandle, desktopInput;
     private PictureInPictureParams desktopPipParams = new PictureInPictureParams.Builder().build();
     private DisplaySwitcher displaySwitcher;
     private Dialog detailsDialog;
     private String returnToDevice;
+    private java.util.function.Consumer<JSONArray> retryAvailability;
     private boolean autoHideToolbar;
     private final Runnable hideToolbar =
             () -> {
-                if (sessionBar == null || toolbarHandle == null || isInPictureInPictureMode())
+                if (sessionBar == null || toolbarHandle == null || sessionBar.hasFocus()
+                        || (displaySwitcher != null && displaySwitcher.hasFocus()) || isInPictureInPictureMode())
                     return;
                 sessionBar.setVisibility(View.GONE);
                 toolbarHandle.setVisibility(View.VISIBLE);
@@ -67,7 +69,7 @@ public final class MainActivity extends Activity {
         resetToolbarTimer();
     }
 
-    private java.util.function.Consumer<DesktopSession.PlaybackSettings> reconnectDesktop;
+    private java.util.function.BiConsumer<DesktopSession.PlaybackSettings, DesktopViewport.Position> reconnectDesktop;
     private DesktopSession microphonePermission;
     final KernelMenu kernelMenu = new KernelMenu();
     private final KernelMenu displayMenus = new KernelMenu();
@@ -104,9 +106,20 @@ public final class MainActivity extends Activity {
     private LinearLayout page, list;
     private TextView note;
     private Button sharing;
+    private TextView sharingStatus;
+    private Button disableSharedInput;
     private boolean profilePage, onlineOnly;
     private String devicesShown;
-    private final android.util.LruCache<String, android.graphics.Bitmap> thumbnails = new android.util.LruCache<>(16);
+    private SearchView deviceSearch;
+    private Button availability;
+    private int deviceListPreviousImeMode;
+    private String deviceQuery = "", savedDeviceSearch = "";
+    private String savedDeviceFocus;
+    private final android.util.LruCache<String, android.graphics.Bitmap> wallpapers = new android.util.LruCache<>(4);
+    private final ExecutorService wallpaperIo = Executors.newFixedThreadPool(2);
+    private final java.util.Set<String> pendingWallpapers = new java.util.HashSet<>();
+    private DeviceWallpaper detailsCover;
+    private String detailsDevice, coverVersion;
     private JSONArray wakeDevices = new JSONArray();
     private boolean onlineExpanded = true, offlineExpanded = true;
     private boolean foreground, loading;
@@ -145,11 +158,28 @@ public final class MainActivity extends Activity {
     }
 
     private void page(String title) {
+        page(title, null);
+    }
+
+    private void page(String title, ScrollView scroll) {
+        if (deviceSearch != null) {
+            if (Build.VERSION.SDK_INT < 35) getWindow().setSoftInputMode(deviceListPreviousImeMode);
+            savedDeviceSearch = deviceSearch.getQuery().toString();
+            View focused = list.isInTouchMode() ? null : list.findFocus();
+            savedDeviceFocus = focused != null && focused.getTag() instanceof String
+                    ? (String) focused.getTag() : null;
+        }
+        deviceSearch = null;
+        availability = null;
+        sharing = null;
+        sharingStatus = null;
+        disableSharedInput = null;
         stopClipboard();
         if (gamepad != null) gamepad.close();
         gamepad = null;
         main.removeCallbacks(hideToolbar);
         sessionBar = null;
+        desktopInput = null;
         desktopPipParams = new PictureInPictureParams.Builder().build();
         displaySwitcher = null;
         returnToTerminal = null;
@@ -165,7 +195,14 @@ public final class MainActivity extends Activity {
         note = label("", 14, false);
         note.setPadding(0, dp(6), 0, dp(10));
         page.addView(note);
-        setContentView(page);
+        View root = page;
+        if (scroll != null) {
+            scroll.setFillViewport(true);
+            scroll.setBackgroundColor(0xfff2f5f8);
+            scroll.addView(page);
+            root = scroll;
+        }
+        setContentView(root);
         if (filePage != null) attachFilePage();
         if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
             WindowInsetsController bars = getWindow().getInsetsController();
@@ -177,8 +214,14 @@ public final class MainActivity extends Activity {
         }
 
         if (Build.VERSION.SDK_INT >= 35)
-            page.setOnApplyWindowInsetsListener(
+            root.setOnApplyWindowInsetsListener(
                     (v, insets) -> {
+                        if (scroll != null) {
+                            android.graphics.Insets area = insets.getInsets(WindowInsets.Type.systemBars()
+                                    | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                            v.setPadding(area.left, area.top, area.right, area.bottom);
+                            return insets;
+                        }
                         android.graphics.Insets bars =
                                 insets.getInsets(WindowInsets.Type.systemBars());
                         v.setPadding(
@@ -215,7 +258,7 @@ public final class MainActivity extends Activity {
                         android.content.res.ColorStateList.valueOf(0x22275edf),
                         rounded(Color.WHITE, 10),
                         null));
-        b.setOnClickListener(v -> action.run());
+        if (action != null) b.setOnClickListener(v -> action.run());
         return b;
     }
 
@@ -226,10 +269,12 @@ public final class MainActivity extends Activity {
         return bg;
     }
 
-    private EditText field(String hint, String initial, int type) {
+    private EditText loginField(String hint, String initial, int type, int action) {
         EditText e = new EditText(this);
         e.setSingleLine();
         e.setInputType(type);
+        e.setImeOptions(action | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
         e.setHint(hint);
         e.setText(initial);
         e.setMinHeight(dp(52));
@@ -365,7 +410,19 @@ public final class MainActivity extends Activity {
                 });
     }
 
-    private boolean pickingFile, shareTools, shareAudio;
+    private boolean pickingFile, shareTools, shareAudio, shareInput;
+    private Account pendingShareOwner;
+    private final Runnable refreshSharing = () -> {
+        if (sharing == null) return;
+        String status = ShareService.sharingStatus();
+        boolean active = !status.isEmpty();
+        disableSharedInput.setVisibility(active && ShareService.canDisableInput() ? View.VISIBLE : View.GONE);
+        sharing.setText(active ? "停止共享" : "共享本机屏幕");
+        sharing.setTextColor(active ? 0xffa52b28 : Color.WHITE);
+        sharing.setBackgroundTintList(android.content.res.ColorStateList.valueOf(active ? 0xfffcebe9 : TEAL));
+        sharingStatus.setVisibility(active ? View.VISIBLE : View.GONE);
+        if (!status.contentEquals(sharingStatus.getText())) sharingStatus.setText(status);
+    };
 
     void pickFile(android.content.Intent intent, int request) {
         pickingFile = true;
@@ -430,14 +487,26 @@ public final class MainActivity extends Activity {
             }
             return;
         }
-        if (request == 2) {
-            if (result == RESULT_OK && data != null && account != null) {
+        if (request == 2 || request == 7) {
+            Account owner = pendingShareOwner;
+            pendingShareOwner = null;
+            if (owner == null || account != owner || !profilePage || ShareService.owner != null) return;
+            if (request == 2 && result == RESULT_OK && data != null) {
                 ShareService.owner = account;
-                startForegroundService(
-                        new android.content.Intent(this, ShareService.class)
-                                .putExtra("projection", data)
-                                .putExtra("audio", shareAudio)
-                                .putExtra("tools", shareTools));
+                try {
+                    startForegroundService(new android.content.Intent(this, ShareService.class)
+                            .putExtra("projection", data)
+                            .putExtra("audio", shareAudio)
+                            .putExtra("input", shareInput && TouchService.active != null)
+                            .putExtra("tools", shareTools));
+                } catch (IllegalStateException | SecurityException failure) {
+                    ShareService.owner = null;
+                    Toast.makeText(this, "系统无法启动屏幕共享，请重新授权", Toast.LENGTH_LONG).show();
+                    showShareOptions();
+                }
+                refreshSharing.run();
+            } else {
+                showShareOptions();
             }
             return;
         }
@@ -454,10 +523,16 @@ public final class MainActivity extends Activity {
     }
 
     private void loginPage(boolean autoLogin) {
-        thumbnails.evictAll();
-        page("MeetDesk");
+        wallpapers.evictAll();
+        pendingWallpapers.clear();
+        ScrollView form = new ScrollView(this);
+        page("MeetDesk", form);
+        savedDeviceSearch = deviceQuery = "";
+        savedDeviceFocus = null;
         note.setText("登录自托管账号服务");
-        EditText server = field("账号服务地址", prefs.getString("server", ""), 17);
+        EditText server = loginField("账号服务地址", prefs.getString("server", ""),
+                android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_URI,
+                android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
         server.addTextChangedListener(
                 new android.text.TextWatcher() {
                     public void beforeTextChanged(
@@ -470,8 +545,12 @@ public final class MainActivity extends Activity {
 
                     public void afterTextChanged(android.text.Editable s) {}
                 });
-        EditText username = field("账号", prefs.getString("user", ""), 1);
-        EditText password = field("密码", "", 129);
+        EditText username = loginField("账号", prefs.getString("user", ""),
+                android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS,
+                android.view.inputmethod.EditorInfo.IME_ACTION_NEXT);
+        EditText password = loginField("密码", "",
+                android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,
+                android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
         CheckBox remember = new CheckBox(this);
         remember.setText("保存密码，下次自动登录");
         remember.setChecked(savedLogin.enabled());
@@ -502,6 +581,10 @@ public final class MainActivity extends Activity {
                             }
                         });
         Button submit = button("登录", () -> {});
+        submit.setTextColor(Color.WHITE);
+        submit.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x44ffffff), rounded(TEAL, 10), null));
+        submitOnDone(password, submit);
         page.addView(retry);
         page.addView(submit);
         page.addView(caButton);
@@ -519,6 +602,9 @@ public final class MainActivity extends Activity {
                 retry.setVisibility(View.GONE);
                 View[] fields = {server, username, password, remember, caButton, submit};
                 for (View field : fields) field.setEnabled(false);
+                if (!automatic) getSystemService(android.view.inputmethod.InputMethodManager.class)
+                        .hideSoftInputFromWindow(password.getWindowToken(), 0);
+                form.smoothScrollTo(0, 0);
                 note.setText(automatic ? "正在自动登录…" : "正在登录…");
                 io.execute(() -> {
                     try {
@@ -599,41 +685,168 @@ public final class MainActivity extends Activity {
         profilePage = false;
         devicesShown = null;
         wakeDevices = new JSONArray();
-        sharing = null;
         page("可控设备");
         note.setText("正在读取设备…");
-        LinearLayout row = new LinearLayout(this);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        View heading = page.getChildAt(0);
+        TextView heading = (TextView) page.getChildAt(0);
         page.removeView(heading);
+        LinearLayout filters = new LinearLayout(this);
+        LinearLayout row = new LinearLayout(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                int natural = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+                filters.measure(natural, natural);
+                int titleWidth = (int) Math.ceil(heading.getPaint().measureText(heading.getText().toString()));
+                boolean stacked = MeasureSpec.getSize(widthSpec) < titleWidth + dp(12) + filters.getMeasuredWidth();
+                int orientation = stacked ? VERTICAL : HORIZONTAL;
+                if (getOrientation() != orientation) {
+                    setOrientation(orientation);
+                    heading.setLayoutParams(stacked ? new LinearLayout.LayoutParams(-1, -2)
+                            : new LinearLayout.LayoutParams(0, -2, 1));
+                }
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
         row.addView(heading, new LinearLayout.LayoutParams(0, -2, 1));
-        row.addView(
-                button(
-                        onlineOnly ? "在线设备" : "全部设备",
-                        () ->
-                                options(
-                                        "显示设备",
-                                        new String[] {"全部设备", "在线设备"},
-                                        index -> {
-                                            onlineOnly = index == 1;
-                                            devicesPage();
-                                        })));
-        Button refreshButton = button("刷新", this::refresh);
-        refreshButton.setMinWidth(dp(48));
-        row.addView(refreshButton);
-        page.addView(row, 0);
+        row.addView(filters, new LinearLayout.LayoutParams(-2, -2));
+        availability = button(onlineOnly ? "在线设备" : "全部设备", null);
+        availability.setOnClickListener(v -> options("显示设备", new String[]{"全部设备", "在线设备"},
+                index -> filterDevices(index == 1)));
+        availability.setStateListAnimator(null);
+        availability.setTextSize(14);
+        availability.setTextColor(0xff33445b);
+        availability.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x22486791), rounded(0xffe5ebf3, 24), null));
+        filters.addView(availability);
+        ImageButton refreshButton = new ImageButton(this);
+        refreshButton.setImageResource(R.drawable.device_refresh);
+        refreshButton.setContentDescription("刷新设备列表");
+        refreshButton.setTooltipText("刷新设备列表");
+        refreshButton.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x22486791), rounded(Color.WHITE, 24), null));
+        refreshButton.setOnClickListener(v -> {
+            devicesShown = null;
+            refresh();
+        });
+        LinearLayout.LayoutParams refreshSize = new LinearLayout.LayoutParams(dp(48), dp(48));
+        refreshSize.setMarginStart(dp(6));
+        filters.addView(refreshButton, refreshSize);
+        LinearLayout.LayoutParams headerSize = new LinearLayout.LayoutParams(-1, -2);
+        headerSize.bottomMargin = dp(8);
+        page.addView(row, 0, headerSize);
         ScrollView scroll = new ScrollView(this);
         list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         scroll.addView(list);
-        page.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
-        navigation();
+        LinearLayout searchArea = new LinearLayout(this);
+        searchArea.setOrientation(LinearLayout.VERTICAL);
+        page.addView(searchArea, new LinearLayout.LayoutParams(-1, 0, 1));
+        deviceSearch = new SearchView(this) {
+            @Override public boolean dispatchKeyEvent(KeyEvent event) {
+                KeyEvent.DispatcherState state = getKeyDispatcherState();
+                if (event.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && state != null
+                        && findFocus() instanceof EditText && event.hasNoModifiers()) {
+                    if (event.getAction() == KeyEvent.ACTION_DOWN && getQuery().length() > 0) {
+                        if (event.getRepeatCount() == 0) state.startTracking(event, this);
+                        return true;
+                    }
+                    if (event.getAction() == KeyEvent.ACTION_UP && state.isTracking(event)) {
+                        state.handleUpEvent(event);
+                        if (!event.isCanceled()) setQuery("", false);
+                        return true;
+                    }
+                }
+                return super.dispatchKeyEvent(event);
+            }
+        };
+        deviceSearch.setIconifiedByDefault(false);
+        deviceSearch.setImeOptions(deviceSearch.getImeOptions()
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_EXTRACT_UI
+                | android.view.inputmethod.EditorInfo.IME_FLAG_NO_FULLSCREEN);
+        deviceSearch.setQueryHint("查找设备名称或 ID");
+        deviceSearch.setBackground(rounded(Color.WHITE, 16));
+        View plate = deviceSearch.findViewById(getResources().getIdentifier("search_plate", "id", "android"));
+        if (plate != null) plate.setBackgroundColor(Color.TRANSPARENT);
+        searchArea.addView(deviceSearch, new LinearLayout.LayoutParams(-1, -2));
+        LinearLayout results = new LinearLayout(this);
+        results.setOrientation(LinearLayout.VERTICAL);
+        page.removeView(note);
+        results.addView(note);
+        results.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        searchArea.addView(results, new LinearLayout.LayoutParams(-1, 0, 1));
+        deviceSearch.setQuery(savedDeviceSearch, false);
+        deviceSearch.setOnQueryTextListener(new SearchView.OnQueryTextListener() {
+            public boolean onQueryTextSubmit(String query) {
+                java.util.ArrayList<View> candidates = new java.util.ArrayList<>();
+                list.addFocusables(candidates, View.FOCUS_FORWARD, View.FOCUSABLES_ALL);
+                for (View candidate : candidates) {
+                    // Actionable cards carry device IDs. Group headings carry booleans.
+                    if (candidate.getTag() instanceof String && candidate.requestFocusFromTouch())
+                        return false; // Let SearchView close the IME.
+                }
+                return true; // Keep the query editable when there is no selectable match.
+            }
+            public boolean onQueryTextChange(String query) {
+                savedDeviceFocus = null;
+                deviceQuery = query.trim().toLowerCase(java.util.Locale.ROOT);
+                if (account != null && (devicesShown != null || wakeDevices.length() > 0))
+                    showDeviceGroups(account, wakeDevices);
+                return true;
+            }
+        });
+        View tabs = navigation();
+        java.util.function.Consumer<Boolean> arrange = compact -> {
+            boolean sideBySide = compact && getResources().getConfiguration().screenWidthDp >= 600;
+            int direction = sideBySide ? LinearLayout.HORIZONTAL : LinearLayout.VERTICAL;
+            if (searchArea.getOrientation() != direction) {
+                searchArea.setOrientation(direction);
+                searchArea.getChildAt(0).setLayoutParams(sideBySide
+                        ? new LinearLayout.LayoutParams(0, -2, 1)
+                        : new LinearLayout.LayoutParams(-1, -2));
+                results.setLayoutParams(sideBySide ? new LinearLayout.LayoutParams(0, -1, 2)
+                        : new LinearLayout.LayoutParams(-1, 0, 1));
+            }
+            row.setVisibility(compact ? View.GONE : View.VISIBLE);
+            tabs.setVisibility(compact ? View.GONE : View.VISIBLE);
+        };
+        if (Build.VERSION.SDK_INT >= 35) {
+            page.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets area = insets.getInsets(WindowInsets.Type.systemBars()
+                        | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime());
+                int availableHeight = getWindowManager().getCurrentWindowMetrics().getBounds().height()
+                        - area.top - area.bottom;
+                boolean compact = insets.isVisible(WindowInsets.Type.ime()) && availableHeight < dp(300);
+                arrange.accept(compact);
+                v.setPadding(area.left + dp(16), area.top + dp(compact ? 2 : 18),
+                        area.right + dp(16), area.bottom + dp(compact ? 2 : 10));
+                return insets;
+            });
+            page.requestApplyInsets();
+        } else {
+            deviceListPreviousImeMode = getWindow().getAttributes().softInputMode;
+            getWindow().setSoftInputMode((deviceListPreviousImeMode & ~WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST)
+                    | WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE);
+            page.addOnLayoutChangeListener((v, left, top, right, bottom, oldL, oldT, oldR, oldB) -> {
+                int height = bottom - top;
+                boolean keyboard;
+                if (Build.VERSION.SDK_INT >= 30 && v.getRootWindowInsets() != null) {
+                    keyboard = v.getRootWindowInsets().isVisible(WindowInsets.Type.ime());
+                } else {
+                    android.graphics.Rect visible = new android.graphics.Rect();
+                    v.getWindowVisibleDisplayFrame(visible);
+                    keyboard = v.getRootView().getHeight() - visible.bottom > dp(80);
+                }
+                boolean compact = keyboard && height < dp(300);
+                arrange.accept(compact);
+                v.setPadding(dp(16), dp(compact ? 2 : 18), dp(16), dp(compact ? 2 : 10));
+            });
+        }
         refresh();
     }
 
-    private void navigation() {
+    private View navigation() {
         LinearLayout nav = new LinearLayout(this);
-        nav.setBackground(rounded(Color.WHITE, 12));
+        nav.setBackground(rounded(Color.WHITE, 24));
+        nav.setPadding(dp(5), dp(4), dp(5), dp(4));
         Button devices = button("我的设备", this::devicesPage);
         Button profile = button("我的", this::profilePage);
         for (Button tab : new Button[]{devices, profile}) {
@@ -644,6 +857,10 @@ public final class MainActivity extends Activity {
             icon.setTint(color);
             icon.setBounds(0, 0, dp(21), dp(21));
             tab.setCompoundDrawablesRelative(null, icon, null, null);
+            tab.setStateListAnimator(null);
+            tab.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x22265edf),
+                    rounded(selected ? 0xffeaf0ff : Color.WHITE, 20), null));
             tab.setGravity(Gravity.CENTER);
             tab.setPadding(0, dp(4), 0, dp(3));
             tab.setTextSize(13);
@@ -653,42 +870,76 @@ public final class MainActivity extends Activity {
         nav.addView(devices, new LinearLayout.LayoutParams(0, -2, 1));
         nav.addView(profile, new LinearLayout.LayoutParams(0, -2, 1));
         page.addView(nav);
+        return nav;
     }
 
     private void profilePage() {
         returnToDevice = null;
         profilePage = true;
         page("我的");
-        note.setText(prefs.getString("user", "") + "  ·  " + account.base);
+        note.setVisibility(View.GONE);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        row.addView(
-                button(
-                        "画质",
-                        () -> {
-                            DesktopSession.VideoProfile[] profiles =
-                                    DesktopSession.VideoProfile.values();
-                            String[] labels = new String[profiles.length];
-                            for (int i = 0; i < profiles.length; i++) labels[i] = profiles[i].title;
-                            new AlertDialog.Builder(this)
-                                    .setTitle("远控与观看画质")
-                                    .setSingleChoiceItems(
-                                            labels,
-                                            videoProfile().ordinal(),
-                                            (dialog, index) -> {
-                                                prefs.edit()
-                                                        .putString(
-                                                                "videoProfile",
-                                                                profiles[index].name())
-                                                        .apply();
-                                                dialog.dismiss();
-                                            })
-                                    .setNegativeButton("取消", null)
-                                    .show();
-                        }));
-        row.addView(button("解码方式", () -> decoderOptions(null)));
-        row.addView(
-                button(
+        ScrollView settings = new ScrollView(this);
+        settings.addView(row);
+        page.addView(settings, new LinearLayout.LayoutParams(-1, 0, 1));
+        row.setPadding(0, dp(16), 0, dp(12));
+        LinearLayout identity = new LinearLayout(this);
+        identity.setGravity(Gravity.CENTER_VERTICAL);
+        identity.setPadding(dp(18), dp(22), dp(18), dp(22));
+        GradientDrawable accountBackground = new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{0xff182942, 0xff304d70});
+        accountBackground.setCornerRadius(dp(18));
+        identity.setBackground(accountBackground);
+        row.addView(identity);
+        ImageView avatar = new ImageView(this);
+        avatar.setImageResource(R.drawable.navigation_profile);
+        avatar.setColorFilter(Color.WHITE);
+        avatar.setBackground(rounded(0xff405c7d, 24));
+        avatar.setPadding(dp(10), dp(10), dp(10), dp(10));
+        identity.addView(avatar, new LinearLayout.LayoutParams(dp(46), dp(46)));
+        LinearLayout accountInfo = new LinearLayout(this);
+        accountInfo.setOrientation(LinearLayout.VERTICAL);
+        accountInfo.setPaddingRelative(dp(12), 0, 0, 0);
+        identity.addView(accountInfo, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView user = label(prefs.getString("user", ""), 20, true);
+        user.setTextColor(Color.WHITE);
+        accountInfo.addView(user);
+        TextView server = label(account.base, 13, false);
+        server.setTextColor(0xffcfdeed);
+        server.setPadding(0, dp(3), 0, 0);
+        accountInfo.addView(server);
+
+        sharing = button("共享本机屏幕", this::toggleSharing);
+        sharing.setStateListAnimator(null);
+        LinearLayout.LayoutParams shareSize = new LinearLayout.LayoutParams(-1, -2);
+        shareSize.topMargin = dp(12);
+        row.addView(sharing, shareSize);
+        disableSharedInput = button("关闭远程输入", () ->
+                startService(new android.content.Intent(this, ShareService.class).setAction("viewOnly")));
+        row.addView(disableSharedInput);
+        sharingStatus = label("", 15, false);
+        sharingStatus.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        sharingStatus.setPadding(dp(14), dp(8), dp(14), dp(12));
+        row.addView(sharingStatus);
+        refreshSharing.run();
+        TextView preferences = label("远控设置", 16, true);
+        preferences.setPaddingRelative(dp(2), dp(22), 0, dp(9));
+        row.addView(preferences);
+        LinearLayout choices = new LinearLayout(this);
+        choices.setOrientation(LinearLayout.VERTICAL);
+        choices.setBackground(rounded(Color.WHITE, 16));
+        choices.setClipToOutline(true);
+        row.addView(choices);
+        profileChoice(choices, "画质", () -> videoProfile().title, this::profileQualityDialog);
+        View divider = new View(this);
+        divider.setBackgroundColor(0xffe9edf2);
+        LinearLayout.LayoutParams rule = new LinearLayout.LayoutParams(-1, dp(1));
+        rule.setMarginStart(dp(16));
+        choices.addView(divider, rule);
+        profileChoice(choices, "解码方式", () -> prefs.getBoolean("softwareDecode", false) ? "软件解码" : "自动选择",
+                () -> decoderOptions(null));
+        Button logoutButton = button(
                         "退出登录",
                         () -> {
                             stopSharing();
@@ -699,13 +950,59 @@ public final class MainActivity extends Activity {
                             io.execute(() -> logout(old));
                             if (savedLogin.enabled()) forgetSavedLogin();
                             loginPage(false);
-                        }));
-        page.addView(row);
-        sharing = button("共享本机屏幕", this::toggleSharing);
-        page.addView(sharing);
-        page.addView(new View(this), new LinearLayout.LayoutParams(1, 0, 1));
+                        });
+        logoutButton.setTextColor(0xff93514f);
+        logoutButton.setStateListAnimator(null);
+        logoutButton.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x2293514f), null, rounded(Color.WHITE, 14)));
+        LinearLayout.LayoutParams logoutSize = new LinearLayout.LayoutParams(-1, -2);
+        logoutSize.topMargin = dp(16);
+        row.addView(logoutButton, logoutSize);
+
         navigation();
         refresh();
+    }
+
+    private void profileChoice(LinearLayout row, String title, java.util.function.Supplier<String> value,
+            java.util.function.Supplier<AlertDialog> open) {
+        LinearLayout choice = new LinearLayout(this);
+        choice.setGravity(Gravity.CENTER_VERTICAL);
+        choice.setMinimumHeight(dp(56));
+        choice.setPaddingRelative(dp(16), dp(8), dp(14), dp(8));
+        choice.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x22275edf), null, rounded(Color.WHITE, 0)));
+        TextView name = label(title, 16, false);
+        choice.addView(name, new LinearLayout.LayoutParams(0, -2, 1));
+        TextView current = label(value.get(), 14, false);
+        current.setTextColor(0xff536273);
+        choice.addView(current);
+        ImageView arrow = new ImageView(this);
+        arrow.setImageResource(R.drawable.file_page_next);
+        LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(dp(14), dp(14));
+        end.setMarginStart(dp(8));
+        choice.addView(arrow, end);
+        Runnable update = () -> {
+            current.setText(value.get());
+            choice.setContentDescription(title + " · " + current.getText());
+        };
+        update.run();
+        choice.setFocusable(true);
+        choice.setOnClickListener(v -> open.get().setOnDismissListener(d -> update.run()));
+        row.addView(choice);
+    }
+
+    private AlertDialog profileQualityDialog() {
+        DesktopSession.VideoProfile[] profiles = DesktopSession.VideoProfile.values();
+        String[] labels = new String[profiles.length];
+        for (int i = 0; i < profiles.length; i++) labels[i] = profiles[i].title;
+        return new AlertDialog.Builder(this)
+                .setTitle("远控与观看画质")
+                .setSingleChoiceItems(labels, videoProfile().ordinal(), (dialog, index) -> {
+                    prefs.edit().putString("videoProfile", profiles[index].name()).apply();
+                    dialog.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private static void logout(Account old) {
@@ -728,11 +1025,6 @@ public final class MainActivity extends Activity {
                         main.post(
                                 () -> {
                                     if (account != current || session != null) return;
-                                    if (sharing != null)
-                                        sharing.setText(
-                                                ShareService.owner == current
-                                                        ? ShareService.state + " · 停止共享"
-                                                        : "共享本机屏幕");
                                     if (profilePage) return;
                                     showDeviceGroups(current, devices);
                                 });
@@ -741,6 +1033,7 @@ public final class MainActivity extends Activity {
                                 () -> {
                                     if (account == current && session == null) {
                                         returnToDevice = null;
+                                        if (retryAvailability != null) retryAvailability.accept(null);
                                         note.setVisibility(View.VISIBLE);
                                         note.setText(e.getMessage());
                                     }
@@ -756,19 +1049,33 @@ public final class MainActivity extends Activity {
                 });
     }
 
+    private void filterDevices(boolean onlyOnline) {
+        onlineOnly = onlyOnline;
+        availability.setText(onlyOnline ? "在线设备" : "全部设备");
+        if (devicesShown != null || wakeDevices.length() > 0) showDeviceGroups(account, wakeDevices);
+    }
+
     private void showDeviceGroups(Account current, JSONArray devices) {
         wakeDevices = devices;
+        if (retryAvailability != null) retryAvailability.accept(devices);
         java.util.List<JSONObject> online = new java.util.ArrayList<>();
         java.util.List<JSONObject> offline = new java.util.ArrayList<>();
         java.util.HashMap<String, Integer> nameCounts = new java.util.HashMap<>();
-        java.util.HashSet<String> viewable = new java.util.HashSet<>();
-        JSONArray signature = new JSONArray();
+        JSONArray signature = new JSONArray().put(deviceQuery);
+        int hiddenOffline = 0;
+        JSONObject openDevice = null;
         for (int i = 0; i < devices.length(); i++) {
             JSONObject device = devices.optJSONObject(i);
             if (device == null || current.device.equals(device.optString("id"))) continue;
             boolean connected = device.optBoolean("online");
-            if (connected && device.optBoolean("sharing")) viewable.add(device.optString("id"));
-            if (!connected && onlineOnly) continue;
+            if (device.optString("id").equals(detailsDevice)) openDevice = device;
+            if (!deviceQuery.isEmpty()
+                    && !device.optString("name").toLowerCase(java.util.Locale.ROOT).contains(deviceQuery)
+                    && !device.optString("id").toLowerCase(java.util.Locale.ROOT).contains(deviceQuery)) continue;
+            if (!connected && onlineOnly) {
+                hiddenOffline++;
+                continue;
+            }
             (connected ? online : offline).add(device);
             nameCounts.merge(device.optString("name"), 1, Integer::sum);
             signature.put(
@@ -776,20 +1083,40 @@ public final class MainActivity extends Activity {
                             .put(device.optString("id"))
                             .put(device.optString("name"))
                             .put(device.optString("platform"))
+                            .put(device.optString("wallpaperVersion"))
                             .put(connected)
                             .put(device.optBoolean("sharing")));
         }
-        for (String id : thumbnails.snapshot().keySet())
-            if (!viewable.contains(id)) thumbnails.remove(id);
+        if (detailsDialog != null && detailsDialog.isShowing()) {
+            if (openDevice != null && openDevice.optBoolean("online") && openDevice.optBoolean("sharing")) {
+                updateWallpaper(openDevice);
+            } else {
+                String reason = "设备已从列表中移除";
+                if (openDevice != null) {
+                    reason = openDevice.optString("name") +
+                            (openDevice.optBoolean("online") ? " 已停止共享" : " 已离线");
+                }
+                detailsDialog.dismiss();
+                Toast.makeText(this, reason, Toast.LENGTH_SHORT).show();
+            }
+        }
         int count = online.size() + offline.size();
-        note.setVisibility(count == 0 ? View.VISIBLE : View.GONE);
-        if (count == 0) note.setText(onlineOnly ? "暂无在线设备" : "在另一台电脑登录同一账号后，设备会显示在这里。");
+        boolean revealOffline = count == 0 && hiddenOffline > 0;
+        boolean noMatch = count == 0 && !revealOffline && !deviceQuery.isEmpty();
+        note.setVisibility(count == 0 && !noMatch ? View.VISIBLE : View.GONE);
+        if (count == 0 && !noMatch) {
+            String message;
+            if (revealOffline) message = deviceQuery.isEmpty() ? "当前设备均已离线" : "匹配的设备均已离线";
+            else message = onlineOnly ? "暂无在线设备" : "在另一台设备登录同一账号后，设备会显示在这里。";
+            note.setText(message);
+        }
+        signature.put(revealOffline ? hiddenOffline : 0);
         if (returnToDevice != null) {
             String id = returnToDevice;
             returnToDevice = null;
             for (JSONObject device : online) {
                 if (foreground && id.equals(device.optString("id")) && device.optBoolean("sharing")) {
-                    deviceActions(id, device.optString("name"), device.optString("platform"));
+                    deviceActions(device);
                     break;
                 }
             }
@@ -797,9 +1124,52 @@ public final class MainActivity extends Activity {
         String snapshot = signature.toString();
         if (snapshot.equals(devicesShown)) return;
         devicesShown = snapshot;
+        View focused = list.isInTouchMode() ? null : list.findFocus();
+        Object focusTag = focused == null ? savedDeviceFocus : focused.getTag();
+        savedDeviceFocus = null;
         list.removeAllViews();
         deviceGroup(online, true, nameCounts);
         deviceGroup(offline, false, nameCounts);
+        if (noMatch) {
+            LinearLayout empty = new LinearLayout(this);
+            empty.setOrientation(LinearLayout.VERTICAL);
+            empty.setGravity(Gravity.CENTER);
+            empty.setBackground(rounded(Color.WHITE, 16));
+            empty.setPadding(dp(16), dp(22), dp(16), dp(18));
+            empty.addView(label("没有匹配的设备", 18, true));
+            TextView hint = label("可以输入部分设备名称或 ID。", 14, false);
+            hint.setTextColor(0xff536273);
+            hint.setGravity(Gravity.START);
+            hint.setPadding(0, dp(4), 0, dp(10));
+            empty.addView(hint);
+            Button clear = button("清除搜索", () -> {
+                deviceSearch.requestFocus();
+                deviceSearch.setQuery("", false);
+            });
+            clear.setStateListAnimator(null);
+            clear.setTextColor(0xff2457af);
+            clear.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x22275edf), rounded(0xffedf2ff, 12), null));
+            empty.addView(clear);
+            LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-1, -2);
+            bounds.topMargin = dp(10);
+            list.addView(empty, bounds);
+        }
+        if (revealOffline) {
+            list.addView(button("显示离线设备（" + hiddenOffline + "）", () -> {
+                boolean keyboardFocus = !list.isInTouchMode() && list.hasFocus();
+                if (deviceQuery.isEmpty()) offlineExpanded = true;
+                filterDevices(false);
+                if (keyboardFocus && list.getChildCount() > 0) list.getChildAt(0).requestFocus();
+            }));
+        }
+        if (focusTag != null && list.getChildCount() > 0) {
+            View target = list.findViewWithTag(focusTag);
+            // If the device disappeared or no longer accepts input, focus a group
+            // heading so that Enter cannot accidentally open a different host.
+            if (target == null || !target.isShown() || !target.requestFocus())
+                list.getChildAt(0).requestFocus();
+        }
     }
 
     private void deviceGroup(java.util.List<JSONObject> devices, boolean online, java.util.Map<String, Integer> nameCounts) {
@@ -807,24 +1177,54 @@ public final class MainActivity extends Activity {
         LinearLayout rows = new LinearLayout(this);
         rows.setOrientation(LinearLayout.VERTICAL);
         String title = (online ? "在线设备" : "离线设备") + " · " + devices.size();
-        boolean expanded = online ? onlineExpanded : offlineExpanded;
+        boolean expanded = !deviceQuery.isEmpty() || (online ? onlineExpanded : offlineExpanded);
         Button toggle = new Button(this);
-        toggle.setTextColor(INK);
+        toggle.setTag(online);
+        toggle.setTextColor(0xff44546a);
+        toggle.setTextSize(14);
+        toggle.setPaddingRelative(dp(2), 0, dp(4), 0);
+        toggle.setStateListAnimator(null);
         toggle.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-        toggle.setBackgroundColor(Color.TRANSPARENT);
-        toggle.setText((expanded ? "▾  " : "▸  ") + title);
-        toggle.setOnClickListener(
-                v -> {
-                    boolean open = rows.getVisibility() != View.VISIBLE;
-                    rows.setVisibility(open ? View.VISIBLE : View.GONE);
-                    toggle.setText((open ? "▾  " : "▸  ") + title);
-                    if (online) onlineExpanded = open;
-                    else offlineExpanded = open;
-                });
+        toggle.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33265edf), null, rounded(Color.WHITE, 8)));
+        java.util.function.Consumer<Boolean> setExpanded = open -> {
+            rows.setVisibility(open ? View.VISIBLE : View.GONE);
+            toggle.setText(title + (open ? "  ▾" : "  ▸"));
+            toggle.setContentDescription(title + (open ? "，已展开" : "，已收起"));
+            if (deviceQuery.isEmpty()) {
+                if (online) onlineExpanded = open;
+                else offlineExpanded = open;
+            }
+        };
+        setExpanded.accept(expanded);
+        toggle.setOnClickListener(v -> setExpanded.accept(rows.getVisibility() != View.VISIBLE));
         list.addView(toggle);
         list.addView(rows);
         for (JSONObject device : devices) card(rows, device, nameCounts.get(device.optString("name")) > 1);
-        rows.setVisibility(expanded ? View.VISIBLE : View.GONE);
+        View.OnKeyListener groupNavigation = (view, code, event) -> {
+            if (!event.hasNoModifiers() || (code != KeyEvent.KEYCODE_DPAD_LEFT
+                    && code != KeyEvent.KEYCODE_DPAD_RIGHT)) return false;
+            boolean forward = (code == KeyEvent.KEYCODE_DPAD_RIGHT)
+                    != (view.getLayoutDirection() == View.LAYOUT_DIRECTION_RTL);
+            if (view != toggle && forward) return false;
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                if (view != toggle) {
+                    toggle.requestFocus();
+                } else if (forward != (rows.getVisibility() == View.VISIBLE)) {
+                    toggle.performClick();
+                } else if (forward) {
+                    for (int i = 0; i < rows.getChildCount(); i++) {
+                        if (rows.getChildAt(i).requestFocus()) break;
+                    }
+                }
+            }
+            return true;
+        };
+        toggle.setOnKeyListener(groupNavigation);
+        for (int i = 0; i < rows.getChildCount(); i++) {
+            View row = rows.getChildAt(i);
+            if (row.isFocusable()) row.setOnKeyListener(groupNavigation);
+        }
     }
 
     private void stopSharing() {
@@ -837,22 +1237,51 @@ public final class MainActivity extends Activity {
             stopSharing();
             return;
         }
+        shareAudio = false;
+        shareTools = false;
+        shareInput = true;
+        showShareOptions();
+    }
+
+    private void showShareOptions() {
         CheckBox toolsBox = new CheckBox(this);
-        toolsBox.setText("同时开放文件、端口映射和隔离终端");
+        toolsBox.setText("允许文件访问、端口映射和隔离终端");
+        toolsBox.setChecked(shareTools);
         CheckBox audioBox = new CheckBox(this);
         audioBox.setText("共享设备播放的声音");
+        audioBox.setChecked(shareAudio);
         LinearLayout choices = new LinearLayout(this);
         choices.setOrientation(LinearLayout.VERTICAL);
+        choices.setPadding(dp(20), dp(8), dp(20), dp(4));
+        toolsBox.setMinHeight(dp(48));
+        audioBox.setMinHeight(dp(48));
+        boolean touchServiceEnabled = TouchService.active != null;
+        TextView summary = label("同账号设备可以观看此屏幕。你可以随时在「我的」页停止共享。", 14, false);
+        summary.setTextColor(0xff334c67);
+        summary.setPadding(dp(12), dp(10), dp(12), dp(10));
+        summary.setBackground(rounded(0xffeef3fa, 12));
+        choices.addView(summary);
+        TextView permissionHeading = label("共享权限", 15, true);
+        permissionHeading.setPadding(0, dp(16), 0, dp(4));
+        choices.addView(permissionHeading);
+        CheckBox inputBox = new CheckBox(this);
+        inputBox.setText(Build.VERSION.SDK_INT >= 33 ? "允许远端触控和键盘输入" : "允许远端触控");
+        inputBox.setChecked(shareInput);
+        inputBox.setMinHeight(dp(48));
+        if (touchServiceEnabled) choices.addView(inputBox);
+        inputBox.setOnCheckedChangeListener((button, checked) -> shareInput = checked);
         if (Build.VERSION.SDK_INT >= 29) choices.addView(audioBox);
         choices.addView(toolsBox);
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(choices);
         AlertDialog.Builder dialog =
                 new AlertDialog.Builder(this)
                         .setTitle("共享本机屏幕")
-                        .setView(choices)
-                        .setMessage("同账号设备可以观看屏幕。开启 MeetDesk 触屏控制后，也可以点击和拖动。你可以从此页或系统通知停止共享。")
+                        .setView(scroll)
                         .setPositiveButton(
                                 "选择共享屏幕",
                                 (d, w) -> {
+                                    pendingShareOwner = account;
                                     shareTools = toolsBox.isChecked();
                                     shareAudio = audioBox.isChecked();
                                     java.util.ArrayList<String> permissions =
@@ -877,15 +1306,22 @@ public final class MainActivity extends Activity {
                                     else requestPermissions(permissions.toArray(new String[0]), 5);
                                 })
                         .setNegativeButton("取消", null);
-        if (TouchService.active == null)
-            dialog.setNeutralButton(
-                    "启用触屏控制",
-                    (d, w) ->
-                            startActivity(
-                                    new android.content.Intent(
-                                            android.provider.Settings
-                                                    .ACTION_ACCESSIBILITY_SETTINGS)));
-        dialog.show();
+        AlertDialog shareDialog = dialog.create();
+        if (!touchServiceEnabled) {
+            Button enable = button("启用远端触控…", () -> {
+                pendingShareOwner = account;
+                shareTools = toolsBox.isChecked();
+                shareAudio = audioBox.isChecked();
+                shareDialog.dismiss();
+                startActivityForResult(new android.content.Intent(
+                        android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS), 7);
+            });
+            enable.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            enable.setStateListAnimator(null);
+            enable.setTooltipText("打开系统无障碍设置");
+            choices.addView(enable, choices.indexOfChild(permissionHeading) + 1);
+        }
+        shareDialog.show();
     }
 
     @Override
@@ -903,7 +1339,7 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "未获得录音权限，麦克风保持关闭", Toast.LENGTH_LONG).show();
             return;
         }
-        if (request == 5 && account != null) {
+        if (request == 5 && account != null && account == pendingShareOwner) {
             if (shareAudio
                     && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                             != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -929,58 +1365,112 @@ public final class MainActivity extends Activity {
     private void card(LinearLayout group, JSONObject device, boolean sameName) {
         String name = device.optString("name"), id = device.optString("id");
         boolean online = device.optBoolean("online"), shared = device.optBoolean("sharing");
-        LinearLayout box = new LinearLayout(this);
-        box.setGravity(Gravity.CENTER_VERTICAL);
-        box.setBackground(rounded(Color.WHITE, 12));
+        FrameLayout box = new FrameLayout(this);
+        box.setBackground(rounded(online ? 0xff203149 : Color.WHITE, 18));
         box.setClipToOutline(true);
-        box.setMinimumHeight(dp(72));
+        box.setMinimumHeight(dp(online ? 122 : 70));
         LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(-1, -2);
-        size.topMargin = dp(8);
+        size.bottomMargin = dp(8);
         group.addView(box, size);
 
-        FrameLayout preview = new FrameLayout(this);
-        preview.setBackgroundColor(online ? 0xffe7eefa : 0xffeff0f2);
-        box.addView(preview, new LinearLayout.LayoutParams(dp(116), -1));
-        ImageView icon = new ImageView(this);
-        icon.setTag(id);
-        String platform = device.optString("platform");
+        String version = device.optString("wallpaperVersion"), platform = device.optString("platform");
+        ImageView icon = new ImageView(this) {
+            @Override protected void onMeasure(int widthSpec, int heightSpec) {
+                // A cover fills the card after its text is measured. Its bitmap
+                // dimensions must not change the height of a scrolling list row.
+                if (online && MeasureSpec.getMode(heightSpec) != MeasureSpec.EXACTLY)
+                    heightSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.EXACTLY);
+                super.onMeasure(widthSpec, heightSpec);
+            }
+        };
+        icon.setTag(id + ":" + version);
         boolean mobile = "android".equalsIgnoreCase(platform) || "ios".equalsIgnoreCase(platform);
         icon.setImageResource(mobile ? R.drawable.phone_device : R.drawable.desktop_device);
-        icon.setPadding(dp(16), dp(16), dp(16), dp(16));
-        android.graphics.Bitmap thumbnail = online && shared ? thumbnails.get(id) : null;
+        icon.setPadding(dp(12), dp(12), dp(12), dp(12));
+        icon.setBackground(rounded(online ? 0xff344f72 : 0xffe9eef4, 10));
+        icon.setClipToOutline(true);
+        FrameLayout.LayoutParams imageBounds = online ? new FrameLayout.LayoutParams(-1, -1)
+                : new FrameLayout.LayoutParams(dp(56), dp(48), Gravity.START | Gravity.CENTER_VERTICAL);
+        if (!online) imageBounds.setMarginStart(dp(10));
+        box.addView(icon, imageBounds);
+        android.graphics.Bitmap thumbnail = wallpapers.get(version);
         if (thumbnail != null) showThumbnail(icon, thumbnail);
-        preview.addView(icon, new FrameLayout.LayoutParams(-1, -1));
-        TextView state = label(online ? "在线" : "离线", 11, true);
-        state.setTextColor(Color.WHITE);
-        state.setBackground(rounded(online ? 0xff276246 : 0xff535c69, 5));
-        state.setPadding(dp(5), 0, dp(5), 0);
-        FrameLayout.LayoutParams badge = new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.START);
-        badge.topMargin = dp(4);
-        badge.setMarginStart(dp(4));
-        preview.addView(state, badge);
-
+        else requestWallpaper(id, version);
+        if (online) {
+            View shade = new View(this);
+            shade.setBackground(new GradientDrawable(getResources().getConfiguration().getLayoutDirection() == View.LAYOUT_DIRECTION_RTL
+                    ? GradientDrawable.Orientation.RIGHT_LEFT : GradientDrawable.Orientation.LEFT_RIGHT,
+                    new int[]{0xf0112033, 0xcb112037, 0x40132036}));
+            box.addView(shade, new FrameLayout.LayoutParams(-1, -1));
+        }
         LinearLayout text = new LinearLayout(this);
         text.setOrientation(LinearLayout.VERTICAL);
-        text.setPaddingRelative(dp(14), dp(8), dp(8), dp(8));
-        TextView title = label(name, 17, true);
+        text.setGravity(Gravity.CENTER_VERTICAL);
+        text.setPaddingRelative(dp(online ? 18 : 78), dp(10), dp(46), dp(10));
+        TextView state = label(online ? "在线" : "离线", 11, true);
+        if (online) {
+            state.setTextColor(0xffb2f3dd);
+            state.setBackground(rounded(0xdc214b49, 20));
+            state.setPaddingRelative(dp(8), dp(2), dp(8), dp(2));
+            text.addView(state, new LinearLayout.LayoutParams(-2, -2));
+        }
+        TextView title = label(name, online ? 21 : 16, true);
+        title.setTextColor(online ? Color.WHITE : INK);
         title.setMaxLines(2);
         title.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        if (online) title.setPadding(0, dp(6), 0, 0);
         text.addView(title);
-        TextView detail = label(device.optString("platform"), 13, false);
+        TextView detail = label(platformLabel(platform), 13, false);
         if (online && !shared) detail.append(" · 未开启共享");
         if (sameName) detail.append(" · ID " + id.substring(Math.max(0, id.length() - 6)));
-        detail.setTextColor(0xff536273);
+        detail.setTextColor(online ? 0xffe4edf9 : 0xff536273);
         text.addView(detail);
-        box.addView(text, new LinearLayout.LayoutParams(0, -2, 1));
+        box.addView(text, new FrameLayout.LayoutParams(-1, -2, Gravity.CENTER_VERTICAL));
+        box.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        icon.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        text.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS);
+        String description = name + "，" + state.getText() + "，" + detail.getText();
+        if (online && shared) description += "，已开启共享";
+        box.setContentDescription(description);
         if (!online || shared) {
             ImageView arrow = new ImageView(this);
             arrow.setImageResource(R.drawable.file_page_next);
-            LinearLayout.LayoutParams end = new LinearLayout.LayoutParams(dp(16), dp(16));
-            end.setMarginEnd(dp(14));
+            if (online) {
+                arrow.setColorFilter(Color.WHITE);
+                arrow.setPadding(dp(8), dp(8), dp(8), dp(8));
+                arrow.setBackground(rounded(0x70314259, 18));
+            }
+            int edge = dp(online ? 32 : 16);
+            FrameLayout.LayoutParams end = new FrameLayout.LayoutParams(edge, edge, Gravity.END | Gravity.CENTER_VERTICAL);
+            end.setMarginEnd(dp(12));
             box.addView(arrow, end);
+            box.setForeground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x33265edf), null, null));
+            box.setAccessibilityDelegate(new View.AccessibilityDelegate() {
+                @Override public void onInitializeAccessibilityNodeInfo(View host,
+                        android.view.accessibility.AccessibilityNodeInfo info) {
+                    super.onInitializeAccessibilityNodeInfo(host, info);
+                    info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
+                            android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,
+                            online ? "打开设备操作" : "打开唤醒设置"));
+                }
+            });
+            box.setTag(id);
             box.setFocusable(true);
-            if (online) box.setOnClickListener(v -> deviceActions(id, name, device.optString("platform")));
+            if (online) box.setOnClickListener(v -> deviceActions(device));
             else box.setOnClickListener(v -> wakeDevice(id, name));
+        }
+    }
+
+    private static String platformLabel(String platform) {
+        switch (platform.toLowerCase(java.util.Locale.ROOT)) {
+            case "windows": return "Windows";
+            case "mac os":
+            case "macos": return "macOS";
+            case "linux": return "Linux";
+            case "android": return "Android";
+            case "ios": return "iOS";
+            default: return platform;
         }
     }
 
@@ -988,20 +1478,56 @@ public final class MainActivity extends Activity {
         icon.setPadding(0, 0, 0, 0);
         icon.setScaleType(ImageView.ScaleType.CENTER_CROP);
         icon.setImageBitmap(bitmap);
-        icon.setContentDescription("上次桌面预览");
+        icon.setContentDescription("设备壁纸");
     }
 
-    private void rememberThumbnail(Account owner, String id, android.graphics.Bitmap bitmap) {
-        if (account != owner || list == null) return;
-        for (int i = 0; i < wakeDevices.length(); i++) {
-            JSONObject device = wakeDevices.optJSONObject(i);
-            if (device == null || !id.equals(device.optString("id"))) continue;
-            if (!device.optBoolean("online") || !device.optBoolean("sharing")) return;
-            thumbnails.put(id, bitmap);
-            ImageView icon = list.findViewWithTag(id);
-            if (icon != null) showThumbnail(icon, bitmap);
-            return;
-        }
+    private void updateWallpaper(JSONObject device) {
+        String version = device.optString("wallpaperVersion");
+        if (version.equals(coverVersion)) return;
+        coverVersion = version;
+        android.graphics.Bitmap cached = wallpapers.get(version);
+        detailsCover.setWallpaper(cached);
+        if (cached == null) requestWallpaper(detailsDevice, version);
+    }
+
+    private void requestWallpaper(String id, String version) {
+        requestWallpaper(id, version, true);
+    }
+
+    private void requestWallpaper(String id, String version, boolean retry) {
+        if (version.isEmpty()) return;
+        String key = id + ":" + version;
+        if (!pendingWallpapers.add(key)) return;
+        Account owner = account;
+        wallpaperIo.execute(() -> {
+            android.graphics.Bitmap bitmap = null;
+            try {
+                bitmap = DeviceWallpaper.fetch(owner, id, version);
+            } catch (Exception ignored) {
+                // Keep the platform icon while the request is unavailable.
+            }
+            android.graphics.Bitmap image = bitmap;
+            main.post(() -> {
+                if (account != owner) return;
+                if (image == null && retry) {
+                    main.postDelayed(() -> {
+                        if (account != owner) return;
+                        pendingWallpapers.remove(key);
+                        boolean cardShown = list != null && list.isShown() && list.findViewWithTag(key) != null;
+                        boolean coverShown = id.equals(detailsDevice) && version.equals(coverVersion);
+                        if (cardShown || coverShown) requestWallpaper(id, version, false);
+                    }, 1500);
+                    return;
+                }
+                pendingWallpapers.remove(key);
+                if (image == null) return;
+                wallpapers.put(version, image);
+                ImageView icon = list == null ? null : list.findViewWithTag(key);
+                if (icon != null) showThumbnail(icon, image);
+                if (id.equals(detailsDevice) && version.equals(coverVersion))
+                    detailsCover.setWallpaper(image);
+            });
+        });
     }
 
     private void wakeDevice(String id, String name) {
@@ -1092,7 +1618,8 @@ public final class MainActivity extends Activity {
         active.close();
     }
 
-    private void deviceActions(String id, String name, String platform) {
+    private void deviceActions(JSONObject device) {
+        String id = device.optString("id"), name = device.optString("name"), platform = device.optString("platform");
         returnToDevice = null;
         Dialog sheet = new Dialog(this);
         sheet.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -1101,25 +1628,27 @@ public final class MainActivity extends Activity {
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setPadding(dp(18), dp(18), dp(18), dp(12));
         panel.setBackgroundColor(0xfff2f5f8);
-        Button back = button("‹  我的设备", sheet::dismiss);
-        back.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        Button back = button("‹", sheet::dismiss);
+        back.setStateListAnimator(null);
+        back.setBackground(rounded(Color.WHITE, 24));
+        back.setPadding(0, 0, 0, 0);
+        back.setGravity(Gravity.CENTER);
         LinearLayout navigation = new LinearLayout(this);
         navigation.setGravity(Gravity.CENTER_VERTICAL);
-        back.setText("‹");
-        back.setTextSize(24);
+        back.setTextSize(android.util.TypedValue.COMPLEX_UNIT_DIP, 28);
         back.setContentDescription("返回我的设备");
         navigation.addView(back, new LinearLayout.LayoutParams(dp(48), dp(48)));
         TextView deviceName = label(name, 21, true);
-        deviceName.setSingleLine();
-        deviceName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        deviceName.setPaddingRelative(dp(8), 0, dp(8), 0);
         navigation.addView(deviceName, new LinearLayout.LayoutParams(0, -2, 1));
         TextView online = label("在线", 14, true);
         online.setTextColor(0xff176b51);
+        online.setBackground(rounded(0xffdef2e8, 8));
+        online.setPaddingRelative(dp(8), dp(3), dp(8), dp(3));
         navigation.addView(online);
         panel.addView(navigation);
         navigation.setPadding(0, 0, 0, dp(12));
-        Account owner = account;
-        DesktopPreview preview = new DesktopPreview(this, owner, id, bitmap -> rememberThumbnail(owner, id, bitmap), () -> {
+        DeviceWallpaper cover = new DeviceWallpaper(this, () -> {
             sheet.dismiss();
             desktop(id, name, true);
         });
@@ -1145,14 +1674,21 @@ public final class MainActivity extends Activity {
         };
         content.setOrientation(LinearLayout.VERTICAL);
         content.setBaselineAligned(false);
-        content.addView(preview, new LinearLayout.LayoutParams(-1, -2));
+        content.addView(cover, new LinearLayout.LayoutParams(-1, -2));
         content.addView(actions, new LinearLayout.LayoutParams(-1, -2));
         panel.addView(content);
         detailsDialog = sheet;
+        detailsCover = cover;
+        detailsDevice = id;
+        coverVersion = null;
+        updateWallpaper(device);
         sheet.setOnDismissListener(
                 d -> {
-                    preview.dismiss();
-                    if (detailsDialog == sheet) detailsDialog = null;
+                    if (detailsDialog == sheet) {
+                        detailsDialog = null;
+                        detailsCover = null;
+                        detailsDevice = null;
+                    }
                 });
         String deviceKey = account.base + "|" + prefs.getString("user", "") + "|" + id;
         DeviceTools shortcuts = new DeviceTools(this, deviceKey, action -> {
@@ -1173,17 +1709,21 @@ public final class MainActivity extends Activity {
             }
         });
         LinearLayout.LayoutParams shortcutRow = new LinearLayout.LayoutParams(-1, -2);
-        shortcutRow.topMargin = dp(8);
+        shortcutRow.topMargin = dp(14);
         actions.addView(shortcuts, shortcutRow);
         if ("windows".equalsIgnoreCase(platform)) quickLaunch(actions, sheet, id, name);
         ScrollView details = new ScrollView(this);
         details.setBackgroundColor(0xfff2f5f8);
         details.addView(panel);
-        details.setOnScrollChangeListener((v, x, y, oldX, oldY) -> preview.viewportChanged());
-        details.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> preview.viewportChanged());
         sheet.setContentView(details);
         sheet.show();
         Window window = sheet.getWindow();
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+        window.setStatusBarColor(0xfff2f5f8);
+        window.setNavigationBarColor(0xfff2f5f8);
+        window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
         window.setLayout(-1, -1);
     }
 
@@ -1268,8 +1808,11 @@ public final class MainActivity extends Activity {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         TextView title = label("快速启动", 18, true);
-        title.setPadding(0, dp(16), 0, dp(6));
-        panel.addView(title);
+        LinearLayout section = new LinearLayout(this);
+        section.setGravity(Gravity.CENTER_VERTICAL);
+        section.setPadding(0, dp(8), 0, dp(2));
+        section.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        panel.addView(section);
         panel.addView(list);
         Runnable render =
                 () -> {
@@ -1295,9 +1838,16 @@ public final class MainActivity extends Activity {
                 };
         for (int i = 0; i < apps.length; i++) pinned[i] = (mask & (1 << i)) != 0;
         render.run();
-        panel.addView(button("从主机添加应用", () -> catalog.edit(account, id, sheet, render)));
-        panel.addView(
-                button(
+        Button add = button("从主机添加应用", () -> catalog.edit(account, id, sheet, render));
+        add.setStateListAnimator(null);
+        add.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        add.setPaddingRelative(dp(16), 0, dp(16), 0);
+        add.setText("＋   从主机添加应用");
+        add.setContentDescription("从主机添加应用");
+        add.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x22275edf), rounded(Color.WHITE, 14), null));
+        panel.addView(add);
+        Button edit = button(
                         "编辑快速启动",
                         () -> {
                             boolean[] changes = pinned.clone();
@@ -1318,7 +1868,14 @@ public final class MainActivity extends Activity {
                                                 render.run();
                                             })
                                     .show();
-                        }));
+                        });
+        edit.setStateListAnimator(null);
+        edit.setText("编辑");
+        edit.setTextSize(14);
+        edit.setContentDescription("编辑快速启动");
+        edit.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x22275edf), null, rounded(Color.WHITE, 12)));
+        section.addView(edit);
     }
 
     private void releaseRetainedTerminal() {
@@ -1622,10 +2179,12 @@ public final class MainActivity extends Activity {
             resumeDesktopAfterFiles = null;
             if (foreground && resume != null) {
                 if (session == null) resume.run();
-                else reconnectDesktop = ignored -> resume.run();
+                else reconnectDesktop = (settings, position) -> resume.run();
             } else if (foreground && session == null) {
                 returnToDevice = device;
                 refresh();
+            } else if (foreground && desktopInput != null && !isInPictureInPictureMode()) {
+                desktopInput.requestFocus();
             }
         }
     }
@@ -1726,6 +2285,11 @@ public final class MainActivity extends Activity {
 
     private void desktop(String id, String name, boolean control, int shortcut, boolean relayOnly, String appId,
             DesktopSession.PlaybackSettings resumePlayback) {
+        desktop(id, name, control, shortcut, relayOnly, appId, resumePlayback, null);
+    }
+
+    private void desktop(String id, String name, boolean control, int shortcut, boolean relayOnly, String appId,
+            DesktopSession.PlaybackSettings resumePlayback, DesktopViewport.Position retryPosition) {
         main.removeCallbacks(heartbeat);
         page(name);
         page.removeAllViews();
@@ -1738,7 +2302,7 @@ public final class MainActivity extends Activity {
                     WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
             bars.hide(WindowInsets.Type.systemBars());
         }
-        note.setText("正在连接 " + name);
+        note.setVisibility(View.GONE);
         note.setTextSize(12);
         note.setTextColor(Color.WHITE);
         note.setBackgroundColor(0x99000000);
@@ -1748,13 +2312,45 @@ public final class MainActivity extends Activity {
         page.addView(canvas, new LinearLayout.LayoutParams(-1, 0, 1));
         DesktopViewport viewport = new DesktopViewport(this);
         canvas.addView(viewport, new FrameLayout.LayoutParams(-1, -1));
+        if (!control) viewport.enableWatchNavigation();
         SurfaceView video = viewport.video;
+        desktopInput = control ? video : viewport;
         video.setKeepScreenOn(true);
         DesktopCursor cursor = new DesktopCursor(this, video);
         viewport.picture.addView(cursor, new FrameLayout.LayoutParams(-1, -1));
         canvas.addView(
                 note,
                 new FrameLayout.LayoutParams(-2, -2, Gravity.TOP | Gravity.CENTER_HORIZONTAL));
+        LinearLayout connecting = new LinearLayout(this);
+        connecting.setOrientation(LinearLayout.VERTICAL);
+        connecting.setGravity(Gravity.CENTER);
+        connecting.setPadding(dp(16), dp(12), dp(16), dp(12));
+        ProgressBar progress = new ProgressBar(this);
+        progress.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        connecting.addView(progress, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        TextView peerName = label(name, 18, true);
+        peerName.setGravity(Gravity.CENTER);
+        peerName.setTextColor(Color.WHITE);
+        peerName.setMaxLines(2);
+        peerName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        peerName.setPadding(0, dp(8), 0, dp(4));
+        connecting.addView(peerName);
+        TextView phase = label(control ? "正在连接远控桌面" : "正在连接观看会话", 14, false);
+        phase.setTextColor(0xffc9d2de);
+        phase.setGravity(Gravity.CENTER);
+        phase.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
+        connecting.addView(phase);
+        Button cancelConnection = new Button(this);
+        cancelConnection.setText("取消连接");
+        cancelConnection.setTextSize(14);
+        cancelConnection.setTextColor(Color.WHITE);
+        cancelConnection.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x44ffffff), rounded(0xff34414f, 24), null));
+        cancelConnection.setPadding(dp(16), 0, dp(16), 0);
+        LinearLayout.LayoutParams cancelBounds = new LinearLayout.LayoutParams(-2, -2);
+        cancelBounds.topMargin = dp(8);
+        connecting.addView(cancelConnection, cancelBounds);
+        canvas.addView(connecting, new FrameLayout.LayoutParams(-2, -2, Gravity.CENTER));
         int[] extent = {0, 0};
         Runnable fit =
                 () -> {
@@ -1824,6 +2420,8 @@ public final class MainActivity extends Activity {
                                 main.post(() -> {
                                     if (page != canvas.getParent() || displaySwitcher == null) return;
                                     if (switched) viewport.resetZoom();
+                                    displayMenus.refresh();
+                                    kernelMenu.refresh();
                                     refreshDisplaySwitcher();
                                 });
                             }
@@ -1846,11 +2444,21 @@ public final class MainActivity extends Activity {
                                 });
                             }
 
+                            public void firstFrame() {
+                                main.post(() -> {
+                                    if (page != canvas.getParent() || !cancelConnection.isEnabled() || session == null) return;
+                                    if (retryPosition != null) viewport.restorePosition(retryPosition, session);
+                                    canvas.removeView(connecting);
+                                });
+                            }
+
                             public void status(String s) {
                                 main.post(
                                         () -> {
                                             if (page == canvas.getParent()) {
-                                                note.setText(s);
+                                                note.setVisibility(View.VISIBLE);
+                                                note.setText(control && session != null && !session.hostInputEnabled
+                                                        ? "仅观看 · " + s : s);
                                                 if (refreshNetwork != null) refreshNetwork.run();
                                                 kernelMenu.refresh();
                                             }
@@ -1861,6 +2469,8 @@ public final class MainActivity extends Activity {
                                 main.post(
                                         () -> {
                                             if (page != canvas.getParent() || w <= 0 || h <= 0) return;
+                                            if (connecting.getParent() != null && cancelConnection.isEnabled() && extent[0] == 0)
+                                                phase.setText("已连接，正在等待首帧");
                                             android.util.Rational aspect = new android.util.Rational(w, h);
                                             if (w * 100L > h * 239L) aspect = new android.util.Rational(239, 100);
                                             if (h * 100L > w * 239L) aspect = new android.util.Rational(100, 239);
@@ -1903,39 +2513,51 @@ public final class MainActivity extends Activity {
                                                     || isFinishing()
                                                     || page != canvas.getParent()) return;
                                             DesktopSession.PlaybackSettings playbackSettings = session.playbackSettings();
+                                            DesktopViewport.Position position = connecting.getParent() == null
+                                                    ? viewport.position(session) : retryPosition;
                                             session = null;
                                             for (Dialog dialog : desktopDialogs) dialog.dismiss();
                                             desktopDialogs.clear();
-                                            java.util.function.Consumer<DesktopSession.PlaybackSettings> reconnect = reconnectDesktop;
+                                            java.util.function.BiConsumer<DesktopSession.PlaybackSettings, DesktopViewport.Position> reconnect = reconnectDesktop;
                                             reconnectDesktop = null;
                                             if (reconnect != null && foreground) {
-                                                reconnect.accept(playbackSettings);
+                                                reconnect.accept(playbackSettings, position);
                                                 return;
                                             }
                                             boolean interrupted = foreground && returnToDevice == null
                                                     && !"会话已结束".equals(reason);
+                                            int sessionOrientation = getRequestedOrientation();
                                             devicesPage();
                                             if (interrupted) {
                                                 String message = "MeetDesk session authorization expired".equals(reason)
                                                         ? "会话授权已过期" : reason;
                                                 AlertDialog.Builder prompt = new AlertDialog.Builder(MainActivity.this)
-                                                        .setTitle(name + " · 连接已断开")
+                                                        .setTitle(name + (extent[0] > 0 ? " · 连接已断开" : " · 未能连接"))
                                                         .setMessage(message)
-                                                        .setPositiveButton("重新连接", (d, w) ->
-                                                                desktop(id, name, control, -1, relayOnly, null, playbackSettings))
+                                                        .setPositiveButton(control ? "重新控制" : "重新观看", (d, w) -> {
+                                                            setRequestedOrientation(sessionOrientation);
+                                                            desktop(id, name, control, -1, relayOnly, null, playbackSettings, position);
+                                                        })
                                                         .setNegativeButton("返回设备列表", null);
                                                 if (terminalDialog != null && id.equals(terminalDevice)) {
                                                     prompt.setNeutralButton("返回终端", (d, w) -> {
                                                         if (terminalDialog != null) terminalDialog.show();
                                                     });
                                                 }
-                                                prompt.show().setCanceledOnTouchOutside(false);
+                                                AlertDialog retry = prompt.show();
+                                                retry.setCanceledOnTouchOutside(false);
+                                                watchRetryAvailability(retry, id, message);
                                             } else if (foreground && id.equals(terminalDevice) && terminalDialog != null) {
                                                 terminalDialog.show();
                                             }
                                         });
                             }
                         });
+        cancelConnection.setOnClickListener(v -> {
+            cancelConnection.setEnabled(false);
+            phase.setText("正在取消连接");
+            leaveDesktop(active);
+        });
         active.forceRelay = relayOnly;
         active.launchShortcut = shortcut;
         active.launchApp = appId;
@@ -1949,6 +2571,7 @@ public final class MainActivity extends Activity {
         session = active;
         updateDesktopStreamCoverage();
         displaySwitcher = new DisplaySwitcher(this, active, () -> chooseDisplay(active));
+        displaySwitcher.setOnFocusChangeListener((v, focused) -> resetToolbarTimer());
         FrameLayout.LayoutParams switchBounds = new FrameLayout.LayoutParams(dp(48), dp(48),
                 Gravity.START | Gravity.CENTER_VERTICAL);
         switchBounds.setMarginStart(dp(6));
@@ -2001,23 +2624,51 @@ public final class MainActivity extends Activity {
                                 if (radio != null && radio.isHeld()) radio.release();
                                 if (session == active && pickingFile && returnFileLocation != null) {
                                     DesktopSession.PlaybackSettings playback = active.playbackSettings();
-                                    resumeDesktopAfterFiles = () -> desktop(id, name, control, -1, relayOnly, null, playback);
+                                    DesktopViewport.Position position = connecting.getParent() == null
+                                            ? viewport.position(active) : retryPosition;
+                                    int orientation = getRequestedOrientation();
+                                    resumeDesktopAfterFiles = () -> {
+                                        setRequestedOrientation(orientation);
+                                        desktop(id, name, control, -1, relayOnly, null, playback, position);
+                                    };
                                 }
                                 active.close();
                             }
                         });
+        LinearLayout canvasActions = new LinearLayout(this);
+        canvasActions.setOrientation(LinearLayout.VERTICAL);
+        FrameLayout.LayoutParams actionBounds = new FrameLayout.LayoutParams(-2, -2,
+                Gravity.START | Gravity.BOTTOM);
+        actionBounds.setMarginStart(dp(8));
+        actionBounds.bottomMargin = dp(8);
+        canvas.addView(canvasActions, actionBounds);
+        Button fitDesktop = canvasAction(canvasActions, "适应屏幕", viewport::resetZoom);
+        if (!control) fitDesktop.setTooltipText("按住鼠标左键或用方向键平移，按 0 适应屏幕");
+        viewport.zoomChanged = scale -> {
+            if (scale > 1) {
+                fitDesktop.setText(Math.round(scale * 100) + "% · 适应屏幕");
+                fitDesktop.setVisibility(View.VISIBLE);
+            } else {
+                boolean restoreFocus = fitDesktop.hasFocus();
+                fitDesktop.setVisibility(View.GONE);
+                if (restoreFocus) (control && active.hostInputEnabled ? video : viewport).requestFocus();
+            }
+        };
         DesktopPointer pointer = new DesktopPointer(active, viewport);
         if (control) {
+            addCancelTextAction(canvasActions, active, video);
             desktopPointer = pointer;
             pointer.trackpad(prefs.getBoolean("trackpad", false));
-            pointer.attach(video);
+            Button releaseMouse = canvasAction(canvasActions, "释放鼠标 · Esc", video::releasePointerCapture);
+            pointer.attach(video, captured -> releaseMouse.setVisibility(captured ? View.VISIBLE : View.GONE));
             pointer.setMousePadLeft(prefs.getBoolean("virtualMouseLeft", false));
             if (prefs.getBoolean("showVirtualMouse", false)) pointer.toggleMousePad(canvas);
-            desktopKeyboard = new DesktopKeyboard(active, video);
             gamepad = new GamepadMapping(this, active, pointer);
         }
         LinearLayout bar = new LinearLayout(this);
-        bar.setBackgroundColor(0xff22262d);
+        bar.setBaselineAligned(false);
+        bar.setBackgroundColor(0xff101925);
+        bar.setPadding(dp(3), dp(3), dp(3), dp(3));
         page.addView(bar);
         sessionBar = bar;
         Button handle =
@@ -2035,15 +2686,75 @@ public final class MainActivity extends Activity {
         autoHideToolbar = prefs.getBoolean("autoHideToolbar", false);
         resetToolbarTimer();
         if (control) {
-            toolbarAction(bar, "展示所有窗口", R.drawable.toolbar_windows, () -> systemAction(active, 1));
-            toolbarAction(bar, "显示桌面", R.drawable.toolbar_desktop, () -> systemAction(active, 0));
-            toolbarAction(bar, "键盘", R.drawable.toolbar_keyboard, () -> new ScreenKeyboard(this, active));
+            Button mode = toolbarAction(bar, pointer.modeName(), R.drawable.toolbar_pointer,
+                    () -> togglePointerMode(pointer));
+            pointer.modeChanged = () -> {
+                toolbarTitle(mode, pointer.modeName());
+                String next = pointer.trackpad ? "屏幕触控" : "鼠标指针";
+                mode.setContentDescription(pointer.modeName() + "，点按切换到" + next);
+                mode.setTooltipText("切换到" + next);
+            };
+            pointer.modeChanged.run();
+            Button windows = toolbarAction(bar, "展示所有窗口", R.drawable.toolbar_windows, () -> systemAction(active, 1));
+            Button desktop = toolbarAction(bar, "显示桌面", R.drawable.toolbar_desktop, () -> systemAction(active, 0));
+            Button back = toolbarAction(bar, "远端返回", R.drawable.toolbar_back,
+                    () -> active.key(hbb.MessageOuterClass.ControlKey.Escape));
+            Button keyboard = toolbarAction(bar, "键盘", R.drawable.toolbar_keyboard, () -> new ScreenKeyboard(this, active, viewport));
+            kernelMenu.watch(bar, () -> {
+                String platform = active.peerInfo.getPlatform();
+                boolean android = "Android".equalsIgnoreCase(platform);
+                int computerAction = !platform.isEmpty() && !android ? View.VISIBLE : View.GONE;
+                windows.setVisibility(computerAction);
+                desktop.setVisibility(computerAction);
+                boolean enabled = active.hostInputEnabled;
+                View target = enabled ? video : viewport;
+                if (desktopInput != target) {
+                    if (!enabled) {
+                        pointer.suspendInput();
+                        gamepad.focusLost();
+                    }
+                    boolean showOverlay = enabled && !isInPictureInPictureMode();
+                    pointer.showInputOverlay(showOverlay);
+                    gamepad.showInputOverlay(showOverlay);
+                    viewport.setWatchNavigation(!enabled);
+                    desktopInput = target;
+                }
+                int inputAction = enabled ? View.VISIBLE : View.GONE;
+                back.setVisibility(android ? inputAction : View.GONE);
+                mode.setVisibility(inputAction);
+                keyboard.setVisibility(inputAction);
+            });
         }
         returnToTerminal = toolbarAction(bar, "终端", R.drawable.toolbar_terminal, () -> {
             if (id.equals(terminalDevice)) terminalDialog.show();
         });
         returnToTerminal.setVisibility(id.equals(terminalDevice) ? View.VISIBLE : View.GONE);
         toolbarAction(bar, "操作", R.drawable.toolbar_controls, () -> sessionOptions(active, id, name, pointer, canvas));
+        Runnable focusToolbar = () -> {
+            if (control) pointer.suspendInput();
+            if (!bar.isShown()) handle.performClick();
+            for (int index = 0; index < bar.getChildCount(); index++) {
+                View action = bar.getChildAt(index);
+                if (action.isShown() && action.requestFocusFromTouch()) break;
+            }
+        };
+        if (control) {
+            desktopKeyboard = new DesktopKeyboard(active, video, focusToolbar);
+            pointer.keyboard = desktopKeyboard;
+        }
+        viewport.focusToolbar = focusToolbar;
+        View.OnKeyListener returnToPicture = (v, code, event) -> {
+            if (code != KeyEvent.KEYCODE_ESCAPE) return false;
+            if (event.getAction() == KeyEvent.ACTION_UP && !event.isCanceled()) {
+                (control && active.hostInputEnabled ? video : viewport).requestFocus();
+                resetToolbarTimer();
+            }
+            return true;
+        };
+        handle.setOnKeyListener(returnToPicture);
+        displaySwitcher.setOnKeyListener(returnToPicture);
+        for (int index = 0; index < bar.getChildCount(); index++)
+            bar.getChildAt(index).setOnKeyListener(returnToPicture);
         LinearLayout desktopPage = page;
         desktopPage.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
             boolean side = getResources().getConfiguration().orientation
@@ -2056,30 +2767,143 @@ public final class MainActivity extends Activity {
             bar.setLayoutParams(new LinearLayout.LayoutParams(side ? dp(80) : -1, side ? -1 : -2));
             // In portrait, actions run left to right. The side rail starts with the control menu.
             for (int i = bar.getChildCount() - 1; i >= 0; i--) {
-                View button = bar.getChildAt(i);
-                button.setLayoutParams(new LinearLayout.LayoutParams(side ? -1 : 0, side ? 0 : dp(52), 1));
+                Button button = (Button) bar.getChildAt(i);
+                toolbarTitle(button, (String) button.getTag());
+                button.setLayoutParams(new LinearLayout.LayoutParams(side ? -1 : 0, side ? 0 : toolbarButtonHeight(), 1));
                 bar.bringChildToFront(button);
             }
         });
     }
 
+    private void watchRetryAvailability(AlertDialog retry, String id, String reason) {
+        TextView message = retry.findViewById(android.R.id.message);
+        java.util.function.Consumer<JSONArray> update = devices -> {
+            String status = "";
+            if (devices != null) {
+                status = "设备已从列表中移除";
+                for (int i = 0; i < devices.length(); i++) {
+                    JSONObject device = devices.optJSONObject(i);
+                    if (device == null || !id.equals(device.optString("id"))) continue;
+                    if (!device.optBoolean("online")) status = "设备当前离线";
+                    else if (!device.optBoolean("sharing")) status = "设备当前未开启共享";
+                    else status = "";
+                    break;
+                }
+            }
+            String text = status.isEmpty() ? reason : reason + "\n\n" + status;
+            if (!android.text.TextUtils.equals(text, message.getText())) retry.setMessage(text);
+            retry.getButton(AlertDialog.BUTTON_POSITIVE).setEnabled(status.isEmpty());
+        };
+        retryAvailability = update;
+        retry.setOnDismissListener(d -> {
+            if (retryAvailability == update) retryAvailability = null;
+        });
+    }
+
+    private void addCancelTextAction(LinearLayout actions, DesktopSession active, View video) {
+        Button stop = canvasAction(actions, "停止发送文字", active::cancelText);
+        stop.setTooltipText("按 Esc 或点击远端画面也可停止发送");
+        Runnable show = () -> stop.setVisibility(View.VISIBLE);
+        active.textSendingChanged = sending -> {
+            if (sending) {
+                // Short messages finish before a stop control would be useful.
+                stop.postDelayed(show, 250);
+            } else {
+                stop.removeCallbacks(show);
+                boolean restoreFocus = stop.hasFocus();
+                stop.setVisibility(View.GONE);
+                if (restoreFocus) video.requestFocus();
+            }
+        };
+    }
+
+    private Button canvasAction(LinearLayout actions, String title, Runnable action) {
+        Button button = button(title, action);
+        button.setVisibility(View.GONE);
+        button.setTextSize(14);
+        button.setTextColor(Color.WHITE);
+        button.setPadding(dp(16), 0, dp(16), 0);
+        button.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x44ffffff), rounded(0xe634414f, 24), null));
+        LinearLayout.LayoutParams bounds = new LinearLayout.LayoutParams(-2, -2);
+        bounds.topMargin = dp(4);
+        actions.addView(button, bounds);
+        return button;
+    }
+
+    private void togglePointerMode(DesktopPointer pointer) {
+        pointer.trackpad(!pointer.trackpad);
+        prefs.edit().putBoolean("trackpad", pointer.trackpad).apply();
+        String hint = pointer.trackpad ? "单指移动指针，双指滚动" : "轻点操作，按住拖动，双指缩放";
+        Toast.makeText(this, hint, Toast.LENGTH_SHORT).show();
+    }
+
+    private void toolbarTitle(Button button, String title) {
+        button.setTag(title);
+        String label = title.equals("展示所有窗口") ? "窗口总览" : title;
+        android.content.res.Configuration config = getResources().getConfiguration();
+        boolean shortRail = config.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                && config.screenHeightDp < 320;
+        boolean narrowCell = button.getWidth() > 0 && button.getWidth() < dp(56);
+        if (shortRail || config.fontScale > 1.15f || narrowCell) {
+            switch (title) {
+                case "展示所有窗口": label = "窗口"; break;
+                case "显示桌面": label = "桌面"; break;
+                case "屏幕触控": label = "触控"; break;
+                case "鼠标指针": label = "指针"; break;
+                case "多点触控": label = "多点"; break;
+                case "远端返回": label = "返回"; break;
+            }
+        }
+        if (!label.contentEquals(button.getText())) button.setText(label);
+    }
+
+    private int toolbarButtonHeight() {
+        android.content.res.Configuration config = getResources().getConfiguration();
+        if (config.fontScale <= 1.15f && config.screenWidthDp >= 340) return dp(52);
+        android.graphics.Paint text = new android.graphics.Paint();
+        text.setTextSize(android.util.TypedValue.applyDimension(android.util.TypedValue.COMPLEX_UNIT_SP,
+                12, getResources().getDisplayMetrics()));
+        android.graphics.Paint.FontMetricsInt metrics = text.getFontMetricsInt();
+        return Math.max(dp(52), dp(32) + 2 * (metrics.bottom - metrics.top));
+    }
+
     private Button toolbarAction(LinearLayout bar, String title, int icon, Runnable action) {
         Button button = button(title, action);
-        button.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x33ffffff), null, null));
-        button.setTextColor(Color.WHITE);
+        toolbarTitle(button, title);
+        button.setContentDescription(title);
+        button.setTooltipText(title);
+        android.graphics.drawable.StateListDrawable focus = new android.graphics.drawable.StateListDrawable();
+        boolean menu = icon == R.drawable.toolbar_controls;
+        boolean mode = icon == R.drawable.toolbar_pointer;
+        GradientDrawable focused = rounded(0xff324d6b, 12);
+        focused.setStroke(dp(2), 0xffa7ceff);
+        focus.addState(new int[]{android.R.attr.state_focused}, focused);
+        focus.addState(new int[0], rounded(menu ? 0xff315bb1 : mode ? 0xff293d54 : 0xff1c2939, 12));
+        button.setStateListAnimator(null);
+        button.setBackground(new android.graphics.drawable.InsetDrawable(
+                new android.graphics.drawable.RippleDrawable(
+                        android.content.res.ColorStateList.valueOf(0x44ffffff), focus, null),
+                dp(2), dp(1), dp(2), dp(1)));
+        button.setTextColor(menu ? Color.WHITE : 0xffe2ebf5);
         button.setMinWidth(0);
-        button.setSingleLine();
+        button.setMaxLines(2);
+        button.setGravity(Gravity.CENTER);
         button.setTextSize(12);
         button.setAutoSizeTextTypeUniformWithConfiguration(10, 12, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
-        button.setPadding(0, dp(4), 0, dp(2));
+        int cellHeight = toolbarButtonHeight();
+        button.setPadding(dp(2), dp(4), dp(2), dp(2));
         button.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
+            if (r - l != or - ol) toolbarTitle(button, (String) button.getTag());
             if (b - t == ob - ot) return;
-            int inset = Math.max(0, (b - t - dp(52)) / 2);
-            button.setPadding(0, inset + dp(4), 0, inset + dp(2));
+            int inset = Math.max(0, (b - t - toolbarButtonHeight()) / 2);
+            button.setPadding(dp(2), inset + dp(4), dp(2), inset + dp(2));
         });
-        button.setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0);
-        bar.addView(button, new LinearLayout.LayoutParams(0, dp(52), 1));
+        android.graphics.drawable.Drawable glyph = getDrawable(icon).mutate();
+        glyph.setTint(mode ? 0xffb8d6ff : menu ? Color.WHITE : 0xffd6e3f2);
+        glyph.setBounds(0, 0, dp(21), dp(21));
+        button.setCompoundDrawables(null, glyph, null, null);
+        bar.addView(button, new LinearLayout.LayoutParams(0, cellHeight, 1));
         return button;
     }
 
@@ -2136,29 +2960,115 @@ public final class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (!focused && session != null) session.cancelText();
         if (!focused && desktopKeyboard != null) desktopKeyboard.release();
         if (!focused && gamepad != null) gamepad.focusLost();
         if (focused) sendLocalClipboard();
     }
 
     @Override
+    public boolean dispatchTouchEvent(MotionEvent event) {
+        DesktopPointer pointer = desktopPointer;
+        int action = event.getActionMasked();
+        if (pointer == null || (event.getFlags() & MotionEvent.FLAG_CANCELED) == 0
+                || (action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_POINTER_UP))
+            return super.dispatchTouchEvent(event);
+        // Splitting a MotionEvent between child views can drop FLAG_CANCELED.
+        pointer.canceledFinger = event.getPointerId(event.getActionIndex());
+        try {
+            return super.dispatchTouchEvent(event);
+        } finally {
+            pointer.canceledFinger = -1;
+        }
+    }
+
+    @Override
+    public boolean onKeyShortcut(int keyCode, KeyEvent event) {
+        if (deviceSearch != null && deviceSearch.isShown() && keyCode == KeyEvent.KEYCODE_F
+                && event.hasModifiers(KeyEvent.META_CTRL_ON)) {
+            deviceSearch.requestFocus();
+            View editor = deviceSearch.findFocus();
+            if (editor instanceof EditText) ((EditText) editor).selectAll();
+            return true;
+        }
+        return super.onKeyShortcut(keyCode, event);
+    }
+
+    @Override
+    public void onProvideKeyboardShortcuts(java.util.List<KeyboardShortcutGroup> groups, Menu menu, int deviceId) {
+        super.onProvideKeyboardShortcuts(groups, menu, deviceId);
+        if (deviceSearch != null && deviceSearch.isShown()) {
+            KeyboardShortcutGroup devices = new KeyboardShortcutGroup("我的设备");
+            devices.addItem(new KeyboardShortcutInfo("查找设备", KeyEvent.KEYCODE_F, KeyEvent.META_CTRL_ON));
+            if (deviceSearch.findFocus() instanceof EditText && deviceSearch.getQuery().length() > 0)
+                devices.addItem(new KeyboardShortcutInfo("清空设备搜索", KeyEvent.KEYCODE_ESCAPE, 0));
+            groups.add(devices);
+        }
+        View focus = getCurrentFocus();
+        if (session == null || focus == null || filePage != null) return;
+        if (focus == displaySwitcher) {
+            KeyboardShortcutGroup monitors = new KeyboardShortcutGroup("切换显示屏");
+            monitors.addItem(new KeyboardShortcutInfo("上一块显示屏", KeyEvent.KEYCODE_PAGE_UP, 0));
+            monitors.addItem(new KeyboardShortcutInfo("下一块显示屏", KeyEvent.KEYCODE_PAGE_DOWN, 0));
+            monitors.addItem(new KeyboardShortcutInfo("返回画面", KeyEvent.KEYCODE_ESCAPE, 0));
+            groups.add(monitors);
+            return;
+        }
+        boolean controlling = session.control && session.hostInputEnabled;
+        if (focus == toolbarHandle || (sessionBar != null && focus.getParent() == sessionBar)) {
+            KeyboardShortcutGroup toolbar = new KeyboardShortcutGroup(controlling ? "远程控制" : "观看模式");
+            toolbar.addItem(new KeyboardShortcutInfo(controlling ? "返回远控画面" : "返回观看画面",
+                    KeyEvent.KEYCODE_ESCAPE, 0));
+            groups.add(toolbar);
+            return;
+        }
+        if (controlling) {
+            KeyboardShortcutGroup controls = new KeyboardShortcutGroup("远程控制");
+            if (focus instanceof SurfaceView) {
+                controls.addItem(new KeyboardShortcutInfo("进入工具栏", KeyEvent.KEYCODE_F6,
+                        DesktopKeyboard.TOOLBAR_MODIFIERS));
+                if (session.isSendingText())
+                    controls.addItem(new KeyboardShortcutInfo("停止发送文字", KeyEvent.KEYCODE_ESCAPE, 0));
+                else if (focus.hasPointerCapture())
+                    controls.addItem(new KeyboardShortcutInfo("释放鼠标", KeyEvent.KEYCODE_ESCAPE, 0));
+            }
+            if (!controls.getItems().isEmpty()) groups.add(controls);
+            return;
+        }
+        if (!(focus instanceof DesktopViewport)) return;
+        KeyboardShortcutGroup navigation = new KeyboardShortcutGroup("观看模式");
+        navigation.addItem(new KeyboardShortcutInfo("进入工具栏", KeyEvent.KEYCODE_F6, 0));
+        navigation.addItem(new KeyboardShortcutInfo("放大画面", KeyEvent.KEYCODE_EQUALS, 0));
+        navigation.addItem(new KeyboardShortcutInfo("缩小画面", KeyEvent.KEYCODE_MINUS, 0));
+        navigation.addItem(new KeyboardShortcutInfo("适应屏幕", KeyEvent.KEYCODE_0, 0));
+        navigation.addItem(new KeyboardShortcutInfo("放大后向左查看", KeyEvent.KEYCODE_DPAD_LEFT, 0));
+        navigation.addItem(new KeyboardShortcutInfo("放大后向右查看", KeyEvent.KEYCODE_DPAD_RIGHT, 0));
+        navigation.addItem(new KeyboardShortcutInfo("放大后向上查看", KeyEvent.KEYCODE_DPAD_UP, 0));
+        navigation.addItem(new KeyboardShortcutInfo("放大后向下查看", KeyEvent.KEYCODE_DPAD_DOWN, 0));
+        groups.add(navigation);
+    }
+
+    @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent event) {
-        if (filePage == null && gamepad != null && hasWindowFocus() && gamepad.button(event)) return true;
+        if (filePage == null && gamepad != null && session != null && session.hostInputEnabled
+                && hasWindowFocus() && gamepad.button(event)) return true;
         return super.dispatchKeyEvent(event);
     }
 
     @Override
     public boolean dispatchGenericMotionEvent(MotionEvent event) {
-        if (filePage == null && gamepad != null && hasWindowFocus() && gamepad.motion(event)) return true;
+        if (filePage == null && gamepad != null && session != null && session.hostInputEnabled
+                && hasWindowFocus() && gamepad.motion(event)) return true;
         return super.dispatchGenericMotionEvent(event);
     }
 
-    private void peripherals() {
-        GamepadMapping mapping = gamepad;
-        if (mapping == null) return;
-        PeripheralDialog.show(this, page, main, mapping, () -> {
-            if (gamepad == mapping) mapping.settings();
-        });
+    private void peripherals(DesktopSession active, DesktopPointer pointer) {
+        if (session != active || gamepad == null) return;
+        Runnable parent = optionsParent;
+        Runnable reopen = () -> withOptionsParent(parent, () -> peripherals(active, pointer));
+        PeripheralDialog.show(this, page, main, gamepad, pointer,
+                () -> withOptionsParent(reopen, () -> microphoneOptions(active)),
+                () -> { if (session == active && parent != null) parent.run(); });
     }
 
     private final java.util.ArrayList<Dialog> desktopDialogs = new java.util.ArrayList<>();
@@ -2279,7 +3189,7 @@ public final class MainActivity extends Activity {
                     if (session != active) return;
                     if (index == (active.control ? 20 : 7)) {
                         String guide;
-                        if (!active.control) guide = "双指张开或捏合可缩放画面。放大后，双指同向滑动可查看其他区域。";
+                        if (!active.control || !active.hostInputEnabled) guide = "双指张开或捏合可缩放画面。放大后，单指拖动画面即可查看其他区域。使用外接触控板时，用双指滑动。\n\n使用鼠标时，滚动滚轮可在指针位置缩放，按住左键拖动可平移画面。点「适应屏幕」恢复全景。\n\n键盘按 + 或 − 缩放，方向键移动视野，0 恢复全景。F6 进入工具栏，Esc 返回画面。";
                         else if (pointer.tablet) guide = "每个触点都会传给远端。用一根或多根手指操作，手势效果由远端应用决定。";
                         else if (pointer.trackpad) guide = "单指滑动移动指针，轻点左击，长按右击。\n\n" + pointer.windowGestureHint() + "抬手松开窗口。原地快速点两下是双击。\n\n长距离拖动时，打开「虚拟鼠标」，一指按住「左键」，另一指可在画面上反复滑动。松开左键即可放下窗口。\n\n双指同向滑动可滚动页面。";
                         else guide = "轻点可在该位置左击，按住并移动可拖拽。\n\n双指张开或捏合可缩放画面，放大后双指同向滑动可移动视野。";
@@ -2322,8 +3232,8 @@ public final class MainActivity extends Activity {
                             active.setMuted(!active.muted);
                             break;
                         case 4:
-                            reconnectDesktop = settings -> desktop(id, name, !active.control, -1,
-                                    active.forceRelay, null, settings);
+                            reconnectDesktop = (settings, position) -> desktop(id, name, !active.control, -1,
+                                    active.forceRelay, null, settings, position);
                             active.close();
                             break;
                         case 5:
@@ -2331,28 +3241,24 @@ public final class MainActivity extends Activity {
                                 leaveDesktop(active);
                                 break;
                             }
-                            pointer.trackpad(!pointer.trackpad);
-                            prefs.edit().putBoolean("trackpad", pointer.trackpad).apply();
-                            if (pointer.trackpad)
-                                Toast.makeText(this, "单指移动，双指滚动，双击按住可拖拽", Toast.LENGTH_LONG)
-                                        .show();
+                            togglePointerMode(pointer);
                             break;
                         case 6:
-                            options(
-                                    "外设",
-                                    pointer.supportsCapture()
-                                            ? new String[] {"连接的设备与手柄映射", "麦克风", "捕获外接鼠标（Esc 释放）"}
-                                            : new String[] {"连接的设备与手柄映射", "麦克风"},
-                                    n -> {
-                                        if (n == 0) peripherals();
-                                        else if (n == 1) microphoneOptions(active);
-                                        else pointer.capture();
-                                    });
+                            peripherals(active, pointer);
                             break;
                         case 7:
                             securityOptions(active);
                             break;
                         case 8:
+                            if ("Android".equalsIgnoreCase(active.peerInfo.getPlatform())) {
+                                options("系统快捷操作", new String[] {"远端返回"},
+                                        n -> active.key(hbb.MessageOuterClass.ControlKey.Escape));
+                                break;
+                            }
+                            if (active.peerInfo.getPlatform().isEmpty()) {
+                                Toast.makeText(this, "正在获取主机信息", Toast.LENGTH_SHORT).show();
+                                break;
+                            }
                             java.util.ArrayList<String> actions =
                                     new java.util.ArrayList<>(
                                             java.util.Arrays.asList(
@@ -2364,10 +3270,19 @@ public final class MainActivity extends Activity {
                                                     "重启远程电脑"));
                             if (active.peerInfo.getMeetdeskShutdownSupported())
                                 actions.add("关闭远程电脑");
+                            boolean windows = "Windows".equalsIgnoreCase(active.peerInfo.getPlatform());
+                            if (windows) actions.add(0, "打开运行窗口 · Win + R");
                             options(
                                     "系统快捷操作",
                                     actions.toArray(new String[0]),
-                                    n -> systemAction(active, n));
+                                    n -> {
+                                        if (windows && n == 0) {
+                                            active.shortcut(hbb.MessageOuterClass.KeyEvent.newBuilder().setChr('r'),
+                                                    hbb.MessageOuterClass.ControlKey.Meta);
+                                        } else {
+                                            systemAction(active, windows ? n - 1 : n);
+                                        }
+                                    });
                             break;
                         case 24:
                             gamepad.selectLayout(canvas);
@@ -2557,7 +3472,7 @@ public final class MainActivity extends Activity {
         update.run();
     }
 
-    private void decoderOptions(DesktopSession active) {
+    private AlertDialog decoderOptions(DesktopSession active) {
         boolean current = active == null ? prefs.getBoolean("softwareDecode", false) : active.softwareDecode;
         AlertDialog dialog = withDisplayBack(new AlertDialog.Builder(this)
                 .setTitle("解码方式")
@@ -2569,33 +3484,27 @@ public final class MainActivity extends Activity {
                     picker.dismiss();
                 }), active).show();
         if (active != null) trackDesktopDialog(dialog);
+        return dialog;
     }
 
     private void chooseDisplay(DesktopSession active) {
-        java.util.List<hbb.MessageOuterClass.DisplayInfo> screens =
-                active.peerInfo.getDisplaysList();
-        String[] displays = new String[screens.size()];
-        for (int i = 0; i < displays.length; i++) {
-            hbb.MessageOuterClass.DisplayInfo screen = screens.get(i);
-            displays[i] =
-                    "显示屏 "
-                            + (i + 1)
-                            + " · "
-                            + screen.getWidth()
-                            + " × "
-                            + screen.getHeight()
-                            + (screen.getMeetdeskRefreshRate() > 0 ? " · " + screen.getMeetdeskRefreshRate() + " Hz" : "")
-                            + (i == active.currentDisplay ? " · 当前" : "");
-            if (!screen.getFriendlyName().isEmpty())
-                displays[i] += "\n" + screen.getFriendlyName();
-        }
-        options("显示屏", displays, indexToSelect -> {
+        DisplaySwitcher.Choices choices = new DisplaySwitcher.Choices(active);
+        AlertDialog picker = withDisplayBack(new AlertDialog.Builder(this)
+                .setTitle("显示屏").setAdapter(choices, null), active).create();
+        showSessionMenu(picker);
+        trackDesktopDialog(picker);
+        ListView list = picker.getListView();
+        displayMenus.watch(list, choices::refresh);
+        list.setOnItemClickListener((parent, row, index, itemId) -> {
+            if (session != active || displaySwitcher == null) return;
             java.util.List<hbb.MessageOuterClass.DisplayInfo> latest = active.peerInfo.getDisplaysList();
-            if (!screens.equals(latest)) {
+            if (index < 0 || index >= latest.size() || !latest.get(index).equals(row.getTag())) {
+                choices.refresh();
                 Toast.makeText(this, "显示器列表已更新，请重新选择", Toast.LENGTH_SHORT).show();
                 return;
             }
-            if (indexToSelect != active.currentDisplay) active.selectDisplay(indexToSelect);
+            picker.dismiss();
+            displaySwitcher.requestDisplay(index);
         });
     }
 
@@ -2609,8 +3518,8 @@ public final class MainActivity extends Activity {
             network.setNeutralButton(
                     active.forceRelay ? "恢复自动连接" : "本次仅使用中继",
                     (d, w) -> {
-                        reconnectDesktop = settings -> desktop(id, name, active.control, -1,
-                                !active.forceRelay, null, settings);
+                        reconnectDesktop = (settings, position) -> desktop(id, name, active.control, -1,
+                                !active.forceRelay, null, settings, position);
                         active.close();
                     });
         AlertDialog dialog = withDisplayBack(network, active).create();
@@ -2874,11 +3783,11 @@ public final class MainActivity extends Activity {
             main.removeCallbacks(hideToolbar);
             if (desktopPointer != null) {
                 if (small) desktopPointer.suspendInput();
-                desktopPointer.showInputOverlay(!small);
+                desktopPointer.showInputOverlay(!small && session.hostInputEnabled);
             }
             if (gamepad != null) {
                 if (small) gamepad.focusLost();
-                gamepad.showInputOverlay(!small);
+                gamepad.showInputOverlay(!small && session.hostInputEnabled);
             }
             toolbarHandle.setVisibility(View.GONE);
             sessionBar.setVisibility(small ? View.GONE : View.VISIBLE);
@@ -2892,12 +3801,14 @@ public final class MainActivity extends Activity {
     protected void onStart() {
         super.onStart();
         foreground = true;
+        ShareService.observe(refreshSharing);
         refresh();
     }
 
     @Override
     protected void onStop() {
         foreground = false;
+        ShareService.removeObserver(refreshSharing);
         if (!pickingFile) resumeDesktopAfterFiles = null;
         returnToDevice = null;
         if (detailsDialog != null) detailsDialog.dismiss();
@@ -2931,6 +3842,7 @@ public final class MainActivity extends Activity {
         account = null;
         stopSharing();
         if (old != null) io.execute(() -> logout(old));
+        wallpaperIo.shutdownNow();
         io.shutdown();
         stopClipboard();
         if (gamepad != null) gamepad.close();

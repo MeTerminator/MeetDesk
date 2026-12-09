@@ -255,7 +255,10 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     }
 
 
+    private boolean inputOverlayAllowed = true;
+
     void showInputOverlay(boolean show) {
+        inputOverlayAllowed = show;
         if (overlay != null) overlay.setVisibility(show ? android.view.View.VISIBLE : android.view.View.GONE);
     }
 
@@ -272,6 +275,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
             return;
         }
         overlay = new ScreenKeyLayout(ui, prefs, layoutPrefix(currentLayout()), () -> releaseDeviceKeys(-1));
+        showInputOverlay(inputOverlayAllowed);
         overlay.setMotionEventSplittingEnabled(true);
         canvas.addView(overlay, new android.widget.FrameLayout.LayoutParams(-1, -1));
         if (swipePadEnabled()) {

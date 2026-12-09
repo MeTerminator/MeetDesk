@@ -28,11 +28,17 @@ final class HostTransport implements AutoCloseable {
 
         void keyframe();
 
+        boolean acceptsInput();
+
+        void key(KeyEvent event);
+
         void pointer(MouseEvent event);
+
+        void endPointerInput();
 
         void status(String status);
 
-        void stop();
+        void stop(String reason);
     }
 
     private final Account account;
@@ -56,6 +62,7 @@ final class HostTransport implements AutoCloseable {
     private volatile long verified;
     private volatile JSONArray grants = new JSONArray();
     private boolean requested;
+    private final SharingStatus sharingStatus = new SharingStatus();
     private final String relay, signal, registration;
     private volatile long registered;
     private final Object updates = new Object();
@@ -126,7 +133,7 @@ final class HostTransport implements AutoCloseable {
                                 "meetdesk-direct-host")
                         .start();
             } catch (IOException e) {
-                if (!closed) screen.stop();
+                if (!closed) screen.stop("共享连接已中断");
             }
         }
     }
@@ -252,9 +259,9 @@ final class HostTransport implements AutoCloseable {
             if (online && !requested) {
                 account.enableSharing(this);
                 requested = true;
-                screen.status("已共享屏幕");
+                screen.status(sharingStatus.label());
             } else if (requested && !state.optBoolean("sharing")) {
-                screen.stop();
+                screen.stop("账号已停止共享本机屏幕");
                 return;
             }
             grants = state.getJSONArray("grants");
@@ -267,7 +274,7 @@ final class HostTransport implements AutoCloseable {
                     entry.getKey().close();
             }
         } catch (Exception e) {
-            screen.stop();
+            if (!closed) screen.stop("无法与账号服务保持连接，共享已停止");
         }
     }
 
@@ -326,7 +333,43 @@ final class HostTransport implements AutoCloseable {
         }
     }
 
+    // The host accepts one screen session and multiple independent tool sessions.
+    static final class SharingStatus {
+        private static final String CONTROLLING = "同账号设备正在控制";
+        private static final String VIEWING = "同账号设备正在观看";
+        private String screenActivity;
+
+        static String withoutInput(String status) {
+            // A connection update queued before revocation may still say "controlling".
+            if (status.startsWith(CONTROLLING)) status = VIEWING + status.substring(CONTROLLING.length());
+            return status + " · 远程输入已关闭";
+        }
+        private int tools;
+
+        void connected(boolean video, boolean input) {
+            if (video) screenActivity = input ? CONTROLLING : VIEWING;
+            else tools++;
+        }
+
+        void disconnected(boolean video) {
+            if (video) screenActivity = null;
+            else tools--;
+        }
+
+        String label() {
+            if (screenActivity == null) return tools == 0 ? "已共享屏幕" : "同账号设备正在使用远程工具";
+            return tools == 0 ? screenActivity : screenActivity + "，并有远程工具连接";
+        }
+    }
+
+    private static void notifyViewOnly(Wire wire) throws IOException {
+        wire.send(Message.newBuilder().setMisc(Misc.newBuilder().setPermissionInfo(
+                PermissionInfo.newBuilder().setPermission(PermissionInfo.Permission.Keyboard)
+                        .setEnabled(false))).build());
+    }
+
     private void serve(Wire wire) throws Exception {
+        boolean announced = false, video = false;
         connections.put(wire, "");
         try {
             if (closed) return;
@@ -344,8 +387,9 @@ final class HostTransport implements AutoCloseable {
                 return;
             }
             String scope = mode(login), leaseId = grant.getString("id");
-            boolean video = scope.equals("control");
-            boolean input = video && grant.getString("mode").equals("control");
+            video = scope.equals("control");
+            boolean control = video && grant.getString("mode").equals("control");
+            boolean input = control && screen.acceptsInput();
             connections.put(wire, leaseId);
             DisplayInfo display =
                     DisplayInfo.newBuilder()
@@ -359,7 +403,7 @@ final class HostTransport implements AutoCloseable {
                     PeerInfo.newBuilder()
                             .setPlatform("Android")
                             .setPlatformAdditions("{\"meetdesk_download_offsets\":true}")
-                            .setMeetdeskWakeSupported(input)
+                            .setMeetdeskWakeSupported(control)
                             .setHostname(android.os.Build.MODEL)
                             .setUsername("Android")
                             .setVersion("1.4.7")
@@ -384,6 +428,9 @@ final class HostTransport implements AutoCloseable {
                             Message.newBuilder()
                                     .setLoginResponse(LoginResponse.newBuilder().setPeerInfo(info))
                                     .build());
+                    if (!input) {
+                        notifyViewOnly(wire);
+                    }
                     sessionId = leaseId;
                     audioEnabled = login.getOption().getDisableAudioValue() != 2;
                     viewer = wire;
@@ -396,16 +443,32 @@ final class HostTransport implements AutoCloseable {
                                 .build());
             wire.hostTimeout();
             if (video) screen.keyframe();
-            screen.status(video ? (input ? "同账号设备正在控制" : "同账号设备正在观看") : "同账号设备正在使用远程工具");
+            synchronized (this) {
+                if (closed) return;
+                sharingStatus.connected(video, input);
+                announced = true;
+                screen.status(sharingStatus.label());
+            }
             Thread ping =
                     new Thread(
                             () -> {
                                 try {
+                                    boolean reportedInput = input;
                                     while (!Thread.currentThread().isInterrupted()) {
                                         Thread.sleep(3500);
                                         if (!live(leaseId)) {
                                             wire.close();
                                             return;
+                                        }
+                                        if (reportedInput && !screen.acceptsInput()) {
+                                            reportedInput = false;
+                                            notifyViewOnly(wire);
+                                            synchronized (HostTransport.this) {
+                                                if (viewer == wire) {
+                                                    sharingStatus.connected(true, false);
+                                                    screen.status(sharingStatus.label());
+                                                }
+                                            }
                                         }
                                         wire.send(
                                                 Message.newBuilder()
@@ -437,7 +500,7 @@ final class HostTransport implements AutoCloseable {
                     Message m = Message.parseFrom(wire.read());
                     if (!live(leaseId)) break;
                     if (m.hasTestDelay() && m.getTestDelay().getFromClient()) wire.send(m);
-                    if (input && !wakeAttempted && m.hasMisc() && m.getMisc().hasMeetdeskWakeMac()) {
+                    if (control && !wakeAttempted && m.hasMisc() && m.getMisc().hasMeetdeskWakeMac()) {
                         wakeAttempted = true;
                         boolean sent = false;
                         try {
@@ -447,11 +510,10 @@ final class HostTransport implements AutoCloseable {
                         } catch (IOException | IllegalArgumentException ignored) {}
                         wire.send(Message.newBuilder().setMisc(Misc.newBuilder().setMeetdeskWakeSent(sent)).build());
                     }
-                    if (input && m.hasKeyEvent() && TouchService.active != null) {
-                        TouchService service = TouchService.active;
-                        if (service != null) service.key(m.getKeyEvent());
+                    if (input && screen.acceptsInput()) {
+                        if (m.hasKeyEvent()) screen.key(m.getKeyEvent());
+                        if (m.hasMouseEvent()) screen.pointer(m.getMouseEvent());
                     }
-                    if (input && m.hasMouseEvent()) screen.pointer(m.getMouseEvent());
                     if (video && m.hasMisc() && m.getMisc().hasOption()) {
                         int disable = m.getMisc().getOption().getDisableAudioValue();
                         if (disable != 0) audioEnabled = disable != 2;
@@ -470,11 +532,15 @@ final class HostTransport implements AutoCloseable {
             connections.remove(wire);
             synchronized (this) {
                 if (viewer == wire) {
+                    screen.endPointerInput();
                     viewer = null;
                     sessionId = null;
                 }
+                if (announced) {
+                    sharingStatus.disconnected(video);
+                    if (!closed) screen.status(sharingStatus.label());
+                }
             }
-            if (!closed && connections.isEmpty()) screen.status("已共享屏幕");
         }
     }
 

@@ -18,6 +18,24 @@ final class Account {
         InvalidCredentials() { super("账号或密码无效，请重新登录"); }
     }
 
+    static final class ServiceError extends IOException {
+        ServiceError(String method, String path, int code) {
+            super(description(method, path, code));
+        }
+
+        private static String description(String method, String path, int code) {
+            if (code == 401) return "账号登录已失效，请重新登录（401）";
+            if ("POST".equals(method) && "sessions".equals(path)) {
+                if (code == 404) return "无法访问此设备，请返回设备列表刷新（404）";
+                if (code == 409) return "请确认两端在线、主机已开启共享，并关闭已有的同类会话后重试（409）";
+            }
+            if (code == 404 && "GET".equals(method) && path.startsWith("sessions/")
+                    && path.indexOf('/', "sessions/".length()) < 0)
+                return "会话授权已失效，请重新连接（404）";
+            return "账号服务返回 " + code + (code == 409 ? "，设备或会话状态已改变" : "");
+        }
+    }
+
     final String base;
     String token = "", device;
     JSONObject transport;
@@ -77,11 +95,7 @@ final class Account {
             }
             int code = connection.getResponseCode();
             if (code == 401 && path.equals("login")) throw new InvalidCredentials();
-            if (code / 100 != 2)
-                throw new IOException(
-                        "账号服务返回 "
-                                + code
-                                + (code == 401 ? "，请检查账号并重新登录" : code == 409 ? "，设备或会话状态已改变" : ""));
+            if (code / 100 != 2) throw new ServiceError(method, path, code);
             try (InputStream in = connection.getInputStream();
                     ByteArrayOutputStream out = new ByteArrayOutputStream()) {
                 byte[] buffer = new byte[4096];

@@ -27,9 +27,52 @@ public class DesktopKeyboardTest {
         held.down(2, 34, letter, KeyEvent.META_CTRL_RIGHT_ON);
         held.release(null);
         assertEquals(4, sent.size());
-        assertEquals(letter, sent.get(2));
+        assertEquals(letter.toBuilder().addModifiers(ControlKey.RControl).build(), sent.get(2));
         assertEquals(ctrl, sent.get(3));
         assertFalse(held.up(2, 114, 0));
+    }
+
+    @Test
+    public void modifierOnOneKeyboardSurvivesReleaseOfAnotherKeyboard() {
+        java.util.List<MessageOuterClass.KeyEvent> sent = new java.util.ArrayList<>();
+        DesktopKeyboard.HeldKeys held = new DesktopKeyboard.HeldKeys(sent::add);
+        MessageOuterClass.KeyEvent alt =
+                MessageOuterClass.KeyEvent.newBuilder().setControlKey(ControlKey.RAlt).build();
+        MessageOuterClass.KeyEvent tab =
+                MessageOuterClass.KeyEvent.newBuilder().setControlKey(ControlKey.Tab).build();
+        held.down(1, KeyEvent.KEYCODE_ALT_RIGHT, alt, KeyEvent.META_ALT_RIGHT_ON);
+        held.down(2, KeyEvent.KEYCODE_TAB, tab, 0);
+        held.repeat(2, KeyEvent.KEYCODE_TAB, 0);
+        held.release(2);
+        for (int i = 1; i <= 3; i++)
+            assertEquals(Arrays.asList(ControlKey.RAlt), sent.get(i).getModifiersList());
+        held.up(1, KeyEvent.KEYCODE_ALT_RIGHT, 0);
+        assertEquals(alt, sent.get(4));
+        held.down(2, KeyEvent.KEYCODE_TAB, tab, 0);
+        assertTrue(sent.get(5).getModifiersList().isEmpty());
+    }
+
+    @Test
+    public void staleRepeatCannotReviveAReleasedKeyOrBorrowAnotherDevicesPress() {
+        java.util.List<MessageOuterClass.KeyEvent> sent = new java.util.ArrayList<>();
+        DesktopKeyboard.HeldKeys held = new DesktopKeyboard.HeldKeys(sent::add);
+        MessageOuterClass.KeyEvent key = MessageOuterClass.KeyEvent.newBuilder().setChr('a').build();
+        int code = KeyEvent.KEYCODE_A;
+        held.down(1, code, key, 0);
+        held.down(2, code, key, 0);
+        held.release(1);
+        held.repeat(1, code, 0);
+        assertEquals(1, sent.size());
+        held.repeat(2, code, KeyEvent.META_SHIFT_ON);
+        assertEquals(Arrays.asList(ControlKey.Shift), sent.get(1).getModifiersList());
+        assertEquals('a', sent.get(1).getChr());
+        held.release(null);
+        held.repeat(2, code, 0);
+        assertEquals(3, sent.size());
+        assertFalse(held.up(2, code, 0));
+        held.down(2, code, key, 0);
+        assertTrue(held.up(2, code, 0));
+        assertEquals(5, sent.size());
     }
 
     @Test

@@ -16,9 +16,42 @@ import java.nio.ByteBuffer;
 
 public final class ShareService extends Service implements HostTransport.Screen {
     static volatile Account owner;
-    static volatile String state = "";
+    private static ShareService current;
+
+    static boolean canDisableInput() {
+        return current != null && current.acceptsInput();
+    }
+    private static String state = "";
+    // Service lifecycle callbacks and UI observers run on the main thread.
+    private static final java.util.Set<Runnable> observers = new java.util.HashSet<>();
+
+    static void observe(Runnable observer) {
+        observers.add(observer);
+        observer.run();
+    }
+
+    static void removeObserver(Runnable observer) {
+        observers.remove(observer);
+    }
+
+    static String sharingStatus() {
+        if (owner == null) return "";
+        if (state.isEmpty()) return "正在启动共享";
+        return current != null && !current.inputEnabled ? HostTransport.SharingStatus.withoutInput(state) : state;
+    }
+
+    private static void setState(String status) {
+        state = status;
+        for (Runnable observer : observers) observer.run();
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private MediaProjection projection;
+    private final MediaProjection.Callback projectionCallback = new MediaProjection.Callback() {
+        @Override public void onStop() {
+            finishSharing("系统已结束屏幕录制，共享已停止");
+        }
+    };
     private VirtualDisplay display;
     private Surface surface;
     private volatile MediaCodec encoder;
@@ -26,11 +59,17 @@ public final class ShareService extends Service implements HostTransport.Screen 
     private volatile boolean stopped;
     private int width, height;
     private boolean toolsEnabled, shareAudio;
+    private volatile boolean inputEnabled;
     private Thread audioThread;
     private float x, y, startX, startY;
-    private long pressed;
+    private long pressed, nextWheelTime;
+    private Object pointerConnection;
+    private float pendingWheelX, pendingWheelY, wheelAnchorX, wheelAnchorY;
+    private boolean wheelScheduled;
+    private final Runnable sendWheel = this::sendWheelGesture;
 
-    private Notification notification(String status) {
+    private Notification notification() {
+        String status = sharingStatus();
         NotificationManager manager = getSystemService(NotificationManager.class);
         manager.createNotificationChannel(
                 new NotificationChannel("sharing", "屏幕共享", NotificationManager.IMPORTANCE_LOW));
@@ -40,44 +79,58 @@ public final class ShareService extends Service implements HostTransport.Screen 
                         1,
                         new Intent(this, ShareService.class).setAction("stop"),
                         PendingIntent.FLAG_IMMUTABLE);
-        return new Notification.Builder(this, "sharing")
+        Notification.Builder notice = new Notification.Builder(this, "sharing")
+                .setContentIntent(PendingIntent.getActivity(this, 0,
+                        new Intent(this, SharingActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                        PendingIntent.FLAG_IMMUTABLE))
                 .setContentTitle("MeetDesk 屏幕共享")
                 .setContentText(status)
+                .setStyle(new Notification.BigTextStyle().bigText(status))
+                .setOnlyAlertOnce(true)
                 .setSmallIcon(android.R.drawable.ic_menu_view)
-                .setOngoing(true)
-                .addAction(new Notification.Action.Builder(null, "停止共享", stop).build())
+                .setOngoing(true);
+        if (inputEnabled) {
+            PendingIntent viewOnly = PendingIntent.getService(this, 2,
+                    new Intent(this, ShareService.class).setAction("viewOnly"), PendingIntent.FLAG_IMMUTABLE);
+            notice.addAction(new Notification.Action.Builder(null, "关闭远程输入", viewOnly).build());
+        }
+        return notice.addAction(new Notification.Action.Builder(null, "停止共享", stop).build())
                 .build();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent == null || "stop".equals(intent.getAction()) || owner == null) {
-            stopSelf();
+            finishSharing(null);
+            return START_NOT_STICKY;
+        }
+        if ("viewOnly".equals(intent.getAction())) {
+            synchronized (this) {
+                inputEnabled = false;
+                endPointerInput();
+            }
+            setState(state);
+            getSystemService(NotificationManager.class).notify(1, notification());
             return START_NOT_STICKY;
         }
         if (projection != null) return START_NOT_STICKY;
         try {
             shareAudio = intent.getBooleanExtra("audio", false);
+            inputEnabled = intent.getBooleanExtra("input", false);
             toolsEnabled = intent.getBooleanExtra("tools", false);
-            state = "正在连接信令服务";
+            current = this;
+            setState("正在连接信令服务");
             if (Build.VERSION.SDK_INT >= 29)
                 startForeground(
                         1,
-                        notification(state),
+                        notification(),
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION);
-            else startForeground(1, notification(state));
+            else startForeground(1, notification());
             MediaProjectionManager manager = getSystemService(MediaProjectionManager.class);
             projection =
                     manager.getMediaProjection(
                             Activity.RESULT_OK, intent.getParcelableExtra("projection"));
-            projection.registerCallback(
-                    new MediaProjection.Callback() {
-                        @Override
-                        public void onStop() {
-                            stopSelf();
-                        }
-                    },
-                    main);
+            projection.registerCallback(projectionCallback, main);
             Point size = realSize();
             float scale = Math.min(1f, 1600f / Math.max(size.x, size.y));
             width = Math.max(2, Math.round(size.x * scale) & ~1);
@@ -174,15 +227,16 @@ public final class ShareService extends Service implements HostTransport.Screen 
     }
 
     private void fail(Exception error) {
-        main.post(
-                () -> {
-                    android.widget.Toast.makeText(
-                                    this,
-                                    "无法共享屏幕 · " + error.getMessage(),
-                                    android.widget.Toast.LENGTH_LONG)
-                            .show();
-                    stopSelf();
-                });
+        stop("无法共享屏幕 · " + error.getMessage());
+    }
+
+    private synchronized void finishSharing(String reason) {
+        if (stopped) return;
+        stopped = true;
+        HostTransport transport = host;
+        if (transport != null) transport.close();
+        if (reason != null) android.widget.Toast.makeText(this, reason, android.widget.Toast.LENGTH_LONG).show();
+        stopSelf();
     }
 
     private Point realSize() {
@@ -210,10 +264,31 @@ public final class ShareService extends Service implements HostTransport.Screen 
         }
     }
 
-    public void pointer(MouseEvent event) {
+    public boolean acceptsInput() {
+        return inputEnabled && !stopped;
+    }
+
+    public synchronized void key(hbb.MessageOuterClass.KeyEvent event) {
+        TouchService service = TouchService.active;
+        if (acceptsInput() && service != null) service.key(event);
+    }
+
+    public synchronized void pointer(MouseEvent event) {
+        if (!acceptsInput()) return;
         TouchService input = TouchService.active;
+        Object connection = input == null ? null : input.connectionToken;
+        if (pointerConnection != connection) {
+            endPointerInput();
+            pointerConnection = connection;
+        }
         if (input == null || stopped) return;
         int mask = event.getMask();
+        if (mask == 3) {
+            if (pressed == 0) queueWheel(event.getX(), event.getY());
+            return;
+        }
+        // Only absolute movement and primary-button events carry touch coordinates.
+        if (mask != 0 && mask != 9 && mask != 10) return;
         if (mask == 0 || event.getX() != 0 || event.getY() != 0) {
             Point size = realSize();
             float scale = Math.min((float) width / size.x, (float) height / size.y);
@@ -231,6 +306,7 @@ public final class ShareService extends Service implements HostTransport.Screen 
                                     (event.getY() - (height - scale * size.y) / 2) / scale));
         }
         if (mask == 9) {
+            clearWheel();
             startX = x;
             startY = y;
             pressed = SystemClock.elapsedRealtime();
@@ -241,34 +317,79 @@ public final class ShareService extends Service implements HostTransport.Screen 
         }
     }
 
+    private void queueWheel(int dx, int dy) {
+        if (dx == 0 && dy == 0) return;
+        ViewConfiguration config = ViewConfiguration.get(this);
+        pendingWheelX -= dx * config.getScaledHorizontalScrollFactor();
+        pendingWheelY += dy * config.getScaledVerticalScrollFactor();
+        wheelAnchorX = x;
+        wheelAnchorY = y;
+        if (!wheelScheduled) {
+            wheelScheduled = true;
+            main.postAtTime(sendWheel, Math.max(nextWheelTime, SystemClock.uptimeMillis()));
+        }
+    }
+
+    private synchronized void sendWheelGesture() {
+        wheelScheduled = false;
+        float dx = pendingWheelX, dy = pendingWheelY;
+        pendingWheelX = pendingWheelY = 0;
+        TouchService input = TouchService.active;
+        if (input == null || input.connectionToken != pointerConnection || stopped || (dx == 0 && dy == 0)) return;
+        Point size = realSize();
+        PhoneScroll.Axis horizontal = PhoneScroll.axis(wheelAnchorX, dx, size.x);
+        PhoneScroll.Axis vertical = PhoneScroll.axis(wheelAnchorY, dy, size.y);
+        if (horizontal.from == horizontal.to && vertical.from == vertical.to) return;
+        input.gesture(horizontal.from, vertical.from, horizontal.to, vertical.to, 110);
+        nextWheelTime = SystemClock.uptimeMillis() + 130;
+    }
+
+    private void clearWheel() {
+        main.removeCallbacks(sendWheel);
+        wheelScheduled = false;
+        pendingWheelX = pendingWheelY = 0;
+    }
+
+    public synchronized void endPointerInput() {
+        clearWheel();
+        pointerConnection = null;
+        nextWheelTime = pressed = 0;
+        x = y = 0;
+    }
+
     public void status(String text) {
         main.post(
                 () -> {
                     if (!stopped) {
-                        state = text;
-                        getSystemService(NotificationManager.class).notify(1, notification(text));
+                        setState(text);
+                        getSystemService(NotificationManager.class).notify(1, notification());
                     }
                 });
     }
 
-    public void stop() {
-        main.post(this::stopSelf);
+    public void stop(String reason) {
+        main.post(() -> finishSharing(reason));
     }
 
     @Override
     public synchronized void onDestroy() {
         stopped = true;
+        clearWheel();
         if (audioThread != null) audioThread.interrupt();
         if (host != null) host.close();
         if (display != null) display.release();
-        if (projection != null) projection.stop();
+        if (projection != null) {
+            projection.unregisterCallback(projectionCallback);
+            projection.stop();
+        }
         if (surface != null) surface.release();
         if (encoder != null) {
             encoder.release();
             encoder = null;
         }
+        current = null;
         owner = null;
-        state = "";
+        setState("");
         stopForeground(STOP_FOREGROUND_REMOVE);
         super.onDestroy();
     }

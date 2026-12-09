@@ -1,0 +1,4 @@
+<resources>
+    <item type="id" name="zoom_in" />
+    <item type="id" name="zoom_out" />
+</resources>

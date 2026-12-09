@@ -1,6 +1,7 @@
 package com.meetdesk.mobile;
 
 import android.hardware.input.InputManager;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.View;
 
@@ -9,16 +10,25 @@ import hbb.MessageOuterClass.ControlKey;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.function.Consumer;
 
 /** Forwards physical keys while the remote display owns keyboard focus. */
 final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDeviceListener {
+    static final int TOOLBAR_MODIFIERS = KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON;
+    private final DesktopSession session;
     private final HeldKeys keys;
     private final InputManager inputs;
+    private final Runnable focusToolbar;
+    private final HashSet<Integer> toolbarKeyDevices = new HashSet<>();
+    private final HashMap<Integer, Boolean> releaseCaptureOnEscapeUp = new HashMap<>();
 
     static final class HeldKeys {
         private final LinkedHashMap<Long, MessageOuterClass.KeyEvent> held = new LinkedHashMap<>();
+        private final HashMap<Integer, Integer> accents = new HashMap<>();
+        private final HashSet<Long> accentKeys = new HashSet<>();
         private final Consumer<MessageOuterClass.KeyEvent> send;
 
         HeldKeys(Consumer<MessageOuterClass.KeyEvent> send) {
@@ -27,6 +37,32 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
 
         private static long source(int device, int code) {
             return ((long) device << 32) | (code & 0xffffffffL);
+        }
+
+        boolean textDown(int device, int code, int ch, int meta) {
+            boolean dead = (ch & KeyCharacterMap.COMBINING_ACCENT) != 0;
+            int character = ch & KeyCharacterMap.COMBINING_ACCENT_MASK;
+            if (character < 32 || !Character.isValidCodePoint(character)) return false;
+            Integer accent = accents.remove(device);
+            if (dead) {
+                accentKeys.add(source(device, code));
+                if (accent != null) sendAccent(accent);
+                if (accent == null || accent != character) accents.put(device, character);
+                return true;
+            }
+            if (accent != null) {
+                int composed = KeyCharacterMap.getDeadChar(accent, character);
+                if (composed == 0) sendAccent(accent);
+                else character = composed;
+            }
+            down(device, code, MessageOuterClass.KeyEvent.newBuilder().setChr(character).build(), meta);
+            return true;
+        }
+
+        private void sendAccent(int accent) {
+            int spacing = KeyCharacterMap.getDeadChar(accent, ' ');
+            send.accept(MessageOuterClass.KeyEvent.newBuilder()
+                    .setSeq(new String(Character.toChars(spacing == 0 ? accent : spacing))).setPress(true).build());
         }
 
         void down(int device, int code, MessageOuterClass.KeyEvent key, int meta) {
@@ -38,23 +74,56 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
                         withModifiers(
                                         (previous != null ? previous : key)
                                                 .toBuilder().setDown(true),
-                                        meta)
+                                        heldModifiers(meta))
                                 .build());
         }
 
+        void repeat(int device, int code, int meta) {
+            MessageOuterClass.KeyEvent original = held.get(source(device, code));
+            if (original != null)
+                send.accept(withModifiers(original.toBuilder().setDown(true), heldModifiers(meta)).build());
+        }
+
         boolean up(int device, int code, int meta) {
-            return up(source(device, code), meta);
+            long source = source(device, code);
+            return accentKeys.remove(source) || up(source, meta);
         }
 
         private boolean up(long source, int meta) {
             MessageOuterClass.KeyEvent key = held.remove(source);
             if (key == null) return false;
             if (!held.containsValue(key))
-                send.accept(withModifiers(key.toBuilder().setDown(false), meta).build());
+                send.accept(withModifiers(key.toBuilder().setDown(false), heldModifiers(meta)).build());
             return true;
         }
 
+        // Android can report meta state for only the device that generated the event.
+        private int heldModifiers(int meta) {
+            for (MessageOuterClass.KeyEvent key : held.values()) {
+                if (!key.hasControlKey()) continue;
+                switch (key.getControlKey()) {
+                    case Control: meta |= KeyEvent.META_CTRL_LEFT_ON; break;
+                    case RControl: meta |= KeyEvent.META_CTRL_RIGHT_ON; break;
+                    case Shift: meta |= KeyEvent.META_SHIFT_LEFT_ON; break;
+                    case RShift: meta |= KeyEvent.META_SHIFT_RIGHT_ON; break;
+                    case Alt: meta |= KeyEvent.META_ALT_LEFT_ON; break;
+                    case RAlt: meta |= KeyEvent.META_ALT_RIGHT_ON; break;
+                    case Meta: meta |= KeyEvent.META_META_LEFT_ON; break;
+                    case RWin: meta |= KeyEvent.META_META_RIGHT_ON; break;
+                    default: break;
+                }
+            }
+            return meta;
+        }
+
         void release(Integer device) {
+            if (device == null) {
+                accents.clear();
+                accentKeys.clear();
+            } else {
+                accents.remove(device);
+                accentKeys.removeIf(source -> (int) (source >> 32) == device);
+            }
             ArrayList<Long> order = new ArrayList<>(held.keySet());
             Collections.reverse(order);
             for (long source : order)
@@ -62,7 +131,9 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
         }
     }
 
-    DesktopKeyboard(DesktopSession session, View surface) {
+    DesktopKeyboard(DesktopSession session, View surface, Runnable focusToolbar) {
+        this.session = session;
+        this.focusToolbar = focusToolbar;
         keys = new HeldKeys(session::keyboard);
         inputs = surface.getContext().getSystemService(InputManager.class);
         inputs.registerInputDeviceListener(this, null);
@@ -76,7 +147,13 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
     }
 
     void release() {
+        toolbarKeyDevices.clear();
+        releaseCaptureOnEscapeUp.clear();
         keys.release(null);
+    }
+
+    int modifiers(int eventMeta) {
+        return KeyEvent.normalizeMetaState(keys.heldModifiers(eventMeta));
     }
 
     void close() {
@@ -89,35 +166,87 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
 
     @Override
     public void onInputDeviceChanged(int device) {
-        keys.release(device);
+        releaseDevice(device);
     }
 
     @Override
     public void onInputDeviceRemoved(int device) {
+        releaseDevice(device);
+    }
+
+    private void releaseDevice(int device) {
+        toolbarKeyDevices.remove(device);
+        releaseCaptureOnEscapeUp.remove(device);
         keys.release(device);
     }
 
     @Override
     public boolean onKey(View v, int code, KeyEvent event) {
-        if (v != null && v.hasPointerCapture() && code == KeyEvent.KEYCODE_ESCAPE) {
-            if (event.getAction() == KeyEvent.ACTION_UP) v.releasePointerCapture();
+        int editLetter = clipboardLetter(code);
+        if (editLetter != 0) {
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                keys.accents.remove(event.getDeviceId());
+                session.editShortcut(editLetter);
+            }
             return true;
+        }
+        int meta = modifiers(event.getMetaState());
+        if (code == KeyEvent.KEYCODE_F6) {
+            int device = event.getDeviceId();
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                if (KeyEvent.metaStateHasModifiers(meta, TOOLBAR_MODIFIERS))
+                    toolbarKeyDevices.add(device);
+                else toolbarKeyDevices.remove(device);
+            }
+            if (toolbarKeyDevices.contains(device)) {
+                if (event.getAction() == KeyEvent.ACTION_UP) {
+                    toolbarKeyDevices.remove(device);
+                    if (!event.isCanceled()) focusToolbar.run();
+                }
+                return true;
+            }
+        }
+        if (code == KeyEvent.KEYCODE_ESCAPE && v != null) {
+            // Keep both halves of a press with its original destination, even
+            // when pointer capture changes while the key is held.
+            int device = event.getDeviceId();
+            if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                if (KeyEvent.metaStateHasNoModifiers(meta) && session.isSendingText()) {
+                    releaseCaptureOnEscapeUp.put(device, false);
+                    session.cancelText();
+                } else if (v.hasPointerCapture()) {
+                    releaseCaptureOnEscapeUp.put(device, true);
+                } else {
+                    releaseCaptureOnEscapeUp.remove(device);
+                }
+            }
+            Boolean releaseCapture = releaseCaptureOnEscapeUp.get(device);
+            if (releaseCapture != null) {
+                if (event.getAction() == KeyEvent.ACTION_UP) {
+                    releaseCaptureOnEscapeUp.remove(device);
+                    if (releaseCapture && !event.isCanceled() && v.hasPointerCapture()) v.releasePointerCapture();
+                }
+                return true;
+            }
         }
         if (event.getAction() == KeyEvent.ACTION_UP)
             return keys.up(event.getDeviceId(), code, event.getMetaState());
         if (event.getAction() != KeyEvent.ACTION_DOWN) return false;
-        ControlKey control = special(code);
-        MessageOuterClass.KeyEvent.Builder message = MessageOuterClass.KeyEvent.newBuilder();
-        if (control != null) message.setControlKey(control);
-        else {
-            int ch =
-                    event.getUnicodeChar(
-                            event.getMetaState()
-                                    & (KeyEvent.META_SHIFT_MASK | KeyEvent.META_CAPS_LOCK_ON));
-            if (ch < 32 || !Character.isValidCodePoint(ch)) return false;
-            message.setChr(ch);
+        if (event.getRepeatCount() > 0) {
+            // Only repeat a press that started on this remote surface.
+            keys.repeat(event.getDeviceId(), code, event.getMetaState());
+            return special(code) != null || event.isPrintingKey();
         }
-        keys.down(event.getDeviceId(), code, message.build(), event.getMetaState());
+        ControlKey control = special(code);
+        int device = event.getDeviceId();
+        if ((meta & (KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_META_ON)) != 0)
+            keys.accents.remove(device);
+        if (control == null || (control == ControlKey.Space && keys.accents.containsKey(device))) {
+            int character = event.getUnicodeChar(meta & (KeyEvent.META_SHIFT_MASK | KeyEvent.META_CAPS_LOCK_ON));
+            return keys.textDown(device, code, character, meta);
+        }
+        if (!KeyEvent.isModifierKey(code)) keys.accents.remove(device);
+        keys.down(device, code, MessageOuterClass.KeyEvent.newBuilder().setControlKey(control).build(), meta);
         return true;
     }
 
@@ -172,6 +301,15 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
         if ((meta & leftBit) != 0 || ((meta & generic) != 0 && (meta & rightBit) == 0))
             key.addModifiers(left);
         if ((meta & rightBit) != 0) key.addModifiers(right);
+    }
+
+    private static int clipboardLetter(int code) {
+        switch (code) {
+            case KeyEvent.KEYCODE_CUT: return 'x';
+            case KeyEvent.KEYCODE_COPY: return 'c';
+            case KeyEvent.KEYCODE_PASTE: return 'v';
+            default: return 0;
+        }
     }
 
     static ControlKey special(int code) {
@@ -251,6 +389,12 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
                 return ControlKey.PageDown;
             case KeyEvent.KEYCODE_INSERT:
                 return ControlKey.Insert;
+            case KeyEvent.KEYCODE_MENU:
+                return ControlKey.Apps;
+            case KeyEvent.KEYCODE_CLEAR:
+                return ControlKey.Clear;
+            case KeyEvent.KEYCODE_HELP:
+                return ControlKey.Help;
             case KeyEvent.KEYCODE_CAPS_LOCK:
                 return ControlKey.CapsLock;
             default:

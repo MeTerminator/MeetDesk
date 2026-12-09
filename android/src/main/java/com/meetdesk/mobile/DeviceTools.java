@@ -5,6 +5,7 @@ import android.app.Dialog;
 import android.graphics.Color;
 import android.view.DragEvent;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.Window;
 import android.widget.ScrollView;
@@ -12,13 +13,14 @@ import android.widget.TextView;
 import android.content.SharedPreferences;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.GridLayout;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 
 /** The first three entries appear directly on the device details page. */
-final class DeviceTools extends LinearLayout {
+final class DeviceTools extends GridLayout {
     enum Tool {
         FILES("文件传输", R.drawable.device_tool_files),
         VIEW("观看模式", R.drawable.device_tool_view),
@@ -41,6 +43,7 @@ final class DeviceTools extends LinearLayout {
     private final String key;
     private final Consumer<Tool> open;
     private final List<Tool> order;
+    private int shortcutColumns;
 
     DeviceTools(MainActivity activity, String key, Consumer<Tool> open) {
         super(activity);
@@ -70,6 +73,7 @@ final class DeviceTools extends LinearLayout {
 
     private void render() {
         removeAllViews();
+        shortcutColumns = 0;
         for (Tool tool : order.subList(0, 3)) shortcut(tool.title, tool.icon, () -> open.accept(tool));
         shortcut("更多", R.drawable.device_tool_more, this::more);
     }
@@ -86,7 +90,31 @@ final class DeviceTools extends LinearLayout {
         button.setPadding(activity.dp(2), activity.dp(10), activity.dp(2), activity.dp(8));
         button.setCompoundDrawablesWithIntrinsicBounds(0, icon, 0, 0);
         button.setCompoundDrawablePadding(activity.dp(4));
-        addView(button, new LayoutParams(0, -2, 1));
+        addView(button);
+    }
+
+    @Override
+    protected void onMeasure(int widthSpec, int heightSpec) {
+        int width = MeasureSpec.getSize(widthSpec) - getPaddingLeft() - getPaddingRight();
+        int minimum = activity.dp(48);
+        for (int i = 0; i < getChildCount(); i++) {
+            Button button = (Button) getChildAt(i);
+            int label = (int) Math.ceil(button.getPaint().measureText(button.getText().toString()));
+            minimum = Math.max(minimum, label + button.getPaddingLeft() + button.getPaddingRight());
+        }
+        int columns = width >= minimum * 4 ? 4 : width >= minimum * 2 ? 2 : 1;
+        if (columns != shortcutColumns) {
+            shortcutColumns = columns;
+            for (int i = 0; i < getChildCount(); i++) {
+                GridLayout.LayoutParams cell = new GridLayout.LayoutParams(
+                        GridLayout.spec(i / columns, GridLayout.FILL),
+                        GridLayout.spec(i % columns, GridLayout.FILL, 1f));
+                cell.width = 0;
+                cell.height = LayoutParams.WRAP_CONTENT;
+                getChildAt(i).setLayoutParams(cell);
+            }
+        }
+        super.onMeasure(widthSpec, heightSpec);
     }
 
     private void more() {
@@ -98,13 +126,14 @@ final class DeviceTools extends LinearLayout {
         final LinearLayout rows = new LinearLayout(activity);
         final List<Tool> draft = new ArrayList<>(order);
         Button back, edit;
+        TextView reorderHint;
         boolean editing;
 
         void show() {
             dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
             dialog.getWindow().setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(0xfff2f5f8));
             LinearLayout page = new LinearLayout(activity);
-            page.setOrientation(VERTICAL);
+            page.setOrientation(LinearLayout.VERTICAL);
             page.setPadding(activity.dp(16), activity.dp(10), activity.dp(16), activity.dp(10));
             page.setBackgroundColor(0xfff2f5f8);
             LinearLayout header = new LinearLayout(activity);
@@ -117,14 +146,17 @@ final class DeviceTools extends LinearLayout {
                     setEditing(false);
                 }
             });
-            header.addView(back, new LayoutParams(activity.dp(80), -2));
+            back.setMinWidth(activity.dp(48));
+            back.setMinimumWidth(activity.dp(48));
+            header.addView(back, new LinearLayout.LayoutParams(-2, -2));
             TextView title = new TextView(activity);
             title.setText("更多工具");
             title.setTextSize(19);
             title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
             title.setTextColor(0xff20242b);
-            title.setGravity(Gravity.CENTER);
-            header.addView(title, new LayoutParams(0, -2, 1));
+            title.setPaddingRelative(activity.dp(12), 0, 0, 0);
+            title.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
             edit = activity.button("调整顺序", () -> {
                 if (editing) {
                     order.clear();
@@ -136,21 +168,26 @@ final class DeviceTools extends LinearLayout {
                 }
                 setEditing(!editing);
             });
-            header.addView(edit, new LayoutParams(activity.dp(80), -2));
-            android.util.TypedValue ripple = new android.util.TypedValue();
-            activity.getTheme().resolveAttribute(android.R.attr.selectableItemBackground, ripple, true);
+            header.addView(edit, new LinearLayout.LayoutParams(-2, -2));
             for (Button button : new Button[]{back, edit}) {
-                button.setBackgroundResource(ripple.resourceId);
+                button.setStateListAnimator(null);
                 button.setSingleLine();
-                button.setPadding(activity.dp(2), 0, activity.dp(2), 0);
+                button.setPadding(activity.dp(12), 0, activity.dp(12), 0);
             }
+            back.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x22275edf), activity.rounded(Color.WHITE, 24), null));
             page.addView(header);
+            reorderHint = new TextView(activity);
+            reorderHint.setText("前三项显示在设备详情。点按可选位置，也可用 Alt + ↑ / ↓ 移动。");
+            reorderHint.setTextColor(0xff465464);
+            reorderHint.setTextSize(14);
+            reorderHint.setPaddingRelative(activity.dp(4), activity.dp(8), activity.dp(4), 0);
+            page.addView(reorderHint);
             ScrollView scroll = new ScrollView(activity);
-            rows.setOrientation(VERTICAL);
-            rows.setBackground(activity.rounded(Color.WHITE, 12));
-            rows.setClipToOutline(true);
+            rows.setOrientation(LinearLayout.VERTICAL);
+            scroll.setVerticalScrollBarEnabled(false);
             scroll.addView(rows);
-            LayoutParams area = new LayoutParams(-1, -1);
+            LinearLayout.LayoutParams area = new LinearLayout.LayoutParams(-1, -1);
             area.topMargin = activity.dp(12);
             page.addView(scroll, area);
             dialog.setContentView(page);
@@ -165,19 +202,54 @@ final class DeviceTools extends LinearLayout {
             setEditing(false);
             dialog.show();
             dialog.getWindow().setDimAmount(0);
-            dialog.getWindow().setLayout(-1, -1);
+            Window window = dialog.getWindow();
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
+            window.setStatusBarColor(0xfff2f5f8);
+            window.setNavigationBarColor(0xfff2f5f8);
+            window.getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            window.setLayout(-1, -1);
         }
 
         void setEditing(boolean enable) {
             editing = enable;
             back.setText(editing ? "取消" : "‹");
             back.setContentDescription(editing ? "取消调整顺序" : "返回设备详情");
+            back.setTextSize(editing ? 14 : 25);
             edit.setText(editing ? "保存" : "调整顺序");
+            edit.setTextColor(editing ? Color.WHITE : 0xff284768);
+            edit.setBackground(new android.graphics.drawable.RippleDrawable(
+                    android.content.res.ColorStateList.valueOf(0x22375173),
+                    activity.rounded(editing ? 0xff275edf : 0xffe3ebf6, 24), null));
+            reorderHint.setVisibility(editing ? View.VISIBLE : View.GONE);
             rows.removeAllViews();
-            for (Tool tool : draft) addRow(tool);
+            LinearLayout shortcuts = section("设备详情快捷工具");
+            boolean tiles = !editing && activity.getResources().getConfiguration().screenWidthDp >=
+                    300 * activity.getResources().getConfiguration().fontScale;
+            if (tiles) shortcuts.setOrientation(LinearLayout.HORIZONTAL);
+            for (Tool tool : draft.subList(0, 3)) addRow(shortcuts, tool, tiles);
+            LinearLayout remaining = section("其他工具");
+            for (Tool tool : draft.subList(3, draft.size())) addRow(remaining, tool, false);
         }
 
-        void addRow(Tool tool) {
+        LinearLayout section(String title) {
+            TextView label = new TextView(activity);
+            label.setText(title);
+            label.setTextSize(15);
+            label.setTextColor(0xff36465a);
+            label.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+            label.setPaddingRelative(activity.dp(2), activity.dp(12), 0, activity.dp(8));
+            if (android.os.Build.VERSION.SDK_INT >= 28) label.setAccessibilityHeading(true);
+            rows.addView(label);
+            LinearLayout group = new LinearLayout(activity);
+            group.setOrientation(LinearLayout.VERTICAL);
+            group.setBackground(activity.rounded(Color.WHITE, 16));
+            group.setClipToOutline(true);
+            rows.addView(group);
+            return group;
+        }
+
+        void addRow(LinearLayout group, Tool tool, boolean tile) {
             boolean shortcut = draft.indexOf(tool) < 3;
             Button row = activity.button(tool.title, () -> {
                 if (editing) choosePosition(tool);
@@ -186,19 +258,51 @@ final class DeviceTools extends LinearLayout {
                     open.accept(tool);
                 }
             });
-            row.setTextColor(0xff20242b);
-            row.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            row.setPaddingRelative(activity.dp(16), 0, activity.dp(16), 0);
+            row.setTag(tool);
+            row.setStateListAnimator(null);
+            row.setMinWidth(0);
+            row.setMinimumWidth(0);
+            row.setTextColor(tile ? Color.WHITE : 0xff202d40);
+            row.setTextSize(tile ? 14 : 15);
+            row.setGravity(tile ? Gravity.CENTER : Gravity.START | Gravity.CENTER_VERTICAL);
+            row.setPaddingRelative(activity.dp(tile ? 4 : 16), activity.dp(6),
+                    activity.dp(tile ? 4 : 16), activity.dp(6));
             row.setBackground(new android.graphics.drawable.RippleDrawable(
-                    android.content.res.ColorStateList.valueOf(0x22275edf),
-                    new android.graphics.drawable.ColorDrawable(shortcut ? 0xffe6eaee : Color.WHITE), null));
-            row.setCompoundDrawablesRelativeWithIntrinsicBounds(tool.icon, 0,
-                    editing ? R.drawable.tool_reorder : R.drawable.file_page_next, 0);
-            row.setCompoundDrawablePadding(activity.dp(12));
-            row.setMinimumHeight(activity.dp(54));
-            rows.addView(row, new LayoutParams(-1, -2));
+                    android.content.res.ColorStateList.valueOf(0x33275edf),
+                    activity.rounded(tile ? 0xff263d59 : Color.WHITE, tile ? 14 : 0), null));
+            android.graphics.drawable.Drawable icon = activity.getDrawable(tool.icon).mutate();
+            icon.setTint(tile ? 0xffdceaff : 0xff4c6380);
+            icon.setBounds(0, 0, activity.dp(23), activity.dp(23));
+            android.graphics.drawable.Drawable end = tile ? null :
+                    activity.getDrawable(editing ? R.drawable.tool_reorder : R.drawable.file_page_next);
+            if (end != null) end.setBounds(0, 0, activity.dp(16), activity.dp(16));
+            row.setCompoundDrawablesRelative(tile ? null : icon, tile ? icon : null, end, null);
+            row.setCompoundDrawablePadding(activity.dp(tile ? 8 : 12));
+            row.setMinimumHeight(activity.dp(tile ? 84 : 54));
+            LinearLayout.LayoutParams size = new LinearLayout.LayoutParams(tile ? 0 : -1, -2, tile ? 1 : 0);
+            if (tile) {
+                group.setBackgroundColor(Color.TRANSPARENT);
+                if (group.getChildCount() > 0) size.setMarginStart(activity.dp(6));
+            } else if (group.getChildCount() > 0) {
+                View divider = new View(activity);
+                divider.setBackgroundColor(0xffedf0f4);
+                LinearLayout.LayoutParams line = new LinearLayout.LayoutParams(-1, activity.dp(1));
+                line.setMarginStart(activity.dp(52));
+                group.addView(divider, line);
+            }
+            group.addView(row, size);
             if (!editing) return;
-            row.setContentDescription(tool.title + (shortcut ? "，设备详情快捷工具" : "") + "，点按选位置或长按拖动");
+            row.setContentDescription(tool.title + "，第 " + (draft.indexOf(tool) + 1) + " 位" + (shortcut ? "，设备详情快捷工具" : "") + "，点按选位置或长按拖动");
+            row.setOnKeyListener((v, code, event) -> {
+                if (!event.hasModifiers(KeyEvent.META_ALT_ON)
+                        || (code != KeyEvent.KEYCODE_DPAD_UP && code != KeyEvent.KEYCODE_DPAD_DOWN))
+                    return false;
+                if (event.getAction() == KeyEvent.ACTION_DOWN) {
+                    int to = draft.indexOf(tool) + (code == KeyEvent.KEYCODE_DPAD_UP ? -1 : 1);
+                    if (to >= 0 && to < draft.size()) move(tool, to);
+                }
+                return true;
+            });
             row.setOnLongClickListener(v -> v.startDragAndDrop(null, new View.DragShadowBuilder(v), tool, 0));
             row.setOnDragListener((v, event) -> {
                 if (!(event.getLocalState() instanceof Tool)) return false;
@@ -232,6 +336,7 @@ final class DeviceTools extends LinearLayout {
             draft.remove(tool);
             draft.add(to, tool);
             setEditing(true);
+            if (!rows.isInTouchMode()) rows.findViewWithTag(tool).requestFocus();
         }
     }
 }

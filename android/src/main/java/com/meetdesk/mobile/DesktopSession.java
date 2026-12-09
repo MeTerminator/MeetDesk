@@ -80,10 +80,10 @@ final class DesktopSession implements AutoCloseable {
     private final ExecutorService inputs = Executors.newSingleThreadExecutor();
     private volatile Wire wire;
     private volatile boolean ready;
+    volatile boolean hostInputEnabled = true;
     private volatile int x, y;
     volatile int currentDisplay, displayCount;
     volatile boolean muted;
-    private boolean preview;
     private volatile boolean videoCovered;
     boolean autoLock;
     volatile boolean hostMuted, hostMuteAvailable, blockedInput;
@@ -331,15 +331,6 @@ final class DesktopSession implements AutoCloseable {
         muted = settings.muted;
     }
 
-    void startPreview(Surface surface) {
-        if (!"view".equals(mode)) throw new IllegalStateException("预览需要观看授权");
-        preview = true;
-        muted = true;
-        useSunshine = false;
-        videoProfile = VideoProfile.BALANCED;
-        start(surface);
-    }
-
     void start(Surface surface) {
         new Thread(() -> run(surface), "meetdesk-session").start();
     }
@@ -366,7 +357,8 @@ final class DesktopSession implements AutoCloseable {
                             if (ShareService.owner != account) account.pulse();
                             account.call("GET", active, null);
                         } catch (Exception e) {
-                            closeWithReason("与授权服务的连接已中断", "lease", e);
+                            String reason = e instanceof Account.ServiceError ? e.getMessage() : "与授权服务的连接已中断";
+                            closeWithReason(reason, "lease", e);
                         }
                     },
                     3,
@@ -649,7 +641,7 @@ final class DesktopSession implements AutoCloseable {
                                 ? OptionMessage.BoolOption.Yes : OptionMessage.BoolOption.No)
                         .setShowRemoteCursorValue(2)
                         .setCustomFps(rustDeskFps())
-                        .setImageQuality(preview ? ImageQuality.Low : ImageQuality.NotSet)
+                        .setImageQuality(ImageQuality.NotSet)
                         .setCustomImageQuality(videoProfile.quality << 8)
                         .setSupportedDecoding(decoding)
                         .build();
@@ -695,7 +687,7 @@ final class DesktopSession implements AutoCloseable {
         y = top;
         width = w;
         height = h;
-        if (ready && sizeChanged && !preview && rustDeskBudgetKbps() > 0) configure(qualityOptions());
+        if (ready && sizeChanged && rustDeskBudgetKbps() > 0) configure(qualityOptions());
         ui.display(w, h);
         if (cursor != null) cursor.display(w, h, !embeddedCursor || streaming);
     }
@@ -722,7 +714,7 @@ final class DesktopSession implements AutoCloseable {
             display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
             ready = true;
             if (videoCovered) configure(qualityOptions().setCustomFps(rustDeskFps()));
-            else if (!preview && rustDeskBudgetKbps() > 0) configure(qualityOptions());
+            else if (rustDeskBudgetKbps() > 0) configure(qualityOptions());
             if (softwareDecode) configure(OptionMessage.newBuilder().setSupportedDecoding(decoding));
             updateDisplayFps(previousFps);
             if (supportsWindowsUnlock()) ui.windowsSignInReady();
@@ -795,6 +787,14 @@ final class DesktopSession implements AutoCloseable {
                 }
         } else if (msg.hasMisc()) {
             Misc misc = msg.getMisc();
+            if (misc.hasPermissionInfo() && "Android".equalsIgnoreCase(peerInfo.getPlatform())) {
+                PermissionInfo permission = misc.getPermissionInfo();
+                if (permission.getPermission() == PermissionInfo.Permission.Keyboard
+                        && hostInputEnabled != permission.getEnabled()) {
+                    hostInputEnabled = permission.getEnabled();
+                    if (control) ui.status(hostInputEnabled ? "被控端已允许输入" : "被控端已关闭远端输入");
+                }
+            }
             if (tool instanceof WakeRelay && misc.hasMeetdeskWakeSent()) {
                 tool.handle(msg);
                 return;
@@ -823,7 +823,7 @@ final class DesktopSession implements AutoCloseable {
                     requestStream();
                 }
             }
-            if (ready && tool == null && !preview && msg.getMisc().hasAudioFormat()) {
+            if (ready && tool == null && msg.getMisc().hasAudioFormat()) {
                 AudioFormat format = msg.getMisc().getAudioFormat();
                 audio.format(format.getSampleRate(), format.getChannels());
             }
@@ -1377,6 +1377,10 @@ final class DesktopSession implements AutoCloseable {
     }
 
     void pointer(int mask, float u, float v, int meta) {
+        // The low three protocol bits identify the action. A button press can
+        // select another field while a paced multiline send is in progress.
+        if ((mask & 7) == 1) cancelText();
+        if (!hostInputEnabled) return;
         if (mask == 0 && cursor != null && ready) cursor.position(u, v);
         mouse(mask, x + Math.round(u * (width - 1)), y + Math.round(v * (height - 1)), meta);
     }
@@ -1635,7 +1639,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     int defaultBitrateKbps() {
-        return videoProfile.defaultKbps(width, height, targetFps(), lanDirect && useSunshine && !preview);
+        return videoProfile.defaultKbps(width, height, targetFps(), lanDirect && useSunshine);
     }
 
     static String sampledVideoBitrate(long bytes, long milliseconds) {
@@ -1813,6 +1817,12 @@ final class DesktopSession implements AutoCloseable {
                         .build());
     }
 
+    void editShortcut(int letter) {
+        String platform = peerInfo.getPlatform();
+        boolean mac = "Mac OS".equalsIgnoreCase(platform) || "macOS".equalsIgnoreCase(platform);
+        shortcut(KeyEvent.newBuilder().setChr(letter), mac ? ControlKey.Meta : ControlKey.Control);
+    }
+
     void shortcut(KeyEvent.Builder key, ControlKey... modifiers) {
         for (ControlKey modifier : modifiers) key.addModifiers(modifier);
         keyboard(key.setPress(true).build());
@@ -1829,7 +1839,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     int targetFps() {
-        return preview ? 8 : videoProfile.framesPerSecond(peerInfo, currentDisplay);
+        return videoProfile.framesPerSecond(peerInfo, currentDisplay);
     }
 
     String profileChoice(VideoProfile profile) {
@@ -1848,7 +1858,7 @@ final class DesktopSession implements AutoCloseable {
         }
         android.util.Size size = streamSize(profile);
         int kbps = useDefault
-                ? profile.defaultKbps(width, height, fps, lanDirect && useSunshine && !preview)
+                ? profile.defaultKbps(width, height, fps, lanDirect && useSunshine)
                 : customKbps;
         return title + " · " + (profile.fps == 0 ? fps : profile.fps)
                 + " FPS\n目标 " + size.getWidth() + " × " + size.getHeight() + " · "
@@ -1907,24 +1917,84 @@ final class DesktopSession implements AutoCloseable {
         if (control && peerInfo.getMeetdeskStartMenuSupported()) send(WindowsApps.request(request));
     }
 
+    private volatile int textGeneration;
+    // Queue accounting and the button callback belong to the UI thread.
+    private int pendingText;
+    java.util.function.Consumer<Boolean> textSendingChanged;
+
+    boolean isSendingText() {
+        return pendingText > 0;
+    }
+
+    void cancelText() {
+        if (pendingText == 0) return;
+        textGeneration++;
+        pendingText = 0;
+        if (textSendingChanged != null) textSendingChanged.accept(false);
+    }
+
     void text(String value) {
+        if ("Windows".equalsIgnoreCase(peerInfo.getPlatform())
+                && (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0)) {
+            if (!control || !ready || isClosed()) return;
+            int generation = textGeneration;
+            if (++pendingText == 1 && textSendingChanged != null) textSendingChanged.accept(true);
+            transmit(() -> {
+                try {
+                    sendWindowsLines(value, generation);
+                } finally {
+                    main.post(() -> {
+                        if (generation != textGeneration) return;
+                        pendingText--;
+                        if (pendingText == 0 && textSendingChanged != null)
+                            textSendingChanged.accept(false);
+                    });
+                }
+            });
+            return;
+        }
         send(
                 Message.newBuilder()
                         .setKeyEvent(KeyEvent.newBuilder().setSeq(value).setPress(true))
                         .build());
     }
 
+    private void sendWindowsLines(String text, int generation) throws IOException {
+        for (int offset = 0; offset < text.length() && generation == textGeneration && !isClosed();) {
+            int ch = text.codePointAt(offset);
+            offset += Character.charCount(ch);
+            KeyEvent.Builder key = KeyEvent.newBuilder().setPress(true);
+            if (ch == '\r' || ch == '\n') {
+                if (ch == '\r' && offset < text.length() && text.charAt(offset) == '\n') offset++;
+                key.setControlKey(ControlKey.Return).addModifiers(ControlKey.Shift);
+            } else key.setUnicode(ch);
+            wire.send(Message.newBuilder().setKeyEvent(key).build());
+            // RichEdit reads injected Unicode through VK_PACKET. Bursts can
+            // repeat the latest code unit while the editor lays out a new line.
+            if (offset < text.length()) android.os.SystemClock.sleep(12);
+        }
+    }
+
+    private interface WireWrite {
+        void run() throws IOException;
+    }
+
     private void send(Message msg) {
+        if (!hostInputEnabled && (msg.hasKeyEvent() || msg.hasMouseEvent())) return;
         if (control) transmit(msg);
     }
 
     private void transmit(Message msg) {
+        transmit(() -> wire.send(msg));
+    }
+
+    private void transmit(WireWrite write) {
         if (!ready || isClosed()) return;
         try {
             inputs.execute(
                     () -> {
                         try {
-                            wire.send(msg);
+                            write.run();
                         } catch (IOException e) {
                             closeWithReason("无法向主机发送数据", "send", e);
                         }

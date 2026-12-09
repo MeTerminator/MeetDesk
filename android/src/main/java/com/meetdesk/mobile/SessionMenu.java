@@ -85,11 +85,19 @@ final class SessionMenu {
         header.setGravity(Gravity.CENTER_VERTICAL);
         panel.addView(header);
         TextView title = new TextView(ui);
-        title.setText(
-                session.privacyAvailable ? "操作 · 防窥" + (session.privacy ? "已开启" : "已关闭") : "操作");
-        title.setTextSize(19);
-        title.setTextColor(Color.rgb(28, 36, 47));
-        header.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+        title.setText("操作");
+        title.setTypeface(android.graphics.Typeface.DEFAULT_BOLD);
+        title.setTextSize(22);
+        title.setTextColor(0xff17283c);
+        header.addView(title);
+        TextView privacy = new TextView(ui);
+        privacy.setTextSize(12);
+        privacy.setTextColor(0xff465a72);
+        LinearLayout.LayoutParams status = new LinearLayout.LayoutParams(0, -2, 1);
+        status.setMarginStart(ui.dp(8));
+        header.addView(privacy, status);
+        ui.kernelMenu.watch(privacy, () -> privacy.setText(session.privacyAvailable
+                ? (session.privacy ? "防窥已开启" : "防窥已关闭") : ""));
         Button editPins = ui.button(
                         "编辑快捷栏",
                         () -> {
@@ -121,6 +129,18 @@ final class SessionMenu {
                         });
         editPins.setStateListAnimator(null);
         header.addView(editPins);
+        if (session.control) {
+            TextView permission = new TextView(ui);
+            permission.setText("仅观看 · 对方已关闭远程输入");
+            permission.setTextColor(0xff364c68);
+            permission.setTextSize(14);
+            permission.setPadding(pad, pad / 2, pad, pad / 2);
+            permission.setBackground(ui.rounded(0xffeef3fa, 8));
+            permission.setAccessibilityLiveRegion(android.view.View.ACCESSIBILITY_LIVE_REGION_POLITE);
+            panel.addView(permission);
+            ui.kernelMenu.watch(permission, () -> permission.setVisibility(session.hostInputEnabled
+                    ? android.view.View.GONE : android.view.View.VISIBLE));
+        }
         LinearLayout quick = new LinearLayout(ui);
         HorizontalScrollView strip = new HorizontalScrollView(ui);
         strip.setFillViewport(true);
@@ -139,7 +159,7 @@ final class SessionMenu {
         for (int slot = 0; slot < first.length; slot++) {
             int i = first[slot];
             if (!pins.contains(pinKey(i))) continue;
-            Button button = action(ui, sheet, actions, choose, i, touchRequirement);
+            Button button = action(ui, session, sheet, actions, choose, i, touchRequirement);
             if (i == 3) {
                 button.setText("声音");
                 button.setContentDescription(session.muted ? "声音已关闭，点按开启" : "声音已开启，点按静音");
@@ -152,7 +172,7 @@ final class SessionMenu {
         }
         for (int i = 0; i < actions.length; i++)
             if (!defaults.contains(String.valueOf(i)) && pins.contains(pinKey(i)))
-                addShortcut(ui, quick, action(ui, sheet, actions, choose, i, touchRequirement), 0, false);
+                addShortcut(ui, quick, action(ui, session, sheet, actions, choose, i, touchRequirement), 0, false);
 
         String[] groups = {"操作方式", "会话设置", "工具与连接"};
         int[][] order = session.control ? new int[][]{
@@ -162,6 +182,7 @@ final class SessionMenu {
         } : new int[][]{{0, 1, 2, 3, 4, 5, 6, 7}};
         RadioGroup sections = new RadioGroup(ui);
         sections.setOrientation(LinearLayout.HORIZONTAL);
+        sections.setBackground(ui.rounded(0xffeef2f7, 12));
         int selectedGroup = prefs.getInt("controlMenuGroup", 0);
         int firstGroup = -1;
         for (int group = 0; group < order.length; group++) {
@@ -169,7 +190,7 @@ final class SessionMenu {
             section.setOrientation(LinearLayout.VERTICAL);
             for (int i : order[group]) {
                 if (session.control && i == 5) {
-                    section.addView(pointerModes(ui, pointer, () -> {
+                    section.addView(pointerModes(ui, session, pointer, () -> {
                         sheet.dismiss();
                         choose.accept(5);
                     }));
@@ -180,9 +201,10 @@ final class SessionMenu {
                     hint.setTextSize(13);
                     hint.setTextColor(0xff526273);
                     help.addView(hint, new LinearLayout.LayoutParams(0, -2, 1));
-                    ui.kernelMenu.watch(hint, () -> hint.setText(pointer.windowGestureHint()));
+                    ui.kernelMenu.watch(hint, () -> hint.setText(session.hostInputEnabled
+                            ? pointer.windowGestureHint() : "双指缩放，放大后可单指拖动画面。"));
                     if (!pins.contains(pinKey(20))) {
-                        Button guide = action(ui, sheet, actions, choose, 20, touchRequirement);
+                        Button guide = action(ui, session, sheet, actions, choose, 20, touchRequirement);
                         help.addView(guide);
                     }
                     section.addView(help);
@@ -198,7 +220,7 @@ final class SessionMenu {
                         pointer.setMousePadLeft(left);
                         prefs.edit().putBoolean("virtualMouseLeft", left).apply();
                     });
-                    ui.kernelMenu.watch(dock, () -> dock.setVisibility(pointer.mousePadVisible()
+                    ui.kernelMenu.watch(dock, () -> dock.setVisibility(session.hostInputEnabled && pointer.mousePadVisible()
                             ? android.view.View.VISIBLE : android.view.View.GONE));
                     section.addView(dock);
                 }
@@ -215,6 +237,7 @@ final class SessionMenu {
                         actions[i] = mapping.overlayVisible() ? "隐藏屏幕按键" : "显示屏幕按键";
                         ui.kernelMenu.refresh();
                     });
+                    watchInputAvailability(ui, session, toggle, i);
                     section.addView(toggle);
                     continue;
                 }
@@ -232,17 +255,34 @@ final class SessionMenu {
                         ui.kernelMenu.refresh();
                     });
                     ui.kernelMenu.watch(toggle, () -> {
-                        String reason = tablet ? touchRequirement.get() : "";
-                        toggle.setEnabled(reason.isEmpty());
+                        String reason = tablet && session.hostInputEnabled ? touchRequirement.get() : "";
+                        toggle.setEnabled(session.hostInputEnabled && reason.isEmpty());
                         toggle.setText(reason.isEmpty() ? label : label + "（" + reason + "）");
                         toggle.setChecked(tablet ? pointer.tablet : pointer.mousePadVisible());
                     });
                     section.addView(toggle);
                     continue;
                 }
-                Button button = action(ui, sheet, actions, choose, i, touchRequirement);
+                Button button = action(ui, session, sheet, actions, choose, i, touchRequirement);
                 button.setTextColor(0xff202a36);
                 button.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                if (session.control && group == 2) {
+                    int icon;
+                    switch (i) {
+                        case 16: icon = R.drawable.device_tool_files; break;
+                        case 17: icon = R.drawable.device_tool_terminal; break;
+                        case 19: icon = R.drawable.device_tool_tunnel; break;
+                        case 8: icon = R.drawable.toolbar_keyboard; break;
+                        case 25: icon = R.drawable.toolbar_windows; break;
+                        case 11: icon = R.drawable.session_exit; break;
+                        default: icon = R.drawable.device_tool_more;
+                    }
+                    android.graphics.drawable.Drawable glyph = ui.getDrawable(icon).mutate();
+                    glyph.setTint(0xff4d6480);
+                    glyph.setBounds(0, 0, ui.dp(21), ui.dp(21));
+                    button.setCompoundDrawablesRelative(glyph, null, null, null);
+                    button.setCompoundDrawablePadding(ui.dp(12));
+                }
                 if (session.control && (i == 21 || i == 24)) {
                     ui.kernelMenu.watch(button, () -> {
                         button.setVisibility(mapping.overlayVisible() ? android.view.View.VISIBLE : android.view.View.GONE);
@@ -270,6 +310,8 @@ final class SessionMenu {
             tab.setTextColor(ink);
             sections.addView(tab, new RadioGroup.LayoutParams(0, -2, 1));
             tab.setOnCheckedChangeListener((view, checked) -> {
+                tab.setBackground(checked ? new android.graphics.drawable.InsetDrawable(
+                        ui.rounded(Color.WHITE, 9), ui.dp(3)) : null);
                 section.setVisibility(checked ? android.view.View.VISIBLE : android.view.View.GONE);
                 tab.setTypeface(android.graphics.Typeface.DEFAULT, checked
                         ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
@@ -278,7 +320,9 @@ final class SessionMenu {
             section.setVisibility(android.view.View.GONE);
         }
         if (firstGroup >= 0) {
-            panel.addView(sections, panel.indexOfChild(scroll));
+            LinearLayout.LayoutParams tabs = new LinearLayout.LayoutParams(-1, -2);
+            tabs.setMargins(0, ui.dp(6), 0, ui.dp(4));
+            panel.addView(sections, panel.indexOfChild(scroll), tabs);
             RadioButton current = sections.findViewWithTag(selectedGroup);
             if (current == null) current = sections.findViewWithTag(firstGroup);
             sections.check(current.getId());
@@ -293,7 +337,7 @@ final class SessionMenu {
         ui.trackDesktopDialog(sheet);
     }
 
-    private static RadioGroup pointerModes(MainActivity ui, DesktopPointer pointer, Runnable change) {
+    private static RadioGroup pointerModes(MainActivity ui, DesktopSession session, DesktopPointer pointer, Runnable change) {
         RadioGroup modes = new RadioGroup(ui);
         modes.setOrientation(LinearLayout.HORIZONTAL);
         modes.setBackground(ui.rounded(0xfff2f5fa, 10));
@@ -309,14 +353,21 @@ final class SessionMenu {
             button.setGravity(Gravity.CENTER);
             button.setPadding(0, 0, 0, 0);
             button.setOnClickListener(v -> {
-                if (pointer.trackpad != trackpadMode) change.run();
+                if (pointer.tablet && !trackpadMode) {
+                    pointer.tablet(false);
+                    ui.kernelMenu.refresh();
+                }
+                else if (pointer.trackpad != trackpadMode) change.run();
             });
             modes.addView(button, new RadioGroup.LayoutParams(0, ui.dp(48), 1));
         }
         ui.kernelMenu.watch(modes, () -> {
+            if (pointer.tablet) modes.clearCheck();
             for (int i = 0; i < modes.getChildCount(); i++) {
                 RadioButton button = (RadioButton) modes.getChildAt(i);
-                boolean active = i == (pointer.trackpad ? 1 : 0);
+                button.setEnabled(session.hostInputEnabled);
+                button.setAlpha(session.hostInputEnabled ? 1f : .55f);
+                boolean active = !pointer.tablet && i == (pointer.trackpad ? 1 : 0);
                 if (active) modes.check(button.getId());
                 button.setTextColor(active ? 0xff225bc7 : 0xff526273);
                 button.setBackground(active ? ui.rounded(Color.WHITE, 8) : null);
@@ -349,8 +400,20 @@ final class SessionMenu {
         row.addView(button, slot);
     }
 
+    private static void watchInputAvailability(MainActivity ui, DesktopSession session,
+            android.view.View action, int index) {
+        if (!session.control) return;
+        switch (index) {
+            case 5: case 8: case 9: case 13: case 18: case 21: case 22: case 23: case 24:
+                ui.kernelMenu.watch(action, () -> {
+                    action.setEnabled(session.hostInputEnabled);
+                    action.setAlpha(session.hostInputEnabled ? 1f : .55f);
+                });
+        }
+    }
+
     private static Button action(
-            MainActivity ui, Dialog sheet, String[] labels, IntConsumer choose, int i, java.util.function.Supplier<String> touchRequirement) {
+            MainActivity ui, DesktopSession session, Dialog sheet, String[] labels, IntConsumer choose, int i, java.util.function.Supplier<String> touchRequirement) {
         Button button = ui.button(
                 labels[i],
                 () -> {
@@ -361,10 +424,12 @@ final class SessionMenu {
         if (i == 5 && labels.length > 12) ui.kernelMenu.watch(button, () -> button.setText(labels[i]));
         if (i == 12) ui.kernelMenu.watch(button, () -> {
             String reason = touchRequirement.get();
-            button.setEnabled(reason.isEmpty());
-            button.setAlpha(reason.isEmpty() ? 1f : .55f);
+            boolean available = session.hostInputEnabled && reason.isEmpty();
+            button.setEnabled(available);
+            button.setAlpha(available ? 1f : .55f);
             button.setText(reason.isEmpty() ? labels[i] : labels[i] + "（" + reason + "）");
         });
+        if (i != 12) watchInputAvailability(ui, session, button, i);
         button.setStateListAnimator(null);
         return button;
     }
