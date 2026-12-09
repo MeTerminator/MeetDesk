@@ -10,6 +10,9 @@
 #ifdef Q_OS_WIN
 #include <QProcessEnvironment>
 #include <qt_windows.h>
+#include <shellapi.h>
+#include <shlobj.h>
+#include <shlwapi.h>
 #endif
 #ifdef Q_OS_MACOS
 #include <QStorageInfo>
@@ -50,6 +53,19 @@ inline QString agentPath()
 }
 #else
 inline const QString runKey = QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+inline bool relaunchAsAdministrator()
+{
+    const auto exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath()).toStdWString();
+    SHELLEXECUTEINFOW launch{};
+    launch.cbSize = sizeof(launch);
+    launch.fMask = SEE_MASK_NOASYNC;
+    launch.lpVerb = L"runas";
+    launch.lpFile = exe.c_str();
+    launch.lpParameters = PathGetArgsW(GetCommandLineW());
+    launch.nShow = SW_SHOWNORMAL;
+    return ShellExecuteExW(&launch);
+}
 
 inline int startupTask(const QString &operation, const QString &args = {}, QString *error = nullptr)
 {

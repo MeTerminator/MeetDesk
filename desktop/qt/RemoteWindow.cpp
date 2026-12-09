@@ -1615,7 +1615,10 @@ private:
     if (virtualDisplay) {
       auto* add = new QPushButton("＋");
 #ifdef Q_OS_WIN
+      add->setObjectName("addVirtualDisplay");
+      add->setAccessibleName(virtualDisplay->text());
       add->setText({});
+      add->setFixedSize(28, 28);
       add->setIcon(lightSurfaceGlyph("add"));
       add->setIconSize(QSize(28,28));
 #endif
@@ -1713,9 +1716,19 @@ private:
         background:transparent; color:#273039; border:0; border-radius:5px; padding:4px 6px; min-width:12px;
       }
       QWidget#sessionBar > QToolButton:hover, QWidget#sessionBar > QPushButton:hover { background:#c3cbd1; }
+      QWidget#sessionBar > QPushButton#addVirtualDisplay { padding:0; border:1px solid transparent; }
+      QWidget#sessionBar > QPushButton#addVirtualDisplay:focus { border-color:#607c90; }
+      QWidget#sessionBar > QPushButton#addVirtualDisplay:pressed { background:#b6c0c7; }
+      QWidget#sessionBar > QPushButton#addVirtualDisplay:disabled { background:transparent; }
       QWidget#sessionBar > QToolButton::menu-indicator { image:none; }
       QTabBar::tab { height:30px; padding:0 10px; margin:0; color:#303841; background:transparent; }
       QTabBar::tab:selected { background:#fafbfc; border-radius:6px; }
+      QToolButton#closeVirtualDisplay {
+        background:transparent; border:1px solid transparent; border-radius:4px; padding:0; min-height:0;
+      }
+      QToolButton#closeVirtualDisplay:hover { background:#d6dce0; }
+      QToolButton#closeVirtualDisplay:pressed { background:#c3cbd1; }
+      QToolButton#closeVirtualDisplay:focus { border-color:#607c90; }
       QWidget#sessionBar > QToolButton#controlCenter {background:#c9cfd3;border-radius:12px;padding:4px 12px;}
       QWidget#sessionBar > QToolButton#captionClose:hover { background:#df4848; color:white; }
     )");
@@ -1726,6 +1739,7 @@ private:
     deviceName->setProperty("caption", true);
     elapsed->setProperty("caption", true);
     displayTabs->setIconSize(QSize(24, 24));
+    displayTabs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     bar->setAlignment(displayTabs, Qt::AlignVCenter);
     for (auto *button : header->findChildren<QToolButton*>(Qt::FindDirectChildrenOnly))
       button->setIconSize(QSize(24, 24));
@@ -1773,10 +1787,12 @@ private:
     const auto choices = displayChoices->actions();
     int index = 0;
     int virtualNumber = 0;
-    for (auto* choice : choices) {
-      const bool isVirtual = ownedDisplays.contains(choice->data().toString())
+    const auto isVirtualDisplay = [this, &choices](const QAction* choice) {
+      return ownedDisplays.contains(choice->data().toString())
           || choice->property("virtualDriver").toBool() || (virtualOnly && choices.size() == 1);
-      choice->setText(isVirtual ? QString("虚拟屏 %1").arg(++virtualNumber)
+    };
+    for (auto* choice : choices) {
+      choice->setText(isVirtualDisplay(choice) ? QString("虚拟屏 %1").arg(++virtualNumber)
                                 : choice->property("physicalCaption").toString());
       choice->setChecked(index++ == currentDisplay);
     }
@@ -1795,12 +1811,15 @@ private:
     for (auto* choice : choices) {
       const int tab = displayTabs->addTab(choice->text());
 #ifdef Q_OS_WIN
-      displayTabs->setTabIcon(tab, lightSurfaceGlyph(ownedDisplays.contains(choice->data().toString()) ? "screen-virtual" : "screen"));
+      displayTabs->setTabIcon(tab, lightSurfaceGlyph(isVirtualDisplay(choice) ? "screen-virtual" : "screen"));
 #endif
       const int key = ownedDisplays.value(choice->data().toString()).toInt();
       if (key > 0 && !viewOnly && !superEnabled && !virtualOnly) {
         auto* close = new QToolButton;
 #ifdef Q_OS_WIN
+        close->setObjectName("closeVirtualDisplay");
+        close->setFixedSize(24, 24);
+        close->setIconSize(QSize(24, 24));
         close->setIcon(lightSurfaceGlyph("item_close"));
 #else
         close->setText("×");

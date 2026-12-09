@@ -1053,7 +1053,11 @@ private:
 #endif
         const auto initialStartup = startup->checkState();
         generalLayout->addWidget(startup);
+#ifdef Q_OS_WIN
+        generalLayout->addWidget(plainLabel("登录 Windows 后以管理员身份在后台启动。请在系统提示时确认授权。已保存账号和密码时会自动登录。"));
+#else
         generalLayout->addWidget(plainLabel("登录系统后在后台启动。已保存账号和密码时会自动登录。"));
+#endif
         generalLayout->addStretch();
         tabs->insertTab(0, general, "常规");
         tabs->setCurrentWidget(general);
@@ -1408,6 +1412,11 @@ int main(int argc, char **argv)
 #endif
     auto arguments = QCoreApplication::arguments().mid(1);
     const bool sessionMode = arguments.value(0) == "--meetdesk-session";
+#ifdef Q_OS_WIN
+    // Both the logon task and legacy Run entries pass --background.
+    if (!sessionMode && arguments.contains("--background") && !IsUserAnAdmin())
+        return DesktopStartup::relaunchAsAdministrator() ? 0 : 1;
+#endif
     if (arguments == QStringList{"--diagnostics-json"}) {
         QJsonArray screens;
         for (auto *screen : app.screens())
