@@ -46,7 +46,8 @@ struct SignedIn {
 struct Host {
     account: SignedIn,
     child: Child,
-    _input: ChildStdin,
+    input: Option<ChildStdin>,
+    restore_sharing: bool,
 }
 
 struct Panel {
@@ -232,14 +233,7 @@ fn url(input: &str) -> Result<String> {
 
 impl Panel {
     async fn account(&self) -> Option<SignedIn> {
-        let mut active = self.host.lock().await;
-        if active
-            .as_mut()
-            .is_some_and(|h| !matches!(h.child.try_wait(), Ok(None)))
-        {
-            *active = None;
-        }
-        active.as_ref().map(|h| h.account.clone())
+        self.host.lock().await.as_ref().map(|h| h.account.clone())
     }
 
     fn profile(&self, welcome: &Welcome, route: &ConnectionRoute) -> NativeProfile {
@@ -282,8 +276,7 @@ impl Panel {
         } else {
             password
         };
-        let client = account_http::build(&server, route.proxy.as_deref(), route.interface.as_deref(),
-            route.lan_address, self.ca.as_deref(), Duration::from_secs(5))?;
+        let client = self.account_client(&server, &route)?;
         let login = Login {
             username: username.clone(),
             password: password.clone(),
@@ -292,10 +285,13 @@ impl Panel {
             platform: std::env::consts::OS.into(),
             arch: std::env::consts::ARCH.into(),
         };
-        let welcome: Welcome = checked(send_login(&client, &server, &login, &route).await?)
-            .await?
-            .json()
-            .await?;
+        let response = send_login(&client, &server, &login, &route).await?;
+        let unavailable = response.status().is_server_error()
+            || response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
+        if unavailable {
+            response.error_for_status_ref().context("账号服务暂时不可用")?;
+        }
+        let welcome: Welcome = checked(response).await?.json().await?;
         if welcome.device_id.len() != 64
             || !welcome
                 .device_id
@@ -304,22 +300,19 @@ impl Panel {
         {
             bail!("服务器返回无效设备身份");
         }
-        let settings = NativeHost {
-            profile: self.profile(&welcome, &route),
+        let account = SignedIn {
+            username: username.clone(),
             server: server.clone(),
-            token: welcome.token.clone(),
+            welcome,
+            client,
+            route,
         };
-        let (child, input) = self.spawn("host", &settings).await?;
+        let (child, input) = self.spawn_host(&account).await?;
         *active = Some(Host {
-            account: SignedIn {
-                username: username.clone(),
-                server: server.clone(),
-                welcome,
-                client,
-                route,
-            },
+            account,
             child,
-            _input: input,
+            input: Some(input),
+            restore_sharing: false,
         });
         if remember {
             let login = SavedLogin {
@@ -333,6 +326,28 @@ impl Panel {
             *saved = None;
         }
         Ok(())
+    }
+
+    fn account_client(&self, server: &str, route: &ConnectionRoute) -> Result<Client> {
+        account_http::build(
+            server,
+            route.proxy.as_deref(),
+            route.interface.as_deref(),
+            route.lan_address,
+            self.ca.as_deref(),
+            Duration::from_secs(5),
+        )
+    }
+
+    async fn spawn_host(&self, account: &SignedIn) -> Result<(Child, ChildStdin)> {
+        self.spawn(
+            "host",
+            &NativeHost {
+                profile: self.profile(&account.welcome, &account.route),
+                server: account.server.clone(),
+                token: account.welcome.token.clone(),
+            },
+        ).await
     }
 
     async fn spawn(
@@ -385,7 +400,7 @@ impl Panel {
 
     async fn logout(&self) {
         if let Some(mut host) = self.host.lock().await.take() {
-            drop(host._input);
+            drop(host.input);
             let _ = tokio::join!(
                 self.api(&host.account, Method::POST, "logout").send(),
                 tokio::time::timeout(Duration::from_secs(2), host.child.wait()),
@@ -625,7 +640,12 @@ impl Panel {
     }
 
     async fn snapshot(&self) -> Snapshot {
-        let Some(account) = self.account().await else {
+        self.connection_snapshot(None).await
+    }
+
+    async fn connection_snapshot(&self, reconnect: Option<(ConnectionRoute, bool)>) -> Snapshot {
+        let mut active = self.host.lock().await;
+        let Some(host) = active.as_mut() else {
             return Snapshot {
                 account: None,
                 saved_login: self.saved_identity().await,
@@ -633,11 +653,19 @@ impl Panel {
                 expired: false,
             };
         };
+        let mut account = host.account.clone();
+        if let Some((route, _)) = &reconnect {
+            if let Ok(client) = self.account_client(&account.server, route) {
+                account.client = client;
+                account.route = route.clone();
+            }
+        }
         let result = self.api(&account, Method::GET, "devices").send().await;
         if result
             .as_ref()
             .is_ok_and(|response| response.status() == reqwest::StatusCode::UNAUTHORIZED)
         {
+            drop(active);
             self.logout().await;
             return Snapshot {
                 account: None,
@@ -651,11 +679,35 @@ impl Panel {
             devices.retain(|d| d.id.len() == 64 && d.id.bytes().all(|b| b.is_ascii_hexdigit()));
             devices
                 .sort_by_cached_key(|d| (d.id != account.welcome.device_id, d.name.to_lowercase()));
+            if let Some(local) = devices.iter_mut().find(|d| d.id == account.welcome.device_id) {
+                let restart = account.route != host.account.route
+                    || !matches!(host.child.try_wait(), Ok(None))
+                    || (reconnect.as_ref().is_some_and(|(_, wake)| *wake) && !local.online);
+                if restart {
+                    // Close the pipe first so the old engine can shut down its helpers.
+                    drop(host.input.take());
+                    if tokio::time::timeout(Duration::from_secs(2), host.child.wait()).await.is_err() {
+                        let _ = host.child.kill().await;
+                    }
+                    let (child, input) = self.spawn_host(&account).await?;
+                    host.child = child;
+                    host.input = Some(input);
+                }
+                if local.online && !local.sharing && host.restore_sharing {
+                    let response = self
+                        .api(&account, Method::PUT, "sharing")
+                        .json(&serde_json::json!({ "enabled": true }))
+                        .send()
+                        .await;
+                    local.sharing = response.is_ok_and(|reply| reply.status().is_success());
+                }
+            }
+            host.account = account.clone();
             Ok(devices)
         }
         .await;
         Snapshot {
-            account: Some(account),
+            account: Some(host.account.clone()),
             saved_login: None,
             devices,
             expired: false,
@@ -678,10 +730,18 @@ impl Panel {
             action => action,
         };
         let account = self.account().await.context("请先登录")?;
+        let mut sharing = None;
         let request = match action {
-            Action::SetSharing(enabled) => self
-                .api(&account, Method::PUT, "sharing")
-                .json(&serde_json::json!({ "enabled": enabled })),
+            Action::SetSharing(enabled) => {
+                sharing = Some(enabled);
+                if !enabled {
+                    if let Some(host) = self.host.lock().await.as_mut() {
+                        host.restore_sharing = false;
+                    }
+                }
+                self.api(&account, Method::PUT, "sharing")
+                    .json(&serde_json::json!({ "enabled": enabled }))
+            }
             Action::Rename { device, name } => self
                 .api(&account, Method::PUT, &format!("devices/{device}"))
                 .json(&serde_json::json!({ "name": name })),
@@ -694,6 +754,11 @@ impl Panel {
             _ => unreachable!("account actions are handled before fetching the account"),
         };
         checked(request.send().await?).await?;
+        if sharing == Some(true) {
+            if let Some(host) = self.host.lock().await.as_mut() {
+                host.restore_sharing = true;
+            }
+        }
         Ok(())
     }
 }

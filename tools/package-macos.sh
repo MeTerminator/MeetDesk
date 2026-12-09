@@ -146,6 +146,8 @@ cat > "$contents_dir/Info.plist" <<PLIST
     <string>${version}</string>
     <key>LSMinimumSystemVersion</key>
     <string>${minimum_macos}</string>
+    <key>LSUIElement</key>
+    <true/>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSLocalNetworkUsageDescription</key>

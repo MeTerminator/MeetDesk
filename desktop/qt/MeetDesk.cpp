@@ -16,6 +16,10 @@
 #ifdef __APPLE__
 #include "MacSessionToolbar.h"
 #include "MacHostPermissions.h"
+#include <QLocalServer>
+#include <QLocalSocket>
+#include <QLockFile>
+#include <QThread>
 #endif
 
 #include <QApplication>
@@ -61,6 +65,7 @@
 #include <cstdio>
 #include <QTreeWidget>
 #include <array>
+#include <utility>
 
 namespace {
 
@@ -226,8 +231,7 @@ private:
 
 class DesktopWindow final : public QMainWindow {
 public:
-    explicit DesktopWindow(const QStringList &arguments, bool background)
-        : startupLogin(background)
+    explicit DesktopWindow(const QStringList &arguments)
     {
         setWindowTitle("MeetDesk");
         resize(960, 630);
@@ -257,11 +261,9 @@ public:
             const auto details = QString::fromUtf8(core.readAllStandardError()).trimmed();
             disconnected(details.isEmpty() ? QStringLiteral("MeetDesk 核心已退出。请重新打开应用。") : details);
         });
-        connect(&poll, &QTimer::timeout, this, [this] {
-            if (!account().isEmpty() && !QApplication::activeModalWidget())
-                request({{"action", "refresh"}});
-        });
-        poll.start(8000);
+        connect(&poll, &QTimer::timeout, this, [this] { refreshPresence(); });
+        autoLoginTimer.setSingleShot(true);
+        connect(&autoLoginTimer, &QTimer::timeout, this, [this] { startLogin(true); });
         wallpaperTimer.setInterval(60000);
         connect(&wallpaperTimer, &QTimer::timeout, this, [this] { checkLocalWallpaper(); });
         connect(&wallpaperJob, &QFutureWatcher<QByteArray>::finished, this, [this] {
@@ -288,6 +290,15 @@ public:
         macQuit->setMenuRole(QAction::QuitRole);
         QTimer::singleShot(0, this, [this] {
             installMeetDeskMacReopenHandler([this] { showDesktop(); });
+        });
+        observeMeetDeskMacWake(this, [this] {
+            if (!account().isEmpty()) {
+                wakePending = true;
+                fastRefreshes = 10;
+                poll.start(1000);
+            } else if (autoLoginTimer.isActive()) {
+                autoLoginTimer.start(1000);
+            }
         });
 #endif
         quit->setMenuRole(QAction::NoRole);
@@ -372,6 +383,7 @@ protected:
         closing = true;
         quitRequested = true;
         poll.stop();
+        autoLoginTimer.stop();
         centralWidget()->setEnabled(false);
         core.write("{\"action\":\"shutdown\"}\n");
         core.closeWriteChannel();
@@ -405,10 +417,14 @@ private:
         if (busy || closing || core.state() != QProcess::Running)
             return;
         busy = true;
+        pendingAction = value(command, "action");
+        waking = flag(command, "wake");
         errorText.clear();
         const auto message = QJsonDocument(command).toJson(QJsonDocument::Compact) + '\n';
         if (core.write(message) != message.size()) {
             busy = false;
+            pendingAction.clear();
+            waking = false;
             errorText = "无法向 MeetDesk 核心发送请求。";
         }
         render();
@@ -441,6 +457,7 @@ private:
                 continue;
             }
             busy = false;
+            const auto completed = std::exchange(pendingAction, {});
             if (banner->missingWallpaper()) coverVersion.clear();
             const bool showSavedLogin = !loginIdentityLoaded || !account().isEmpty();
             const auto previousAccount = account();
@@ -448,10 +465,26 @@ private:
             if (previousAccount != account()) {
                 wallpaperTimer.stop();
                 if (!account().isEmpty()) {
+                    fastRefreshes = 10;
                     checkLocalWallpaper();
                     wallpaperTimer.start();
                 }
             }
+            if (account().isEmpty()) {
+                poll.stop();
+                wakePending = false;
+            } else {
+                // Catch the host's first confirmed signaling heartbeat without
+                // waiting for the regular device-list refresh.
+                if (!flag(device(value(account(), "deviceId")), "online") && fastRefreshes > 0) {
+                    --fastRefreshes;
+                    if (poll.interval() != 1000 || !poll.isActive()) poll.start(1000);
+                } else if (poll.interval() != 8000 || !poll.isActive()) {
+                    poll.start(8000);
+                }
+                if (waking && flag(state, "devicesStale")) wakePending = true;
+            }
+            waking = false;
             if (showSavedLogin && account().isEmpty()) {
                 loginIdentityLoaded = true;
                 const auto saved = state.value("savedLogin").toObject();
@@ -468,7 +501,17 @@ private:
             render();
             if (startupLogin) {
                 startupLogin = false;
-                if (rememberLogin->isChecked() && account().isEmpty()) login->click();
+                if (rememberLogin->isChecked() && account().isEmpty()) {
+                    autoLogin = true;
+                    startLogin(true);
+                }
+            } else if (completed == "login" && autoLogin) {
+                if (account().isEmpty() && flag(state, "loginRetryable")) {
+                    autoLoginTimer.start(autoLoginDelay);
+                    autoLoginDelay = qMin(autoLoginDelay * 2, 30000);
+                } else {
+                    autoLogin = false;
+                }
             }
         }
     }
@@ -497,6 +540,7 @@ private:
         state = {};
         busy = false;
         poll.stop();
+        cancelAutoLogin();
         errorText = details;
         render();
     }
@@ -559,33 +603,73 @@ private:
 
         for (auto *field : {server, username, password}) {
             connect(field, &QLineEdit::textChanged, this, [this] { updateLogin(); });
+            connect(field, &QLineEdit::textEdited, this, [this] { cancelAutoLogin(); });
             connect(field, &QLineEdit::returnPressed, login, &QPushButton::click);
         }
+        connect(rememberLogin, &QCheckBox::clicked, this, [this] { cancelAutoLogin(); });
         connect(login, &QPushButton::clicked, this, [this] {
-            if (resolvingNetwork) return;
-            const auto address = server->text().trimmed();
-            const QUrl url(address.contains("://") ? address : "https://" + address);
-            QJsonObject command{{"action", "login"}, {"server", address}, {"username", username->text()},
-                                {"password", password->text()}, {"remember", rememberLogin->isChecked()}};
-            resolvingNetwork = true;
-            updateLogin();
-            auto *lookup = new QFutureWatcher<QJsonObject>(this);
-            connect(lookup, &QFutureWatcher<QJsonObject>::finished, this, [this, lookup, command]() mutable {
+            cancelAutoLogin();
+            startLogin(false);
+        });
+    }
+
+    void cancelAutoLogin()
+    {
+        autoLogin = false;
+        autoLoginTimer.stop();
+    }
+
+    void startLogin(bool automatic)
+    {
+        if (automatic && QApplication::activeModalWidget()) {
+            autoLoginTimer.start(1000);
+            return;
+        }
+        if (closing || busy || resolvingNetwork || !login->isEnabled()) return;
+        const auto address = server->text().trimmed();
+        requestWithRoute(address, {{"action", "login"}, {"server", address},
+            {"username", username->text()}, {"password", password->text()},
+            {"remember", rememberLogin->isChecked()}}, automatic);
+        password->clear();
+    }
+
+    void refreshPresence()
+    {
+        const auto user = account();
+        if (user.isEmpty() || busy || closing || resolvingNetwork || QApplication::activeModalWidget()) return;
+        if (wakePending || flag(state, "devicesStale")
+            || (fastRefreshes == 0 && !flag(device(value(user, "deviceId")), "online"))) {
+            requestWithRoute(value(user, "server"), {{"action", "reconnect"}, {"wake", wakePending}});
+        } else {
+            request({{"action", "refresh"}});
+        }
+    }
+
+    void requestWithRoute(const QString &address, QJsonObject command, bool automatic = false)
+    {
+        const QUrl url(address.contains("://") ? address : "https://" + address);
+        const auto previousAccount = account();
+        resolvingNetwork = true;
+        updateLogin();
+        auto *lookup = new QFutureWatcher<QJsonObject>(this);
+        connect(lookup, &QFutureWatcher<QJsonObject>::finished, this,
+            [this, lookup, command, previousAccount, automatic]() mutable {
                 const auto route = lookup->result();
                 lookup->deleteLater();
                 resolvingNetwork = false;
                 updateLogin();
+                if (closing || busy || account() != previousAccount || (automatic && !autoLogin)) return;
                 if (route.contains("error")) {
-                    errorText = route.value("error").toString();
+                    if (automatic) cancelAutoLogin();
+                    errorText = value(route, "error");
                     render();
                     return;
                 }
+                if (flag(command, "wake")) wakePending = false;
                 command.insert("route", route);
                 request(command);
             });
-            lookup->setFuture(QtConcurrent::run([prefs = NetworkPreferences::load(), url] { return prefs.route(url); }));
-            password->clear();
-        });
+        lookup->setFuture(QtConcurrent::run([prefs = NetworkPreferences::load(), url] { return prefs.route(url); }));
     }
 
     QPushButton *elevationButton()
@@ -794,7 +878,9 @@ private:
         const auto signedIn = account();
         const bool authenticated = !signedIn.isEmpty();
         pages->setCurrentIndex(authenticated ? 1 : 0);
-        const auto notice = errorText.isEmpty() ? value(state, "notice") : errorText;
+        const auto connectionNotice = value(state, "connectionNotice");
+        const auto notice = !errorText.isEmpty() ? errorText
+            : !connectionNotice.isEmpty() ? connectionNotice : value(state, "notice");
         for (auto *label : {loginNotice, workspaceNotice}) {
             label->setText(notice);
             label->setVisible(!notice.isEmpty());
@@ -956,7 +1042,16 @@ private:
         auto *general = new QWidget;
         auto *generalLayout = new QVBoxLayout(general);
         auto *startup = new QCheckBox("开机自启动");
-        startup->setChecked(DesktopStartup::enabled());
+        const bool startupEnabled = DesktopStartup::enabled();
+        startup->setChecked(startupEnabled);
+#ifdef Q_OS_MACOS
+        if (!startupEnabled && QFileInfo::exists(DesktopStartup::agentPath())) {
+            startup->setCheckState(Qt::PartiallyChecked);
+            generalLayout->addWidget(plainLabel("已有启动配置，系统尚未登记。请重新选择后保存。"));
+            connect(startup, &QCheckBox::clicked, startup, [startup] { startup->setTristate(false); });
+        }
+#endif
+        const auto initialStartup = startup->checkState();
         generalLayout->addWidget(startup);
         generalLayout->addWidget(plainLabel("登录系统后在后台启动。已保存账号和密码时会自动登录。"));
         generalLayout->addStretch();
@@ -1023,7 +1118,7 @@ private:
         auto *hint = plainLabel("支持 HTTP、HTTPS 和 SOCKS5，请填写主机和端口。");
         hint->setWordWrap(true);
         network->addRow(hint);
-        if (!user.isEmpty()) network->addRow(plainLabel("网络设置将在下次登录时生效。"));
+        if (!user.isEmpty()) network->addRow(plainLabel("网络设置将在下次登录或重连时生效。"));
         const auto selectMode = [=] {
             const bool custom = mode->currentData() == "custom";
             network->setRowVisible(proxyAddress, custom);
@@ -1077,12 +1172,12 @@ private:
             changed |= initialKeyboard.mapping != keyboard->prefs.mapping
                 || initialKeyboard.localShortcuts != keyboard->prefs.localShortcuts;
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-            changed |= startup->isChecked() != DesktopStartup::enabled();
+            changed |= startup->checkState() != initialStartup;
 #endif
             save->setEnabled(changed);
         };
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-        connect(startup, &QCheckBox::toggled, &dialog, updateSave);
+        connect(startup, &QCheckBox::clicked, &dialog, updateSave);
 #endif
         keyboard->changed = updateSave;
         connect(mode, &QComboBox::currentIndexChanged, &dialog, updateSave);
@@ -1121,7 +1216,7 @@ private:
                 return;
             }
 #ifdef __APPLE__
-            if (share->isChecked() && !macHostPermissionsReady() && !configureMacHostPermissions(&dialog))
+            if (!shared && share->isChecked() && !macHostPermissionsReady() && !configureMacHostPermissions(&dialog))
                 return;
 #endif
 #ifdef Q_OS_WIN
@@ -1140,8 +1235,10 @@ private:
                 return;
             }
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-            if (startup->isChecked() != DesktopStartup::enabled() && !DesktopStartup::setEnabled(startup->isChecked())) {
-                QMessageBox::warning(&dialog, "开机自启动", "无法更新当前用户的登录启动项。");
+            QString startupError;
+            if (startup->checkState() != initialStartup && !DesktopStartup::setEnabled(startup->isChecked(), &startupError)) {
+                QMessageBox::warning(&dialog, "开机自启动", startupError.isEmpty()
+                    ? QStringLiteral("无法更新当前用户的登录启动项。") : startupError);
                 return;
             }
 #endif
@@ -1235,10 +1332,17 @@ private:
         }
     }
 
-    bool startupLogin;
+    bool startupLogin = true;
+    bool autoLogin = false;
+    bool wakePending = false;
+    bool waking = false;
+    int fastRefreshes = 0;
+    int autoLoginDelay = 2000;
+    QString pendingAction;
     bool quitRequested = false;
     QProcess core;
     QTimer poll;
+    QTimer autoLoginTimer;
     QTimer wallpaperTimer;
     QFutureWatcher<QByteArray> wallpaperJob;
     QJsonObject wallpaperAccount;
@@ -1288,14 +1392,11 @@ private:
 int main(int argc, char **argv)
 {
 #ifdef Q_OS_MACOS
-    const bool session = argc > 1 && qstrcmp(argv[1], "--meetdesk-session") == 0;
-    if (session)
-        qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
+    qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
 #endif
     QApplication app(argc, argv);
 #ifdef Q_OS_MACOS
-    if (session)
-        setMeetDeskMacSessionActivationPolicy();
+    setMeetDeskMacSessionActivationPolicy();
 #endif
     app.setApplicationName("MeetDesk");
 #ifdef Q_OS_WIN
@@ -1352,7 +1453,40 @@ int main(int argc, char **argv)
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     background = arguments.removeAll("--background") > 0;
 #endif
-    DesktopWindow window(arguments, background);
+#ifdef Q_OS_MACOS
+    // Serialize dashboard startup before creating its core or showing a Dock tile.
+    const int dataArg = arguments.indexOf("--data-dir");
+    const auto profile = dataArg >= 0 ? QFileInfo(arguments.value(dataArg + 1)).absoluteFilePath() : QString();
+    const auto key = QCryptographicHash::hash(profile.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
+    const auto endpoint = QDir::temp().filePath("com.meetdesk.dashboard-" + QString::fromLatin1(key));
+    QLockFile owner(endpoint + ".lock");
+    owner.setStaleLockTime(0);
+    if (!owner.tryLock()) {
+        if (owner.error() != QLockFile::LockFailedError) return 1;
+        if (background) return 0;
+        // A simultaneous login launch may still be creating its listener.
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            QLocalSocket peer;
+            peer.connectToServer(endpoint);
+            if (peer.waitForConnected(100)) return 0;
+            if (owner.tryLock()) break;
+            QThread::msleep(50);
+        }
+        if (!owner.isLocked()) return 1;
+    }
+    QLocalServer::removeServer(endpoint);
+    QLocalServer dashboard;
+    dashboard.setSocketOptions(QLocalServer::UserAccessOption);
+    if (!dashboard.listen(endpoint)) return 1;
+    setMeetDeskMacDashboardActivationPolicy();
+#endif
+    DesktopWindow window(arguments);
+#ifdef Q_OS_MACOS
+    QObject::connect(&dashboard, &QLocalServer::newConnection, &window, [&] {
+        while (auto *peer = dashboard.nextPendingConnection()) peer->deleteLater();
+        window.showDesktop();
+    });
+#endif
     if (!background
 #ifdef Q_OS_WIN
         || !QSystemTrayIcon::isSystemTrayAvailable()

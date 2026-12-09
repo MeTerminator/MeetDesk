@@ -31,12 +31,14 @@ async fn desktop_pipe_preserves_local_settings_and_revokes_session_on_close() ->
     let folder = tempfile::tempdir()?;
     let engine = folder.path().join("engine");
     let host_settings = folder.path().join("host-settings.json");
+    let host_pid = folder.path().join("host-pid");
     std::fs::write(
         &engine,
         r#"#!/bin/sh
 IFS= read -r config
 if [ "$1" = host ]; then
     printf '%s\n' "$config" > "$(dirname "$0")/host-settings.json"
+    printf '%s\n' "$$" > "$(dirname "$0")/host-pid"
 else
     IFS= read -r grant
     while IFS= read -r command; do
@@ -200,6 +202,39 @@ cat >/dev/null
     )
     .await?;
     assert_eq!(sharing["devices"][0]["sharing"], true);
+
+    // A long sleep expires device presence while the account token is still valid.
+    let first_pid = std::fs::read_to_string(&host_pid)?;
+    sleep(Duration::from_secs(12)).await;
+    let waking = exchange(
+        &mut input,
+        &mut output,
+        json!({"action":"reconnect", "route":{}, "wake":true}),
+    ).await?;
+    assert_eq!(waking["account"]["deviceId"], signed_in["account"]["deviceId"]);
+    assert_eq!(waking["devices"][0]["online"], false);
+    timeout(Duration::from_secs(3), async {
+        loop {
+            if std::fs::read_to_string(&host_pid).is_ok_and(|pid| !pid.is_empty() && pid != first_pid) {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await?;
+    assert_eq!(serde_json::from_slice::<Value>(&std::fs::read(&host_settings)?)?["token"], token);
+    for token in [token, remote_token] {
+        client
+            .post(format!("{base}/v1/pulse"))
+            .bearer_auth(token)
+            .json(&json!({"signaling_online":true}))
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    let recovered = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+    assert_eq!(recovered["devices"][0]["online"], true);
+    assert_eq!(recovered["devices"][0]["sharing"], true);
+
     for mode in ["control", "view", "files", "tunnel", "terminal"] {
         let result = exchange(
             &mut input,

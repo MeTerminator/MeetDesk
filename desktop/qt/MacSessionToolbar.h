@@ -12,7 +12,9 @@ class QWidget;
 
 void activateMeetDeskMacApp();
 void installMeetDeskMacReopenHandler(std::function<void()> reopen);
+void observeMeetDeskMacWake(QObject *owner, std::function<void()> wake);
 void setMeetDeskMacSessionActivationPolicy();
+void setMeetDeskMacDashboardActivationPolicy();
 void revealMeetDeskFileInFinder(const QString& path);
 
 class MacSessionToolbar

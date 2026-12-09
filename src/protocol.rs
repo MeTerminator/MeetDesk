@@ -176,7 +176,7 @@ pub fn public_candidate(addr: SocketAddr) -> bool {
         && !ip.is_documentation()
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default, Deserialize, PartialEq, Serialize)]
 pub struct ConnectionRoute {
     #[serde(default)]
     pub proxy: Option<String>,

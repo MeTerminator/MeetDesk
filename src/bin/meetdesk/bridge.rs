@@ -3,7 +3,7 @@
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 
 use anyhow::{bail, Result};
-use meetdesk::protocol::{Device, Mode};
+use meetdesk::protocol::{ConnectionRoute, Device, Mode};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
@@ -19,9 +19,14 @@ enum Request {
         data: Option<String>,
     },
     Refresh,
+    Reconnect {
+        route: ConnectionRoute,
+        #[serde(default)]
+        wake: bool,
+    },
     Login {
         #[serde(default)]
-        route: meetdesk::protocol::ConnectionRoute,
+        route: ConnectionRoute,
         server: String,
         username: String,
         password: String,
@@ -69,6 +74,9 @@ struct State {
     devices: Vec<Device>,
     shortcuts: BTreeMap<String, Vec<Mode>>,
     notice: Option<String>,
+    connection_notice: Option<String>,
+    devices_stale: bool,
+    login_retryable: bool,
     can_elevate: bool,
     close_window: bool,
 }
@@ -170,12 +178,30 @@ impl State {
             _ => {}
         }
 
-        let refreshing = matches!(request, Request::Refresh);
-        let error = self.perform(panel, request).await.err();
+        let login = matches!(request, Request::Login { .. });
+        let refreshing = matches!(request, Request::Refresh | Request::Reconnect { .. });
+        let (error, snapshot) = match request {
+            Request::Reconnect { route, wake } => {
+                (None, panel.connection_snapshot(Some((route, wake))).await)
+            }
+            request => {
+                let error = self.perform(panel, request).await.err();
+                (error, panel.snapshot().await)
+            }
+        };
+        self.login_retryable = login && error
+            .as_ref()
+            .and_then(|error| error.downcast_ref::<reqwest::Error>())
+            .is_some_and(|error| {
+                error.is_connect()
+                    || error.is_timeout()
+                    || error.status().is_some_and(|status| {
+                        status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                    })
+            });
         if !refreshing || error.is_some() {
             self.notice = error.map(|error| error.to_string());
         }
-        let snapshot = panel.snapshot().await;
         self.saved_login = snapshot.saved_login;
         if snapshot.expired {
             self.notice = Some("会话已过期，请重新登录。".into());
@@ -188,6 +214,8 @@ impl State {
             rendezvous: user.welcome.transport.rendezvous,
             relay: user.welcome.transport.relay,
         });
+        self.connection_notice = None;
+        self.devices_stale = snapshot.devices.is_err();
         match snapshot.devices {
             Ok(devices) => self.devices = devices,
             Err(error) => {
@@ -196,8 +224,11 @@ impl State {
                 {
                     self.devices.clear();
                 }
-                self.notice
-                    .get_or_insert_with(|| format!("无法刷新设备列表：{error}"));
+                for device in &mut self.devices {
+                    device.online = false;
+                    device.sharing = false;
+                }
+                self.connection_notice = Some(format!("无法刷新设备列表，正在重连：{error}"));
             }
         }
         self.account = account;

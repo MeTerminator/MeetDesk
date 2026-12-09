@@ -33,9 +33,24 @@ void installMeetDeskMacReopenHandler(std::function<void()> reopen)
       andSelector:@selector(handleReopen:reply:) forEventClass:kCoreEventClass andEventID:kAEReopenApplication];
 }
 
+void observeMeetDeskMacWake(QObject *owner, std::function<void()> wake)
+{
+  auto *center = NSWorkspace.sharedWorkspace.notificationCenter;
+  id observer = [center addObserverForName:NSWorkspaceDidWakeNotification
+      object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *) { wake(); }];
+  QObject::connect(owner, &QObject::destroyed, [center, observer] {
+    [center removeObserver:observer];
+  });
+}
+
 void activateMeetDeskMacApp()
 {
   [NSApp activateIgnoringOtherApps:YES];
+}
+
+void setMeetDeskMacDashboardActivationPolicy()
+{
+  [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 }
 
 void setMeetDeskMacSessionActivationPolicy()
