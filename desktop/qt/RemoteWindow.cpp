@@ -718,6 +718,13 @@ public:
         send({ { "action", "virtualDisplay" }, { "index", -2 }, { "enabled", !superEnabled } });
       });
       withSymbol(superScreen, "eye.slash");
+      virtualOnlyAction = displayMenu->addAction("切换至超级屏", this, [this] {
+        virtualOnlyAction->setEnabled(false);
+        send({ { "action", "virtualDisplay" }, { "index", -3 }, { "enabled", !virtualOnly } });
+      });
+      withSymbol(virtualOnlyAction, "display");
+      virtualOnlyAction->setProperty("subtitle", "仅启用一个虚拟屏，退出后恢复原有显示器");
+      virtualOnlyAction->setEnabled(false);
       removeVirtual = displayMenu->addAction("移除本会话的扩展屏", this, [this] {
         send({ { "action", "virtualDisplay" }, { "index", 0 }, { "enabled", false } });
       });
@@ -854,6 +861,9 @@ protected:
         if (!name.isEmpty() && name != caption)
           caption += " (" + name + ')';
         auto* choice = new QAction(caption, displayChoices);
+        choice->setProperty("physicalCaption", caption);
+        choice->setProperty("virtualDriver", name.compare("VDD by MTT", Qt::CaseInsensitive) == 0
+                            || name == "MeetDesk Virtual Display");
         choice->setData(items.at(i).toObject()["device"].toString());
         choice->setCheckable(true);
         displayMenu->insertAction(displaySeparator, choice);
@@ -889,6 +899,12 @@ protected:
       modeTimedOut = false;
       pendingColor = -1;
       superEnabled = false;
+      virtualOnly = false;
+      virtualOnlySupported = false;
+      if (virtualOnlyAction) {
+        virtualOnlyAction->setEnabled(false);
+        virtualOnlyAction->setText("切换至超级屏");
+      }
       ownedDisplays = {};
       if (secureAttention) secureAttention->setEnabled(false);
       if (blockInput) blockInput->setChecked(false);
@@ -986,11 +1002,18 @@ protected:
       nativeDisplays = flag(event, "supported");
       curtainSupported = flag(event, "curtain");
       if (superScreen) {
+        virtualOnlySupported = flag(event, "virtualOnlySupported");
+        setVirtualOnly(flag(event, "virtualOnly"));
         superEnabled = flag(event, "exclusive");
         superScreen->setChecked(superEnabled);
         superScreen->setEnabled(curtainSupported);
-        removeVirtual->setEnabled(nativeDisplays && flag(event, "extended"));
+        removeVirtual->setEnabled(nativeDisplays && !virtualOnly && flag(event, "extended"));
       }
+      refreshDisplay();
+      updateVirtualDisplay();
+    } else if (type == "message" && virtualOnlyAction && text(event, "kind").startsWith("meetdesk-virtual-only-")) {
+      setVirtualOnly(text(event, "kind") == "meetdesk-virtual-only-on");
+      removeVirtual->setEnabled(!virtualOnly && !ownedDisplays.isEmpty());
       refreshDisplay();
       updateVirtualDisplay();
     } else if (type == "message" && superScreen && (text(event, "kind").startsWith("meetdesk-super-") ||
@@ -1005,6 +1028,7 @@ protected:
         superScreen->setEnabled(curtainSupported);
       }
       if (kind == "meetdesk-display-updated" || kind == "meetdesk-virtual-display-error") {
+        if (kind == "meetdesk-virtual-display-error") virtualOnlyAction->setEnabled(virtualOnlySupported);
         createTimeout->stop();
         virtualDisplay->setProperty("busy", false);
         updateVirtualDisplay();
@@ -1177,6 +1201,9 @@ private:
   QTimer* createTimeout = nullptr;
   QAction* virtualDisplay = nullptr;
   QAction* superScreen = nullptr;
+  QAction* virtualOnlyAction = nullptr;
+  bool virtualOnlySupported = false;
+  bool virtualOnly = false;
   QAction* removeVirtual = nullptr;
   bool displayProtocolKnown = false;
   bool nativeDisplays = false;
@@ -1735,8 +1762,14 @@ private:
   {
     const auto choices = displayChoices->actions();
     int index = 0;
-    for (auto* choice : choices)
+    int virtualNumber = 0;
+    for (auto* choice : choices) {
+      const bool isVirtual = ownedDisplays.contains(choice->data().toString())
+          || choice->property("virtualDriver").toBool() || (virtualOnly && choices.size() == 1);
+      choice->setText(isVirtual ? QString("虚拟屏 %1").arg(++virtualNumber)
+                                : choice->property("physicalCaption").toString());
       choice->setChecked(index++ == currentDisplay);
+    }
     const auto* current = choices.value(currentDisplay);
     const auto name = current ? current->text() : QStringLiteral("显示屏");
     displayMenu->setTitle(name);
@@ -1746,7 +1779,7 @@ private:
     refreshResolution();
     refreshScale();
 #ifdef Q_OS_MACOS
-    toolbar->setDisplays(choices, ownedDisplays, currentDisplay, [this](int key) { removeDisplay(key); }, !viewOnly && !superEnabled);
+    toolbar->setDisplays(choices, ownedDisplays, currentDisplay, [this](int key) { removeDisplay(key); }, !viewOnly && !superEnabled && !virtualOnly);
 #else
     while (displayTabs->count()) displayTabs->removeTab(0);
     for (auto* choice : choices) {
@@ -1755,7 +1788,7 @@ private:
       displayTabs->setTabIcon(tab, lightSurfaceGlyph(ownedDisplays.contains(choice->data().toString()) ? "screen-virtual" : "screen"));
 #endif
       const int key = ownedDisplays.value(choice->data().toString()).toInt();
-      if (key > 0 && !viewOnly && !superEnabled) {
+      if (key > 0 && !viewOnly && !superEnabled && !virtualOnly) {
         auto* close = new QToolButton;
 #ifdef Q_OS_WIN
         close->setIcon(lightSurfaceGlyph("item_close"));
@@ -1858,10 +1891,17 @@ private:
     rustdeskKernel->setText(rust.isEmpty() ? "RustDesk" : QString("RustDesk（%1）").arg(rust));
   }
 
+  void setVirtualOnly(bool enabled)
+  {
+    virtualOnly = enabled;
+    virtualOnlyAction->setEnabled(virtualOnlySupported);
+    virtualOnlyAction->setText(enabled ? "恢复原有显示器" : "切换至超级屏");
+  }
+
   void updateVirtualDisplay()
   {
     if (virtualDisplay)
-      virtualDisplay->setEnabled(!virtualDisplay->property("busy").toBool() && (nativeDisplays || (!displayProtocolKnown && isWindows && nextVirtual >= 0)));
+      virtualDisplay->setEnabled(!virtualOnly && !virtualDisplay->property("busy").toBool() && (nativeDisplays || (!displayProtocolKnown && isWindows && nextVirtual >= 0)));
   }
 
   void toggle(const QString& option) { send({ { "action", "toggle" }, { "option", option } }); }

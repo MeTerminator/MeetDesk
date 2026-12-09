@@ -427,13 +427,21 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
     auto* add = button(@"", @"plus", 28, false);
     add.toolTip = addDisplay->text().toNSString();
     [add setAccessibilityLabel:add.toolTip];
+    [add.widthAnchor constraintEqualToConstant:28].active = YES;
     attachAction(add, addDisplay);
     add.enabled = addDisplay->isEnabled();
-    auto* spinner = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(6, 6, 16, 16)];
+    auto* spinner = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
     spinner.style = NSProgressIndicatorStyleSpinning;
     spinner.controlSize = NSControlSizeSmall;
     spinner.displayedWhenStopped = NO;
+    spinner.translatesAutoresizingMaskIntoConstraints = NO;
     [add addSubview:spinner];
+    [NSLayoutConstraint activateConstraints:@[
+      [spinner.centerXAnchor constraintEqualToAnchor:add.centerXAnchor],
+      [spinner.centerYAnchor constraintEqualToAnchor:add.centerYAnchor],
+      [spinner.widthAnchor constraintEqualToConstant:16],
+      [spinner.heightAnchor constraintEqualToConstant:16]
+    ]];
     impl->addDisplayConnection = QObject::connect(addDisplay, &QAction::changed, &widget, [add, addDisplay, spinner] {
       bool busy = addDisplay->property("busy").toBool();
       add.image = busy ? nil : symbol(@"plus");
@@ -487,10 +495,6 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
 
   impl->toolbar = [[NSToolbar alloc] initWithIdentifier:@"MeetDeskSession"];
   impl->toolbar.delegate = impl->delegate;
-  if (@available(macOS 13.0, *))
-    impl->toolbar.centeredItemIdentifiers = [NSSet setWithObject:@"display"];
-  else
-    impl->toolbar.centeredItemIdentifier = @"display";
   impl->toolbar.displayMode = NSToolbarDisplayModeIconOnly;
   impl->window.titleVisibility = NSWindowTitleHidden;
   impl->window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;

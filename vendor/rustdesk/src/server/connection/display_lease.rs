@@ -16,6 +16,7 @@ pub(super) struct DisplayLease {
     pub owner: i32,
     pub selected: AtomicUsize,
     pub exclusive: AtomicBool,
+    pub virtual_only: AtomicBool,
     pub muted: AtomicBool,
     pub extended: AtomicBool,
 }
@@ -31,6 +32,7 @@ impl DisplayLease {
             owner,
             selected: AtomicUsize::new(usize::MAX),
             exclusive: AtomicBool::new(false),
+            virtual_only: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             extended: AtomicBool::new(false),
         });

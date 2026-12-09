@@ -2034,12 +2034,14 @@ impl Connection {
         if crate::meetdesk_session::active() {
             let supported = unsafe { meetdesk_display_supported() };
             platform_additions.insert("meetdesk_native_displays".into(), supported.into());
+            platform_additions.insert("meetdesk_virtual_only".into(), supported.into());
             platform_additions.insert("meetdesk_privacy_curtain".into(), cfg!(windows).into());
             platform_additions.insert("meetdesk_display_handoff".into(), true.into());
             if let Some(lease) = &self.display_lease {
                 use std::sync::atomic::Ordering::Acquire;
                 platform_additions.insert("meetdesk_host_mute".into(), lease.muted.load(Acquire).into());
                 platform_additions.insert("meetdesk_super_active".into(), lease.exclusive.load(Acquire).into());
+                platform_additions.insert("meetdesk_virtual_only_active".into(), lease.virtual_only.load(Acquire).into());
                 platform_additions.insert("meetdesk_owned_displays".into(), owned_displays(lease.owner).into());
                 platform_additions.insert("meetdesk_extra_active".into(), lease.extended.load(Acquire).into());
             }
@@ -4047,22 +4049,24 @@ impl Connection {
                             g.mode == crate::meetdesk_protocol::Mode::Control && crate::meetdesk_session::grant_live(&g.id)) {
                             let owner = self.display_lease.as_ref().map_or(self.inner.id(), |lease| lease.owner);
                             let previous = display_service::get_display_info(self.display_idx).map(|d| d.name);
-                            let exclusive = t.display == -2;
+                            // -2 retains the legacy privacy action. -3 is reserved (removal keys start at one).
+                            let virtual_only = t.display == -3;
+                            let exclusive = t.display == -2 || virtual_only;
                             let on = t.on;
                             #[cfg(windows)]
                             let target = std::ffi::CString::new(previous.clone().unwrap_or_default()).ok();
                             let (ok, detail) = tokio::task::spawn_blocking(move || unsafe {
                                 #[cfg(windows)]
-                                if exclusive {
+                                if exclusive && !virtual_only {
                                     return (target.is_some_and(|name| meetdesk_privacy(owner, name.as_ptr(), on)), String::new());
                                 }
-                                let ok = if t.display < -2 && !on {
+                                let ok = if t.display < -2 && !virtual_only && !on {
                                     (-3_i32).checked_sub(t.display).is_some_and(|key| meetdesk_extra_remove(owner, key))
                                 } else {
                                     meetdesk_display_change(owner, exclusive, on)
                                 };
                                 #[cfg(windows)]
-                                if !ok && t.display >= -2 {
+                                if !ok && (t.display >= -2 || virtual_only) {
                                     return (false, std::ffi::CStr::from_ptr(meetdesk_display_failure()).to_string_lossy().into_owned());
                                 }
                                 (ok, String::new())
@@ -4070,12 +4074,21 @@ impl Connection {
                             let owned = owned_displays(owner);
                             if ok {
                                 if let Some(lease) = &self.display_lease {
-                                    let active = if exclusive { &lease.exclusive } else { &lease.extended };
-                                    active.store(if exclusive { on } else { !owned.is_empty() }, std::sync::atomic::Ordering::Release);
+                                    use std::sync::atomic::Ordering::Release;
+                                    if exclusive {
+                                        if virtual_only || cfg!(target_os = "macos") {
+                                            lease.virtual_only.store(on, Release);
+                                        }
+                                        if !virtual_only || cfg!(target_os = "macos") {
+                                            lease.exclusive.store(on, Release);
+                                        }
+                                    } else {
+                                        lease.extended.store(!owned.is_empty(), Release);
+                                    }
                                 }
                             }
                             let mut reply = Message::new();
-                            let (kind, text) = if cfg!(windows) && exclusive {
+                            let (kind, text) = if cfg!(windows) && exclusive && !virtual_only {
                                 if !ok { ("meetdesk-virtual-display-error", "无法在目标显示器上设置防窥遮罩") }
                                 else if on { ("meetdesk-super-on", "防窥模式已开启") }
                                 else { ("meetdesk-super-off", "防窥模式已关闭") }
@@ -4083,6 +4096,9 @@ impl Connection {
                                 ("meetdesk-virtual-display-error", if cfg!(windows) {
                                     "无法创建或更改虚拟显示器。请在被控端以管理员身份启动 MeetDesk，确认驱动安装提示后重试。"
                                 } else { "无法更改被控端的显示器配置。" })
+                            } else if virtual_only {
+                                if on { ("meetdesk-virtual-only-on", "超级屏已启用") }
+                                else { ("meetdesk-virtual-only-off", "原有显示器已恢复") }
                             } else if exclusive && on {
                                 ("meetdesk-super-on", "超级屏已启用")
                             } else if exclusive {
@@ -4098,7 +4114,7 @@ impl Connection {
                                 ..Default::default()
                             });
                             self.send(reply).await;
-                            if ok && !(cfg!(windows) && exclusive) {
+                            if ok && !(cfg!(windows) && exclusive && !virtual_only) {
                                 if let Ok((displays, primary)) = display_service::update_get_sync_displays_on_login().await {
                                     let selected = previous.as_ref().and_then(|name| displays.iter().position(|d| &d.name == name));
                                     let primary = if exclusive { primary } else { selected.unwrap_or(primary) };

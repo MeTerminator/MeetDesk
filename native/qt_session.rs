@@ -31,6 +31,7 @@ use crate::{
 
 const EXTRA_DISPLAY: u8 = 1;
 const SUPER_SCREEN: u8 = 2;
+const VIRTUAL_ONLY: u8 = 8;
 use crate::meetdesk_session::DISPLAY_PENDING;
 const MAX_PACKET: usize = 128 * 1024 * 1024;
 static VIDEO: OnceLock<Output> = OnceLock::new();
@@ -216,13 +217,15 @@ impl InvokeUiSession for QtUi {
         let object = serde_json::from_str::<Value>(data).unwrap_or_default();
         if let Some(supported) = object["meetdesk_native_displays"].as_bool() {
             crate::meetdesk_session::DISPLAY_HANDOFF.store(object["meetdesk_display_handoff"] == true, Ordering::Release);
-            let exclusive = object["meetdesk_super_active"] == true;
+            let exclusive = object["meetdesk_super_active"] == true
+                && (object["meetdesk_privacy_curtain"] == true || object["meetdesk_virtual_only"] != true);
             let extended = object["meetdesk_extra_active"] == true;
-            if exclusive || extended {
+            let virtual_only = object["meetdesk_virtual_only_active"] == true;
+            if exclusive || extended || virtual_only {
                 crate::meetdesk_session::DISPLAY_LEASES.fetch_or(
-                    u8::from(exclusive) * SUPER_SCREEN | u8::from(extended) * EXTRA_DISPLAY, Ordering::AcqRel);
+                    u8::from(exclusive) * SUPER_SCREEN | u8::from(extended) * EXTRA_DISPLAY | u8::from(virtual_only) * VIRTUAL_ONLY, Ordering::AcqRel);
             }
-            self.event(json!({"event":"nativeDisplays", "supported":supported, "curtain":object["meetdesk_privacy_curtain"], "exclusive":exclusive, "extended":extended, "owned":object["meetdesk_owned_displays"], "muted":object["meetdesk_host_mute"]}));
+            self.event(json!({"event":"nativeDisplays", "supported":supported, "curtain":object["meetdesk_privacy_curtain"], "exclusive":exclusive, "virtualOnlySupported":object["meetdesk_virtual_only"], "virtualOnly":virtual_only, "extended":extended, "owned":object["meetdesk_owned_displays"], "muted":object["meetdesk_host_mute"]}));
         }
         let additions = &object["rustdesk_virtual_displays"];
         let next_virtual = if object["idd_impl"] == "rustdesk_idd" {
@@ -369,6 +372,13 @@ impl InvokeUiSession for QtUi {
                 };
                 leases.fetch_or(bit, Ordering::AcqRel);
                 leases.fetch_and(!DISPLAY_PENDING, Ordering::Release);
+            }
+            "meetdesk-virtual-only-on" => {
+                leases.fetch_or(VIRTUAL_ONLY, Ordering::AcqRel);
+                leases.fetch_and(!DISPLAY_PENDING, Ordering::Release);
+            }
+            "meetdesk-virtual-only-off" => {
+                leases.fetch_and(!(VIRTUAL_ONLY | DISPLAY_PENDING), Ordering::Release);
             }
             "meetdesk-super-off" => {
                 leases.fetch_and(!(SUPER_SCREEN | DISPLAY_PENDING), Ordering::Release);

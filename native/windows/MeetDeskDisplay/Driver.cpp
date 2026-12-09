@@ -16,6 +16,7 @@ Environment:
 #include "Driver.h"
 #include "../../../vendor/rustdesk/src/platform/meetdesk_display_mode.h"
 #include "Driver.tmh"
+#include <dxgi1_6.h>
 
 using namespace std;
 using namespace Microsoft::IndirectDisp;
@@ -499,6 +500,23 @@ void IndirectDeviceContext::FinishInit(UINT ConnectorIndex)
     // to optimize settings like viewing distance and scale factor. Manufacturers should also use a unique serial
     // number every single device to ensure the OS can tell the monitors apart.
     // ==============================
+
+    // Use the OS GPU preference order on hybrid systems before the monitor arrives.
+    ComPtr<IDXGIFactory6> factory;
+    if (IDD_IS_FUNCTION_AVAILABLE(IddCxAdapterSetRenderAdapter) &&
+        SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory)))) {
+        for (UINT i = 0; ; ++i) {
+            ComPtr<IDXGIAdapter1> adapter;
+            if (FAILED(factory->EnumAdapterByGpuPreference(i, DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+                    IID_PPV_ARGS(&adapter)))) break;
+            DXGI_ADAPTER_DESC1 desc{};
+            if (FAILED(adapter->GetDesc1(&desc)) || (desc.Flags & DXGI_ADAPTER_FLAG_SOFTWARE)) continue;
+            IDARG_IN_ADAPTERSETRENDERADAPTER preference{};
+            preference.PreferredRenderAdapter = desc.AdapterLuid;
+            IddCxAdapterSetRenderAdapter(m_Adapter, &preference);
+            break;
+        }
+    }
 
     WDF_OBJECT_ATTRIBUTES Attr;
     WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&Attr, IndirectMonitorContextWrapper);
