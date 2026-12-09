@@ -113,6 +113,23 @@ void setMeetDeskMacSessionActivationPolicy()
 }
 @end
 
+@interface MeetDeskDisplayTab : NSStackView
+@property(nonatomic) BOOL selected;
+@end
+
+@implementation MeetDeskDisplayTab
+- (void)drawRect:(NSRect)dirtyRect
+{
+  [super drawRect:dirtyRect];
+  NSRect frame = NSInsetRect(self.bounds, 0.5, 0.5);
+  auto* outline = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:12 yRadius:12];
+  [(self.selected ? NSColor.selectedContentBackgroundColor : NSColor.controlBackgroundColor) setFill];
+  [outline fill];
+  [NSColor.separatorColor setStroke];
+  [outline stroke];
+}
+@end
+
 @interface MeetDeskMenuSlider : NSView
 @property(nonatomic, copy) void (^commit)(int);
 @property(nonatomic, strong) NSTextField* valueLabel;
@@ -388,7 +405,10 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
   impl->add(@"security", @"安全状态", impl->security);
 
   impl->displays = [NSStackView stackViewWithViews:@[]];
-  impl->displays.spacing = 2;
+  impl->displays.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+  impl->displays.alignment = NSLayoutAttributeCenterY;
+  impl->displays.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 6);
+  impl->displays.spacing = 6;
   impl->tabStrip = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 32, 28)];
   impl->tabStrip.drawsBackground = NO;
   impl->tabStrip.documentView = impl->displays;
@@ -467,6 +487,10 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
 
   impl->toolbar = [[NSToolbar alloc] initWithIdentifier:@"MeetDeskSession"];
   impl->toolbar.delegate = impl->delegate;
+  if (@available(macOS 13.0, *))
+    impl->toolbar.centeredItemIdentifiers = [NSSet setWithObject:@"display"];
+  else
+    impl->toolbar.centeredItemIdentifier = @"display";
   impl->toolbar.displayMode = NSToolbarDisplayModeIconOnly;
   impl->window.titleVisibility = NSWindowTitleHidden;
   impl->window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
@@ -493,20 +517,32 @@ MacSessionToolbar::setDisplays(const QList<QAction*>& choices, const QJsonObject
   NSView* selected = nil;
   int index = 0;
   for (auto* choice : choices) {
-    auto* tab = button(choice->text().toNSString(), @"display", 120, index++ == current);
+    auto* group = [MeetDeskDisplayTab stackViewWithViews:@[]];
+    group.selected = index++ == current;
+    group.orientation = NSUserInterfaceLayoutOrientationHorizontal;
+    group.alignment = NSLayoutAttributeCenterY;
+    group.spacing = 4;
+    group.edgeInsets = NSEdgeInsetsMake(0, 9, 0, 9);
+    [group.heightAnchor constraintEqualToConstant:26].active = YES;
+    auto* tab = button(choice->text().toNSString(), @"display", 120, false);
+    tab.alignment = NSTextAlignmentCenter;
+    if (group.selected) tab.contentTintColor = NSColor.alternateSelectedControlTextColor;
     tab.toolTip = tab.title;
     [tab setAccessibilityLabel:tab.title];
-    if (index - 1 == current) selected = tab;
+    if (group.selected) selected = group;
     attachAction(tab, choice);
-    [impl->displays addArrangedSubview:tab];
+    [group addArrangedSubview:tab];
     const int key = owned.value(choice->data().toString()).toInt();
     if (removable && key > 0) {
       auto* close = button(@"", @"xmark", 20, false);
       close.toolTip = @"关闭虚拟显示器";
       [close setAccessibilityLabel:close.toolTip];
       close.invoke = ^(MeetDeskToolbarButton*) { remove(key); };
-      [impl->displays addArrangedSubview:close];
+      if (group.selected) close.contentTintColor = NSColor.alternateSelectedControlTextColor;
+      [close.widthAnchor constraintEqualToConstant:20].active = YES;
+      [group addArrangedSubview:close];
     }
+    [impl->displays addArrangedSubview:group];
   }
   const CGFloat width = MAX(1, impl->displays.fittingSize.width);
   [impl->displays setFrameSize:NSMakeSize(width, 28)];
@@ -542,7 +578,8 @@ MacSessionToolbar::setNetworkDetails(const QString& headline, const NetworkRows&
   if (!impl->networkValues) {
     constexpr CGFloat width = 304;
     constexpr CGFloat margin = 14;
-    const CGFloat height = 54 + 20 * rows.size();
+    constexpr CGFloat headlineBottomPadding = 6;
+    const CGFloat height = 54 + headlineBottomPadding + 20 * rows.size();
     auto* view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
     auto* signal = [[NSImageView alloc] initWithFrame:NSMakeRect(margin, height - 33, 20, 20)];
     signal.image = symbol(@"cellularbars");
@@ -554,7 +591,7 @@ MacSessionToolbar::setNetworkDetails(const QString& headline, const NetworkRows&
     [view addSubview:impl->networkHeadline];
 
     impl->networkValues = [NSMutableArray array];
-    CGFloat y = height - 48;
+    CGFloat y = height - 48 - headlineBottomPadding;
     for (const auto& [caption, value] : rows) {
       if (caption.isEmpty()) {
         auto* separator = [[NSBox alloc] initWithFrame:NSMakeRect(margin, y + 9, width - 2 * margin, 1)];
