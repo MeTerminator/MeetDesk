@@ -65,6 +65,15 @@ struct Panel {
 }
 
 fn main() -> Result<()> {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{
+            GetCurrentProcess, SetPriorityClass, SetProcessShutdownParameters,
+            ABOVE_NORMAL_PRIORITY_CLASS,
+        };
+        SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+        SetProcessShutdownParameters(0x100, 0);
+    }
     let mut flags = std::env::args_os().skip(1);
     #[cfg(windows)]
     let mut portable = std::env::current_exe()?

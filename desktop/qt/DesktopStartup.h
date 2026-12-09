@@ -6,8 +6,12 @@
 #include <QSaveFile>
 #include <QSettings>
 #include <QXmlStreamWriter>
-#ifdef Q_OS_MACOS
 #include <QProcess>
+#ifdef Q_OS_WIN
+#include <QProcessEnvironment>
+#include <qt_windows.h>
+#endif
+#ifdef Q_OS_MACOS
 #include <QStorageInfo>
 #include <unistd.h>
 #endif
@@ -46,6 +50,30 @@ inline QString agentPath()
 }
 #else
 inline const QString runKey = QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+
+inline int startupTask(const QString &operation, const QString &args = {}, QString *error = nullptr)
+{
+    QFile script(":/startup/WindowsStartup.ps1");
+    if (!script.open(QIODevice::ReadOnly)) return -1;
+    wchar_t systemDir[MAX_PATH];
+    const auto size = GetSystemDirectoryW(systemDir, MAX_PATH);
+    if (!size || size >= MAX_PATH) return -1;
+    QProcess process;
+    auto env = QProcessEnvironment::systemEnvironment();
+    env.insert("MEETDESK_STARTUP_OPERATION", operation);
+    env.insert("MEETDESK_STARTUP_EXE", QDir::toNativeSeparators(QCoreApplication::applicationFilePath()));
+    env.insert("MEETDESK_STARTUP_ARGS", args);
+    process.setProcessEnvironment(env);
+    process.start(QString::fromWCharArray(systemDir) + "/WindowsPowerShell/v1.0/powershell.exe",
+                  {"-NoProfile", "-NonInteractive", "-Command", QString::fromUtf8(script.readAll())});
+    const int result = process.waitForFinished(10000) && process.exitStatus() == QProcess::NormalExit
+                       ? process.exitCode() : -1;
+    if (result != 0 && error) {
+        *error = QString::fromUtf8(process.readAllStandardError()).trimmed();
+        if (error->isEmpty()) *error = process.errorString();
+    }
+    return result;
+}
 #endif
 
 inline bool enabled()
@@ -53,7 +81,7 @@ inline bool enabled()
 #ifdef Q_OS_MACOS
     return QFileInfo::exists(agentPath()) && registered();
 #else
-    return QSettings(runKey, QSettings::NativeFormat).contains("MeetDesk");
+    return QSettings(runKey, QSettings::NativeFormat).contains("MeetDesk") || startupTask("query") == 0;
 #endif
 }
 
@@ -105,10 +133,8 @@ inline bool setEnabled(bool enable, QString *error = nullptr)
     return launchctl({"enable", service}, error) && launchctl({"bootstrap", domain(), path}, error)
         && registered();
 #else
-    Q_UNUSED(error);
     QSettings run(runKey, QSettings::NativeFormat);
     if (enable) {
-        args.prepend(QCoreApplication::applicationFilePath());
         // Paths cannot contain quotes. Double trailing backslashes before the closing quote.
         for (auto &arg : args) {
             arg = QDir::toNativeSeparators(arg);
@@ -116,10 +142,17 @@ inline bool setEnabled(bool enable, QString *error = nullptr)
             while (trailing < arg.size() && arg[arg.size() - trailing - 1] == '\\') ++trailing;
             arg = '"' + arg + QString(trailing, '\\') + '"';
         }
-        run.setValue("MeetDesk", args.join(' '));
-    } else {
-        run.remove("MeetDesk");
-    }
+        const QString arguments = args.join(' ');
+        const int result = startupTask("enable", arguments, error);
+        if (result == 2) {
+            const auto exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
+            run.setValue("MeetDesk", '"' + exe + "\" " + arguments);
+            run.sync();
+            return run.status() == QSettings::NoError;
+        }
+        if (result != 0) return false;
+    } else if (startupTask("disable", {}, error) != 0) return false;
+    run.remove("MeetDesk");
     run.sync();
     return run.status() == QSettings::NoError;
 #endif

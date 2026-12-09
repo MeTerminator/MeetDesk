@@ -1391,6 +1391,10 @@ private:
 
 int main(int argc, char **argv)
 {
+#ifdef Q_OS_WIN
+    SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+    SetProcessShutdownParameters(0x100, 0);
+#endif
 #ifdef Q_OS_MACOS
     qputenv("QT_MAC_DISABLE_FOREGROUND_APPLICATION_TRANSFORM", "1");
 #endif
@@ -1481,16 +1485,29 @@ int main(int argc, char **argv)
     setMeetDeskMacDashboardActivationPolicy();
 #endif
     DesktopWindow window(arguments);
+#ifdef Q_OS_WIN
+    // Upgrade an existing login entry only when this installation was launched in the background.
+    if (background) {
+        const auto legacy = QSettings(DesktopStartup::runKey, QSettings::NativeFormat).value("MeetDesk").toString();
+        const auto prefix = '"' + QDir::toNativeSeparators(app.applicationFilePath()) + "\" ";
+        if (legacy.startsWith(prefix, Qt::CaseInsensitive))
+            QTimer::singleShot(0, &window, [] { DesktopStartup::setEnabled(true); });
+    }
+#endif
 #ifdef Q_OS_MACOS
     QObject::connect(&dashboard, &QLocalServer::newConnection, &window, [&] {
         while (auto *peer = dashboard.nextPendingConnection()) peer->deleteLater();
         window.showDesktop();
     });
 #endif
-    if (!background
+    if (!background) window.show();
 #ifdef Q_OS_WIN
-        || !QSystemTrayIcon::isSystemTrayAvailable()
+    // The logon trigger can precede Explorer. Qt adds the icon when the tray appears.
+    else if (!QSystemTrayIcon::isSystemTrayAvailable()) {
+        QTimer::singleShot(30000, &window, [&window] {
+            if (!QSystemTrayIcon::isSystemTrayAvailable()) window.show();
+        });
+    }
 #endif
-    ) window.show();
     return app.exec();
 }
