@@ -452,6 +452,10 @@ impl Round {
         None
     }
 
+    pub(crate) fn restart_capture(&mut self) -> Option<Message> {
+        self.display.and_then(|display| self.start_display(display))
+    }
+
     pub(crate) fn invalidate_display(&mut self) {
         self.display = None;
     }

@@ -1699,7 +1699,14 @@ replace("src/ui_session_interface.rs", "    remote.io_loop(&key, &token, round).
         if !remote.prepare_direct_upgrade() { break; }
     }""")
 
-replace(io_loop, "                    let mut link = msgbox.link;", """                    if matches!(msgbox.msgtype.as_str(), "meetdesk-super-on" | "meetdesk-super-off" | "meetdesk-virtual-only-on" | "meetdesk-virtual-only-off" | "meetdesk-displays-removed" | "meetdesk-display-updated") {
+replace(io_loop, "                    let mut link = msgbox.link;", """                    let windows_layout_changed = self.handler.peer_platform() == "Windows"
+                        && matches!(msgbox.msgtype.as_str(), "meetdesk-virtual-only-on" | "meetdesk-virtual-only-off" | "meetdesk-displays-removed" | "meetdesk-display-updated");
+                    if windows_layout_changed {
+                        // Windows may keep the same display index and send no SwitchDisplay after hotplug.
+                        if let Some(request) = kernel_round.as_mut().and_then(|round| round.restart_capture()) {
+                            if peer.send(&request).await.is_err() { return false; }
+                        }
+                    } else if self.handler.peer_platform() != "Windows" && matches!(msgbox.msgtype.as_str(), "meetdesk-super-on" | "meetdesk-super-off" | "meetdesk-virtual-only-on" | "meetdesk-virtual-only-off" | "meetdesk-displays-removed" | "meetdesk-display-updated") {
                         if let Some(round) = kernel_round.as_mut() { round.invalidate_display(); }
                     }
                     let mut link = msgbox.link;""")
