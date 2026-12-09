@@ -775,7 +775,7 @@ public:
       auto* disableIme = more->addAction("远控窗口禁用输入法");
       disableIme->setCheckable(true);
       const auto setting = QStringLiteral("session/disableLocalIme");
-      disableIme->setChecked(QSettings("MeetDesk", "MeetDesk").value(setting, false).toBool());
+      disableIme->setChecked(QSettings("MeetDesk", "MeetDesk").value(setting, true).toBool());
       screen->setLocalImeDisabled(disableIme->isChecked());
       connect(disableIme, &QAction::toggled, this, [this, setting](bool disabled) {
         screen->setLocalImeDisabled(disabled);
