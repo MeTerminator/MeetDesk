@@ -1,1 +1,4 @@
-<resources><string name="touch_description">在你开启 MeetDesk 屏幕共享期间，将同账号控制会话中的点击和拖动转为触屏手势，并在 Android 13 及以上版本向当前编辑框发送键盘输入。</string></resources>
+<resources><string name="touch_description">在你开启 MeetDesk 屏幕共享期间，将同账号控制会话中的点击和拖动转为触屏手势，并在 Android 13 及以上版本向当前编辑框发送键盘输入。</string>
+    <string name="keyboard_peripheral_name">MeetDesk 键盘外设</string>
+    <string name="keyboard_peripheral_description">仅当可控制的远端画面获得焦点时，将外接键盘的按键和组合键发送到远端。切换到手机上的其他窗口后，键盘恢复本地输入。</string>
+</resources>

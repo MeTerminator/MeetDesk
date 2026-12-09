@@ -19,6 +19,7 @@ import java.util.function.Consumer;
 final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDeviceListener {
     static final int TOOLBAR_MODIFIERS = KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON;
     private final DesktopSession session;
+    private final View surface;
     private final HeldKeys keys;
     private final InputManager inputs;
     private final Runnable focusToolbar;
@@ -133,6 +134,7 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
 
     DesktopKeyboard(DesktopSession session, View surface, Runnable focusToolbar) {
         this.session = session;
+        this.surface = surface;
         this.focusToolbar = focusToolbar;
         keys = new HeldKeys(session::keyboard);
         inputs = surface.getContext().getSystemService(InputManager.class);
@@ -142,8 +144,23 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
         surface.setOnFocusChangeListener(
                 (view, focused) -> {
                     if (!focused) release();
+                    updatePeripheral();
                 });
         surface.requestFocus();
+        updatePeripheral();
+    }
+
+    boolean acceptsPeripheral() {
+        return surface.isAttachedToWindow() && surface.hasWindowFocus() && surface.isFocused()
+                && surface.isShown() && session.hostInputEnabled;
+    }
+
+    void updatePeripheral() {
+        KeyboardPeripheralService.update(this, acceptsPeripheral());
+    }
+
+    boolean dispatchPeripheral(KeyEvent event) {
+        return onKey(surface, event.getKeyCode(), event);
     }
 
     void release() {
@@ -157,6 +174,8 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
     }
 
     void close() {
+        surface.setOnFocusChangeListener(null);
+        KeyboardPeripheralService.update(this, false);
         inputs.unregisterInputDeviceListener(this);
         release();
     }
@@ -298,9 +317,12 @@ final class DesktopKeyboard implements View.OnKeyListener, InputManager.InputDev
             int rightBit,
             ControlKey left,
             ControlKey right) {
-        if ((meta & leftBit) != 0 || ((meta & generic) != 0 && (meta & rightBit) == 0))
+        // The host synthesizes and releases modifiers attached to the packet.
+        // A modifier transition must keep its own key down until its matching up.
+        if (key.getControlKey() != left
+                && ((meta & leftBit) != 0 || ((meta & generic) != 0 && (meta & rightBit) == 0)))
             key.addModifiers(left);
-        if ((meta & rightBit) != 0) key.addModifiers(right);
+        if (key.getControlKey() != right && (meta & rightBit) != 0) key.addModifiers(right);
     }
 
     private static int clipboardLetter(int code) {

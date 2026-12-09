@@ -32,6 +32,7 @@ public final class MainActivity extends Activity {
     private Button returnToTerminal;
     private String terminalDevice;
     private DesktopKeyboard desktopKeyboard;
+    private Runnable refreshKeyboardSetting;
     private DesktopPointer desktopPointer;
     private GamepadMapping gamepad;
     private View sessionBar, toolbarHandle, desktopInput;
@@ -171,6 +172,7 @@ public final class MainActivity extends Activity {
         }
         deviceSearch = null;
         availability = null;
+        refreshKeyboardSetting = null;
         sharing = null;
         sharingStatus = null;
         disableSharedInput = null;
@@ -939,6 +941,11 @@ public final class MainActivity extends Activity {
         choices.addView(divider, rule);
         profileChoice(choices, "解码方式", () -> prefs.getBoolean("softwareDecode", false) ? "软件解码" : "自动选择",
                 () -> decoderOptions(null));
+        View keyboardDivider = new View(this);
+        keyboardDivider.setBackgroundColor(0xffe9edf2);
+        choices.addView(keyboardDivider, new LinearLayout.LayoutParams(rule));
+        refreshKeyboardSetting = profileChoice(choices, "键盘外设", this::keyboardPeripheralStatus,
+                this::keyboardPeripheralSettings);
         Button logoutButton = button(
                         "退出登录",
                         () -> {
@@ -963,7 +970,7 @@ public final class MainActivity extends Activity {
         refresh();
     }
 
-    private void profileChoice(LinearLayout row, String title, java.util.function.Supplier<String> value,
+    private Runnable profileChoice(LinearLayout row, String title, java.util.function.Supplier<String> value,
             java.util.function.Supplier<AlertDialog> open) {
         LinearLayout choice = new LinearLayout(this);
         choice.setGravity(Gravity.CENTER_VERTICAL);
@@ -989,6 +996,7 @@ public final class MainActivity extends Activity {
         choice.setFocusable(true);
         choice.setOnClickListener(v -> open.get().setOnDismissListener(d -> update.run()));
         row.addView(choice);
+        return update;
     }
 
     private AlertDialog profileQualityDialog() {
@@ -2718,6 +2726,7 @@ public final class MainActivity extends Activity {
                     gamepad.showInputOverlay(showOverlay);
                     viewport.setWatchNavigation(!enabled);
                     desktopInput = target;
+                    if (desktopKeyboard != null) desktopKeyboard.updatePeripheral();
                 }
                 int inputAction = enabled ? View.VISIBLE : View.GONE;
                 back.setVisibility(android ? inputAction : View.GONE);
@@ -2961,8 +2970,12 @@ public final class MainActivity extends Activity {
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
         if (!focused && session != null) session.cancelText();
-        if (!focused && desktopKeyboard != null) desktopKeyboard.release();
+        if (desktopKeyboard != null) {
+            if (!focused) desktopKeyboard.release();
+            desktopKeyboard.updatePeripheral();
+        }
         if (!focused && gamepad != null) gamepad.focusLost();
+        if (focused && refreshKeyboardSetting != null) refreshKeyboardSetting.run();
         if (focused) sendLocalClipboard();
     }
 
@@ -3060,6 +3073,27 @@ public final class MainActivity extends Activity {
         if (filePage == null && gamepad != null && session != null && session.hostInputEnabled
                 && hasWindowFocus() && gamepad.motion(event)) return true;
         return super.dispatchGenericMotionEvent(event);
+    }
+
+    private String keyboardPeripheralStatus() {
+        android.view.accessibility.AccessibilityManager manager =
+                getSystemService(android.view.accessibility.AccessibilityManager.class);
+        android.content.ComponentName keyboard = new android.content.ComponentName(this, KeyboardPeripheralService.class);
+        for (android.accessibilityservice.AccessibilityServiceInfo service :
+                manager.getEnabledAccessibilityServiceList(android.accessibilityservice.AccessibilityServiceInfo.FEEDBACK_ALL_MASK)) {
+            if (keyboard.equals(android.content.ComponentName.unflattenFromString(service.getId()))) return "已开启";
+        }
+        return "未开启";
+    }
+
+    AlertDialog keyboardPeripheralSettings() {
+        return new AlertDialog.Builder(this)
+                .setTitle(R.string.keyboard_peripheral_name)
+                .setMessage(R.string.keyboard_peripheral_description)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("打开无障碍设置", (dialog, which) -> startActivity(
+                        new android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)))
+                .show();
     }
 
     private void peripherals(DesktopSession active, DesktopPointer pointer) {

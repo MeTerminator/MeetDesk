@@ -92,6 +92,27 @@ public class DesktopKeyboardTest {
     }
 
     @Test
+    public void compositeControllerKeepsDpadWhileKeyboardRetainsLetters() {
+        int keyboard = android.view.InputDevice.SOURCE_KEYBOARD;
+        int composite = keyboard | android.view.InputDevice.SOURCE_GAMEPAD;
+        assertTrue(GamepadMapping.controllerButton(KeyEvent.KEYCODE_DPAD_LEFT, composite));
+        assertFalse(GamepadMapping.controllerButton(KeyEvent.KEYCODE_DPAD_LEFT, keyboard));
+        assertFalse(GamepadMapping.controllerButton(KeyEvent.KEYCODE_R, composite));
+        assertFalse(GamepadMapping.controllerButton(KeyEvent.KEYCODE_BACK, android.view.InputDevice.SOURCE_MOUSE));
+    }
+
+    @Test
+    public void windowsKeyIsNotSynthesizedTwiceDuringAChord() {
+        java.util.List<MessageOuterClass.KeyEvent> sent = new java.util.ArrayList<>();
+        DesktopKeyboard.HeldKeys held = new DesktopKeyboard.HeldKeys(sent::add);
+        held.down(1, KeyEvent.KEYCODE_META_LEFT, MessageOuterClass.KeyEvent.newBuilder()
+                .setControlKey(ControlKey.Meta).build(), KeyEvent.META_META_LEFT_ON);
+        held.textDown(1, KeyEvent.KEYCODE_R, 'r', KeyEvent.META_META_LEFT_ON);
+        assertTrue(sent.get(0).getModifiersList().isEmpty());
+        assertEquals(Arrays.asList(ControlKey.Meta), sent.get(1).getModifiersList());
+    }
+
+    @Test
     public void chordsPreserveModifierSidesAndLockState() {
         MessageOuterClass.KeyEvent.Builder packet = MessageOuterClass.KeyEvent.newBuilder();
         int meta =

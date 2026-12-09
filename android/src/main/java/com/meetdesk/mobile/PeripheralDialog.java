@@ -53,6 +53,7 @@ final class PeripheralDialog {
                 .setNegativeButton("返回", (d, w) -> back.run())
                 .setOnCancelListener(d -> back.run())
                 .create();
+        addAction(ui, panel, dialog, "键盘外设设置", ui::keyboardPeripheralSettings);
         if (pointer.supportsCapture()) {
             addAction(ui, panel, dialog, "捕获鼠标 · Esc 释放", pointer::capture);
         }

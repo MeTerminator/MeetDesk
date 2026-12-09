@@ -428,15 +428,16 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
                 });
     }
 
+    static boolean controllerButton(int code, int sources) {
+        boolean controller = (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        return controller && mappedButton(code) >= 0;
+    }
+
     boolean button(KeyEvent event) {
         InputDevice device = event.getDevice();
-        boolean controller =
-                event.isFromSource(InputDevice.SOURCE_GAMEPAD)
-                        || event.isFromSource(InputDevice.SOURCE_JOYSTICK)
-                        || (device != null
-                                && (device.supportsSource(InputDevice.SOURCE_GAMEPAD)
-                                        || device.supportsSource(InputDevice.SOURCE_JOYSTICK)));
-        if (!controller) return false;
+        int sources = event.getSource() | (device == null ? 0 : device.getSources());
+        if (!controllerButton(event.getKeyCode(), sources)) return false;
         if (!enabled) {
             int code = event.getKeyCode();
             boolean down = event.getAction() == KeyEvent.ACTION_DOWN;
