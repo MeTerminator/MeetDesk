@@ -282,22 +282,6 @@ public:
         setAutoRaise(true);
         setCursor(Qt::PointingHandCursor);
     }
-protected:
-    void enterEvent(QEnterEvent *event) override {
-        QToolButton::enterEvent(event);
-        highlight(true);
-    }
-    void leaveEvent(QEvent *event) override {
-        QToolButton::leaveEvent(event);
-        highlight(false);
-    }
-private:
-    void highlight(bool active) {
-        setIconSize(active ? QSize(47, 47) : QSize(42, 42));
-        QFont f = font();
-        f.setBold(active);
-        setFont(f);
-    }
 };
 
 class DeviceNavigationDelegate final : public QStyledItemDelegate {
