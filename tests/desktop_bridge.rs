@@ -62,6 +62,8 @@ else
     while IFS= read -r command; do
         if [ "$command" = activate ]; then
             touch "$(dirname "$0")/viewer-activated"
+        elif [ "${command#app:}" != "$command" ]; then
+            printf '%s' "${command#app:}" > "$(dirname "$0")/launched-app"
         fi
     done
 fi
@@ -325,6 +327,15 @@ cat >/dev/null
         }
     })
     .await?;
+    let app = "a".repeat(64);
+    let launch = exchange(&mut input, &mut output,
+        json!({"action":"startMenu", "device":id, "app":app})).await?;
+    assert!(launch["notice"].is_null());
+    timeout(Duration::from_secs(3), async {
+        while std::fs::read_to_string(folder.path().join("launched-app")).ok().as_ref() != Some(&app) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await?;
     let pulse: Value = client
         .post(format!("{base}/v1/pulse"))
         .bearer_auth(remote_token)

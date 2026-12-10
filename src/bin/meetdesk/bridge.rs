@@ -48,6 +48,10 @@ enum Request {
         device: String,
         operation: super::PowerOperation,
     },
+    StartMenu {
+        device: String,
+        app: String,
+    },
     Launch {
         device: String,
         mode: Mode,
@@ -283,10 +287,21 @@ impl State {
                     bail!("该设备不支持远程电源操作。");
                 }
                 return panel.start_viewer(account, device, target.name.clone(), Mode::Terminal,
-                    Some(operation),
+                    Some(operation), None,
                     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                     None,
                 ).await;
+            }
+            Request::StartMenu { device, app } => {
+                let target = self.device(&device)?;
+                if target.platform != "windows" || !target.online || !target.sharing {
+                    bail!("请选择已开启同账号访问的在线 Windows 设备。");
+                }
+                if app != "list" && !(app.len() == 64 && app.bytes().all(|b| b.is_ascii_hexdigit())) {
+                    bail!("应用编号无效。");
+                }
+                let account = panel.account().await.ok_or_else(|| anyhow::anyhow!("请先登录"))?;
+                return panel.launch(account, device, target.name.clone(), Mode::Control, Some(app)).await;
             }
             Request::Launch { device, mode } => {
                 let target = self.device(&device)?;

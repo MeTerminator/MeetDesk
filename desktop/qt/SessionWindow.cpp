@@ -1,4 +1,11 @@
 #include "SessionWindowBase.h"
+#include "QuickApps.h"
+#include <QDialogButtonBox>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QStyledItemDelegate>
+#include <QMouseEvent>
+#include <QVBoxLayout>
 #include "SessionWindow.h"
 #include "ControlMenuIcons.h"
 #include "SessionDiagnostics.h"
@@ -229,6 +236,13 @@ SessionWindow::SessionWindow(const QString& name)
   status->setProperty("type", "status");
   status->setWordWrap(true);
   status->setContentsMargins(12, 5, 12, 5);
+  const auto app = qEnvironmentVariable("MEETDESK_START_MENU");
+  if (!app.isEmpty() && app != "list") pendingApps.append(app);
+  appTimeout.setSingleShot(true);
+  connect(&appTimeout, &QTimer::timeout, this, [this] {
+    pendingApps.clear();
+    QMessageBox::warning(this, "快速启动", "主机未确认启动，请检查远程桌面。");
+  });
   inbox->receiver = this;
   std::thread(readPackets, inbox).detach();
   std::thread(writeCommands, outbox).detach();
@@ -339,14 +353,40 @@ void SessionWindow::recycleFrame(QImage image)
   if (inbox->spare.isNull()) inbox->spare = std::move(image);
 }
 
+void SessionWindow::launchNextApp()
+{
+  if (!ready || pendingApps.isEmpty() || appTimeout.isActive()) return;
+  if (!appCatalogSupported) {
+    pendingApps.clear();
+    QMessageBox::information(this, "快速启动", "此主机当前无法启动应用。");
+    return;
+  }
+  const auto app = pendingApps.takeFirst();
+  appTimeout.start(20000);
+  send({{"action", "startMenu"}, {"app", app}});
+}
+
 void SessionWindow::receive(const QJsonObject& event)
 {
   const auto type = text(event, "event");
   if (type == "activate") {
     activateSession();
+    const auto app = text(event, "app");
+    if (!app.isEmpty()) pendingApps.append(app);
+    launchNextApp();
+  } else if (type == "startMenu" && appTimeout.isActive()) {
+    appTimeout.stop();
+    const auto result = event["result"].toObject();
+    if (!flag(result, "launched"))
+      QMessageBox::warning(this, "快速启动", result["error"].toString("主机未能启动此应用。"));
+    launchNextApp();
   } else if (type == "peer" || type == "mappings") {
     ready = true;
     status->setText("已连接");
+    if (type == "peer") {
+      appCatalogSupported = flag(event, "startMenu");
+      launchNextApp();
+    }
   } else if (type == "message") {
     const auto kind = text(event, "kind");
     const auto detail = text(event, "text");
@@ -385,6 +425,120 @@ void SessionWindow::receive(const QJsonObject& event)
   }
 }
 
+class AppChoiceDelegate final : public QStyledItemDelegate {
+public:
+  using QStyledItemDelegate::QStyledItemDelegate;
+  bool editorEvent(QEvent *event, QAbstractItemModel *model, const QStyleOptionViewItem &option,
+                   const QModelIndex &index) override {
+    if (event->type() == QEvent::MouseButtonRelease
+        && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
+      const bool checked = index.data(Qt::CheckStateRole).toInt() == Qt::Checked;
+      return model->setData(index, checked ? Qt::Unchecked : Qt::Checked, Qt::CheckStateRole);
+    }
+    return QStyledItemDelegate::editorEvent(event, model, option, index);
+  }
+};
+
+class AppPicker final : public SessionWindow {
+public:
+  AppPicker(const QString &name, const QString &key) : SessionWindow(name), key(key) {
+    setWindowTitle("选择要添加的快速启动应用 · " + name);
+    resize(500, 600);
+    auto *page = new QWidget;
+    setCentralWidget(page);
+    auto *layout = new QVBoxLayout(page);
+    layout->setContentsMargins(20, 18, 20, 18);
+    searchField = new QLineEdit;
+    searchField->setPlaceholderText("搜索应用");
+    layout->addWidget(searchField);
+    layout->addWidget(status);
+    list = new QListWidget;
+    list->setItemDelegate(new AppChoiceDelegate(list));
+    list->setSelectionMode(QAbstractItemView::NoSelection);
+    list->setIconSize(QSize(32, 32));
+    layout->addWidget(list);
+    auto *buttons = new QDialogButtonBox;
+    save = buttons->addButton("添加", QDialogButtonBox::AcceptRole);
+    save->setEnabled(false);
+    buttons->addButton("取消", QDialogButtonBox::RejectRole);
+    layout->addWidget(buttons);
+    connect(searchField, &QLineEdit::textChanged, this, [this](const QString &query) {
+      for (int i = 0; i < list->count(); ++i)
+        list->item(i)->setHidden(!list->item(i)->text().contains(query.trimmed(), Qt::CaseInsensitive));
+    });
+    connect(list, &QListWidget::itemChanged, this, [this] {
+      for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->checkState() == Qt::Checked) {
+          save->setEnabled(true);
+          return;
+        }
+      }
+      save->setEnabled(false);
+    });
+    connect(buttons, &QDialogButtonBox::rejected, this, &QWidget::close);
+    connect(save, &QPushButton::clicked, this, [this] {
+      QJsonArray apps;
+      for (int i = 0; i < list->count(); ++i) {
+        auto *item = list->item(i);
+        if (item->checkState() == Qt::Checked)
+          apps.append(item->data(Qt::UserRole).toJsonObject());
+      }
+      if (QuickApps::saveEdit(this->key, {}, apps)) close();
+      else status->setText("无法保存快速启动应用。");
+    });
+    searchField->setEnabled(false);
+    timeout.setSingleShot(true);
+    connect(&timeout, &QTimer::timeout, this, [this] { status->setText("主机未返回应用列表，请关闭后重试。"); });
+  }
+protected:
+  void receive(const QJsonObject &event) override {
+    const auto type = text(event, "event");
+    if (type == "peer") {
+      list->clear();
+      save->setEnabled(false);
+      searchField->setEnabled(false);
+      if (!flag(event, "startMenu")) {
+        status->setText("此主机当前无法提供应用目录。");
+        return;
+      }
+      status->setText("正在读取主机应用…");
+      timeout.start(20000);
+      send({{"action", "startMenu"}, {"app", "list"}});
+    } else if (type == "startMenu") {
+      timeout.stop();
+      const auto result = event["result"].toObject();
+      if (!result["apps"].isArray()) {
+        status->setText(result["error"].toString("无法读取主机应用列表。"));
+        return;
+      }
+      QSet<QString> pinned;
+      for (const auto entry : QuickApps::load(key))
+        pinned.insert(text(entry.toObject(), "id"));
+      list->clear();
+      for (const auto entry : result["apps"].toArray()) {
+        const auto app = entry.toObject();
+        const auto id = text(app, "id");
+        if (id.size() != 64 || text(app, "name").isEmpty() || pinned.contains(id)) continue;
+        auto *item = new QListWidgetItem(QuickApps::icon(app), text(app, "name"), list);
+        item->setData(Qt::UserRole, app);
+        item->setSizeHint(QSize(0, 48));
+        item->setCheckState(Qt::Unchecked);
+        item->setHidden(!item->text().contains(searchField->text().trimmed(), Qt::CaseInsensitive));
+      }
+      status->setText(QString("共有 %1 个应用可选").arg(list->count()));
+      save->setEnabled(false);
+      searchField->setEnabled(true);
+      searchField->setFocus();
+    } else SessionWindow::receive(event);
+  }
+private:
+  QString key;
+  QLineEdit *searchField;
+  QListWidget *list;
+  QPushButton *save;
+  QTimer timeout;
+};
+
 } // namespace meetdesk::session
 
 using namespace meetdesk::session;
@@ -417,7 +571,9 @@ runSessionWindow(const QString& mode, const QString& device, const QString& cont
   std::signal(SIGPIPE, SIG_IGN);
 #endif
   SessionWindow* window;
-  if (mode == "files")
+  const bool picking = mode == "control" && qEnvironmentVariable("MEETDESK_START_MENU") == "list";
+  if (picking) window = new AppPicker(device, controlWindow);
+  else if (mode == "files")
     window = createFileWindow(device);
   else if (mode == "terminal")
     window = createTerminalWindow(device);
@@ -428,7 +584,7 @@ runSessionWindow(const QString& mode, const QString& device, const QString& cont
   else
     return 2;
 #ifdef Q_OS_WIN
-  if (mode == "control" && !controlWindow.isEmpty()) {
+  if (!picking && mode == "control" && !controlWindow.isEmpty()) {
     const auto property = controlWindowProperty(controlWindow);
     SetPropW(reinterpret_cast<HWND>(window->winId()), property.c_str(), reinterpret_cast<HANDLE>(1));
   }

@@ -6,6 +6,8 @@
 #include "ControlMenuIcons.h"
 #include "ElidedLabel.h"
 #include "Wallpaper.h"
+#include "QuickAppManager.h"
+#include <QEnterEvent>
 
 #include <QBuffer>
 #include <QCryptographicHash>
@@ -268,6 +270,33 @@ private:
     }
     QList<QLayoutItem *> items;
     const bool fillRow;
+};
+
+class AppShortcut final : public QToolButton {
+public:
+    AppShortcut() {
+        setFixedSize(106, 82);
+        setIconSize(QSize(42, 42));
+        setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+        setAutoRaise(true);
+        setCursor(Qt::PointingHandCursor);
+    }
+protected:
+    void enterEvent(QEnterEvent *event) override {
+        QToolButton::enterEvent(event);
+        highlight(true);
+    }
+    void leaveEvent(QEvent *event) override {
+        QToolButton::leaveEvent(event);
+        highlight(false);
+    }
+private:
+    void highlight(bool active) {
+        setIconSize(active ? QSize(47, 47) : QSize(42, 42));
+        QFont f = font();
+        f.setBold(active);
+        setFont(f);
+    }
 };
 
 class DeviceNavigationDelegate final : public QStyledItemDelegate {
@@ -606,11 +635,6 @@ private:
                 return object;
         }
         return {};
-    }
-
-    QJsonArray shortcuts(const QString &id) const
-    {
-        return state.value("shortcuts").toObject().value(id).toArray();
     }
 
     void request(const QJsonObject &command)
@@ -1081,55 +1105,44 @@ private:
         layout->addWidget(sessionCard);
 
         layout->addSpacing(10);
-        layout->addWidget(heading("快速启动", 14));
-        auto *shortcutsCard = new QWidget;
-        auto *shortcutLayout = new QVBoxLayout(shortcutsCard);
-        shortcutLayout->setContentsMargins(0, 0, 0, 0);
-        shortcutLayout->setSpacing(10);
-        addShortcut = new QToolButton;
-        auto *addContent = new QVBoxLayout(addShortcut);
-        addContent->setAlignment(Qt::AlignCenter);
-        addContent->setSpacing(10);
-        addShortcut->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        auto *shortcutHeader = new QHBoxLayout;
+        shortcutHeader->addWidget(heading("快速启动", 14));
+        shortcutHeader->addStretch();
+        editShortcuts = new QPushButton("应用管理");
+        editShortcuts->setFlat(true);
+        shortcutHeader->addWidget(editShortcuts);
+        layout->addLayout(shortcutHeader);
+        appGrid = new ToolLayout;
+        layout->addLayout(appGrid);
+        addShortcut = new AppShortcut;
+        addShortcut->setText("添加");
         QPixmap plus(88, 88);
-        plus.setDevicePixelRatio(2);
         plus.fill(Qt::transparent);
-        QPainter pen(&plus);
-        pen.setRenderHint(QPainter::Antialiasing);
-        pen.setPen(Qt::NoPen);
-        pen.setBrush(palette().color(QPalette::AlternateBase));
-        pen.drawEllipse(QRectF(0, 0, 44, 44));
-        pen.setPen(QPen(palette().color(QPalette::ButtonText), 1.5));
-        pen.drawLine(16, 22, 28, 22);
-        pen.drawLine(22, 16, 22, 28);
-        pen.end();
-        auto *plusLabel = new QLabel;
-        plusLabel->setPixmap(plus);
-        auto *addCaption = new QLabel("添加");
-        for (auto *label : {plusLabel, addCaption}) {
-            label->setAttribute(Qt::WA_TransparentForMouseEvents);
-            addContent->addWidget(label, 0, Qt::AlignCenter);
-        }
-        addShortcut->setObjectName("addShortcut");
-        addShortcut->setAccessibleName("添加快捷入口");
-        shortcutLayout->addWidget(addShortcut);
-        auto *buttons = new ToolLayout;
-        for (size_t index = 0; index < sessionModeCount; ++index) {
-            pinnedButtons[index] = sessionButton(modes[index]);
-            buttons->addWidget(pinnedButtons[index]);
-        }
-        editShortcuts = new QPushButton("编辑快捷入口");
-        editShortcuts->setObjectName("editShortcuts");
-        buttons->addWidget(editShortcuts);
-        shortcutLayout->addLayout(buttons);
-        layout->addWidget(shortcutsCard);
+        QPainter painter(&plus);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(palette().color(QPalette::AlternateBase));
+        painter.drawEllipse(0, 0, 88, 88);
+        painter.setPen(QPen(palette().color(QPalette::ButtonText), 3));
+        painter.drawLine(31, 44, 57, 44);
+        painter.drawLine(44, 31, 44, 57);
+        painter.end();
+        addShortcut->setIcon(plus);
+        addShortcut->setAccessibleName("添加快速启动应用");
+        appGrid->addWidget(addShortcut);
         layout->addStretch();
         scroll->setWidget(container);
         content->addWidget(scroll);
 
+        connect(qApp, &QGuiApplication::applicationStateChanged, this, [this](Qt::ApplicationState state) {
+            if (state == Qt::ApplicationActive) render();
+        });
         connect(detail, &QPushButton::clicked, this, [this] { detailsDialog(selected); });
-        connect(addShortcut, &QToolButton::clicked, this, [this] { shortcutsDialog(selected); });
-        connect(editShortcuts, &QPushButton::clicked, this, [this] { shortcutsDialog(selected); });
+        connect(addShortcut, &QToolButton::clicked, this, [this] { request({{"action", "startMenu"}, {"device", selected}, {"app", "list"}}); });
+        connect(editShortcuts, &QPushButton::clicked, this, [this] {
+            QuickApps::manage(this, displayedAppKey);
+            render();
+        });
     }
 
     void updateToolStrip()
@@ -1293,7 +1306,6 @@ private:
         refresh->setEnabled(!busy);
         logout->setEnabled(!busy);
         detail->setEnabled(!busy);
-        editShortcuts->setEnabled(!busy);
         addShortcut->setEnabled(!busy);
 
         const auto local = value(signedIn, "deviceId");
@@ -1330,15 +1342,40 @@ private:
         deviceStatus->setAccessibleName(presence);
         deviceStatus->setToolTip(platformName(value(current, "platform")) + " · " + presence);
         sharingNotice->setVisible(online && !ready);
-        const auto pinned = shortcuts(selected);
+        const bool windows = value(current, "platform") == "windows";
+        const QString appKey = "m" + value(account(), "deviceId").left(23) + "_m" + selected.left(23);
+        const auto pinned = QuickApps::load(appKey);
+        if (appKey != displayedAppKey || pinned != displayedApps) {
+            displayedAppKey = appKey;
+            displayedApps = pinned;
+            while (auto *item = appGrid->takeAt(0)) {
+                if (item->widget() != addShortcut) item->widget()->deleteLater();
+                delete item;
+            }
+            for (const auto entry : pinned) {
+                const auto app = entry.toObject();
+                auto *button = new AppShortcut;
+                const auto name = value(app, "name");
+                button->setText(button->fontMetrics().elidedText(name, Qt::ElideRight, 96));
+                button->setToolTip(name);
+                button->setAccessibleName(name);
+                button->setIcon(QuickApps::icon(app));
+                appGrid->addWidget(button);
+                connect(button, &QToolButton::clicked, this, [this, target = selected, app] {
+                    request({{"action", "startMenu"}, {"device", target}, {"app", value(app, "id")}});
+                });
+            }
+            appGrid->addWidget(addShortcut);
+        }
+        const bool available = ready && !busy && windows;
+        for (int i = 0; i < appGrid->count(); ++i)
+            appGrid->itemAt(i)->widget()->setEnabled(available);
+        addShortcut->setToolTip(windows ? "从远程设备添加应用" : "当前支持 Windows 主机应用");
         editShortcuts->setVisible(!pinned.isEmpty());
-        addShortcut->setVisible(pinned.isEmpty());
         for (size_t index = 0; index < modes.size(); ++index) {
             const bool supported = index < sessionModeCount || platformGroup(value(current, "platform")) == 0;
             toolButtons[index]->setEnabled(ready && !busy && supported);
-            if (index >= sessionModeCount) continue;
-            pinnedButtons[index]->setEnabled(ready && !busy);
-            pinnedButtons[index]->setVisible(pinned.contains(QString::fromLatin1(modes[index].id)));
+
         }
     }
 
@@ -1760,50 +1797,6 @@ private:
             request({{"action", "rename"}, {"device", id}, {"name", name->text().trimmed()}});
     }
 
-    void shortcutsDialog(QString id)
-    {
-        const auto pinned = shortcuts(id);
-        QDialog dialog(this);
-        dialog.setWindowTitle("编辑快捷入口");
-        dialog.resize(420, 360);
-        auto *layout = new QVBoxLayout(&dialog);
-        setMargins(layout);
-        std::array<QPushButton *, sessionModeCount> checks{};
-        for (size_t index = 0; index < sessionModeCount; ++index) {
-            auto *box = new QPushButton(QString::fromUtf8(modes[index].title));
-            box->setAutoDefault(false);
-            box->setCheckable(true);
-            auto *row = new QHBoxLayout(box);
-            row->setContentsMargins(0, 0, 14, 0);
-            row->addStretch();
-            auto *check = new QLabel(QStringLiteral("✓"));
-            check->setAttribute(Qt::WA_TransparentForMouseEvents);
-            row->addWidget(check);
-            check->hide();
-            connect(box, &QPushButton::toggled, check, &QWidget::setVisible);
-            box->setIcon(bundledControlIcon(modes[index].symbol));
-            box->setObjectName("shortcutChoice");
-            box->setChecked(pinned.contains(QString::fromLatin1(modes[index].id)));
-            layout->addWidget(box);
-            checks[index] = box;
-        }
-        auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
-        buttons->button(QDialogButtonBox::Save)->setProperty("kind", "primary");
-        buttons->button(QDialogButtonBox::Save)->setText("保存");
-        buttons->button(QDialogButtonBox::Cancel)->setText("取消");
-        connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-        connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-        layout->addWidget(buttons);
-        if (dialog.exec() == QDialog::Accepted) {
-            QJsonArray updated;
-            for (size_t index = 0; index < sessionModeCount; ++index) {
-                if (checks[index]->isChecked())
-                    updated.append(QString::fromLatin1(modes[index].id));
-            }
-            request({{"action", "saveShortcuts"}, {"device", id}, {"modes", updated}});
-        }
-    }
-
     bool startupLogin = true;
     bool autoLogin = false;
     bool wakePending = false;
@@ -1857,7 +1850,9 @@ private:
     QToolButton *addShortcut;
     QPushButton *editShortcuts;
     std::array<QPushButton *, modes.size()> toolButtons;
-    std::array<QPushButton *, sessionModeCount> pinnedButtons;
+    ToolLayout *appGrid;
+    QString displayedAppKey;
+    QJsonArray displayedApps;
     ToolLayout *toolGrid;
     QList<size_t> toolOrder;
     QSettings toolSettings{QSettings::IniFormat, QSettings::UserScope, "MeetDesk", "desktop-tools"};

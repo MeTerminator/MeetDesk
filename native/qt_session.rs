@@ -69,9 +69,14 @@ impl Output {
     }
 }
 
-pub(crate) fn activate() {
+pub(crate) fn activate(app: Option<&str>) {
+    VIDEO.wait().event(json!({"event":"activate", "app":app}));
+}
+
+pub(crate) fn start_menu_reply(reply: &str) {
     if let Some(output) = VIDEO.get() {
-        output.event(json!({"event":"activate"}));
+        let result = serde_json::from_str::<Value>(reply).unwrap_or(Value::Null);
+        output.event(json!({"event":"startMenu", "result":result}));
     }
 }
 
@@ -208,7 +213,7 @@ impl InvokeUiSession for QtUi {
         self.displays(&peer.displays);
         self.resolutions(&peer.resolutions.resolutions);
         self.set_platform_additions(&peer.platform_additions);
-        self.event(json!({"event":"peer", "hostname":peer.hostname, "platform":peer.platform, "sas":peer.sas_enabled, "version":peer.version}));
+        self.event(json!({"event":"peer", "startMenu":peer.meetdesk_start_menu_supported, "hostname":peer.hostname, "platform":peer.platform, "sas":peer.sas_enabled, "version":peer.version}));
     }
     fn set_displays(&self, displays: &Vec<DisplayInfo>) {
         self.displays(displays);
@@ -472,6 +477,7 @@ struct Modifiers {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 enum Request {
+    StartMenu { app: String },
     Mouse {
         mask: i32,
         x: i32,
@@ -685,6 +691,14 @@ fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
             if tool == Mode::Control && index >= 0 && (100..=500).contains(&percent) =>
         {
             session.change_display_scale(index, percent)
+        }
+        Request::StartMenu { app } if tool == Mode::Control => {
+            use crate::client::{Data, Interface};
+            let mut misc = Misc::new();
+            misc.set_meetdesk_start_menu_request(app);
+            let mut message = Message::new();
+            message.set_misc(misc);
+            session.send(Data::Message(message));
         }
         Request::HostMute { enabled } if tool == Mode::Control => {
             use crate::client::{Data, Interface};
@@ -914,6 +928,7 @@ pub(crate) fn run(
     name: String,
     tool: Mode,
     force_relay: bool,
+    start_menu: Option<String>,
 ) -> ResultType<()> {
     let program = std::env::var_os("MEETDESK_QT_FRONTEND")
         .map(PathBuf::from)
@@ -937,6 +952,10 @@ pub(crate) fn run(
         .arg(format!("device:{name}"));
     if tool == Mode::Control {
         command.arg(format!("control-window:{controller}_{target}"));
+    }
+    command.env_remove("MEETDESK_START_MENU");
+    if let Some(app) = start_menu {
+        command.env("MEETDESK_START_MENU", app);
     }
     let mut ui = command
         .stdin(Stdio::piped())

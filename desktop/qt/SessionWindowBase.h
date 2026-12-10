@@ -4,6 +4,8 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QMainWindow>
+#include <QTimer>
+#include <QStringList>
 #include <memory>
 
 namespace meetdesk::session {
@@ -41,6 +43,10 @@ protected:
   virtual void receive(const QJsonObject& event);
 
 private:
+  void launchNextApp();
+  QStringList pendingApps;
+  bool appCatalogSupported = false;
+  QTimer appTimeout;
   std::shared_ptr<Inbox> inbox;
   std::shared_ptr<Outbox> outbox;
 };

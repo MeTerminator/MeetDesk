@@ -624,6 +624,12 @@ replace(
 )
 
 io_loop = "src/client/io_loop.rs"
+replace(io_loop, "                    Some(misc::Union::ChatMessage(c)) => {",
+    """                    Some(misc::Union::MeetdeskStartMenuReply(reply)) => {
+                        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                        crate::meetdesk_qt_session::start_menu_reply(&reply);
+                    }
+                    Some(misc::Union::ChatMessage(c)) => {""")
 replace(
     "src/client.rs",
     '''        self.peer_relay =

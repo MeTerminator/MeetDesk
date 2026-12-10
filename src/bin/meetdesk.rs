@@ -32,7 +32,7 @@ use tokio::{
 use {std::collections::HashMap, tokio::sync::mpsc};
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-type ControlWindows = HashMap<(String, String), mpsc::Sender<()>>;
+type ControlWindows = HashMap<(String, String), mpsc::Sender<String>>;
 
 #[derive(Clone)]
 struct SignedIn {
@@ -426,20 +426,21 @@ impl Panel {
         target: String,
         target_name: String,
         mode: Mode,
+        start_menu: Option<String>,
     ) -> Result<()> {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        if mode == Mode::Control {
+        if mode == Mode::Control && start_menu.as_deref() != Some("list") {
             let key = (user.welcome.device_id.clone(), target.clone());
             let mut windows = self.control_windows.lock().await;
             windows.retain(|_, sender| !sender.is_closed());
             if let Some(sender) = windows.get(&key) {
-                match sender.try_send(()) {
-                    Ok(()) | Err(mpsc::error::TrySendError::Full(())) => return Ok(()),
-                    Err(mpsc::error::TrySendError::Closed(())) => {}
+                let command = start_menu.as_ref().map(|id| format!("app:{id}")).unwrap_or_else(|| "activate".into());
+                if sender.send(command).await.is_ok() {
+                    return Ok(());
                 }
             }
             let (sender, receiver) = mpsc::channel(1);
-            self.start_viewer(user, target, target_name, mode, None, Some(receiver))
+            self.start_viewer(user, target, target_name, mode, None, start_menu, Some(receiver))
                 .await?;
             windows.insert(key, sender);
             return Ok(());
@@ -450,6 +451,7 @@ impl Panel {
             target_name,
             mode,
             None,
+            start_menu,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             None,
         )
@@ -463,7 +465,8 @@ impl Panel {
         target_name: String,
         mode: Mode,
         power: Option<PowerOperation>,
-        #[cfg(any(target_os = "macos", target_os = "linux", windows))] mut focus: Option<mpsc::Receiver<()>>,
+        start_menu: Option<String>,
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))] mut focus: Option<mpsc::Receiver<String>>,
     ) -> Result<()> {
         use tokio::io::AsyncWriteExt;
 
@@ -472,6 +475,7 @@ impl Panel {
             .spawn(
                 "viewer",
                 &NativeViewerLaunch {
+                    start_menu,
                     profile: self.profile(&user.welcome, &user.route),
                     target: format!("m{target_peer}"),
                     target_name,
@@ -518,14 +522,14 @@ impl Panel {
             loop {
                 tokio::select! {
                     _ = child.wait() => break,
-                    Some(()) = async {
+                    Some(command) = async {
                         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                         if let Some(receiver) = &mut focus {
                             return receiver.recv().await;
                         }
-                        std::future::pending().await
+                        std::future::pending::<Option<String>>().await
                     } => {
-                        if input.write_all(b"activate\n").await.is_err() {
+                        if input.write_all(format!("{command}\n").as_bytes()).await.is_err() {
                             break;
                         }
                     }
@@ -795,7 +799,7 @@ impl Panel {
                 self.api(&account, Method::DELETE, &format!("devices/{device}"))
             }
             Action::Launch { device, name, mode } => {
-                return self.launch(account, device, name, mode).await
+                return self.launch(account, device, name, mode, None).await
             }
             _ => unreachable!("account actions are handled before fetching the account"),
         };

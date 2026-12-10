@@ -223,6 +223,8 @@ pub struct NativeAccount {
 
 #[derive(Deserialize, Serialize)]
 pub struct NativeViewerLaunch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_menu: Option<String>,
     pub profile: NativeProfile,
     pub target: String,
     pub target_name: String,
