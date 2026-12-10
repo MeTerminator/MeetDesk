@@ -15,7 +15,6 @@
 #include <QPushButton>
 #include <QSizePolicy>
 #include <QString>
-#include <QStyle>
 #include <QTreeWidget>
 #include <QTreeWidgetItem>
 #include <QVBoxLayout>
@@ -34,20 +33,30 @@ public:
     auto* content = new QWidget;
     auto* layout = new QVBoxLayout(content);
     layout->setContentsMargins(24, 16, 24, 24);
+    layout->setSpacing(20);
     auto* heading = new QHBoxLayout;
+    heading->setSpacing(10);
+    status->setContentsMargins(0, 2, 0, 2);
     auto* deviceHeading = new ElidedLabel(device);
     deviceHeading->setProperty("type", "title");
-    deviceHeading->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    heading->addWidget(deviceHeading, 1);
+    deviceHeading->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Preferred);
+    heading->addWidget(deviceHeading);
     heading->addWidget(status);
+    heading->addStretch();
     layout->addLayout(heading);
     auto* card = new QWidget;
-    card->setObjectName("card");
+    card->setObjectName("mappingPanel");
     auto* list = new QVBoxLayout(card);
+    list->setContentsMargins(1, 1, 1, 1);
+    list->setSpacing(0);
     auto* toolbar = new QHBoxLayout;
+    toolbar->setContentsMargins(14, 8, 10, 8);
     toolbar->addWidget(label("映射列表"));
     toolbar->addStretch();
-    add = new QPushButton("⊕ 添加");
+    add = new QPushButton("添加");
+#ifdef Q_OS_WIN
+    add->setIcon(bundledControlIcon("add"));
+#endif
     toolbar->addWidget(add);
     list->addLayout(toolbar);
     mappings = new QTreeWidget;
@@ -60,15 +69,12 @@ public:
     auto* prompt = new QVBoxLayout(empty);
     auto* illustration = label();
     illustration->setAlignment(Qt::AlignCenter);
-#ifdef Q_OS_WIN
-    illustration->setPixmap(bundledControlIcon("point.3.connected.trianglepath.dotted").pixmap(48,48));
-#else
-    illustration->setPixmap(style()->standardIcon(QStyle::SP_DirOpenIcon).pixmap(56, 56));
-#endif
+    illustration->setPixmap(bundledControlIcon("shippingbox", true, QColor("#80bde6"))
+                             .pixmap(QSize(64, 64), devicePixelRatioF()));
     prompt->addWidget(illustration);
     prompt->addWidget(label("暂无映射规则"), 0, Qt::AlignCenter);
     auto* first = new QPushButton("添加");
-    first->setProperty("kind", "primary");
+    first->setMinimumWidth(72);
     prompt->addWidget(first, 0, Qt::AlignCenter);
     emptyLayout->addWidget(empty, 0, Qt::AlignCenter);
     layout->addWidget(card, 1);
@@ -131,7 +137,6 @@ private:
     dialog->setWindowTitle("添加映射规则");
     dialog->setAttribute(Qt::WA_DeleteOnClose);
     dialog->setWindowModality(Qt::WindowModal);
-    dialog->resize(496, 380);
     auto* layout = new QVBoxLayout(dialog);
     layout->setContentsMargins(20, 18, 20, 18);
     layout->addWidget(title("添加映射规则"));
@@ -140,8 +145,8 @@ private:
     auto* form = new QFormLayout(card);
     form->setRowWrapPolicy(QFormLayout::WrapLongRows);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
-    form->setVerticalSpacing(22);
-    form->setContentsMargins(12, 20, 12, 20);
+    form->setVerticalSpacing(14);
+    form->setContentsMargins(16, 16, 16, 16);
     auto* name = new QLineEdit;
     name->setPlaceholderText("名称");
     auto* local = new QLineEdit;
@@ -181,6 +186,7 @@ private:
       dialog->accept();
     });
     connect(buttons, &QDialogButtonBox::rejected, dialog, &QDialog::reject);
+    dialog->resize(496, dialog->sizeHint().height());
     dialog->open();
     name->setFocus();
   }

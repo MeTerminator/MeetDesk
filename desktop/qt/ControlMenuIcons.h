@@ -60,15 +60,15 @@ private:
 
 inline QIcon bundledControlIcon(const char* symbol, bool tint = true, QColor ink = {}, QColor disabledInk = {})
 {
-#ifdef Q_OS_WIN
-  const auto path = QStringLiteral(":/session/") + QString::fromLatin1(symbol) + QStringLiteral(".svg");
-  if (!QFile::exists(path)) return {};
-  const QIcon artwork(path);
-#else
-  QPixmap image(controlMenuIconPath(QString::fromLatin1(symbol)));
-  image.setDevicePixelRatio(2);
-  const QIcon artwork(image);
-#endif
+  const auto vectorPath = QStringLiteral(":/session/") + QString::fromLatin1(symbol) + QStringLiteral(".svg");
+  QIcon artwork;
+  if (QFile::exists(vectorPath)) {
+    artwork = QIcon(vectorPath);
+  } else {
+    QPixmap image(controlMenuIconPath(QString::fromLatin1(symbol)));
+    image.setDevicePixelRatio(2);
+    artwork = QIcon(image);
+  }
   if (artwork.isNull() || !tint) return artwork;
   return QIcon(new ControlGlyphEngine(artwork, ink, disabledInk));
 }

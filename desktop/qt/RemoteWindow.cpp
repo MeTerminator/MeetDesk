@@ -661,8 +661,9 @@ public:
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
     auto* controls = new QMenu("控制中心", this);
-#ifdef Q_OS_WIN
-    controls->setMinimumWidth(254);
+#ifndef Q_OS_MACOS
+    controls->setObjectName("sessionControls");
+    controls->setMinimumWidth(202);
 #endif
     displayMenu = controls->addMenu("显示屏");
     withSymbol(displayMenu->menuAction(), "display", QStyle::SP_ComputerIcon);
@@ -921,8 +922,11 @@ protected:
 #ifdef Q_OS_MACOS
       toolbar->setConnection(path, secured);
 #else
+#ifdef Q_OS_WIN
+      connection->setIcon(bundledControlIcon("cellularbars", false));
+#endif
       connection->setText(path);
-      connection->setToolTip("查看网络状态与传输统计");
+      connection->setToolTip(path + " · 查看网络状态与传输统计");
 #endif
       refreshStats();
     } else if (type == "quality") {
@@ -1125,6 +1129,27 @@ protected:
   bool event(QEvent* event) override
   {
     const bool handled = SessionWindow::event(event);
+#ifndef Q_OS_MACOS
+    if (event->type() == QEvent::Resize && controlCenter) {
+      const bool wide = width() >= 840;
+      if (displayTabs->property("wide").toBool() != wide) {
+        displayTabs->setProperty("wide", wide);
+        displayTabs->setStyleSheet(wide ? QStringLiteral("QTabBar::tab:only-one { padding-right: 140px; }")
+                                       : QString());
+        displayTabs->setMaximumWidth(qMin(420, displayTabs->sizeHint().width()));
+      }
+      const bool compact = width() < 640;
+      const auto style = compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon;
+      if (controlCenter->toolButtonStyle() != style) {
+        controlCenter->setToolButtonStyle(style);
+        controlCenter->setMaximumWidth(compact ? 34 : QWIDGETSIZE_MAX);
+        auto* header = controlCenter->parentWidget();
+        header->layout()->setSpacing(compact ? 2 : 4);
+        if (auto* logo = header->findChild<QLabel*>("sessionLogo"))
+          logo->setVisible(!compact);
+      }
+    }
+#endif
 #ifdef Q_OS_WIN
     if (event->type() == QEvent::Show || event->type() == QEvent::WindowStateChange) {
       QTimer::singleShot(0, this, [this] {
@@ -1237,6 +1262,7 @@ private:
 #else
   QTabBar* displayTabs;
   QToolButton* connection;
+  QToolButton* controlCenter = nullptr;
   QLabel* networkDetails;
   QLabel* elapsed;
 #endif
@@ -1561,15 +1587,22 @@ private:
     auto* header = new QWidget;
     header->setObjectName("sessionBar");
     auto* bar = new QHBoxLayout(header);
-    bar->setContentsMargins(12, 5, 12, 5);
-    bar->setSpacing(6);
+    header->setMinimumHeight(40);
+    bar->setContentsMargins(10, 0, 8, 0);
+    bar->setSpacing(4);
     auto* deviceName = new ElidedLabel(device);
-    deviceName->setProperty("type", "title");
+    deviceName->setObjectName("sessionDeviceName");
+    deviceName->setMinimumWidth(qMin(deviceName->sizeHint().width(),
+                                     deviceName->fontMetrics().horizontalAdvance("设备…")));
+    deviceName->setMaximumWidth(160);
+    deviceName->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     bar->addWidget(deviceName);
     if (securityMenu) {
       auto* security = new QToolButton;
       security->setIcon(securityMenu->menuAction()->icon());
       security->setToolTip(securityMenu->title());
+      security->setAccessibleName(securityMenu->title());
+      security->setFixedSize(28, 28);
       security->setMenu(securityMenu);
       security->setPopupMode(QToolButton::InstantPopup);
       bar->addWidget(security);
@@ -1578,18 +1611,21 @@ private:
     displayTabs->setExpanding(false);
     displayTabs->setDrawBase(false);
     displayTabs->setElideMode(Qt::ElideRight);
+    displayTabs->setUsesScrollButtons(true);
+    displayTabs->setIconSize(QSize(20, 20));
+    displayTabs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     displayTabs->setAccessibleName("选择远端显示屏");
     connect(displayTabs, &QTabBar::tabBarClicked, this, [this](int i) {
       if (i >= 0 && i != currentDisplay) selectDisplay(i);
     });
-    bar->addWidget(displayTabs);
+    bar->addWidget(displayTabs, 0, Qt::AlignBottom);
     if (virtualDisplay) {
       auto* add = new QPushButton("＋");
+      add->setFixedSize(28, 28);
+      add->setAccessibleName(virtualDisplay->text());
 #ifdef Q_OS_WIN
       add->setObjectName("addVirtualDisplay");
-      add->setAccessibleName(virtualDisplay->text());
       add->setText({});
-      add->setFixedSize(28, 28);
       add->setIcon(bundledControlIcon("add"));
       add->setIconSize(QSize(28,28));
 #endif
@@ -1632,7 +1668,8 @@ private:
     connection->setToolTip("网络状态");
     connection->setIcon(bundledControlIcon("point.3.connected.trianglepath.dotted"));
     connection->setText("连接中");
-    connection->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    connection->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    connection->setFixedSize(28, 28);
     auto* network = new QMenu(connection);
     auto* details = new QWidgetAction(network);
     networkDetails = new QLabel;
@@ -1646,11 +1683,15 @@ private:
     elapsed = label("00:00:00");
     elapsed->setToolTip("连接时长");
     elapsed->setAccessibleName("连接时长");
+    elapsed->setObjectName("sessionElapsed");
+    elapsed->setAlignment(Qt::AlignCenter);
+    elapsed->setMinimumWidth(elapsed->fontMetrics().horizontalAdvance("88:88:88"));
     bar->addWidget(elapsed);
     bar->addStretch();
     if (voice) {
       auto* microphone = new QToolButton;
       microphone->setDefaultAction(voice);
+      microphone->setFixedSize(28, 28);
       microphone->setAccessibleName(voice->text());
       microphone->setToolTip(voice->text());
       const auto refreshVoiceIcon = [microphone, action = voice] {
@@ -1660,34 +1701,35 @@ private:
       connect(voice, &QAction::changed, microphone, refreshVoiceIcon);
       bar->addWidget(microphone);
     }
-    auto* control = new QToolButton;
-    control->setText(controls->title());
-    control->setIcon(bundledControlIcon("command"));
-    control->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    control->setToolTip("打开控制中心，调整画面、声音和会话工具");
-    control->setMenu(controls);
-    control->setPopupMode(QToolButton::InstantPopup);
-    bar->addWidget(control);
+    controlCenter = new QToolButton;
+    controlCenter->setText(controls->title());
+    controlCenter->setAccessibleName(controls->title());
+    controlCenter->setObjectName("controlCenter");
+    controlCenter->setIcon(bundledControlIcon("command"));
+    controlCenter->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+    controlCenter->setToolTip("打开控制中心，调整画面、声音和会话工具");
+    controlCenter->setMenu(controls);
+    controlCenter->setPopupMode(QToolButton::InstantPopup);
+    controlCenter->setIconSize(QSize(20, 20));
+    bar->addWidget(controlCenter, 0, Qt::AlignVCenter);
 #ifdef Q_OS_WIN
     header->setFixedHeight(40);
     bar->setContentsMargins(10, 0, 0, 0);
-    bar->setSpacing(3);
     auto* logo = new QLabel;
+    logo->setObjectName("sessionLogo");
     logo->setPixmap(bundledControlIcon("display", true, palette().color(QPalette::Link)).pixmap(QSize(18,18), devicePixelRatioF()));
     logo->setProperty("caption", true);
     bar->insertWidget(0, logo);
     deviceName->setProperty("caption", true);
     elapsed->setProperty("caption", true);
-    displayTabs->setIconSize(QSize(24, 24));
-    displayTabs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
-    bar->setAlignment(displayTabs, Qt::AlignVCenter);
     for (auto *button : header->findChildren<QToolButton*>(Qt::FindDirectChildrenOnly))
       button->setIconSize(QSize(24, 24));
-    control->setObjectName("controlCenter");
-    control->setIcon(bundledControlIcon("control-center"));
-    connection->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    controlCenter->setIcon(bundledControlIcon("control-center"));
     connection->setIcon(bundledControlIcon("cellularbars"));
-    const auto captionButton = [bar](const QString& glyph, const QString& name) {
+    auto* captionButtons = new QHBoxLayout;
+    captionButtons->setSpacing(0);
+    bar->addLayout(captionButtons);
+    const auto captionButton = [captionButtons](const QString& glyph, const QString& name) {
       auto* button = new QToolButton;
       button->setIcon(bundledControlIcon(qPrintable(glyph)));
       button->setAccessibleName(name);
@@ -1695,7 +1737,7 @@ private:
       button->setFixedSize(46, 40);
       button->setStyleSheet("padding:0;");
       button->setIconSize(QSize(46, 40));
-      bar->addWidget(button);
+      captionButtons->addWidget(button);
       return button;
     };
     connect(captionButton("min", "最小化"), &QToolButton::clicked, this, &QWidget::showMinimized);
@@ -1732,13 +1774,15 @@ private:
           || choice->property("virtualDriver").toBool() || (virtualOnly && choices.size() == 1);
     };
     for (auto* choice : choices) {
-      choice->setText(isVirtualDisplay(choice) ? QString("虚拟屏 %1").arg(++virtualNumber)
-                                : choice->property("physicalCaption").toString());
+      const bool isVirtual = isVirtualDisplay(choice);
+      const auto caption = isVirtual ? QString("虚拟屏 %1").arg(++virtualNumber)
+                                     : QString("显示屏 %1").arg(index + 1);
+      choice->setProperty("displayCaption", caption);
+      choice->setText(isVirtual ? caption : choice->property("physicalCaption").toString());
       choice->setChecked(index++ == currentDisplay);
     }
     const auto* current = choices.value(currentDisplay);
-    const auto name = current ? current->text() : QStringLiteral("显示屏");
-    displayMenu->setTitle(name);
+    displayMenu->setTitle(current ? current->property("displayCaption").toString() : QStringLiteral("显示屏"));
     const bool available = !choices.isEmpty() || (nativeDisplays && !viewOnly);
     displayMenu->setEnabled(available);
     setFrameRateLabel(targetFps);
@@ -1749,9 +1793,12 @@ private:
 #else
     while (displayTabs->count()) displayTabs->removeTab(0);
     for (auto* choice : choices) {
-      const int tab = displayTabs->addTab(choice->text());
+      const int tab = displayTabs->addTab(choice->property("displayCaption").toString());
+      displayTabs->setTabToolTip(tab, choice->text());
 #ifdef Q_OS_WIN
       displayTabs->setTabIcon(tab, bundledControlIcon(isVirtualDisplay(choice) ? "screen-virtual" : "screen"));
+#else
+      displayTabs->setTabIcon(tab, bundledControlIcon("display"));
 #endif
       const int key = ownedDisplays.value(choice->data().toString()).toInt();
       if (key > 0 && !viewOnly && !superEnabled && !virtualOnly) {
@@ -1770,6 +1817,7 @@ private:
       }
     }
     displayTabs->setCurrentIndex(currentDisplay);
+    displayTabs->setMaximumWidth(qMin(420, displayTabs->sizeHint().width()));
 #endif
   }
 

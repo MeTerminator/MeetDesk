@@ -37,6 +37,7 @@
 #include <QPixmap>
 #include <QPixmapCache>
 #include <QPushButton>
+#include <QToolButton>
 #include <QRect>
 #include <QScrollBar>
 #include <QSignalBlocker>
@@ -197,7 +198,6 @@ public:
     tree = new QTreeWidget;
     tree->setHeaderLabels({ "名称", "修改日期", "类型", "大小" });
     tree->setRootIsDecorated(false);
-    tree->setAlternatingRowColors(true);
     tree->setUniformRowHeights(true);
     tree->setSelectionMode(QAbstractItemView::ExtendedSelection);
     tree->setAccessibleName(caption + "文件");
@@ -292,6 +292,7 @@ public:
     returning = false;
     path = folder;
     hint->setText("此目录为空");
+    tree->setAlternatingRowColors(!entries.isEmpty());
     hint->setVisible(entries.isEmpty());
     locations->setEditText(folder);
     locations->setToolTip(folder);
@@ -599,14 +600,16 @@ public:
       column->setSpacing(8);
       name->setMinimumWidth(1);
       name->setAlignment(Qt::AlignVCenter | (remote ? Qt::AlignRight : Qt::AlignLeft));
+      auto* role = label(remote ? "远端" : "本机");
+      role->setObjectName("endpointRole");
       if (remote) {
         heading->addWidget(send);
         heading->addStretch();
-        heading->addWidget(label("远端"));
+        heading->addWidget(role);
         heading->addWidget(name);
       } else {
         heading->addWidget(name);
-        heading->addWidget(label("本机"));
+        heading->addWidget(role);
         heading->addStretch();
         heading->addWidget(send);
       }
@@ -634,26 +637,23 @@ public:
     transferBar->addWidget(counts);
     transferBar->addWidget(status);
     transferBar->addStretch();
-    resume = new QAction("全部继续", this);
-    pause = new QAction("全部暂停", this);
-    cancel = new QAction("全部取消", this);
-    clear = new QAction("清除已结束任务", this);
-    const std::array glyphs{FileGlyph::play, FileGlyph::pause, FileGlyph::cancel, FileGlyph::clear};
-    size_t symbolIndex = 0;
-    for (auto* action : {resume, pause, cancel, clear}) {
-      auto* button = new QPushButton;
-      button->setAccessibleName(action->text());
-      button->setToolTip(action->text());
-      button->setObjectName("folderTool");
-      button->setFixedSize(28, 28);
-      button->setIcon(FileGlyph::icon(glyphs[symbolIndex]));
-      ++symbolIndex;
-      connect(button, &QPushButton::clicked, action, &QAction::trigger);
-      connect(action, &QAction::changed, button, [button, action] {
-        button->setEnabled(action->isEnabled());
-      });
-      transferBar->addWidget(button);
-    }
+    auto* bulkActions = new QHBoxLayout;
+    bulkActions->setSpacing(8);
+    auto bulkAction = [&](const QString& title, const QIcon& icon) {
+      auto* action = new QAction(icon, title, this);
+      auto* button = new QToolButton;
+      button->setObjectName("bulkTransferAction");
+      button->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+      button->setIconSize(QSize(14, 14));
+      button->setDefaultAction(action);
+      bulkActions->addWidget(button);
+      return action;
+    };
+    resume = bulkAction("全部开始", bundledControlIcon("transfer_start_20"));
+    pause = bulkAction("全部暂停", bundledControlIcon("transfer_pause_20"));
+    cancel = bulkAction("全部取消", bundledControlIcon("transfer_cancel_20"));
+    clear = bulkAction("清除完结任务", FileGlyph::icon(FileGlyph::clear));
+    transferBar->addLayout(bulkActions);
     transferLayout->addLayout(transferBar);
     queue = new QTreeWidget;
     queue->setHeaderLabels({ "名称", "状态", "大小", "发送路径", "接收路径", "操作" });
@@ -661,7 +661,6 @@ public:
     queue->setTextElideMode(Qt::ElideMiddle);
     queue->setSelectionMode(QAbstractItemView::ExtendedSelection);
     queue->setAccessibleName(queueTitle->text());
-    queue->setAlternatingRowColors(true);
     queue->setItemDelegateForColumn(1, new TransferProgressDelegate(queue));
     auto* header = queue->header();
     header->setStretchLastSection(false);
@@ -677,7 +676,7 @@ public:
     transferLayout->addWidget(queue, 1);
     vertical->addWidget(transfers);
     vertical->setHandleWidth(8);
-    vertical->setSizes({ 340, 165 });
+    vertical->setSizes({ 310, 240 });
     vertical->setChildrenCollapsible(false);
     layout->addWidget(vertical, 1);
     setCentralWidget(content);
@@ -842,6 +841,7 @@ private:
         if (state == "已完成") ++completed;
       }
     }
+    queue->setAlternatingRowColors(!jobs.isEmpty());
     queueHint->setVisible(jobs.isEmpty());
     counts->setVisible(!jobs.isEmpty());
     counts->setText(QString("共 %1 项 · 已完成 %2 项").arg(jobs.size()).arg(completed));

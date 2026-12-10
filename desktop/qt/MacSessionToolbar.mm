@@ -11,6 +11,7 @@
 #include <QSlider>
 #include <QTimer>
 #include <QWidgetAction>
+#include <cmath>
 
 @interface MeetDeskReopenHandler : NSObject {
 @public
@@ -106,6 +107,10 @@ void setMeetDeskMacSessionActivationPolicy()
 @end
 
 @implementation MeetDeskToolbarButton
+- (NSEdgeInsets)alignmentRectInsets
+{
+  return self.isBordered ? super.alignmentRectInsets : NSEdgeInsetsZero;
+}
 - (void)performAction:(id)sender
 {
   if (self.invoke)
@@ -115,18 +120,19 @@ void setMeetDeskMacSessionActivationPolicy()
 
 @interface MeetDeskDisplayTab : NSStackView
 @property(nonatomic) BOOL selected;
+@property(nonatomic, strong) NSLayoutConstraint* tabWidth;
 @end
 
 @implementation MeetDeskDisplayTab
 - (void)drawRect:(NSRect)dirtyRect
 {
   [super drawRect:dirtyRect];
-  NSRect frame = NSInsetRect(self.bounds, 0.5, 0.5);
-  auto* outline = [NSBezierPath bezierPathWithRoundedRect:frame xRadius:12 yRadius:12];
-  [(self.selected ? NSColor.selectedContentBackgroundColor : NSColor.controlBackgroundColor) setFill];
-  [outline fill];
-  [NSColor.separatorColor setStroke];
-  [outline stroke];
+  if (!self.selected) return;
+  [NSColor.controlBackgroundColor setFill];
+  // Leave 6 pt above the tab and extend the lower corners past the canvas edge.
+  const CGFloat radius = 8;
+  const NSRect rect = NSMakeRect(0, -radius, NSWidth(self.bounds), NSHeight(self.bounds) - 6 + radius);
+  [[NSBezierPath bezierPathWithRoundedRect:rect xRadius:radius yRadius:radius] fill];
 }
 @end
 
@@ -184,7 +190,7 @@ controlIcon(const QString& name, CGFloat size = 17, bool useTemplate = true)
 NSImage*
 menuImage(const QAction& action)
 {
-  return controlIcon(action.property("symbol").toString(), 17, !action.property("destructive").toBool());
+  return controlIcon(action.property("symbol").toString(), 18, !action.property("destructive").toBool());
 }
 
 void
@@ -201,35 +207,45 @@ trigger(QPointer<QAction> action)
 NSView*
 menuSlider(QAction& action, QSlider& source)
 {
-  auto* image = menuImage(action);
-  const CGFloat inset = image ? 23 : 0;
-  auto* view = [[MeetDeskMenuSlider alloc] initWithFrame:NSMakeRect(0, 0, 281 + inset, 32)];
-  if (image) {
-    auto* icon = [NSImageView imageViewWithImage:image];
-    icon.frame = NSMakeRect(12, 8, 17, 17);
-    [view addSubview:icon];
-  }
+  const CGFloat padding = 12;
+  const CGFloat gap = 8;
+  const CGFloat rowHeight = 32;
+  const CGFloat trackWidth = 122;
+  auto* view = [[MeetDeskMenuSlider alloc] initWithFrame:NSZeroRect];
   view.unit = source.property("unit").toString().toNSString();
   if (source.property("showMaximum").toBool())
     view.unit = [NSString stringWithFormat:@"/%d%@", source.maximum(), view.unit];
+
   auto* caption = [NSTextField labelWithString:action.text().toNSString()];
-  caption.frame = NSMakeRect(12 + inset, 7, 54, 18);
-  [view addSubview:caption];
+  caption.font = [NSFont menuFontOfSize:0];
+  [caption sizeToFit];
+  view.valueLabel = [NSTextField labelWithString:[view textForValue:source.maximum()]];
+  view.valueLabel.alignment = NSTextAlignmentRight;
+  view.valueLabel.font = [NSFont monospacedDigitSystemFontOfSize:NSFont.smallSystemFontSize weight:NSFontWeightRegular];
+  view.valueLabel.textColor = NSColor.secondaryLabelColor;
+  [view.valueLabel sizeToFit]; // Reserve space for the widest value while dragging.
+  view.valueLabel.stringValue = [view textForValue:source.value()];
 
   auto* slider = [NSSlider sliderWithValue:source.value() minValue:source.minimum()
                                    maxValue:source.maximum() target:view action:@selector(slide:)];
-  slider.frame = NSMakeRect(65 + inset, 5, 123, 22);
   slider.continuous = source.property("continuousTracking").toBool();
   slider.enabled = action.isEnabled();
   [slider setAccessibilityLabel:caption.stringValue];
-  [view addSubview:slider];
 
-  view.valueLabel = [NSTextField labelWithString:[view textForValue:slider.intValue]];
-  view.valueLabel.frame = NSMakeRect(194 + inset, 7, 79, 18);
-  view.valueLabel.alignment = NSTextAlignmentRight;
-  view.valueLabel.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
-  view.valueLabel.textColor = NSColor.secondaryLabelColor;
-  [view addSubview:view.valueLabel];
+  CGFloat x = padding;
+  auto add = [&](NSView* child, NSSize size) {
+    child.frame = NSMakeRect(x, std::round((rowHeight - size.height) / 2), size.width, size.height);
+    [view addSubview:child];
+    x = NSMaxX(child.frame) + gap;
+  };
+  if (auto* image = menuImage(action))
+    add([NSImageView imageViewWithImage:image], image.size);
+  add(caption, caption.frame.size);
+  add(slider, NSMakeSize(trackWidth, slider.intrinsicContentSize.height));
+  add(view.valueLabel, view.valueLabel.frame.size);
+  [view setFrameSize:NSMakeSize(x - gap + padding, rowHeight)];
+  slider.autoresizingMask = NSViewWidthSizable;
+  view.valueLabel.autoresizingMask = NSViewMinXMargin;
 
   const QPointer<QSlider> guarded(&source);
   view.commit = ^(int value) {
@@ -257,6 +273,10 @@ nativeMenu(const QMenu& source)
     item.enabled = action->isEnabled();
     item.state = action->isChecked() ? NSControlStateValueOn : NSControlStateValueOff;
     item.image = menuImage(*action);
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 270000
+    if (@available(macOS 27.0, *))
+      item.preferredImageVisibility = NSMenuItemImageVisibilityVisible;
+#endif
     const auto initialSymbol = action->property("symbol").toString();
     __weak MeetDeskMenuItem* weakItem = item;
     item->actionChanged = QObject::connect(action, &QAction::changed, action,
@@ -303,10 +323,16 @@ button(NSString* title, NSString* icon, CGFloat width, bool bordered)
   button.title = title;
   button.image = symbol(icon);
   button.imagePosition = title.length ? NSImageLeft : NSImageOnly;
+  button.imageHugsTitle = YES;
+  button.alignment = NSTextAlignmentCenter;
   button.bezelStyle = NSBezelStyleRounded;
   button.bordered = bordered;
   button.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
   button.lineBreakMode = NSLineBreakByTruncatingTail;
+  if (button.imagePosition == NSImageOnly) {
+    [button.widthAnchor constraintEqualToConstant:width].active = YES;
+    [button.heightAnchor constraintEqualToConstant:MIN(width, 28)].active = YES;
+  }
   button.target = button;
   button.action = @selector(performAction:);
   return button;
@@ -321,9 +347,13 @@ attachMenu(MeetDeskToolbarButton* button, QMenu& menu, bool alignTrailing)
       if (!guarded || !sender.window)
         return;
       auto* menu = nativeMenu(*guarded);
+      if (alignTrailing)
+        menu.minimumWidth = 202;
       const auto bounds = sender.bounds;
       const CGFloat x = alignTrailing ? NSMaxX(bounds) - menu.size.width : NSMinX(bounds);
-      const CGFloat y = sender.isFlipped ? NSMaxY(bounds) : NSMinY(bounds);
+      // Anchor to the content edge so the menu clears the entire toolbar button.
+      const auto contentTop = NSMakePoint(0, NSMaxY(sender.window.contentLayoutRect));
+      const CGFloat y = [sender convertPoint:contentTop fromView:nil].y;
       [menu popUpMenuPositioningItem:nil atLocation:NSMakePoint(x, y) inView:sender];
     });
   };
@@ -358,6 +388,7 @@ struct MacSessionToolbar::Impl
   NSStackView* displays;
   NSScrollView* tabStrip;
   NSLayoutConstraint* tabWidth;
+  __weak NSView* selectedDisplay;
   id resizeObserver;
   MeetDeskToolbarButton* security;
   MeetDeskToolbarButton* connection;
@@ -368,12 +399,33 @@ struct MacSessionToolbar::Impl
   QMetaObject::Connection addDisplayConnection;
   QMetaObject::Connection voiceConnection;
 
+  void resizeDisplayStrip()
+  {
+    const CGFloat budget = MAX(72, window.frame.size.width - 480);
+    for (MeetDeskDisplayTab* group in displays.arrangedSubviews) {
+      auto* tab = (NSButton*)group.arrangedSubviews.firstObject;
+      const CGFloat tabWidth = MIN(232, budget);
+      const CGFloat accessories = group.arrangedSubviews.count > 1 ? 20 + group.spacing : 0;
+      tab.imagePosition = tabWidth - accessories < 88 ? NSImageOnly : NSImageLeft;
+      tab.alignment = tab.imagePosition == NSImageOnly ? NSTextAlignmentCenter : NSTextAlignmentLeft;
+      group.tabWidth.constant = tabWidth;
+    }
+    const CGFloat width = MAX(1, ceil(displays.fittingSize.width));
+    [displays setFrameSize:NSMakeSize(width, 40)];
+    [displays layoutSubtreeIfNeeded];
+    tabWidth.constant = MAX(32, MIN(width, budget));
+    [tabStrip.superview layoutSubtreeIfNeeded];
+    if (selectedDisplay)
+      [displays scrollRectToVisible:selectedDisplay.frame];
+  }
+
   void add(NSString* identifier, NSString* label, NSView* view,
            NSToolbarItemVisibilityPriority priority = NSToolbarItemVisibilityPriorityStandard)
   {
     auto* item = [[NSToolbarItem alloc] initWithItemIdentifier:identifier];
     item.label = label;
     item.view = view;
+    item.bordered = NO;
     item.visibilityPriority = priority;
     item.autovalidates = NO;
     delegate.items[identifier] = item;
@@ -392,12 +444,13 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
   impl->delegate.items = [NSMutableDictionary dictionary];
 
   auto* name = [NSTextField labelWithString:device.toNSString()];
-  name.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+  name.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
   name.lineBreakMode = NSLineBreakByTruncatingTail;
   name.toolTip = name.stringValue;
-  [name sizeToFit];
-  [name setFrameSize:NSMakeSize(qBound<CGFloat>(48, NSWidth(name.frame), 154), NSHeight(name.frame))];
-  impl->add(@"device", @"设备", name);
+  [name.widthAnchor constraintEqualToConstant:qBound<CGFloat>(48, ceil(name.intrinsicContentSize.width), 154)].active = YES;
+  auto* deviceItem = [NSStackView stackViewWithViews:@[name]];
+  deviceItem.edgeInsets = NSEdgeInsetsMake(0, 8, 0, 0);
+  impl->add(@"device", @"设备", deviceItem);
 
   impl->security = button(@"", @"shield", 24, false);
   if (securityMenu) attachMenu(impl->security, *securityMenu, false);
@@ -407,27 +460,27 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
   impl->displays = [NSStackView stackViewWithViews:@[]];
   impl->displays.orientation = NSUserInterfaceLayoutOrientationHorizontal;
   impl->displays.alignment = NSLayoutAttributeCenterY;
-  impl->displays.edgeInsets = NSEdgeInsetsMake(0, 6, 0, 6);
+  impl->displays.edgeInsets = NSEdgeInsetsZero;
   impl->displays.spacing = 6;
-  impl->tabStrip = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 32, 28)];
+  impl->tabStrip = [[NSScrollView alloc] initWithFrame:NSMakeRect(0, 0, 32, 40)];
+  impl->tabStrip.borderType = NSNoBorder;
   impl->tabStrip.drawsBackground = NO;
   impl->tabStrip.documentView = impl->displays;
   impl->tabStrip.hasHorizontalScroller = YES;
   impl->tabStrip.scrollerStyle = NSScrollerStyleOverlay;
   impl->tabStrip.autohidesScrollers = YES;
-  [impl->tabStrip.heightAnchor constraintEqualToConstant:28].active = YES;
+  [impl->tabStrip.heightAnchor constraintEqualToConstant:40].active = YES;
   impl->tabWidth = [impl->tabStrip.widthAnchor constraintEqualToConstant:32];
   impl->tabWidth.active = YES;
   impl->resizeObserver = [NSNotificationCenter.defaultCenter addObserverForName:NSWindowDidResizeNotification
       object:impl->window queue:nil usingBlock:^(NSNotification*) {
-    impl->tabWidth.constant = MAX(32, MIN(impl->displays.frame.size.width, impl->window.frame.size.width - 480));
+    impl->resizeDisplayStrip();
   }];
   impl->add(@"display", @"显示屏", impl->tabStrip, NSToolbarItemVisibilityPriorityHigh);
   if (addDisplay) {
     auto* add = button(@"", @"plus", 28, false);
     add.toolTip = addDisplay->text().toNSString();
     [add setAccessibilityLabel:add.toolTip];
-    [add.widthAnchor constraintEqualToConstant:28].active = YES;
     attachAction(add, addDisplay);
     add.enabled = addDisplay->isEnabled();
     auto* spinner = [[NSProgressIndicator alloc] initWithFrame:NSZeroRect];
@@ -452,6 +505,8 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
   }
 
   impl->connection = button(@"", @"cellularbars", 28, false);
+  impl->connection.image = [impl->connection.image imageWithSymbolConfiguration:
+      [NSImageSymbolConfiguration configurationWithPointSize:11 weight:NSFontWeightRegular]];
   impl->network = [NSPopover new];
   impl->network.behavior = NSPopoverBehaviorTransient;
   impl->network.contentViewController = [NSViewController new];
@@ -467,11 +522,13 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
   setConnection(QStringLiteral("连接中"), false);
 
   impl->elapsed = [NSTextField labelWithString:@"00:00:00"];
-  impl->elapsed.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightMedium];
+  impl->elapsed.font = [NSFont monospacedSystemFontOfSize:12 weight:NSFontWeightMedium];
   impl->elapsed.textColor = NSColor.secondaryLabelColor;
   [impl->elapsed setAccessibilityLabel:@"连接时长"];
-  [impl->elapsed setFrameSize:NSMakeSize(75, 20)];
+  impl->elapsed.alignment = NSTextAlignmentCenter;
+  [impl->elapsed.widthAnchor constraintEqualToConstant:ceil(impl->elapsed.intrinsicContentSize.width)].active = YES;
   impl->add(@"elapsed", @"连接时长", impl->elapsed, NSToolbarItemVisibilityPriorityLow);
+
   impl->delegate.identifiers = [impl->delegate.identifiers arrayByAddingObject:NSToolbarFlexibleSpaceItemIdentifier];
 
   if (voice) {
@@ -488,7 +545,10 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
     impl->add(@"microphone", mic.toolTip, mic);
   }
 
-  auto* control = button(@"控制中心", @"switch.2", 99, true);
+  auto* control = button(@"控制中心", @"switch.2", 84, false);
+  control.font = [NSFont systemFontOfSize:12 weight:NSFontWeightRegular];
+  [control.widthAnchor constraintEqualToConstant:84].active = YES;
+  [control.heightAnchor constraintEqualToConstant:28].active = YES;
   attachMenu(control, controls, true);
   control.toolTip = @"打开控制中心，调整画面、声音和会话工具";
   impl->add(@"controls", @"控制中心", control, NSToolbarItemVisibilityPriorityUser);
@@ -497,6 +557,13 @@ MacSessionToolbar::MacSessionToolbar(QWidget& widget, const QString& device, QMe
   impl->toolbar.delegate = impl->delegate;
   impl->toolbar.displayMode = NSToolbarDisplayModeIconOnly;
   impl->window.titleVisibility = NSWindowTitleHidden;
+  impl->window.titlebarAppearsTransparent = YES;
+  impl->window.backgroundColor = [NSColor colorWithName:nil dynamicProvider:^NSColor*(NSAppearance* appearance) {
+    auto* match = [appearance bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    if ([match isEqualToString:NSAppearanceNameDarkAqua])
+      return [NSColor colorWithWhite:0.17 alpha:1];
+    return [NSColor colorWithSRGBRed:0.85 green:0.86 blue:0.88 alpha:1];
+  }];
   impl->window.toolbarStyle = NSWindowToolbarStyleUnifiedCompact;
   impl->window.toolbar = impl->toolbar;
 }
@@ -518,7 +585,7 @@ MacSessionToolbar::setDisplays(const QList<QAction*>& choices, const QJsonObject
     [impl->displays removeArrangedSubview:view];
     [view removeFromSuperview];
   }
-  NSView* selected = nil;
+  impl->selectedDisplay = nil;
   int index = 0;
   for (auto* choice : choices) {
     auto* group = [MeetDeskDisplayTab stackViewWithViews:@[]];
@@ -526,14 +593,16 @@ MacSessionToolbar::setDisplays(const QList<QAction*>& choices, const QJsonObject
     group.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     group.alignment = NSLayoutAttributeCenterY;
     group.spacing = 4;
-    group.edgeInsets = NSEdgeInsetsMake(0, 9, 0, 9);
-    [group.heightAnchor constraintEqualToConstant:26].active = YES;
-    auto* tab = button(choice->text().toNSString(), @"display", 120, false);
-    tab.alignment = NSTextAlignmentCenter;
-    if (group.selected) tab.contentTintColor = NSColor.alternateSelectedControlTextColor;
-    tab.toolTip = tab.title;
-    [tab setAccessibilityLabel:tab.title];
-    if (group.selected) selected = group;
+    group.edgeInsets = NSEdgeInsetsMake(0, 8, 0, 8);
+    [group.heightAnchor constraintEqualToConstant:40].active = YES;
+    group.tabWidth = [group.widthAnchor constraintEqualToConstant:232];
+    group.tabWidth.active = YES;
+    const auto caption = choice->text().section(QStringLiteral(" ("), 0, 0);
+    auto* tab = button(caption.toNSString(), @"rectangle", 120, false);
+    tab.font = [NSFont systemFontOfSize:12 weight:NSFontWeightRegular];
+    tab.toolTip = choice->text().toNSString();
+    [tab setAccessibilityLabel:tab.toolTip];
+    if (group.selected) impl->selectedDisplay = group;
     attachAction(tab, choice);
     [group addArrangedSubview:tab];
     const int key = owned.value(choice->data().toString()).toInt();
@@ -542,17 +611,11 @@ MacSessionToolbar::setDisplays(const QList<QAction*>& choices, const QJsonObject
       close.toolTip = @"关闭虚拟显示器";
       [close setAccessibilityLabel:close.toolTip];
       close.invoke = ^(MeetDeskToolbarButton*) { remove(key); };
-      if (group.selected) close.contentTintColor = NSColor.alternateSelectedControlTextColor;
-      [close.widthAnchor constraintEqualToConstant:20].active = YES;
       [group addArrangedSubview:close];
     }
     [impl->displays addArrangedSubview:group];
   }
-  const CGFloat width = MAX(1, impl->displays.fittingSize.width);
-  [impl->displays setFrameSize:NSMakeSize(width, 28)];
-  impl->tabWidth.constant = MAX(32, MIN(width, impl->window.frame.size.width - 480));
-  [impl->displays layoutSubtreeIfNeeded];
-  if (selected) [impl->displays scrollRectToVisible:selected.frame];
+  impl->resizeDisplayStrip();
 }
 
 void

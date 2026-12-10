@@ -16,6 +16,7 @@ qt_standard_project_setup()
 qt_add_executable(meetdesk WIN32 MACOSX_BUNDLE
     MeetDesk.cpp Style.cpp SessionWindow.cpp RemoteWindow.cpp FileWindow.cpp
     TunnelWindow.cpp TerminalWindow.cpp TerminalScreen.cpp)
+qt_add_resources(meetdesk "device_cover" PREFIX "/artwork" BASE "../../assets" FILES ../../assets/desktop-cover.jpg)
 if(APPLE OR WIN32)
     set_target_properties(meetdesk PROPERTIES OUTPUT_NAME MeetDesk)
     qt_add_resources(meetdesk "application_icon" PREFIX "/icons" BASE "icons" FILES icons/MeetDesk.png)
@@ -72,8 +73,10 @@ else()
 endif()
 if(WIN32)
     file(GLOB session_icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/session-icons/*.svg")
-    qt_add_resources(meetdesk "session_artwork" PREFIX "/session" BASE "session-icons" FILES ${session_icons})
+else()
+    file(GLOB session_icons CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/session-icons/*_20.svg")
 endif()
+qt_add_resources(meetdesk "session_artwork" PREFIX "/session" BASE "session-icons" FILES ${session_icons})
 qt_add_resources(meetdesk "control_menu_icons"
     PREFIX "/control-menu-icons"
     BASE "control-menu-icons"

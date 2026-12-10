@@ -8,10 +8,26 @@
 #include <QGroupBox>
 #include <QKeySequenceEdit>
 #include <QLabel>
+#include <QKeyEvent>
+#include <QLineEdit>
+#include <QStackedLayout>
 #include <QListWidget>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <functional>
+
+class ShortcutRecorder final : public QKeySequenceEdit {
+protected:
+    void keyPressEvent(QKeyEvent *event) override {
+        if (event->modifiers() == Qt::NoModifier &&
+            (event->key() == Qt::Key_Backspace || event->key() == Qt::Key_Delete)) {
+            clear();
+            event->accept();
+            return;
+        }
+        QKeySequenceEdit::keyPressEvent(event);
+    }
+};
 
 class KeyboardPage : public QWidget {
 public:
@@ -54,18 +70,95 @@ public:
             if (changed) changed();
         });
         connect(add, &QPushButton::clicked, this, [=] {
-            QDialog dialog(this);
-            dialog.setWindowTitle("添加控制端快捷键");
-            QVBoxLayout form(&dialog);
-            form.addWidget(new QLabel("请按下要保留在控制端的快捷键。"));
-            auto *edit = new QKeySequenceEdit;
+            QWidget shade(window());
+            shade.setObjectName("shortcutShade");
+            shade.setGeometry(window()->rect());
+            shade.show();
+            QDialog dialog(window(), Qt::Dialog | Qt::FramelessWindowHint);
+            dialog.setAttribute(Qt::WA_TranslucentBackground);
+            dialog.setWindowTitle(add->text());
+            dialog.setWindowModality(Qt::WindowModal);
+            QVBoxLayout outer(&dialog);
+            outer.setContentsMargins(0, 0, 0, 0);
+            auto *card = new QFrame;
+            card->setObjectName("shortcutDialog");
+            outer.addWidget(card);
+            auto *form = new QVBoxLayout(card);
+            form->setSpacing(0);
+            form->setContentsMargins(20, 20, 20, 18);
+            auto *title = new QLabel(add->text());
+            title->setObjectName("shortcutTitle");
+            form->addWidget(title);
+            form->addSpacing(24);
+            auto *hint = new QLabel("按下键盘按键可设置快捷键，按下退格键可删除快捷键。");
+            hint->setProperty("type", "status");
+            hint->setWordWrap(true);
+            form->addWidget(hint);
+            form->addSpacing(10);
+            auto *capture = new QFrame;
+            capture->setObjectName("shortcutCapture");
+            capture->setMinimumHeight(94);
+            auto *layers = new QStackedLayout(capture);
+            layers->setStackingMode(QStackedLayout::StackAll);
+            auto *edit = new ShortcutRecorder;
+            edit->setAccessibleName("录入控制端快捷键");
             edit->setMaximumSequenceLength(1);
             edit->setFinishingKeyCombinations({});
-            form.addWidget(edit);
-            auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel);
-            form.addWidget(buttons);
+            layers->addWidget(edit);
+            auto *display = new QWidget;
+            display->setAttribute(Qt::WA_TransparentForMouseEvents);
+            auto *caps = new QHBoxLayout(display);
+            caps->setAlignment(Qt::AlignCenter);
+            caps->setSpacing(16);
+            layers->addWidget(display);
+            layers->setCurrentWidget(display);
+            form->addWidget(capture);
+            form->addStretch();
+            form->addSpacing(24);
+            auto *line = new QFrame;
+            line->setObjectName("shortcutDivider");
+            line->setFixedHeight(1);
+            form->addWidget(line);
+            form->addSpacing(16);
+            auto *buttons = new QDialogButtonBox;
+            auto *cancel = buttons->addButton("取消", QDialogButtonBox::RejectRole);
+            auto *create = buttons->addButton("创建", QDialogButtonBox::AcceptRole);
+            for (auto *button : {cancel, create}) button->setAutoDefault(false);
+            form->addWidget(buttons);
+            auto renderKeys = [=](const QKeySequence &sequence) {
+                while (auto *item = caps->takeAt(0)) { delete item->widget(); delete item; }
+                create->setEnabled(!sequence.isEmpty());
+                if (sequence.isEmpty()) {
+                    auto *prompt = new QLabel("请按下快捷键");
+                    prompt->setProperty("type", "status");
+                    caps->addWidget(prompt);
+                    return;
+                }
+                const auto chord = sequence[0];
+                QStringList parts;
+                for (auto modifier : {Qt::MetaModifier, Qt::AltModifier, Qt::ShiftModifier, Qt::ControlModifier}) {
+                    if (chord.keyboardModifiers().testFlag(modifier)) {
+                        // Use a known base key to isolate the platform's modifier name.
+                        auto name = QKeySequence(QKeyCombination(modifier, Qt::Key_A)).toString(QKeySequence::NativeText);
+                        name.chop(1);
+                        if (name.endsWith('+')) name.chop(1);
+                        parts.append(name);
+                    }
+                }
+                parts.append(QKeySequence(chord.key()).toString(QKeySequence::NativeText));
+                for (const auto &part : parts) {
+                    auto *cap = new QLabel(part);
+                    cap->setAlignment(Qt::AlignCenter);
+                    cap->setObjectName("shortcutKeycap");
+                    caps->addWidget(cap);
+                }
+            };
+            connect(edit, &QKeySequenceEdit::keySequenceChanged, &dialog, renderKeys);
+            renderKeys({});
             connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
             connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+            dialog.resize(qMin(496, window()->width() - 24), 274);
+            dialog.move(window()->mapToGlobal(window()->rect().center()) - dialog.rect().center());
             edit->setFocus();
             if (dialog.exec() != QDialog::Accepted || edit->keySequence().isEmpty()) return;
             const auto value = edit->keySequence().toString();

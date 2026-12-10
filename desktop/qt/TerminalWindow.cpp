@@ -1,5 +1,6 @@
 #include "SessionWindowBase.h"
 #include "TerminalScreen.h"
+#include "ElidedLabel.h"
 
 #include <QByteArray>
 #include <QDateTime>
@@ -33,9 +34,12 @@ public:
     layout->setContentsMargins(20, 20, 20, 20);
     auto* header = new QHBoxLayout;
     header->setSpacing(12);
-    header->addWidget(title(device));
+    auto* deviceName = new ElidedLabel(device);
+    deviceName->setProperty("type", "title");
+    deviceName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    header->addWidget(deviceName, 1);
     status->setContentsMargins(0, 5, 0, 5);
-    header->addWidget(status, 1);
+    header->addWidget(status);
     create = new QPushButton("创建会话");
     create->setProperty("kind", "primary");
     create->setEnabled(false);
@@ -48,6 +52,12 @@ public:
     sessions->header()->setStretchLastSection(false);
     sessions->header()->setSectionResizeMode(0, QHeaderView::Stretch);
     sessions->header()->setSectionResizeMode(1, QHeaderView::ResizeToContents);
+    auto* emptyLayout = new QVBoxLayout(sessions->viewport());
+    empty = label("暂无终端会话");
+    empty->setAlignment(Qt::AlignCenter);
+    empty->setProperty("type", "status");
+    empty->setAttribute(Qt::WA_TransparentForMouseEvents);
+    emptyLayout->addWidget(empty);
     layout->addWidget(sessions, 1);
     setCentralWidget(content);
     connect(create, &QPushButton::clicked, this, [this] {
@@ -75,6 +85,7 @@ protected:
     } else if (type == "terminalClosed") {
       delete screens.take(id);
       delete rows.take(id);
+      empty->setVisible(rows.isEmpty());
       status->setText(QString("会话已结束 · 退出码 %1").arg(number(event, "code")));
     } else if (type == "message" && (flag(event, "retry") || text(event, "kind") == "error")) {
       create->setEnabled(false);
@@ -82,11 +93,13 @@ protected:
       screens.clear();
       rows.clear();
       sessions->clear();
+      empty->show();
     }
   }
 
 private:
   QPushButton* create;
+  QLabel* empty;
   QTreeWidget* sessions;
   QMap<int, TerminalScreen*> screens;
   QMap<int, QTreeWidgetItem*> rows;
@@ -102,6 +115,7 @@ private:
     auto* row = new QTreeWidgetItem;
     rows.insert(id, row);
     sessions->insertTopLevelItem(0, row);
+    empty->hide();
     const auto date = QDateTime::currentDateTime().toString("yyyy-MM-dd HH:mm");
     row->setText(0, screen->windowTitle() + "\n" + date);
     row->setSizeHint(0, QSize(150, 56));
@@ -125,7 +139,7 @@ private:
     sessions->setItemWidget(row, 1, actions);
     const auto buttonSize = open->sizeHint();
     open->setFixedSize(buttonSize);
-    more->setFixedSize(buttonSize);
+    more->setFixedSize(buttonSize.height(), buttonSize.height());
     menu->addAction("重命名", screen, [this, screen, id, date] {
       auto* dialog = new QInputDialog(this);
       dialog->setAttribute(Qt::WA_DeleteOnClose);
