@@ -55,6 +55,10 @@ if [ "$1" = host ]; then
     printf '%s\n' "$$" > "$(dirname "$0")/host-pid"
 else
     IFS= read -r grant
+    if [ -n "$MEETDESK_POWER_OPERATION" ]; then
+        printf '%s\n' "$grant" > "$(dirname "$0")/power-$MEETDESK_POWER_OPERATION"
+        exit 0
+    fi
     while IFS= read -r command; do
         if [ "$command" = activate ]; then
             touch "$(dirname "$0")/viewer-activated"
@@ -229,6 +233,40 @@ cat >/dev/null
     )
     .await?;
     assert_eq!(sharing["devices"][0]["sharing"], true);
+
+    for operation in ["restart", "shutdown"] {
+        let result = exchange(&mut input, &mut output, json!({
+            "action":"power", "device":id, "operation":operation
+        })).await?;
+        assert!(result["notice"].is_null());
+        let path = folder.path().join(format!("power-{operation}"));
+        let reply: Value = timeout(Duration::from_secs(3), async {
+            loop {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    if let Ok(value) = serde_json::from_slice(&bytes) {
+                        break value;
+                    }
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        }).await?;
+        assert_eq!(reply["Ok"]["mode"], "terminal");
+        assert_eq!(reply["Ok"]["target"], format!("m{}", &id[..23]));
+        let grant_id = reply["Ok"]["id"].as_str().context("missing power grant")?;
+        timeout(Duration::from_secs(3), async {
+            loop {
+                let pulse: Value = client.post(format!("{base}/v1/pulse"))
+                    .bearer_auth(remote_token)
+                    .json(&json!({"signaling_online":true})).send().await?
+                    .error_for_status()?.json().await?;
+                if pulse["grants"].as_array().context("missing grants")?.iter()
+                    .all(|grant| grant["id"] != grant_id) {
+                    return anyhow::Ok(());
+                }
+                sleep(Duration::from_millis(20)).await;
+            }
+        }).await??;
+    }
 
     // A long sleep expires device presence while the account token is still valid.
     let first_pid = std::fs::read_to_string(&host_pid)?;

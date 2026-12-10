@@ -12,6 +12,7 @@
 #include <QMap>
 #include <QMenu>
 #include <QPushButton>
+#include <QRandomGenerator>
 #include <QSize>
 #include <QString>
 #include <QTreeWidget>
@@ -21,6 +22,83 @@
 
 namespace meetdesk::session {
 namespace {
+
+// Power tools use a fresh PTY in the existing, authenticated terminal session.
+class PowerWindow final : public SessionWindow
+{
+public:
+  PowerWindow(const QString& device, bool restart) : SessionWindow(device), restart(restart)
+  {
+    setWindowTitle((restart ? QStringLiteral("重启 · ") : QStringLiteral("关机 · ")) + device);
+    auto* panel = new QWidget;
+    auto* layout = new QVBoxLayout(panel);
+    layout->addWidget(status);
+    output = new TerminalScreen(panel, [](const QString&) {}, [](int, int) {});
+    output->setWindowFlags(Qt::Widget);
+    output->setFocusPolicy(Qt::NoFocus);
+    layout->addWidget(output);
+    setCentralWidget(panel);
+    resize(520, 240);
+  }
+
+protected:
+  void receive(const QJsonObject& event) override
+  {
+    SessionWindow::receive(event);
+    const auto type = text(event, "event");
+    if (type == "message" && (flag(event, "retry") || text(event, "kind") == "error")) {
+      command.clear();
+    } else if (type == "peer" && !started) {
+      started = true;
+      const auto platform = text(event, "platform").toLower();
+      if (platform == "windows")
+        command = restart ? "shutdown.exe /r /t 0" : "shutdown.exe /s /t 0";
+      else if (platform == "mac os" || platform == "macos" || platform == "darwin")
+        command = restart ? "/usr/bin/osascript -e 'tell application \"System Events\" to restart'"
+                          : "/usr/bin/osascript -e 'tell application \"System Events\" to shut down'";
+      else if (platform == "linux")
+        command = restart ? "systemctl reboot" : "systemctl poweroff";
+      if (command.isEmpty()) {
+        status->setText("该设备不支持远程电源操作。");
+        return;
+      }
+      status->setText("正在打开远端终端…");
+      send({{"action", "terminalOpen"}, {"id", terminalId}});
+    } else if (number(event, "id") == terminalId) {
+      if (type == "terminalOpened" && !command.isEmpty()) {
+        const auto message = text(event, "text");
+        if (flag(event, "success") && message.startsWith("Terminal opened")) {
+          ownsTerminal = true;
+          send({{"action", "terminalInput"}, {"id", terminalId}, {"data", command + '\r'}});
+          status->setText(restart ? "已发送重启命令" : "已发送关机命令");
+        } else {
+          status->setText(flag(event, "success") ? QStringLiteral("无法创建独立终端，请重试。") : message);
+        }
+        command.clear();
+      } else if (type == "terminalData") {
+        output->append(QByteArray::fromBase64(text(event, "data").toLatin1()));
+      } else if (type == "terminalError" || type == "terminalClosed") {
+        command.clear();
+        if (type == "terminalError") status->setText(text(event, "text"));
+        else ownsTerminal = false;
+      }
+    }
+  }
+
+  void closeEvent(QCloseEvent* event) override
+  {
+    if (ownsTerminal) send({{"action", "terminalClose"}, {"id", terminalId}});
+    SessionWindow::closeEvent(event);
+  }
+
+private:
+  const bool restart;
+  const int terminalId = QRandomGenerator::global()->bounded(1000000, 2000000000);
+  bool started = false;
+  bool ownsTerminal = false;
+  QString command;
+  TerminalScreen* output;
+};
 
 class TerminalWindow : public SessionWindow
 {
@@ -164,6 +242,9 @@ private:
 
 SessionWindow* createTerminalWindow(const QString& device)
 {
+  const auto operation = qgetenv("MEETDESK_POWER_OPERATION");
+  if (operation == "restart" || operation == "shutdown")
+    return new PowerWindow(device, operation == "restart");
   return new TerminalWindow(device);
 }
 

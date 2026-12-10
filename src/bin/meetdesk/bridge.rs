@@ -44,6 +44,10 @@ enum Request {
     Remove {
         device: String,
     },
+    Power {
+        device: String,
+        operation: super::PowerOperation,
+    },
     Launch {
         device: String,
         mode: Mode,
@@ -268,6 +272,21 @@ impl State {
                     bail!("请使用退出登录来结束本机访问。");
                 }
                 Action::Remove(device)
+            }
+            Request::Power { device, operation } => {
+                let target = self.device(&device)?;
+                let account = panel.account().await.ok_or_else(|| anyhow::anyhow!("请先登录"))?;
+                if account.welcome.device_id == device || !target.online || !target.sharing {
+                    bail!("请选择已开启同账号访问的在线远端设备。");
+                }
+                if !matches!(target.platform.as_str(), "windows" | "macos" | "darwin" | "linux") {
+                    bail!("该设备不支持远程电源操作。");
+                }
+                return panel.start_viewer(account, device, target.name.clone(), Mode::Terminal,
+                    Some(operation),
+                    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
+                    None,
+                ).await;
             }
             Request::Launch { device, mode } => {
                 let target = self.device(&device)?;

@@ -350,6 +350,7 @@ impl Panel {
                 server: account.server.clone(),
                 token: account.welcome.token.clone(),
             },
+            None,
         ).await
     }
 
@@ -357,9 +358,17 @@ impl Panel {
         &self,
         role: &str,
         value: &impl serde::Serialize,
+        power: Option<PowerOperation>,
     ) -> Result<(Child, ChildStdin)> {
         use tokio::io::AsyncWriteExt;
         let mut command = tokio::process::Command::new(&self.engine);
+        command.env_remove("MEETDESK_POWER_OPERATION");
+        if let Some(operation) = power {
+            command.env("MEETDESK_POWER_OPERATION", match operation {
+                PowerOperation::Restart => "restart",
+                PowerOperation::Shutdown => "shutdown",
+            });
+        }
         #[cfg(windows)]
         {
             if let Some(data) = &self.portable_data {
@@ -430,7 +439,7 @@ impl Panel {
                 }
             }
             let (sender, receiver) = mpsc::channel(1);
-            self.start_viewer(user, target, target_name, mode, Some(receiver))
+            self.start_viewer(user, target, target_name, mode, None, Some(receiver))
                 .await?;
             windows.insert(key, sender);
             return Ok(());
@@ -440,6 +449,7 @@ impl Panel {
             target,
             target_name,
             mode,
+            None,
             #[cfg(any(target_os = "macos", target_os = "linux", windows))]
             None,
         )
@@ -452,6 +462,7 @@ impl Panel {
         target: String,
         target_name: String,
         mode: Mode,
+        power: Option<PowerOperation>,
         #[cfg(any(target_os = "macos", target_os = "linux", windows))] mut focus: Option<mpsc::Receiver<()>>,
     ) -> Result<()> {
         use tokio::io::AsyncWriteExt;
@@ -470,6 +481,7 @@ impl Panel {
                         token: user.welcome.token.clone(),
                     },
                 },
+                power,
             )
             .await?;
         let grant: Result<Grant> = async {
@@ -621,6 +633,13 @@ struct Snapshot {
     saved_login: Option<LoginIdentity>,
     devices: Result<Vec<Device>>,
     expired: bool,
+}
+
+#[derive(Clone, Copy, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum PowerOperation {
+    Restart,
+    Shutdown,
 }
 
 enum Action {

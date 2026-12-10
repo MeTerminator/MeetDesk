@@ -61,6 +61,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
 #include <QTimer>
@@ -83,12 +84,15 @@ struct Mode {
     const char *description;
 };
 
-constexpr std::array<Mode, 5> modes{{
+constexpr size_t sessionModeCount = 5;
+constexpr std::array<Mode, sessionModeCount + 2> modes{{
     {"control", "进入桌面", "display", "使用键盘和鼠标控制远端桌面"},
     {"files", "文件传输", "folder", "浏览本机和远端目录，发送或接收文件"},
     {"view", "观看模式", "watch_20", "仅观看远端画面"},
     {"terminal", "终端", "terminal", "在远端设备上运行命令"},
     {"tunnel", "端口映射", "point.3.connected.trianglepath.dotted", "通过本机端口访问远端服务"},
+    {"restart", "重启", "restart_20", "重新启动远端设备"},
+    {"shutdown", "关机", "power_20", "关闭远端设备"},
 }};
 
 const QStringList groups{"电脑", "手机和平板", "电视", "其他设备"};
@@ -125,6 +129,68 @@ QString status(const QJsonObject &device)
 {
     return flag(device, "online") ? QStringLiteral("在线") : QStringLiteral("离线");
 }
+
+class DeviceDirectory final : public QTreeWidget {
+protected:
+    void drawRow(QPainter *painter, const QStyleOptionViewItem &option,
+                 const QModelIndex &index) const override
+    {
+        if (index.parent().isValid()) {
+            const auto card = option.rect.adjusted(indentation(), 3, -2, -3);
+            painter->save();
+            painter->setRenderHint(QPainter::Antialiasing);
+            const auto &colors = option.palette;
+            painter->setPen(colors.color(QPalette::AlternateBase).lightness() < 128
+                            ? colors.color(QPalette::Mid) : colors.color(QPalette::Highlight));
+            painter->setBrush(selectionModel()->isRowSelected(index.row(), index.parent())
+                              ? colors.highlight() : colors.alternateBase());
+            painter->drawRoundedRect(card, 9, 9);
+            painter->restore();
+        }
+        QTreeWidget::drawRow(painter, option, index);
+    }
+};
+
+class DirectoryNameDelegate final : public QStyledItemDelegate {
+public:
+    using QStyledItemDelegate::QStyledItemDelegate;
+
+    void paint(QPainter *painter, const QStyleOptionViewItem &option,
+               const QModelIndex &index) const override
+    {
+        painter->save();
+        const auto &colors = option.palette;
+        auto bounds = option.rect.adjusted(6, 0, -6, 0);
+        const auto name = index.data().toString();
+        if (!index.parent().isValid()) {
+            auto font = option.font;
+            font.setBold(true);
+            painter->setFont(font);
+            painter->setPen(colors.color(QPalette::Text));
+            painter->drawText(bounds, Qt::AlignVCenter | Qt::AlignLeft, name);
+            bounds.setLeft(bounds.left() + QFontMetrics(font).horizontalAdvance(name) + 6);
+            painter->setFont(option.font);
+            painter->setPen(colors.color(QPalette::PlaceholderText));
+            painter->drawText(bounds, Qt::AlignVCenter | Qt::AlignLeft,
+                              QString::number(index.model()->rowCount(index)));
+        } else {
+            const auto icon = index.data(Qt::DecorationRole).value<QIcon>();
+            icon.paint(painter, QRect(bounds.left(), bounds.center().y() - 15, 30, 30));
+            bounds.adjust(40, 0, 0, 0);
+            painter->setFont(option.font);
+            painter->setPen(colors.color(QPalette::Text));
+            painter->drawText(bounds.adjusted(0, 0, 0, -16), Qt::AlignVCenter | Qt::AlignLeft,
+                              option.fontMetrics.elidedText(name, Qt::ElideRight, bounds.width()));
+            auto font = option.font;
+            font.setPixelSize(11);
+            painter->setFont(font);
+            painter->setPen(colors.color(QPalette::PlaceholderText));
+            painter->drawText(bounds.adjusted(0, 21, 0, 0), Qt::AlignVCenter | Qt::AlignLeft,
+                              index.siblingAtColumn(1).data().toString());
+        }
+        painter->restore();
+    }
+};
 
 QLabel *plainLabel(const QString &text = {})
 {
@@ -920,13 +986,14 @@ private:
         noDevices = plainLabel("在另一台设备登录同一账号后，设备会显示在这里。");
         noDevices->setWordWrap(true);
         overviewLayout->addWidget(noDevices);
-        tree = new QTreeWidget;
+        tree = new DeviceDirectory;
+        tree->setItemDelegateForColumn(0, new DirectoryNameDelegate(tree));
         tree->setObjectName("deviceDirectory");
         tree->setIconSize(QSize(24, 24));
         tree->setAccessibleName("全部设备");
         tree->setHeaderLabels({"设备名称", "平台", "状态", "设备操作"});
         tree->setHeaderHidden(true);
-        tree->setUniformRowHeights(true);
+        tree->setColumnHidden(1, true);
         tree->header()->setStretchLastSection(false);
         tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
         for (int column : {1, 2, 3}) tree->header()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
@@ -973,7 +1040,7 @@ private:
         sessionLayout->addWidget(banner);
         auto *toolRow = new QHBoxLayout;
         toolRow->setSpacing(1);
-        auto *toolGrid = new ToolLayout(true);
+        toolGrid = new ToolLayout(true);
         toolGrid->setSpacing(1);
         toolRow->addLayout(toolGrid, 1);
         sessionLayout->addLayout(toolRow);
@@ -989,7 +1056,8 @@ private:
             divider->setFixedSize(1, 18);
             divider->setAttribute(Qt::WA_TransparentForMouseEvents);
             edge->addWidget(divider, 0, Qt::AlignRight | Qt::AlignVCenter);
-            toolGrid->addWidget(button);
+            button->setParent(sessionCard);
+            button->hide();
             toolButtons[index] = button;
         }
         auto *more = new QToolButton;
@@ -1000,56 +1068,16 @@ private:
         more->setAccessibleName("更多工具");
         more->setFixedSize(48, 48);
         toolRow->addWidget(more, 0, Qt::AlignVCenter);
-        connect(more, &QToolButton::clicked, this, [this] {
-            QDialog dialog(this);
-            dialog.setWindowTitle("更多工具");
-            dialog.setObjectName("toolPicker");
-            dialog.resize(540, 424);
-            auto *list = new QVBoxLayout(&dialog);
-            list->setContentsMargins(20, 24, 20, 16);
-            list->setSpacing(8);
-            list->addWidget(heading("更多工具", 16));
-            list->addSpacing(22);
-            for (size_t i = 1; i < modes.size(); ++i) {
-                auto *source = toolButtons[i];
-                auto *entry = new QPushButton;
-                entry->setAccessibleName(source->text());
-                entry->setObjectName("toolChoice");
-                auto *indicator = new QHBoxLayout(entry);
-                indicator->setContentsMargins(24, 0, 24, 0);
-                indicator->setSpacing(16);
-                auto *glyph = new QLabel;
-                glyph->setPixmap(source->icon().pixmap(QSize(24, 24), devicePixelRatioF(),
-                    source->isEnabled() ? QIcon::Normal : QIcon::Disabled));
-                auto *caption = plainLabel(source->text());
-                for (auto *part : {glyph, caption}) {
-                    part->setAttribute(Qt::WA_TransparentForMouseEvents);
-                    indicator->addWidget(part);
-                }
-                indicator->addStretch();
-                auto *arrow = plainLabel("›");
-                arrow->setAttribute(Qt::WA_TransparentForMouseEvents);
-                arrow->setProperty("type", "status");
-                indicator->addWidget(arrow);
-                entry->setEnabled(source->isEnabled());
-                entry->setToolTip(source->toolTip());
-                list->addWidget(entry);
-                connect(entry, &QPushButton::clicked, &dialog, [source, &dialog] {
-                    dialog.accept();
-                    source->click();
-                });
-            }
-            list->addStretch();
-            auto *rule = new QFrame;
-            rule->setObjectName("toolDivider");
-            rule->setFixedHeight(1);
-            list->addWidget(rule);
-            auto *close = new QDialogButtonBox(QDialogButtonBox::Close);
-            close->button(QDialogButtonBox::Close)->setText("关闭");
-            connect(close, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-            list->addWidget(close);
-            dialog.exec();
-        });
+        const auto stored = toolSettings.value("order").toStringList();
+        for (const auto &id : stored) {
+            for (size_t i = 1; i < modes.size(); ++i)
+                if (id == QLatin1String(modes[i].id) && !toolOrder.contains(i))
+                    toolOrder.append(i);
+        }
+        for (size_t i = 1; i < modes.size(); ++i)
+            if (!toolOrder.contains(i)) toolOrder.append(i);
+        updateToolStrip();
+        connect(more, &QToolButton::clicked, this, [this] { moreToolsDialog(); });
         layout->addWidget(sessionCard);
 
         layout->addSpacing(10);
@@ -1086,7 +1114,7 @@ private:
         addShortcut->setAccessibleName("添加快捷入口");
         shortcutLayout->addWidget(addShortcut);
         auto *buttons = new ToolLayout;
-        for (size_t index = 0; index < modes.size(); ++index) {
+        for (size_t index = 0; index < sessionModeCount; ++index) {
             pinnedButtons[index] = sessionButton(modes[index]);
             buttons->addWidget(pinnedButtons[index]);
         }
@@ -1104,6 +1132,99 @@ private:
         connect(editShortcuts, &QPushButton::clicked, this, [this] { shortcutsDialog(selected); });
     }
 
+    void updateToolStrip()
+    {
+        while (auto *item = toolGrid->takeAt(0)) {
+            item->widget()->hide();
+            delete item;
+        }
+        for (auto i : toolOrder.first(4)) {
+            toolGrid->addWidget(toolButtons[i]);
+            toolButtons[i]->show();
+        }
+    }
+
+    void moreToolsDialog()
+    {
+        const QString target = selected;
+        QDialog dialog(this);
+        dialog.setObjectName("toolPicker");
+        dialog.setWindowTitle("更多工具");
+        dialog.resize(500, 480);
+        auto *layout = new QVBoxLayout(&dialog);
+        setMargins(layout);
+        layout->addWidget(heading("更多工具", 16));
+        auto *hint = plainLabel("拖动工具调整顺序，前四项会显示在设备主页。");
+        hint->setProperty("type", "status");
+        layout->addWidget(hint);
+        auto *list = new QListWidget;
+        list->setObjectName("toolList");
+        list->setIconSize(QSize(22, 22));
+        list->setSpacing(3);
+        layout->addWidget(list);
+        auto *footer = new QDialogButtonBox;
+        auto *edit = footer->addButton("调整顺序", QDialogButtonBox::ActionRole);
+        auto *cancel = footer->addButton("取消", QDialogButtonBox::ActionRole);
+        auto *save = footer->addButton("保存", QDialogButtonBox::ActionRole);
+        auto *close = footer->addButton("关闭", QDialogButtonBox::RejectRole);
+        layout->addWidget(footer);
+
+        bool editing = false;
+        int chosen = -1;
+        auto display = [&](bool reorder) {
+            editing = reorder;
+            hint->setVisible(reorder);
+            list->clear();
+            list->setDragDropMode(reorder ? QAbstractItemView::InternalMove : QAbstractItemView::NoDragDrop);
+            list->setDefaultDropAction(Qt::MoveAction);
+            for (auto i : toolOrder) {
+                auto *source = toolButtons[i];
+                auto *row = new QListWidgetItem(source->icon(), source->text(), list);
+                row->setData(Qt::UserRole, int(i));
+                row->setToolTip(source->toolTip());
+                if (reorder) row->setText(QStringLiteral("⠿    ") + source->text());
+                auto flags = row->flags() & ~Qt::ItemIsDropEnabled;
+                flags.setFlag(Qt::ItemIsEnabled, reorder || source->isEnabled());
+                row->setFlags(flags);
+            }
+            edit->setVisible(!reorder);
+            close->setVisible(!reorder);
+            save->setVisible(reorder);
+            cancel->setVisible(reorder);
+            save->setEnabled(false);
+        };
+        auto currentOrder = [&] {
+            QList<size_t> result;
+            for (int i = 0; i < list->count(); ++i)
+                result.append(list->item(i)->data(Qt::UserRole).toUInt());
+            return result;
+        };
+        connect(edit, &QPushButton::clicked, &dialog, [&] { display(true); });
+        connect(cancel, &QPushButton::clicked, &dialog, [&] { display(false); });
+        connect(list->model(), &QAbstractItemModel::rowsMoved, &dialog, [&] {
+            save->setEnabled(currentOrder() != toolOrder);
+        });
+        connect(save, &QPushButton::clicked, &dialog, [&] {
+            toolOrder = currentOrder();
+            QStringList ids;
+            for (auto i : toolOrder) ids.append(QLatin1String(modes[i].id));
+            toolSettings.setValue("order", ids);
+            updateToolStrip();
+            display(false);
+        });
+        auto choose = [&](QListWidgetItem *row) {
+            if (editing || !row || !(row->flags() & Qt::ItemIsEnabled)) return;
+            chosen = row->data(Qt::UserRole).toInt();
+            dialog.accept();
+        };
+        connect(list, &QListWidget::itemClicked, &dialog, choose);
+        connect(list, &QListWidget::itemActivated, &dialog, choose);
+        connect(close, &QPushButton::clicked, &dialog, &QDialog::reject);
+        display(false);
+        if (dialog.exec() == QDialog::Accepted && target == selected && chosen > 0)
+            toolButtons[chosen]->click();
+    }
+
     QPushButton *sessionButton(Mode mode, QPushButton *button = nullptr)
     {
         if (!button) button = new QPushButton(QString::fromUtf8(mode.title));
@@ -1111,6 +1232,21 @@ private:
         button->setToolTip(QString::fromUtf8(mode.description));
         button->setAccessibleDescription(button->toolTip());
         connect(button, &QPushButton::clicked, this, [this, mode] {
+            const QLatin1String id(mode.id);
+            if (id == "restart" || id == "shutdown") {
+                const auto target = selected;
+                const auto title = QString::fromUtf8(mode.title);
+                QMessageBox confirm(QMessageBox::Question, title,
+                    QString("要%1「%2」吗？远程连接将断开，请先保存工作。")
+                        .arg(title, value(device(target), "name")), QMessageBox::NoButton, this);
+                confirm.setTextFormat(Qt::PlainText);
+                auto *yes = confirm.addButton(title, QMessageBox::DestructiveRole);
+                confirm.setDefaultButton(confirm.addButton("取消", QMessageBox::RejectRole));
+                confirm.exec();
+                if (confirm.clickedButton() == yes && selected == target)
+                    request({{"action", "power"}, {"device", target}, {"operation", id}});
+                return;
+            }
 #ifdef Q_OS_WIN
             if (QLatin1String(mode.id) == "control"
                 && activateControlWindow(value(account(), "deviceId"), selected))
@@ -1198,7 +1334,9 @@ private:
         editShortcuts->setVisible(!pinned.isEmpty());
         addShortcut->setVisible(pinned.isEmpty());
         for (size_t index = 0; index < modes.size(); ++index) {
-            toolButtons[index]->setEnabled(ready && !busy);
+            const bool supported = index < sessionModeCount || platformGroup(value(current, "platform")) == 0;
+            toolButtons[index]->setEnabled(ready && !busy && supported);
+            if (index >= sessionModeCount) continue;
             pinnedButtons[index]->setEnabled(ready && !busy);
             pinnedButtons[index]->setVisible(pinned.contains(QString::fromLatin1(modes[index].id)));
         }
@@ -1238,6 +1376,8 @@ private:
             const auto icon = family.isEmpty() ? QIcon() : QIcon(QString(":/session/%1_%2_20.svg")
                 .arg(family, flag(object, "online") ? "online" : "offline"));
             row->setIcon(0, icon);
+            row->setSizeHint(0, QSize(0, 62));
+            row->setToolTip(0, row->text(0));
             const bool dark = palette().color(QPalette::Base).lightness() < 128;
             if (flag(object, "online"))
                 row->setForeground(2, QColor(dark ? "#79d6bc" : "#176957"));
@@ -1258,10 +1398,8 @@ private:
             if (section->childCount()) {
                 const auto group = section->text(0);
                 section->setData(0, Qt::UserRole + 1, group);
-                section->setText(0, QString("%1  ·  %2").arg(group).arg(section->childCount()));
-                auto font = tree->font();
-                font.setBold(true);
-                section->setFont(0, font);
+                section->setSizeHint(0, QSize(0, 40));
+                section->setData(0, Qt::AccessibleTextRole, QString("%1 %2").arg(group).arg(section->childCount()));
                 tree->addTopLevelItem(section);
                 section->setFirstColumnSpanned(true);
                 for (int i = 0; i < section->childCount(); ++i) {
@@ -1269,7 +1407,7 @@ private:
                     const auto id = row->data(0, Qt::UserRole).toString();
                     auto *actions = new QWidget;
                     auto *buttons = new QHBoxLayout(actions);
-                    buttons->setContentsMargins(2, 2, 6, 2);
+                    buttons->setContentsMargins(4, 5, 12, 5);
                     buttons->setSpacing(3);
                     auto *info = new QToolButton;
                     info->setText("ⓘ");
@@ -1285,6 +1423,8 @@ private:
                         open->setToolTip("打开设备");
                         buttons->addWidget(open);
                         connect(open, &QToolButton::clicked, this, [this, id] { openDevice(id); });
+                    } else {
+                        buttons->addSpacing(info->sizeHint().width() + buttons->spacing());
                     }
                     tree->setItemWidget(row, 3, actions);
                 }
@@ -1628,8 +1768,8 @@ private:
         dialog.resize(420, 360);
         auto *layout = new QVBoxLayout(&dialog);
         setMargins(layout);
-        std::array<QPushButton *, modes.size()> checks{};
-        for (size_t index = 0; index < modes.size(); ++index) {
+        std::array<QPushButton *, sessionModeCount> checks{};
+        for (size_t index = 0; index < sessionModeCount; ++index) {
             auto *box = new QPushButton(QString::fromUtf8(modes[index].title));
             box->setAutoDefault(false);
             box->setCheckable(true);
@@ -1656,7 +1796,7 @@ private:
         layout->addWidget(buttons);
         if (dialog.exec() == QDialog::Accepted) {
             QJsonArray updated;
-            for (size_t index = 0; index < modes.size(); ++index) {
+            for (size_t index = 0; index < sessionModeCount; ++index) {
                 if (checks[index]->isChecked())
                     updated.append(QString::fromLatin1(modes[index].id));
             }
@@ -1717,7 +1857,10 @@ private:
     QToolButton *addShortcut;
     QPushButton *editShortcuts;
     std::array<QPushButton *, modes.size()> toolButtons;
-    std::array<QPushButton *, modes.size()> pinnedButtons;
+    std::array<QPushButton *, sessionModeCount> pinnedButtons;
+    ToolLayout *toolGrid;
+    QList<size_t> toolOrder;
+    QSettings toolSettings{QSettings::IniFormat, QSettings::UserScope, "MeetDesk", "desktop-tools"};
 };
 
 } // namespace

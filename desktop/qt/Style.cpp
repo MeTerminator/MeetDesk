@@ -75,11 +75,11 @@ applyMeetDeskStyle()
         QFrame#shortcutDialog QPushButton { min-width: 70px; min-height: 24px; padding: 0; border-radius: 6px; background: %3; }
         QFrame#shortcutDialog QPushButton:hover:enabled { background: %7; }
         QDialog#toolPicker { background: %2; }
-        QPushButton#toolChoice { text-align: left; background: %7; color: %5; border: 1px solid %4;
-            border-radius: 5px; min-height: 54px; padding: 2px 0; }
-        QPushButton#toolChoice QLabel { font-size: 14px; }
-        QPushButton#toolChoice:hover:enabled, QPushButton#toolChoice:focus { border-color: %8; }
-        QPushButton#toolChoice:disabled { color: %6; background: %3; }
+        QListWidget#toolList { border: none; background: transparent; }
+        QListWidget#toolList::item { min-height: 44px; padding: 0 14px; border: 1px solid %4;
+            border-radius: 7px; background: %3; color: %5; }
+        QListWidget#toolList::item:selected, QListWidget#toolList::item:hover { background: %7; }
+        QListWidget#toolList::item:disabled { color: %6; }
         QWidget#mappingPanel { background: %2; border: 1px solid %4; border-radius: 5px; }
         QWidget#mappingPanel QTreeWidget { border: 0; }
         QWidget#mappingPanel QHeaderView::section { background: %2; color: %6; padding: 4px; }
@@ -148,8 +148,8 @@ applyMeetDeskStyle()
         QTreeWidget#deviceDirectory { border: 0; }
         QTreeWidget#deviceDirectory QToolButton { background: transparent; border: 1px solid transparent; font-size: 16px; padding: 0 4px; }
         QTreeWidget#deviceDirectory QToolButton:hover, QTreeWidget#deviceDirectory QToolButton:focus { background: %7; border-color: %4; }
-        QTreeWidget#deviceDirectory::item { min-height: 38px; padding: 2px 6px; }
-        QTreeWidget#deviceDirectory::item:selected { color: %5; background: %7; }
+        QTreeWidget#deviceDirectory::item { padding: 0 6px; background: transparent; }
+        QTreeWidget#deviceDirectory::item:selected { color: %5; background: transparent; }
         QHeaderView::section { background: %3; color: %5; padding: 5px; border: 0; border-bottom: 1px solid %4; }
         QGroupBox { background: %2; border: 1px solid %4; border-radius: 10px; margin-top: 12px; padding: 19px 8px 6px 8px; }
         QGroupBox::title { subcontrol-origin: padding; subcontrol-position: top left; left: 14px; top: 5px; color: %5; font-weight: 600; }
