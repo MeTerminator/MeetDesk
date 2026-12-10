@@ -317,7 +317,7 @@ nativeMenu(const QMenu& source)
 }
 
 MeetDeskToolbarButton*
-button(NSString* title, NSString* icon, CGFloat width, bool bordered)
+button(NSString* title, NSString* icon, CGFloat width, bool bordered, CGFloat iconButtonHeight = 0)
 {
   auto* button = [[MeetDeskToolbarButton alloc] initWithFrame:NSMakeRect(0, 0, width, 28)];
   button.title = title;
@@ -331,7 +331,7 @@ button(NSString* title, NSString* icon, CGFloat width, bool bordered)
   button.lineBreakMode = NSLineBreakByTruncatingTail;
   if (button.imagePosition == NSImageOnly) {
     [button.widthAnchor constraintEqualToConstant:width].active = YES;
-    [button.heightAnchor constraintEqualToConstant:MIN(width, 28)].active = YES;
+    [button.heightAnchor constraintEqualToConstant:(iconButtonHeight > 0 ? iconButtonHeight : MIN(width, 28))].active = YES;
   }
   button.target = button;
   button.action = @selector(performAction:);
@@ -405,7 +405,7 @@ struct MacSessionToolbar::Impl
     for (MeetDeskDisplayTab* group in displays.arrangedSubviews) {
       auto* tab = (NSButton*)group.arrangedSubviews.firstObject;
       const CGFloat tabWidth = MIN(232, budget);
-      const CGFloat accessories = group.arrangedSubviews.count > 1 ? 20 + group.spacing : 0;
+      const CGFloat accessories = group.arrangedSubviews.count > 1 ? 28 : 0;
       tab.imagePosition = tabWidth - accessories < 88 ? NSImageOnly : NSImageLeft;
       tab.alignment = tab.imagePosition == NSImageOnly ? NSTextAlignmentCenter : NSTextAlignmentLeft;
       group.tabWidth.constant = tabWidth;
@@ -592,22 +592,24 @@ MacSessionToolbar::setDisplays(const QList<QAction*>& choices, const QJsonObject
     group.selected = index++ == current;
     group.orientation = NSUserInterfaceLayoutOrientationHorizontal;
     group.alignment = NSLayoutAttributeCenterY;
-    group.spacing = 4;
-    group.edgeInsets = NSEdgeInsetsMake(0, 8, 0, 8);
+    group.spacing = 0;
+    group.distribution = NSStackViewDistributionFill;
+    group.edgeInsets = NSEdgeInsetsZero;
     [group.heightAnchor constraintEqualToConstant:40].active = YES;
     group.tabWidth = [group.widthAnchor constraintEqualToConstant:232];
     group.tabWidth.active = YES;
-    const auto caption = choice->text().section(QStringLiteral(" ("), 0, 0);
-    auto* tab = button(caption.toNSString(), @"rectangle", 120, false);
+    auto* tab = button(choice->text().toNSString(), @"rectangle", 120, false);
+    [tab setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     tab.font = [NSFont systemFontOfSize:12 weight:NSFontWeightRegular];
     tab.toolTip = choice->text().toNSString();
     [tab setAccessibilityLabel:tab.toolTip];
     if (group.selected) impl->selectedDisplay = group;
     attachAction(tab, choice);
     [group addArrangedSubview:tab];
+    [tab.heightAnchor constraintEqualToAnchor:group.heightAnchor].active = YES;
     const int key = owned.value(choice->data().toString()).toInt();
     if (removable && key > 0) {
-      auto* close = button(@"", @"xmark", 20, false);
+      auto* close = button(@"", @"xmark", 28, false, 40);
       close.toolTip = @"关闭虚拟显示器";
       [close setAccessibilityLabel:close.toolTip];
       close.invoke = ^(MeetDeskToolbarButton*) { remove(key); };

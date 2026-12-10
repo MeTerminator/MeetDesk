@@ -852,11 +852,8 @@ protected:
       }
       for (int i = 0; i < items.size(); ++i) {
         const auto name = text(items.at(i).toObject(), "name").trimmed();
-        auto caption = QString("显示屏 %1").arg(i + 1);
-        if (!name.isEmpty() && name != caption)
-          caption += " (" + name + ')';
-        auto* choice = new QAction(caption, displayChoices);
-        choice->setProperty("physicalCaption", caption);
+        auto* choice = new QAction(displayChoices);
+        choice->setProperty("displayName", name);
         choice->setProperty("virtualDriver", name.compare("VDD by MTT", Qt::CaseInsensitive) == 0
                             || name == "MeetDesk Virtual Display");
         choice->setData(items.at(i).toObject()["device"].toString());
@@ -1778,7 +1775,8 @@ private:
       const auto caption = isVirtual ? QString("虚拟屏 %1").arg(++virtualNumber)
                                      : QString("显示屏 %1").arg(index + 1);
       choice->setProperty("displayCaption", caption);
-      choice->setText(isVirtual ? caption : choice->property("physicalCaption").toString());
+      const auto name = choice->property("displayName").toString();
+      choice->setText(name.isEmpty() || name == caption ? caption : caption + " (" + name + ')');
       choice->setChecked(index++ == currentDisplay);
     }
     const auto* current = choices.value(currentDisplay);
@@ -1793,7 +1791,7 @@ private:
 #else
     while (displayTabs->count()) displayTabs->removeTab(0);
     for (auto* choice : choices) {
-      const int tab = displayTabs->addTab(choice->property("displayCaption").toString());
+      const int tab = displayTabs->addTab(choice->text());
       displayTabs->setTabToolTip(tab, choice->text());
 #ifdef Q_OS_WIN
       displayTabs->setTabIcon(tab, bundledControlIcon(isVirtualDisplay(choice) ? "screen-virtual" : "screen"));
