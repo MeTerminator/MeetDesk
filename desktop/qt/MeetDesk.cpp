@@ -634,9 +634,14 @@ private:
                 return;
             }
             render();
+            QSettings sessionPrefs(QSettings::IniFormat, QSettings::UserScope, "MeetDesk", "session");
+            if (!previousAccount.isEmpty() && account().isEmpty())
+                sessionPrefs.setValue("signedOut", true);
+            else if (completed == "login" && !account().isEmpty())
+                sessionPrefs.remove("signedOut");
             if (startupLogin) {
                 startupLogin = false;
-                if (rememberLogin->isChecked() && account().isEmpty()) {
+                if (rememberLogin->isChecked() && account().isEmpty() && !sessionPrefs.value("signedOut").toBool()) {
                     autoLogin = true;
                     startLogin(true);
                 }
@@ -764,7 +769,7 @@ private:
 
     void startLogin(bool automatic)
     {
-        if (automatic && QApplication::activeModalWidget()) {
+        if (automatic && (busy || resolvingNetwork || QApplication::activeModalWidget())) {
             autoLoginTimer.start(1000);
             return;
         }
@@ -803,7 +808,10 @@ private:
                 updateLogin();
                 if (closing || busy || account() != previousAccount || (automatic && !autoLogin)) return;
                 if (route.contains("error")) {
-                    if (automatic) cancelAutoLogin();
+                    if (automatic) {
+                        autoLoginTimer.start(autoLoginDelay);
+                        autoLoginDelay = qMin(autoLoginDelay * 2, 30000);
+                    }
                     errorText = value(route, "error");
                     render();
                     return;

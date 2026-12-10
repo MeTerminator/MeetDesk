@@ -44,6 +44,7 @@ struct SignedIn {
 }
 
 struct Host {
+    login: Login,
     account: SignedIn,
     child: Child,
     input: Option<ChildStdin>,
@@ -296,19 +297,11 @@ impl Panel {
         };
         let response = send_login(&client, &server, &login, &route).await?;
         let unavailable = response.status().is_server_error()
-            || response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS;
+            || matches!(response.status(), reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::REQUEST_TIMEOUT);
         if unavailable {
             response.error_for_status_ref().context("账号服务暂时不可用")?;
         }
-        let welcome: Welcome = checked(response).await?.json().await?;
-        if welcome.device_id.len() != 64
-            || !welcome
-                .device_id
-                .bytes()
-                .all(|byte| byte.is_ascii_hexdigit())
-        {
-            bail!("服务器返回无效设备身份");
-        }
+        let welcome = read_welcome(response).await?;
         let account = SignedIn {
             username: username.clone(),
             server: server.clone(),
@@ -318,6 +311,7 @@ impl Panel {
         };
         let (child, input) = self.spawn_host(&account).await?;
         *active = Some(Host {
+            login,
             account,
             child,
             input: Some(input),
@@ -591,6 +585,19 @@ fn recognizes_macos_host_unreachable_inside_connection_error() {
     assert!(!is_host_unreachable(&refused));
 }
 
+async fn read_welcome(response: reqwest::Response) -> Result<Welcome> {
+    let welcome: Welcome = checked(response).await?.json().await?;
+    if welcome.device_id.len() != 64
+        || !welcome
+            .device_id
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+    {
+        bail!("服务器返回无效设备身份");
+    }
+    Ok(welcome)
+}
+
 async fn checked(response: reqwest::Response) -> Result<reqwest::Response> {
     if response.status().is_success() {
         return Ok(response);
@@ -669,27 +676,29 @@ impl Panel {
                 account.route = route.clone();
             }
         }
-        let result = self.api(&account, Method::GET, "devices").send().await;
-        if result
-            .as_ref()
-            .is_ok_and(|response| response.status() == reqwest::StatusCode::UNAUTHORIZED)
-        {
-            drop(active);
-            self.logout().await;
-            return Snapshot {
-                account: None,
-                saved_login: self.saved_identity().await,
-                devices: Ok(Vec::new()),
-                expired: true,
-            };
-        }
+        let mut credentials_rejected = false;
         let devices = async {
-            let mut devices = checked(result?).await?.json::<Vec<Device>>().await?;
+            let mut response = self.api(&account, Method::GET, "devices").send().await?;
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+                let login = send_login(&account.client, &account.server, &host.login, &account.route).await?;
+                credentials_rejected = login.status() == reqwest::StatusCode::UNAUTHORIZED;
+                let welcome = read_welcome(login).await?;
+                if welcome.device_id != account.welcome.device_id {
+                    bail!("服务器返回的设备身份已改变");
+                }
+                account.welcome = welcome;
+                // Keep the renewed token even if the follow-up device request fails.
+                host.account = account.clone();
+                drop(host.input.take());
+                response = self.api(&account, Method::GET, "devices").send().await?;
+            }
+            let mut devices = checked(response).await?.json::<Vec<Device>>().await?;
             devices.retain(|d| d.id.len() == 64 && d.id.bytes().all(|b| b.is_ascii_hexdigit()));
             devices
                 .sort_by_cached_key(|d| (d.id != account.welcome.device_id, d.name.to_lowercase()));
             if let Some(local) = devices.iter_mut().find(|d| d.id == account.welcome.device_id) {
-                let restart = account.route != host.account.route
+                let restart = host.input.is_none()
+                    || account.route != host.account.route
                     || !matches!(host.child.try_wait(), Ok(None))
                     || (reconnect.as_ref().is_some_and(|(_, wake)| *wake) && !local.online);
                 if restart {
@@ -715,6 +724,15 @@ impl Panel {
             Ok(devices)
         }
         .await;
+        if credentials_rejected {
+            active.take();
+            return Snapshot {
+                account: None,
+                saved_login: self.saved_identity().await,
+                devices: Ok(Vec::new()),
+                expired: true,
+            };
+        }
         Snapshot {
             account: Some(host.account.clone()),
             saved_login: None,

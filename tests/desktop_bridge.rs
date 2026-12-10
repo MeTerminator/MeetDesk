@@ -26,6 +26,20 @@ async fn exchange(
     Ok(serde_json::from_str(&response)?)
 }
 
+async fn next_host_token(settings: &std::path::Path, previous: &str) -> Result<String> {
+    Ok(timeout(Duration::from_secs(3), async {
+        loop {
+            let token = std::fs::read(settings).ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .and_then(|value| value["token"].as_str().map(str::to_owned));
+            if let Some(token) = token.filter(|token| token != previous) {
+                break token;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await?)
+}
+
 #[tokio::test]
 async fn desktop_pipe_preserves_local_settings_and_revokes_session_on_close() -> Result<()> {
     let folder = tempfile::tempdir()?;
@@ -57,12 +71,25 @@ cat >/dev/null
         "rendezvous": "127.0.0.1:21116", "relay": "127.0.0.1:21117",
         "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
     }))?;
+    let login_status = Arc::new(std::sync::atomic::AtomicU16::new(200));
+    let status = login_status.clone();
     let router = Arc::new(Broker::new(
         HashMap::from([("owner".into(), "test-password".into())]),
         network,
         folder.path().join("devices.json"),
     )?)
-    .routes();
+    .routes()
+    .layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
+        let code = status.load(std::sync::atomic::Ordering::Relaxed);
+        async move {
+            use axum::response::IntoResponse;
+            if req.uri().path() == "/v1/login" && code != 200 {
+                StatusCode::from_u16(code).unwrap().into_response()
+            } else {
+                next.run(req).await
+            }
+        }
+    }));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let base = format!("http://{}", listener.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listener, router).await });
@@ -303,27 +330,40 @@ cat >/dev/null
     #[cfg(target_os = "macos")]
     assert!(!folder.path().join("saved-login.json").exists());
     assert_eq!(signed_in["account"]["username"], "owner");
-    let new_host: Value = timeout(Duration::from_secs(3), async {
-        loop {
-            if let Ok(contents) = std::fs::read(&host_settings) {
-                if let Ok(value) = serde_json::from_slice::<Value>(&contents) {
-                    if value["token"].as_str().is_some_and(|new| new != token) {
-                        break value;
-                    }
-                }
-            }
-            sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await?;
+    let expired_token = next_host_token(&host_settings, token).await?;
+    client.post(format!("{base}/v1/logout")).bearer_auth(&expired_token)
+        .send().await?.error_for_status()?;
+    for code in [503, 408, 429] {
+        login_status.store(code, std::sync::atomic::Ordering::Relaxed);
+        let retry = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+        assert_eq!(retry["account"], signed_in["account"]);
+        assert_eq!(retry["devicesStale"], true);
+    }
+    login_status.store(200, std::sync::atomic::Ordering::Relaxed);
+    let renewed = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+    assert_eq!(renewed["account"], signed_in["account"]);
+    assert_eq!(renewed["devicesStale"], false);
+    let renewed_token = next_host_token(&host_settings, &expired_token).await?;
+    client.post(format!("{base}/v1/logout")).bearer_auth(&renewed_token)
+        .send().await?.error_for_status()?;
+    login_status.store(401, std::sync::atomic::Ordering::Relaxed);
+    let denied = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+    assert!(denied["account"].is_null());
+    assert!(denied["notice"].as_str().unwrap().contains("登录凭据"));
 
+    // Re-establish a session to verify shutdown still revokes its live token.
+    login_status.store(200, std::sync::atomic::Ordering::Relaxed);
+    let result = exchange(&mut input, &mut output, json!({"action":"login","server":base,
+        "username":"owner","password":"test-password"})).await?;
+    assert_eq!(result["account"], signed_in["account"]);
+    let final_token = next_host_token(&host_settings, &renewed_token).await?;
     drop(input);
     assert!(timeout(Duration::from_secs(9), core.wait())
         .await??
         .success());
     let revoked = client
         .get(format!("{base}/v1/devices"))
-        .bearer_auth(new_host["token"].as_str().context("missing new token")?)
+        .bearer_auth(final_token)
         .send()
         .await?;
     assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);

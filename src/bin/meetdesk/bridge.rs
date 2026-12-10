@@ -193,10 +193,10 @@ impl State {
             .as_ref()
             .and_then(|error| error.downcast_ref::<reqwest::Error>())
             .is_some_and(|error| {
-                error.is_connect()
+                error.is_request() || error.is_body() || error.is_decode() || error.is_connect()
                     || error.is_timeout()
                     || error.status().is_some_and(|status| {
-                        status.is_server_error() || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+                        status.is_server_error() || matches!(status, reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::REQUEST_TIMEOUT)
                     })
             });
         if !refreshing || error.is_some() {
@@ -204,7 +204,7 @@ impl State {
         }
         self.saved_login = snapshot.saved_login;
         if snapshot.expired {
-            self.notice = Some("会话已过期，请重新登录。".into());
+            self.notice = Some("服务器拒绝了登录凭据，请检查账号和密码后重新登录。".into());
         }
 
         let account = snapshot.account.map(|user| Account {
