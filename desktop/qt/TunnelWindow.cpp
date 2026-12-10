@@ -1,5 +1,6 @@
 #include "SessionWindowBase.h"
 #include "ElidedLabel.h"
+#include "ControlMenuIcons.h"
 
 #include <QDialog>
 #include <QDialogButtonBox>
@@ -60,13 +61,14 @@ public:
     auto* illustration = label();
     illustration->setAlignment(Qt::AlignCenter);
 #ifdef Q_OS_WIN
-    illustration->setPixmap(lightSurfaceGlyph("point.3.connected.trianglepath.dotted").pixmap(48,48));
+    illustration->setPixmap(bundledControlIcon("point.3.connected.trianglepath.dotted").pixmap(48,48));
 #else
     illustration->setPixmap(style()->standardIcon(QStyle::SP_DirOpenIcon).pixmap(56, 56));
 #endif
     prompt->addWidget(illustration);
     prompt->addWidget(label("暂无映射规则"), 0, Qt::AlignCenter);
     auto* first = new QPushButton("添加");
+    first->setProperty("kind", "primary");
     prompt->addWidget(first, 0, Qt::AlignCenter);
     emptyLayout->addWidget(empty, 0, Qt::AlignCenter);
     layout->addWidget(card, 1);
@@ -105,6 +107,7 @@ protected:
       auto* row = new QTreeWidgetItem(mappings, {name.isEmpty() ? host + ":" + port : name,
                                                  key, host, port, listenerStates.value(key, "正在启用")});
       auto* remove = new QPushButton("移除");
+      remove->setProperty("kind", "danger");
       mappings->setItemWidget(row, 5, remove);
       connect(remove, &QPushButton::clicked, this, [this, local] {
         listenerStates.remove(QString::number(local));
@@ -157,9 +160,11 @@ private:
     form->addRow("目标端口", port);
     layout->addWidget(card);
     auto* error = label();
+    error->setProperty("type", "error");
     layout->addWidget(error);
     auto* buttons = new QDialogButtonBox;
     auto* save = buttons->addButton("保存后立即启用", QDialogButtonBox::AcceptRole);
+    save->setProperty("kind", "primary");
     buttons->addButton("取消", QDialogButtonBox::RejectRole);
     layout->addWidget(buttons);
     save->setEnabled(false);

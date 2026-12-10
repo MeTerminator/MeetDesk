@@ -58,11 +58,6 @@ namespace meetdesk::session {
 constexpr quint32 maximumPacket = 128 * 1024 * 1024;
 
 #ifdef Q_OS_WIN
-QIcon lightSurfaceGlyph(const char* symbol)
-{
-  return bundledControlIcon(symbol, true, QColor("#273039"));
-}
-
 const UINT activateSessionMessage = RegisterWindowMessageW(L"MeetDesk.ActivateControlWindow");
 
 std::wstring controlWindowProperty(const QString& id)
@@ -432,25 +427,6 @@ runSessionWindow(const QString& mode, const QString& device, const QString& cont
     window = createRemoteWindow(device, mode == "view");
   else
     return 2;
-  if (mode == "tunnel" || mode == "terminal") {
-#ifdef Q_OS_WIN
-    const bool dark = false;
-#else
-    const bool dark = qApp->palette().color(QPalette::Window).lightness() < 128;
-#endif
-    window->setStyleSheet(QString(R"(
-      QMainWindow { background:%1; }
-      QDialog { background:%2; }
-      QWidget#card { background:%2; border:1px solid %3; border-radius:5px; }
-      QTreeWidget { background:%2; alternate-background-color:%4; border:0; border-radius:0; }
-      QTreeWidget::item { min-height:20px; }
-      QHeaderView::section { background:%2; padding:4px 7px; border-bottom:1px solid %3; }
-      QPushButton, QToolButton { min-height:19px; padding:1px 7px; border-radius:5px; }
-      QComboBox, QLineEdit { min-height:20px; padding:1px 5px; }
-      QSplitter::handle { background:transparent; }
-    )").arg(dark ? "#252525" : "#f9fbfd", dark ? "#303030" : "#ffffff",
-            dark ? "#484848" : "#dfdfdf", dark ? "#363636" : "#f5f5f5"));
-  }
 #ifdef Q_OS_WIN
   if (mode == "control" && !controlWindow.isEmpty()) {
     const auto property = controlWindowProperty(controlWindow);

@@ -16,9 +16,6 @@ int number(const QJsonObject& event, const char* key);
 bool flag(const QJsonObject& event, const char* key);
 QLabel* label(const QString& content = {});
 QLabel* title(const QString& content);
-#ifdef Q_OS_WIN
-QIcon lightSurfaceGlyph(const char* symbol);
-#endif
 
 class SessionWindow : public QMainWindow
 {

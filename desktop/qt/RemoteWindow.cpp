@@ -663,14 +663,6 @@ public:
     auto* controls = new QMenu("控制中心", this);
 #ifdef Q_OS_WIN
     controls->setMinimumWidth(254);
-    controls->setStyleSheet(R"(
-      QMenu {font:14px "Microsoft YaHei UI";color:#191919;background:#fafbfd;border:1px solid #dedfe1;border-radius:7px;padding:2px 0;}
-      QMenu::item {height:26px;margin:3px 5px;padding:0 26px 0 9px;border-radius:3px;}
-      QMenu::item:selected,QMenu::item:pressed {background:rgba(0,0,0,13);} QMenu::item:disabled {color:#93989d;}
-      QMenu::separator {height:1px;background:#dedfe1;margin:2px 10px;}
-      QMenu::right-arrow {image:url(:/session/menu-arrow.svg);width:14px;height:14px;}
-      QMenu::indicator:checked {image:url(:/session/menu-radio.svg);width:20px;height:20px;}
-    )");
 #endif
     displayMenu = controls->addMenu("显示屏");
     withSymbol(displayMenu->menuAction(), "display", QStyle::SP_ComputerIcon);
@@ -793,7 +785,7 @@ public:
     }
     sessionToast = new QLabel(screen);
     sessionToast->setAttribute(Qt::WA_TransparentForMouseEvents);
-    sessionToast->setStyleSheet("background:#18222e;color:white;padding:7px 16px;border-radius:8px;");
+    sessionToast->setObjectName("sessionToast");
     sessionToast->hide();
     toastTimer = new QTimer(this);
     toastTimer->setSingleShot(true);
@@ -1163,7 +1155,7 @@ protected:
                  isFullScreen() ? QStyle::SP_TitleBarNormalButton : QStyle::SP_TitleBarMaxButton);
 #ifdef Q_OS_WIN
       if (auto* button = findChild<QToolButton*>("captionMaximize"))
-        button->setIcon(lightSurfaceGlyph(isMaximized() || isFullScreen() ? "restore" : "max"));
+        button->setIcon(bundledControlIcon(isMaximized() || isFullScreen() ? "restore" : "max"));
 #endif
       fullscreen->setText(isFullScreen() ? "退出全屏幕" : "进入全屏幕");
     }
@@ -1294,12 +1286,8 @@ private:
   {
     action->setProperty("symbol", symbol);
     action->setIconVisibleInMenu(true);
-#ifdef Q_OS_WIN
-    // The Windows control menus have a fixed light background.
-    auto icon = bundledControlIcon(symbol, !action->property("destructive").toBool(), QColor("#263441"));
-#else
     auto icon = bundledControlIcon(symbol, !action->property("destructive").toBool());
-#endif
+
 #if !defined(Q_OS_MACOS) && !defined(Q_OS_WIN)
     if (icon.isNull())
       icon = qApp->style()->standardIcon(fallback);
@@ -1491,13 +1479,6 @@ private:
     volumeText = new QLabel(QString::number(volume) + "%");
     volumeText->setMinimumWidth(volumeText->fontMetrics().horizontalAdvance("100%"));
     volumeText->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-#ifdef Q_OS_WIN
-    row->setStyleSheet("QLabel { color: #202830; background: transparent; }"
-                       "QSlider::groove:horizontal { height: 4px; background: #b6bec6; }"
-                       "QSlider::sub-page:horizontal { background: #2665a6; }"
-                       "QSlider::handle:horizontal { width: 14px; margin: -5px 0; "
-                       "border-radius: 7px; background: #2665a6; }");
-#endif
     layout->addWidget(label);
     layout->addWidget(volumeSlider);
     layout->addWidget(volumeText);
@@ -1581,13 +1562,6 @@ private:
     header->setObjectName("sessionBar");
     auto* bar = new QHBoxLayout(header);
     bar->setContentsMargins(12, 5, 12, 5);
-    header->setStyleSheet(R"(
-      QToolButton, QPushButton { border:1px solid transparent; padding:2px 6px; }
-      QToolButton:hover, QPushButton:hover, QTabBar::tab:hover { background:palette(alternate-base); }
-      QToolButton:focus, QPushButton:focus { border-color:palette(highlight); }
-      QTabBar::tab { padding:5px 8px; margin:1px; border-radius:5px; color:palette(window-text); }
-      QTabBar::tab:selected { background:palette(highlight); color:palette(highlighted-text); }
-    )");
     bar->setSpacing(6);
     auto* deviceName = new ElidedLabel(device);
     deviceName->setProperty("type", "title");
@@ -1595,9 +1569,6 @@ private:
     if (securityMenu) {
       auto* security = new QToolButton;
       security->setIcon(securityMenu->menuAction()->icon());
-#ifdef Q_OS_WIN
-      security->setIcon(bundledControlIcon("lock.shield", true, QColor("#765819")));
-#endif
       security->setToolTip(securityMenu->title());
       security->setMenu(securityMenu);
       security->setPopupMode(QToolButton::InstantPopup);
@@ -1619,7 +1590,7 @@ private:
       add->setAccessibleName(virtualDisplay->text());
       add->setText({});
       add->setFixedSize(28, 28);
-      add->setIcon(lightSurfaceGlyph("add"));
+      add->setIcon(bundledControlIcon("add"));
       add->setIconSize(QSize(28,28));
 #endif
       add->setToolTip(virtualDisplay->text());
@@ -1648,7 +1619,7 @@ private:
         else {
           spin->stop();
 #ifdef Q_OS_WIN
-          add->setIcon(lightSurfaceGlyph("add"));
+          add->setIcon(bundledControlIcon("add"));
 #else
           add->setIcon(QIcon());
 #endif
@@ -1665,9 +1636,6 @@ private:
     auto* network = new QMenu(connection);
     auto* details = new QWidgetAction(network);
     networkDetails = new QLabel;
-#ifdef Q_OS_WIN
-    network->setStyleSheet("QMenu {background:white;border:1px solid rgba(0,0,0,24);border-radius:4px;padding:4px;} QLabel {background:transparent;color:#222;font:14px 'Microsoft YaHei UI';}");
-#endif
     networkDetails->setTextFormat(Qt::RichText);
     networkDetails->setContentsMargins(12, 8, 12, 8);
     details->setDefaultWidget(networkDetails);
@@ -1686,12 +1654,7 @@ private:
       microphone->setAccessibleName(voice->text());
       microphone->setToolTip(voice->text());
       const auto refreshVoiceIcon = [microphone, action = voice] {
-#ifdef Q_OS_WIN
-        const QColor ink("#36414a");
-#else
-        const QColor ink = qApp->palette().color(QPalette::WindowText);
-#endif
-        microphone->setIcon(bundledControlIcon(action->isChecked() ? "mic.fill" : "mic.slash", true, ink));
+        microphone->setIcon(bundledControlIcon(action->isChecked() ? "mic.fill" : "mic.slash"));
       };
       refreshVoiceIcon();
       connect(voice, &QAction::changed, microphone, refreshVoiceIcon);
@@ -1709,31 +1672,8 @@ private:
     header->setFixedHeight(40);
     bar->setContentsMargins(10, 0, 0, 0);
     bar->setSpacing(3);
-    header->setStyleSheet(R"(
-      QWidget#sessionBar { background:#d9dfe3; border:0; }
-      QWidget#sessionBar > QLabel { background:transparent; color:#273039; font:14px "Microsoft YaHei UI"; }
-      QWidget#sessionBar > QToolButton, QWidget#sessionBar > QPushButton {
-        background:transparent; color:#273039; border:0; border-radius:5px; padding:4px 6px; min-width:12px;
-      }
-      QWidget#sessionBar > QToolButton:hover, QWidget#sessionBar > QPushButton:hover { background:#c3cbd1; }
-      QWidget#sessionBar > QPushButton#addVirtualDisplay { padding:0; border:1px solid transparent; }
-      QWidget#sessionBar > QPushButton#addVirtualDisplay:focus { border-color:#607c90; }
-      QWidget#sessionBar > QPushButton#addVirtualDisplay:pressed { background:#b6c0c7; }
-      QWidget#sessionBar > QPushButton#addVirtualDisplay:disabled { background:transparent; }
-      QWidget#sessionBar > QToolButton::menu-indicator { image:none; }
-      QTabBar::tab { height:30px; padding:0 10px; margin:0; color:#303841; background:transparent; }
-      QTabBar::tab:selected { background:#fafbfc; border-radius:6px; }
-      QToolButton#closeVirtualDisplay {
-        background:transparent; border:1px solid transparent; border-radius:4px; padding:0; min-height:0;
-      }
-      QToolButton#closeVirtualDisplay:hover { background:#d6dce0; }
-      QToolButton#closeVirtualDisplay:pressed { background:#c3cbd1; }
-      QToolButton#closeVirtualDisplay:focus { border-color:#607c90; }
-      QWidget#sessionBar > QToolButton#controlCenter {background:#c9cfd3;border-radius:12px;padding:4px 12px;}
-      QWidget#sessionBar > QToolButton#captionClose:hover { background:#df4848; color:white; }
-    )");
     auto* logo = new QLabel;
-    logo->setPixmap(bundledControlIcon("display", true, QColor("#116a97")).pixmap(QSize(18,18), devicePixelRatioF()));
+    logo->setPixmap(bundledControlIcon("display", true, palette().color(QPalette::Link)).pixmap(QSize(18,18), devicePixelRatioF()));
     logo->setProperty("caption", true);
     bar->insertWidget(0, logo);
     deviceName->setProperty("caption", true);
@@ -1744,12 +1684,12 @@ private:
     for (auto *button : header->findChildren<QToolButton*>(Qt::FindDirectChildrenOnly))
       button->setIconSize(QSize(24, 24));
     control->setObjectName("controlCenter");
-    control->setIcon(lightSurfaceGlyph("control-center"));
+    control->setIcon(bundledControlIcon("control-center"));
     connection->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    connection->setIcon(bundledControlIcon("cellularbars", true, QColor("#087447")));
+    connection->setIcon(bundledControlIcon("cellularbars"));
     const auto captionButton = [bar](const QString& glyph, const QString& name) {
       auto* button = new QToolButton;
-      button->setIcon(lightSurfaceGlyph(qPrintable(glyph)));
+      button->setIcon(bundledControlIcon(qPrintable(glyph)));
       button->setAccessibleName(name);
       button->setToolTip(name);
       button->setFixedSize(46, 40);
@@ -1811,7 +1751,7 @@ private:
     for (auto* choice : choices) {
       const int tab = displayTabs->addTab(choice->text());
 #ifdef Q_OS_WIN
-      displayTabs->setTabIcon(tab, lightSurfaceGlyph(isVirtualDisplay(choice) ? "screen-virtual" : "screen"));
+      displayTabs->setTabIcon(tab, bundledControlIcon(isVirtualDisplay(choice) ? "screen-virtual" : "screen"));
 #endif
       const int key = ownedDisplays.value(choice->data().toString()).toInt();
       if (key > 0 && !viewOnly && !superEnabled && !virtualOnly) {
@@ -1820,7 +1760,7 @@ private:
         close->setObjectName("closeVirtualDisplay");
         close->setFixedSize(24, 24);
         close->setIconSize(QSize(24, 24));
-        close->setIcon(lightSurfaceGlyph("item_close"));
+        close->setIcon(bundledControlIcon("item_close"));
 #else
         close->setText("×");
 #endif

@@ -106,7 +106,7 @@ QIcon icon(const char* path)
     {cancel, "file-cancel"},
     {clear, "file-clear"},
   };
-  return bundledControlIcon(roles.value(path, ""), false);
+  return bundledControlIcon(roles.value(path, ""), path != file && path != drive && path != folder);
 #else
   const auto palette = qApp->palette();
   QIcon icon;
@@ -514,6 +514,7 @@ public:
 #ifdef Q_OS_MACOS
       button->setAttribute(Qt::WA_MacSmallSize);
 #endif
+      button->setObjectName("folderTool");
       button->setFixedWidth(27);
       button->setIconSize(QSize(13, 13));
       layout->addWidget(button);
@@ -567,8 +568,8 @@ public:
     upload = new QPushButton("发送");
     download = new QPushButton("接收");
 #ifdef Q_OS_WIN
-    upload->setIcon(bundledControlIcon("file-right", false));
-    download->setIcon(bundledControlIcon("file-left", false));
+    upload->setIcon(bundledControlIcon("file-right"));
+    download->setIcon(bundledControlIcon("file-left"));
 #else
     upload->setIcon(style()->standardIcon(QStyle::SP_ArrowRight));
     download->setIcon(style()->standardIcon(QStyle::SP_ArrowLeft));
@@ -680,37 +681,6 @@ public:
     vertical->setChildrenCollapsible(false);
     layout->addWidget(vertical, 1);
     setCentralWidget(content);
-#ifdef Q_OS_WIN
-    content->setStyleSheet(R"(
-      QWidget {background:white;color:#202124;font:14px "Microsoft YaHei UI";}
-      QWidget#filePanel {background:white;border:1px solid #d9d9d9;border-radius:4px;}
-      QTreeWidget {background:white;alternate-background-color:#f8fafb;color:#222;border:0;border-top:1px solid #d9d9d9;selection-color:#181818;selection-background-color:#dcdcdc;}
-      QTreeWidget::item {height:27px;background:white;color:#222;} QTreeWidget::item:alternate {background:#f8fafb;} QTreeWidget::item:selected {background:#dcdcdc;color:#181818;}
-      QHeaderView::section {background:transparent;color:rgba(0,0,0,156);height:28px;padding:4px 0 0 7px;border:0;border-left:1px solid #e9ecf1;font:14px "Microsoft YaHei UI";}
-      QScrollBar:vertical {background:transparent;width:4px;margin-right:2px;border:0;}
-      QScrollBar::handle:vertical {background:rgba(0,0,0,64);border-radius:1px;min-height:8px;}
-      QScrollBar::handle:vertical:hover,QScrollBar::handle:vertical:pressed {background:rgba(0,0,0,115);}
-      QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:transparent;}
-      QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}
-      QSplitter {background:#f9fbfd;}
-      QComboBox,QLineEdit,QPushButton {background:white;color:#222;border:1px solid #d9d9d9;border-radius:4px;padding:2px 6px;}
-      QPushButton:disabled {color:#959595;}
-      QPushButton#folderTool {background:transparent;border:0;border-radius:3px;padding:2px;}
-      QPushButton#folderTool:hover:enabled {background:#e8ebed;}
-      QLabel {color:#26282b;background:transparent;}
-    )");
-#else
-    setStyleSheet(R"(
-      QWidget#filePanel { background:palette(base); border:1px solid palette(midlight); border-radius:8px; }
-      QTreeWidget { border:0; background:palette(base); }
-      QHeaderView::section { background:palette(base); color:palette(window-text); padding:4px;
-                             border:0; border-bottom:1px solid palette(midlight); }
-      QPushButton#folderTool { background:transparent; border:1px solid transparent; border-radius:5px; padding:2px; }
-      QPushButton#folderTool:hover:enabled { background:palette(alternate-base); border-color:palette(midlight); }
-      QPushButton#folderTool:pressed, QPushButton#folderTool:focus { border-color:palette(highlight); }
-    )");
-#endif
-
     connect(local->tree, &QTreeWidget::itemSelectionChanged, this, [this] { updateActions(); });
     connect(remote->tree, &QTreeWidget::itemSelectionChanged, this, [this] { updateActions(); });
     setupDeletion(local, false);

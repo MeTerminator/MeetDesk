@@ -145,7 +145,10 @@ void setMargins(QLayout *layout)
 // Both groups use the buttons' native size hints, including translated text and display scaling.
 class ToolLayout final : public QLayout {
 public:
-    ToolLayout() { setContentsMargins(0, 0, 0, 0); setSpacing(8); }
+    explicit ToolLayout(bool fillRow = false) : fillRow(fillRow) {
+        setContentsMargins(0, 0, 0, 0);
+        setSpacing(8);
+    }
     ~ToolLayout() override { while (!items.isEmpty()) delete takeAt(0); }
 
     void addItem(QLayoutItem *item) override { items.append(item); invalidate(); }
@@ -172,14 +175,15 @@ private:
     int arrange(const QRect &bounds, bool place) const {
         const QSize cell = minimumSize();
         if (cell.isEmpty()) return 0;
-        const int columns = qMax(1, (bounds.width() + spacing()) / (cell.width() + spacing()));
+        const int columns = qBound(1, (bounds.width() + spacing()) / (cell.width() + spacing()), count());
+        const int cellWidth = fillRow ? (bounds.width() - (columns - 1) * spacing()) / columns : cell.width();
         int visible = 0;
         for (auto *item : items) {
             if (item->isEmpty()) continue;
             if (place) {
-                const int x = bounds.x() + (visible % columns) * (cell.width() + spacing());
+                const int x = bounds.x() + (visible % columns) * (cellWidth + spacing());
                 const int y = bounds.y() + (visible / columns) * (cell.height() + spacing());
-                item->setGeometry(QRect(QPoint(x, y), cell));
+                item->setGeometry(QRect(x, y, cellWidth, cell.height()));
             }
             ++visible;
         }
@@ -187,6 +191,7 @@ private:
         return rows * cell.height() + qMax(0, rows - 1) * spacing();
     }
     QList<QLayoutItem *> items;
+    const bool fillRow;
 };
 
 class DeviceCover : public QWidget {
@@ -223,6 +228,20 @@ protected:
         shade.setColorAt(0, QColor(5, 26, 40, 245));
         shade.setColorAt(1, QColor(5, 26, 40, 82));
         painter.fillRect(rect(), shade);
+        if (cover.isNull()) {
+            painter.save();
+            painter.translate(width() * 0.78, height() * 0.48);
+            const qreal scale = qMin(width() / 520.0, height() / 180.0);
+            painter.scale(scale, scale);
+            painter.setPen(QPen(QColor(96, 211, 213, 90), 2));
+            painter.setBrush(QColor(52, 144, 159, 26));
+            painter.drawRoundedRect(QRectF(-39, -42, 96, 64), 7, 7);
+            painter.setBrush(QColor("#193f52"));
+            painter.drawRoundedRect(QRectF(-57, -26, 96, 64), 7, 7);
+            painter.drawLine(QPointF(-9, 38), QPointF(-9, 48));
+            painter.drawLine(QPointF(-27, 48), QPointF(9, 48));
+            painter.restore();
+        }
     }
 
 private:
@@ -686,6 +705,11 @@ private:
         auto *outer = new QVBoxLayout(page);
         setMargins(outer);
         auto *bar = new QHBoxLayout;
+        if (!windowIcon().isNull()) {
+            auto *brand = new QLabel;
+            brand->setPixmap(windowIcon().pixmap(QSize(32, 32), devicePixelRatioF()));
+            bar->addWidget(brand);
+        }
         bar->addWidget(heading("MeetDesk", 20));
         bar->addStretch();
         progress = new QProgressBar;
@@ -700,7 +724,6 @@ private:
         settings = new QPushButton("设置");
         logout = new QPushButton("退出登录");
         bar->addWidget(refresh);
-        bar->addWidget(settings);
         bar->addWidget(logout);
         outer->addLayout(bar);
         workspaceNotice = plainLabel();
@@ -719,10 +742,12 @@ private:
         railLayout->addWidget(railTitle);
         navigation = new QListWidget;
         navigation->setObjectName("navigation");
+        navigation->setIconSize(QSize(22, 22));
         navigation->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         navigation->setTextElideMode(Qt::ElideRight);
         navigation->setAccessibleName("设备导航");
         railLayout->addWidget(navigation, 1);
+        railLayout->addWidget(settings);
         split->addWidget(rail);
 
         content = new QStackedWidget;
@@ -741,13 +766,14 @@ private:
         noDevices->setWordWrap(true);
         overviewLayout->addWidget(noDevices);
         tree = new QTreeWidget;
+        tree->setObjectName("deviceDirectory");
+        tree->setIconSize(QSize(24, 24));
         tree->setAccessibleName("全部设备");
         tree->setHeaderLabels({"设备名称", "平台", "状态"});
         tree->setUniformRowHeights(true);
         tree->header()->setStretchLastSection(false);
         tree->header()->setSectionResizeMode(0, QHeaderView::Stretch);
         for (int column : {1, 2}) tree->header()->setSectionResizeMode(column, QHeaderView::ResizeToContents);
-        tree->setAlternatingRowColors(true);
         overviewLayout->addWidget(tree, 1);
         auto *actions = new QHBoxLayout;
         actions->addStretch();
@@ -782,6 +808,7 @@ private:
         scroll->setFrameShape(QFrame::NoFrame);
         auto *container = new QWidget;
         auto *layout = new QVBoxLayout(container);
+        layout->setContentsMargins(16, 8, 8, 12);
         layout->setSpacing(15);
 
         auto *row = new QHBoxLayout;
@@ -796,9 +823,15 @@ private:
         row->addWidget(detail);
         layout->addLayout(row);
         deviceStatus = plainLabel();
+        deviceStatus->setProperty("type", "status");
         deviceStatus->setWordWrap(true);
         layout->addWidget(deviceStatus);
 
+        auto *sessionCard = new QWidget;
+        sessionCard->setObjectName("card");
+        auto *sessionLayout = new QVBoxLayout(sessionCard);
+        sessionLayout->setContentsMargins(8, 8, 8, 8);
+        sessionLayout->setSpacing(8);
         banner = new DeviceCover;
         auto *bannerLayout = new QVBoxLayout(banner);
         bannerLayout->setContentsMargins(21, 16, 21, 18);
@@ -810,31 +843,27 @@ private:
         toolButtons[0]->setIcon(bundledControlIcon(modes[0].symbol, true, Qt::white, palette().color(QPalette::ButtonText)));
         toolButtons[0]->setProperty("kind", "primary");
         bannerLayout->addWidget(toolButtons[0], 0, Qt::AlignLeft);
-        layout->addWidget(banner);
-
-        auto *tools = new QGroupBox("会话工具");
-        auto *toolsLayout = new QVBoxLayout(tools);
-        auto *toolGrid = new ToolLayout;
-        toolsLayout->addLayout(toolGrid);
+        sessionLayout->addWidget(banner);
+        auto *toolGrid = new ToolLayout(true);
+        sessionLayout->addLayout(toolGrid);
         for (size_t index = 1; index < modes.size(); ++index) {
             const auto mode = modes[index];
             auto *button = sessionButton(mode);
             toolGrid->addWidget(button);
             toolButtons[index] = button;
         }
-        layout->addWidget(tools);
+        layout->addWidget(sessionCard);
 
-        auto *quick = new QGroupBox("快速启动");
-        auto *quickLayout = new QVBoxLayout(quick);
+        layout->addWidget(heading("快速启动", 13));
         auto *buttons = new ToolLayout;
         for (size_t index = 0; index < modes.size(); ++index) {
             pinnedButtons[index] = sessionButton(modes[index]);
             buttons->addWidget(pinnedButtons[index]);
         }
-        quickLayout->addLayout(buttons);
         editShortcuts = new QPushButton;
-        quickLayout->addWidget(editShortcuts, 0, Qt::AlignLeft);
-        layout->addWidget(quick);
+        editShortcuts->setObjectName("editShortcuts");
+        buttons->addWidget(editShortcuts);
+        layout->addLayout(buttons);
         layout->addStretch();
         scroll->setWidget(container);
         content->addWidget(scroll);
@@ -947,6 +976,11 @@ private:
 #endif
         auto *overview = new QListWidgetItem(overviewIcon, "全部设备", navigation);
         navigation->setCurrentItem(overview);
+        QStringList collapsed;
+        for (int i = 0; i < tree->topLevelItemCount(); ++i) {
+            const auto *section = tree->topLevelItem(i);
+            if (!section->isExpanded()) collapsed.append(section->data(0, Qt::UserRole + 1).toString());
+        }
         tree->clear();
 
         QTreeWidgetItem *previousRow = nullptr;
@@ -973,7 +1007,9 @@ private:
             const auto icon = style()->standardIcon(platformGroup(platform) == 0 ? QStyle::SP_ComputerIcon : QStyle::SP_DriveNetIcon);
 #endif
             row->setIcon(0, icon);
-            row->setForeground(2, flag(object, "online") ? QColor("#278b78") : palette().color(QPalette::Mid));
+            const bool dark = palette().color(QPalette::Base).lightness() < 128;
+            if (flag(object, "online"))
+                row->setForeground(2, QColor(dark ? "#79d6bc" : "#176957"));
             if (id == previous)
                 previousRow = row;
             if (id != local) {
@@ -985,14 +1021,20 @@ private:
             }
         }
         for (auto *section : sections) {
-            if (section->childCount())
+            if (section->childCount()) {
+                const auto group = section->text(0);
+                section->setData(0, Qt::UserRole + 1, group);
+                section->setText(0, QString("%1  ·  %2").arg(group).arg(section->childCount()));
+                auto font = tree->font();
+                font.setBold(true);
+                section->setFont(0, font);
                 tree->addTopLevelItem(section);
-            else
+                section->setExpanded(!collapsed.contains(group));
+            } else
                 delete section;
         }
         if (previousRow)
             tree->setCurrentItem(previousRow);
-        tree->expandAll();
         noDevices->setVisible(devices().isEmpty());
     }
 
@@ -1136,13 +1178,12 @@ private:
         auto *share = new QCheckBox("允许同账号设备访问本机");
         share->setChecked(shared);
         share->setEnabled(shared || flag(local, "online"));
-        share->setStyleSheet("QCheckBox:disabled { color:#8894a2; }");
         security->addWidget(share);
         if (!share->isEnabled()) {
             auto *reason = new QLabel(local.isEmpty()
                 ? "尚未获取本机设备信息，请刷新设备列表后重试。"
                 : "本机当前离线，恢复在线后即可开启访问。");
-            reason->setStyleSheet("color:#f07178;");
+            reason->setProperty("type", "error");
             reason->setWordWrap(true);
             security->addWidget(reason);
         }
@@ -1164,6 +1205,7 @@ private:
         security->addStretch();
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
         auto *save = buttons->button(QDialogButtonBox::Save);
+        save->setProperty("kind", "primary");
         save->setText("保存");
         save->setEnabled(false);
         buttons->button(QDialogButtonBox::Cancel)->setText("关闭");
@@ -1274,11 +1316,13 @@ private:
         layout->addLayout(form);
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
         auto *save = buttons->button(QDialogButtonBox::Save);
+        save->setProperty("kind", "primary");
         save->setText("保存名称");
         save->setEnabled(false);
         buttons->button(QDialogButtonBox::Cancel)->setText("关闭");
         if (id != value(account(), "deviceId")) {
             auto *remove = buttons->addButton("移除设备", QDialogButtonBox::DestructiveRole);
+            remove->setProperty("kind", "danger");
             connect(remove, &QPushButton::clicked, &dialog, [&dialog] {
                 QMessageBox confirm(QMessageBox::Question, "移除设备？",
                                     "移除后，该设备的登录和远控会话将失效。", QMessageBox::NoButton, &dialog);
@@ -1321,6 +1365,7 @@ private:
             checks[index] = box;
         }
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
+        buttons->button(QDialogButtonBox::Save)->setProperty("kind", "primary");
         buttons->button(QDialogButtonBox::Save)->setText("保存");
         buttons->button(QDialogButtonBox::Cancel)->setText("取消");
         connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);

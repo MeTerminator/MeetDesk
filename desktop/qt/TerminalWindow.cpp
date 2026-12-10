@@ -37,6 +37,7 @@ public:
     status->setContentsMargins(0, 5, 0, 5);
     header->addWidget(status, 1);
     create = new QPushButton("创建会话");
+    create->setProperty("kind", "primary");
     create->setEnabled(false);
     header->addWidget(create);
     layout->addLayout(header);
