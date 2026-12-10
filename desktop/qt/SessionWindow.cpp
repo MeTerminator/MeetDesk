@@ -428,6 +428,36 @@ void SessionWindow::receive(const QJsonObject& event)
 class AppChoiceDelegate final : public QStyledItemDelegate {
 public:
   using QStyledItemDelegate::QStyledItemDelegate;
+  void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
+    QStyleOptionViewItem row(option);
+    initStyleOption(&row, index);
+    painter->save();
+    painter->setClipRect(row.rect);
+    if (row.state & (QStyle::State_MouseOver | QStyle::State_HasFocus))
+      painter->fillRect(row.rect, row.palette.highlight());
+
+    const int left = row.rect.left() + 12;
+    const int centerY = row.rect.top() + row.rect.height() / 2;
+    const QRectF check(left, centerY - 8, 16, 16);
+    const bool checked = row.checkState == Qt::Checked;
+    painter->setRenderHint(QPainter::Antialiasing);
+    painter->setPen(QPen(checked ? row.palette.link().color() : row.palette.placeholderText().color(), 1.25));
+    painter->setBrush(checked ? row.palette.link() : row.palette.base());
+    painter->drawRoundedRect(check, 3, 3);
+    if (checked) {
+      painter->setPen(QPen(row.palette.base().color(), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+      painter->drawPolyline(QPolygonF{QPointF(left + 3.5, centerY), QPointF(left + 7, centerY + 3.5),
+                                      QPointF(left + 13, centerY - 4)});
+    }
+    const QRect iconRect(left + 28, centerY - 16, 32, 32);
+    row.icon.paint(painter, iconRect);
+    const QRect label = row.rect.adjusted(iconRect.right() - row.rect.left() + 10, 0, -10, 0);
+    painter->setPen(row.palette.text().color());
+    painter->setFont(row.font);
+    painter->drawText(label, Qt::AlignLeft | Qt::AlignVCenter,
+                      row.fontMetrics.elidedText(row.text, Qt::ElideRight, label.width()));
+    painter->restore();
+  }
   bool editorEvent(QEvent *event, QAbstractItemModel *model, const QStyleOptionViewItem &option,
                    const QModelIndex &index) override {
     if (event->type() == QEvent::MouseButtonRelease

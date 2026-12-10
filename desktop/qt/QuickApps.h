@@ -61,31 +61,5 @@ inline bool saveEdit(const QString &key, const QJsonArray &original, const QJson
     return prefs.status() == QSettings::NoError;
 }
 
-inline QIcon icon(const QJsonObject &app)
-{
-    const auto data = QByteArray::fromBase64(app["icon"].toString().toLatin1());
-    QBuffer buffer;
-    buffer.setData(data);
-    buffer.open(QIODevice::ReadOnly);
-    QImageReader reader(&buffer, "png");
-    if (!data.isEmpty() && reader.size().isValid() && reader.size().width() <= 128 && reader.size().height() <= 128) {
-        const auto image = reader.read();
-        if (!image.isNull()) return QPixmap::fromImage(image);
-    }
-    const QString name = app["name"].toString();
-    QPixmap tile(88, 88);
-    tile.fill(Qt::transparent);
-    QPainter p(&tile);
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(Qt::NoPen);
-    p.setBrush(QColor::fromHsv(qChecksum(name.toUtf8()) % 360, 155, 175));
-    p.drawRoundedRect(tile.rect(), 18, 18);
-    p.setPen(Qt::white);
-    QFont font = p.font();
-    font.setBold(true);
-    font.setPixelSize(48);
-    p.setFont(font);
-    p.drawText(tile.rect(), Qt::AlignCenter, name.left(1).toUpper());
-    return QIcon(tile);
-}
+QIcon icon(const QJsonObject &app);
 }
