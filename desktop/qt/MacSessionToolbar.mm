@@ -118,6 +118,17 @@ void setMeetDeskMacSessionActivationPolicy()
 }
 @end
 
+// Inset only the artwork so the button still tracks clicks across the whole tab.
+@interface MeetDeskDisplayTabCell : NSButtonCell
+@end
+
+@implementation MeetDeskDisplayTabCell
+- (void)drawWithFrame:(NSRect)frame inView:(NSView*)view
+{
+  [super drawWithFrame:NSInsetRect(frame, 8, 0) inView:view];
+}
+@end
+
 @interface MeetDeskDisplayTab : NSStackView
 @property(nonatomic) BOOL selected;
 @property(nonatomic, strong) NSLayoutConstraint* tabWidth;
@@ -317,9 +328,11 @@ nativeMenu(const QMenu& source)
 }
 
 MeetDeskToolbarButton*
-button(NSString* title, NSString* icon, CGFloat width, bool bordered, CGFloat iconButtonHeight = 0)
+button(NSString* title, NSString* icon, CGFloat width, bool bordered, CGFloat iconButtonHeight = 0,
+       NSButtonCell* cell = nil)
 {
   auto* button = [[MeetDeskToolbarButton alloc] initWithFrame:NSMakeRect(0, 0, width, 28)];
+  if (cell) button.cell = cell;
   button.title = title;
   button.image = symbol(icon);
   button.imagePosition = title.length ? NSImageLeft : NSImageOnly;
@@ -598,7 +611,8 @@ MacSessionToolbar::setDisplays(const QList<QAction*>& choices, const QJsonObject
     [group.heightAnchor constraintEqualToConstant:40].active = YES;
     group.tabWidth = [group.widthAnchor constraintEqualToConstant:232];
     group.tabWidth.active = YES;
-    auto* tab = button(choice->text().toNSString(), @"rectangle", 120, false);
+    auto* tab = button(choice->text().toNSString(), @"rectangle", 120, false, 0,
+                       [[MeetDeskDisplayTabCell alloc] initTextCell:@""]);
     [tab setContentHuggingPriority:NSLayoutPriorityDefaultLow forOrientation:NSLayoutConstraintOrientationHorizontal];
     tab.font = [NSFont systemFontOfSize:12 weight:NSFontWeightRegular];
     tab.toolTip = choice->text().toNSString();
