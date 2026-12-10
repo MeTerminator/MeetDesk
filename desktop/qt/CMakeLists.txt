@@ -14,7 +14,7 @@ endif()
 qt_standard_project_setup()
 
 qt_add_executable(meetdesk WIN32 MACOSX_BUNDLE
-    MeetDesk.cpp QuickAppIcons.cpp Style.cpp SessionWindow.cpp RemoteWindow.cpp FileWindow.cpp
+    MeetDesk.cpp QuickAppIcons.cpp QuickAppDialog.cpp Style.cpp SessionWindow.cpp RemoteWindow.cpp FileWindow.cpp
     TunnelWindow.cpp TerminalWindow.cpp TerminalScreen.cpp)
 file(GLOB quick_app_icons CONFIGURE_DEPENDS "quick-app-icons/*.png" "quick-app-icons/*.svg")
 qt_add_resources(meetdesk "quick_app_icons" PREFIX "/quick-app-icons" BASE "quick-app-icons" FILES ${quick_app_icons})

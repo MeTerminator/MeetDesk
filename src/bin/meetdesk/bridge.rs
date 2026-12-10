@@ -297,7 +297,9 @@ impl State {
                 if target.platform != "windows" || !target.online || !target.sharing {
                     bail!("请选择已开启同账号访问的在线 Windows 设备。");
                 }
-                if app != "list" && !(app.len() == 64 && app.bytes().all(|b| b.is_ascii_hexdigit())) {
+                let catalog = app.strip_prefix("list:").is_some_and(|token|
+                    token.len() == 32 && token.bytes().all(|b| b.is_ascii_hexdigit()));
+                if !catalog && !(app.len() == 64 && app.bytes().all(|b| b.is_ascii_hexdigit())) {
                     bail!("应用编号无效。");
                 }
                 let account = panel.account().await.ok_or_else(|| anyhow::anyhow!("请先登录"))?;

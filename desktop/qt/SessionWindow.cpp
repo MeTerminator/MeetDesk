@@ -1,5 +1,6 @@
 #include "SessionWindowBase.h"
-#include "QuickApps.h"
+#include "QuickAppDialog.h"
+#include <QLocalSocket>
 #include <QDialogButtonBox>
 #include <QLineEdit>
 #include <QListWidget>
@@ -237,7 +238,7 @@ SessionWindow::SessionWindow(const QString& name)
   status->setWordWrap(true);
   status->setContentsMargins(12, 5, 12, 5);
   const auto app = qEnvironmentVariable("MEETDESK_START_MENU");
-  if (!app.isEmpty() && app != "list") pendingApps.append(app);
+  if (app.size() == 64) pendingApps.append(app);
   appTimeout.setSingleShot(true);
   connect(&appTimeout, &QTimer::timeout, this, [this] {
     pendingApps.clear();
@@ -425,148 +426,37 @@ void SessionWindow::receive(const QJsonObject& event)
   }
 }
 
-class AppChoiceDelegate final : public QStyledItemDelegate {
+// The device page owns the picker. This session only forwards the catalog
+// over the private socket and closes as soon as the reply is delivered.
+class CatalogSession final : public SessionWindow {
 public:
-  using QStyledItemDelegate::QStyledItemDelegate;
-  void paint(QPainter *painter, const QStyleOptionViewItem &option, const QModelIndex &index) const override {
-    QStyleOptionViewItem row(option);
-    initStyleOption(&row, index);
-    painter->save();
-    painter->setClipRect(row.rect);
-    if (row.state & (QStyle::State_MouseOver | QStyle::State_HasFocus))
-      painter->fillRect(row.rect, row.palette.highlight());
-
-    const int left = row.rect.left() + 12;
-    const int centerY = row.rect.top() + row.rect.height() / 2;
-    const QRectF check(left, centerY - 8, 16, 16);
-    const bool checked = row.checkState == Qt::Checked;
-    painter->setRenderHint(QPainter::Antialiasing);
-    painter->setPen(QPen(checked ? row.palette.link().color() : row.palette.placeholderText().color(), 1.25));
-    painter->setBrush(checked ? row.palette.link() : row.palette.base());
-    painter->drawRoundedRect(check, 3, 3);
-    if (checked) {
-      painter->setPen(QPen(row.palette.base().color(), 2, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-      painter->drawPolyline(QPolygonF{QPointF(left + 3.5, centerY), QPointF(left + 7, centerY + 3.5),
-                                      QPointF(left + 13, centerY - 4)});
-    }
-    const QRect iconRect(left + 28, centerY - 16, 32, 32);
-    row.icon.paint(painter, iconRect);
-    const QRect label = row.rect.adjusted(iconRect.right() - row.rect.left() + 10, 0, -10, 0);
-    painter->setPen(row.palette.text().color());
-    painter->setFont(row.font);
-    painter->drawText(label, Qt::AlignLeft | Qt::AlignVCenter,
-                      row.fontMetrics.elidedText(row.text, Qt::ElideRight, label.width()));
-    painter->restore();
-  }
-  bool editorEvent(QEvent *event, QAbstractItemModel *model, const QStyleOptionViewItem &option,
-                   const QModelIndex &index) override {
-    if (event->type() == QEvent::MouseButtonRelease
-        && static_cast<QMouseEvent *>(event)->button() == Qt::LeftButton) {
-      const bool checked = index.data(Qt::CheckStateRole).toInt() == Qt::Checked;
-      return model->setData(index, checked ? Qt::Unchecked : Qt::Checked, Qt::CheckStateRole);
-    }
-    return QStyledItemDelegate::editorEvent(event, model, option, index);
-  }
-};
-
-class AppPicker final : public SessionWindow {
-public:
-  AppPicker(const QString &name, const QString &key) : SessionWindow(name), key(key) {
-    setWindowTitle("选择要添加的快速启动应用 · " + name);
-    resize(500, 600);
-    auto *page = new QWidget;
-    setCentralWidget(page);
-    auto *layout = new QVBoxLayout(page);
-    layout->setContentsMargins(20, 18, 20, 18);
-    searchField = new QLineEdit;
-    searchField->setPlaceholderText("搜索应用");
-    layout->addWidget(searchField);
-    layout->addWidget(status);
-    list = new QListWidget;
-    list->setItemDelegate(new AppChoiceDelegate(list));
-    list->setSelectionMode(QAbstractItemView::NoSelection);
-    list->setIconSize(QSize(32, 32));
-    layout->addWidget(list);
-    auto *buttons = new QDialogButtonBox;
-    save = buttons->addButton("添加", QDialogButtonBox::AcceptRole);
-    save->setEnabled(false);
-    buttons->addButton("取消", QDialogButtonBox::RejectRole);
-    layout->addWidget(buttons);
-    connect(searchField, &QLineEdit::textChanged, this, [this](const QString &query) {
-      for (int i = 0; i < list->count(); ++i)
-        list->item(i)->setHidden(!list->item(i)->text().contains(query.trimmed(), Qt::CaseInsensitive));
-    });
-    connect(list, &QListWidget::itemChanged, this, [this] {
-      for (int i = 0; i < list->count(); ++i) {
-        if (list->item(i)->checkState() == Qt::Checked) {
-          save->setEnabled(true);
-          return;
-        }
-      }
-      save->setEnabled(false);
-    });
-    connect(buttons, &QDialogButtonBox::rejected, this, &QWidget::close);
-    connect(save, &QPushButton::clicked, this, [this] {
-      QJsonArray apps;
-      for (int i = 0; i < list->count(); ++i) {
-        auto *item = list->item(i);
-        if (item->checkState() == Qt::Checked)
-          apps.append(item->data(Qt::UserRole).toJsonObject());
-      }
-      if (QuickApps::saveEdit(this->key, {}, apps)) close();
-      else status->setText("无法保存快速启动应用。");
-    });
-    searchField->setEnabled(false);
-    timeout.setSingleShot(true);
-    connect(&timeout, &QTimer::timeout, this, [this] { status->setText("主机未返回应用列表，请关闭后重试。"); });
+  CatalogSession(const QString &name, const QString &token) : SessionWindow(name) {
+    connect(&socket, &QLocalSocket::disconnected, qApp, &QApplication::quit);
+    connect(&socket, &QLocalSocket::errorOccurred, qApp, &QApplication::quit);
+    connect(this, &QObject::destroyed, qApp, &QApplication::quit);
+    socket.connectToServer(QuickApps::catalogSocket(token));
+    QTimer::singleShot(30000, this, [] { qApp->quit(); });
   }
 protected:
   void receive(const QJsonObject &event) override {
     const auto type = text(event, "event");
     if (type == "peer") {
-      list->clear();
-      save->setEnabled(false);
-      searchField->setEnabled(false);
-      if (!flag(event, "startMenu")) {
-        status->setText("此主机当前无法提供应用目录。");
-        return;
-      }
-      status->setText("正在读取主机应用…");
-      timeout.start(20000);
-      send({{"action", "startMenu"}, {"app", "list"}});
+      if (flag(event, "startMenu")) send({{"action", "startMenu"}, {"app", "list"}});
+      else finish({{"error", "此主机当前无法提供应用目录。"}});
     } else if (type == "startMenu") {
-      timeout.stop();
-      const auto result = event["result"].toObject();
-      if (!result["apps"].isArray()) {
-        status->setText(result["error"].toString("无法读取主机应用列表。"));
-        return;
-      }
-      QSet<QString> pinned;
-      for (const auto entry : QuickApps::load(key))
-        pinned.insert(text(entry.toObject(), "id"));
-      list->clear();
-      for (const auto entry : result["apps"].toArray()) {
-        const auto app = entry.toObject();
-        const auto id = text(app, "id");
-        if (id.size() != 64 || text(app, "name").isEmpty() || pinned.contains(id)) continue;
-        auto *item = new QListWidgetItem(QuickApps::icon(app), text(app, "name"), list);
-        item->setData(Qt::UserRole, app);
-        item->setSizeHint(QSize(0, 48));
-        item->setCheckState(Qt::Unchecked);
-        item->setHidden(!item->text().contains(searchField->text().trimmed(), Qt::CaseInsensitive));
-      }
-      status->setText(QString("共有 %1 个应用可选").arg(list->count()));
-      save->setEnabled(false);
-      searchField->setEnabled(true);
-      searchField->setFocus();
-    } else SessionWindow::receive(event);
+      finish(event["result"].toObject());
+    } else if (type == "message" && (text(event, "kind") == "error" || flag(event, "retry"))) {
+      finish({{"error", text(event, "text")}});
+    } else if (type == "windowsSessions") {
+      SessionWindow::receive(event);
+    }
   }
 private:
-  QString key;
-  QLineEdit *searchField;
-  QListWidget *list;
-  QPushButton *save;
-  QTimer timeout;
+  void finish(const QJsonObject &reply) {
+    socket.write(QJsonDocument(reply).toJson(QJsonDocument::Compact) + '\n');
+    socket.disconnectFromServer();
+  }
+  QLocalSocket socket;
 };
 
 } // namespace meetdesk::session
@@ -601,9 +491,12 @@ runSessionWindow(const QString& mode, const QString& device, const QString& cont
   std::signal(SIGPIPE, SIG_IGN);
 #endif
   SessionWindow* window;
-  const bool picking = mode == "control" && qEnvironmentVariable("MEETDESK_START_MENU") == "list";
-  if (picking) window = new AppPicker(device, controlWindow);
-  else if (mode == "files")
+  const auto menu = qEnvironmentVariable("MEETDESK_START_MENU");
+  if (mode == "control" && menu.startsWith("list:")) {
+    new CatalogSession(device, menu.mid(5));
+    return qApp->exec();
+  }
+  if (mode == "files")
     window = createFileWindow(device);
   else if (mode == "terminal")
     window = createTerminalWindow(device);
@@ -614,7 +507,7 @@ runSessionWindow(const QString& mode, const QString& device, const QString& cont
   else
     return 2;
 #ifdef Q_OS_WIN
-  if (!picking && mode == "control" && !controlWindow.isEmpty()) {
+  if (mode == "control" && !controlWindow.isEmpty()) {
     const auto property = controlWindowProperty(controlWindow);
     SetPropW(reinterpret_cast<HWND>(window->winId()), property.c_str(), reinterpret_cast<HANDLE>(1));
   }

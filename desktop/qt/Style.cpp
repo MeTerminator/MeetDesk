@@ -84,8 +84,18 @@ applyMeetDeskStyle()
         QWidget#mappingPanel QTreeWidget { border: 0; }
         QWidget#mappingPanel QHeaderView::section { background: %2; color: %6; padding: 4px; }
         QWidget#workspaceRail { background: %3; border-right: 1px solid %4; }
-        QToolButton#addShortcut { background: %2; border: 1px dashed %4; min-height: 154px; font-size: 13px; }
-        QToolButton#addShortcut:hover, QToolButton#addShortcut:focus { background: %3; border-color: %8; }
+        QToolButton#quickEmpty { min-height: 146px; background: %3; border: 1px dashed %4; border-radius: 12px; padding: 0; }
+        QToolButton#quickEmpty:hover:enabled, QToolButton#quickEmpty:focus { border-color: %8; background: %11; }
+        QToolButton#quickTile, QPushButton#quickManage { background: transparent; border: 1px solid transparent; padding: 0; }
+        QToolButton#quickTile:hover:enabled, QToolButton#quickTile:focus { background: %11; border-radius: 10px; }
+        QPushButton#quickManage { color: %8; padding: 0 6px; }
+        QPushButton#quickManage:focus, QPushButton#quickManage:hover { background: %11; }
+        QFrame#shortcutDialog QPushButton[kind="primary"]:enabled { background: #0b66dd; border-color: #0b66dd; color: white; }
+        QListWidget#quickAppList { background: transparent; border: none; outline: none; }
+        QListWidget#quickAppList::item { border: none; background: transparent; }
+        QWidget#quickAppRow { background: %3; border: 1px solid %4; border-radius: 8px; }
+        QFrame#shortcutDialog QPushButton#quickRemove { min-width: 24px; max-width: 24px; color: %9; padding: 0; min-height: 0; border: 1px solid %4; border-radius: 13px; }
+        QFrame#shortcutDialog QPushButton#quickRemove:hover, QFrame#shortcutDialog QPushButton#quickRemove:focus { border-color: %9; }
         QToolButton#appMenu::menu-indicator { image: none; }
         QPushButton#shortcutChoice { text-align: left; background: %3; border: 1px solid %4; border-radius: 5px; padding: 8px 14px; }
         QPushButton#shortcutChoice:hover, QPushButton#shortcutChoice:focus, QPushButton#shortcutChoice:checked { border-color: %8; }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "QuickApps.h"
+#include "QuickAppDialog.h"
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QLabel>
@@ -15,18 +15,11 @@ inline void manage(QWidget *parent, QString key)
     const auto original = load(key);
     if (original.isEmpty()) return;
 
-    QDialog dialog(parent);
-    dialog.setWindowTitle("应用管理");
-    dialog.resize(460, 490);
-    auto *layout = new QVBoxLayout(&dialog);
-    layout->setContentsMargins(20, 18, 20, 18);
-    layout->addWidget(new QLabel("拖动应用调整顺序，点击「移除」可删除快捷入口。"));
-    auto *list = new QListWidget;
-    list->setAccessibleName("快速启动应用");
+    Dialog dialog(parent, "应用管理", "完成");
+    dialog.status->setText("拖动调整启动顺序");
+    auto *list = dialog.list;
     list->setDragDropMode(QAbstractItemView::InternalMove);
     list->setDefaultDropAction(Qt::MoveAction);
-    list->setSpacing(2);
-    layout->addWidget(list);
     for (const auto entry : original) {
         const auto app = entry.toObject();
         const auto name = app["name"].toString();
@@ -34,10 +27,13 @@ inline void manage(QWidget *parent, QString key)
         item->setData(Qt::UserRole, app);
         item->setData(Qt::AccessibleTextRole, name);
         item->setFlags(item->flags() & ~Qt::ItemIsDropEnabled);
-        item->setSizeHint(QSize(0, 48));
+        item->setSizeHint(QSize(0, 54));
 
         auto *row = new QWidget;
+        row->setObjectName("quickAppRow");
         auto *line = new QHBoxLayout(row);
+        line->setContentsMargins(14, 6, 12, 6);
+        line->setSpacing(10);
         auto *grip = new QLabel("⠿");
         grip->setCursor(Qt::OpenHandCursor);
         line->addWidget(grip);
@@ -50,7 +46,10 @@ inline void manage(QWidget *parent, QString key)
         caption->setToolTip(name);
         caption->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
         line->addWidget(caption, 1);
-        auto *remove = new QPushButton("移除");
+        auto *remove = new QPushButton(QStringLiteral("−"));
+        remove->setObjectName("quickRemove");
+        remove->setFixedSize(26, 26);
+        remove->setToolTip("移除 " + name);
         remove->setAutoDefault(false);
         remove->setAccessibleName("移除 " + name);
         line->addWidget(remove);
@@ -59,21 +58,19 @@ inline void manage(QWidget *parent, QString key)
             delete list->takeItem(list->row(item));
         });
     }
-    auto *buttons = new QDialogButtonBox;
-    auto *done = buttons->addButton("完成", QDialogButtonBox::AcceptRole);
-    done->setEnabled(false);
-    buttons->addButton("取消", QDialogButtonBox::RejectRole);
-    layout->addWidget(buttons);
+    auto *done = dialog.done;
     auto contents = [list] {
         QJsonArray result;
         for (int i = 0; i < list->count(); ++i)
             result.append(list->item(i)->data(Qt::UserRole).toJsonObject());
         return result;
     };
-    auto changed = [&] { done->setEnabled(contents() != original); };
+    auto changed = [&] {
+        done->setEnabled(contents() != original);
+        dialog.status->setText(list->count() ? "拖动调整启动顺序" : "点击完成以移除全部快捷入口");
+    };
     QObject::connect(list->model(), &QAbstractItemModel::rowsMoved, &dialog, changed);
     QObject::connect(list->model(), &QAbstractItemModel::rowsRemoved, &dialog, changed);
-    QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
     QObject::connect(done, &QPushButton::clicked, &dialog, [&] {
         if (saveEdit(key, original, contents())) dialog.accept();
         else QMessageBox::warning(&dialog, "应用管理", "无法保存快速启动应用，请重试。");

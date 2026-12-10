@@ -275,7 +275,8 @@ private:
 class AppShortcut final : public QToolButton {
 public:
     AppShortcut() {
-        setFixedSize(106, 82);
+        setObjectName("quickTile");
+        setFixedSize(106, 84);
         setIconSize(QSize(42, 42));
         setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
         setAutoRaise(true);
@@ -1109,9 +1110,17 @@ private:
         shortcutHeader->addWidget(heading("快速启动", 14));
         shortcutHeader->addStretch();
         editShortcuts = new QPushButton("应用管理");
+        editShortcuts->setObjectName("quickManage");
         editShortcuts->setFlat(true);
         shortcutHeader->addWidget(editShortcuts);
         layout->addLayout(shortcutHeader);
+        emptyShortcut = new QToolButton;
+        emptyShortcut->setObjectName("quickEmpty");
+        emptyShortcut->setAccessibleName("添加快速启动应用");
+        emptyShortcut->setFixedHeight(146);
+        emptyShortcut->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        emptyShortcut->setCursor(Qt::PointingHandCursor);
+        layout->addWidget(emptyShortcut);
         appGrid = new ToolLayout;
         layout->addLayout(appGrid);
         addShortcut = new AppShortcut;
@@ -1121,12 +1130,22 @@ private:
         QPainter painter(&plus);
         painter.setRenderHint(QPainter::Antialiasing);
         painter.setPen(Qt::NoPen);
-        painter.setBrush(palette().color(QPalette::AlternateBase));
+        painter.setBrush(palette().color(QPalette::Highlight));
         painter.drawEllipse(0, 0, 88, 88);
-        painter.setPen(QPen(palette().color(QPalette::ButtonText), 3));
+        painter.setPen(QPen(palette().color(QPalette::Link), 3));
         painter.drawLine(31, 44, 57, 44);
         painter.drawLine(44, 31, 44, 57);
         painter.end();
+        auto *emptyContent = new QVBoxLayout(emptyShortcut);
+        emptyContent->setAlignment(Qt::AlignCenter);
+        emptyContent->setSpacing(8);
+        auto *plusImage = new QLabel;
+        plusImage->setPixmap(QIcon(plus).pixmap(QSize(46, 46), devicePixelRatioF()));
+        auto *emptyLabel = new QLabel("添加应用");
+        for (auto *label : {plusImage, emptyLabel}) {
+            label->setAttribute(Qt::WA_TransparentForMouseEvents);
+            emptyContent->addWidget(label, 0, Qt::AlignCenter);
+        }
         addShortcut->setIcon(plus);
         addShortcut->setAccessibleName("添加快速启动应用");
         appGrid->addWidget(addShortcut);
@@ -1138,7 +1157,15 @@ private:
             if (state == Qt::ApplicationActive) render();
         });
         connect(detail, &QPushButton::clicked, this, [this] { detailsDialog(selected); });
-        connect(addShortcut, &QToolButton::clicked, this, [this] { request({{"action", "startMenu"}, {"device", selected}, {"app", "list"}}); });
+        auto openPicker = [this] {
+            const auto target = selected;
+            QuickApps::pick(this, displayedAppKey, [this, target](const QString &query) {
+                request({{"action", "startMenu"}, {"device", target}, {"app", query}});
+            });
+            render();
+        };
+        connect(addShortcut, &QToolButton::clicked, this, openPicker);
+        connect(emptyShortcut, &QToolButton::clicked, this, openPicker);
         connect(editShortcuts, &QPushButton::clicked, this, [this] {
             QuickApps::manage(this, displayedAppKey);
             render();
@@ -1371,6 +1398,10 @@ private:
         for (int i = 0; i < appGrid->count(); ++i)
             appGrid->itemAt(i)->widget()->setEnabled(available);
         addShortcut->setToolTip(windows ? "从远程设备添加应用" : "当前支持 Windows 主机应用");
+        emptyShortcut->setVisible(pinned.isEmpty());
+        emptyShortcut->setEnabled(available);
+        emptyShortcut->setToolTip(addShortcut->toolTip());
+        addShortcut->setVisible(!pinned.isEmpty());
         editShortcuts->setVisible(!pinned.isEmpty());
         for (size_t index = 0; index < modes.size(); ++index) {
             const bool supported = index < sessionModeCount || platformGroup(value(current, "platform")) == 0;
@@ -1848,6 +1879,7 @@ private:
     QLabel *sharingNotice;
     QPushButton *detail;
     QToolButton *addShortcut;
+    QToolButton *emptyShortcut;
     QPushButton *editShortcuts;
     std::array<QPushButton *, modes.size()> toolButtons;
     ToolLayout *appGrid;

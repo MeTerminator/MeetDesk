@@ -429,7 +429,7 @@ impl Panel {
         start_menu: Option<String>,
     ) -> Result<()> {
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-        if mode == Mode::Control && start_menu.as_deref() != Some("list") {
+        if mode == Mode::Control && !start_menu.as_deref().is_some_and(|app| app.starts_with("list:")) {
             let key = (user.welcome.device_id.clone(), target.clone());
             let mut windows = self.control_windows.lock().await;
             windows.retain(|_, sender| !sender.is_closed());

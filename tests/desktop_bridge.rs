@@ -55,6 +55,9 @@ if [ "$1" = host ]; then
     printf '%s\n' "$$" > "$(dirname "$0")/host-pid"
 else
     IFS= read -r grant
+    case "$config" in
+        *'"start_menu":"list:'*) printf '%s\n' "$config" > "$(dirname "$0")/app-catalog"; exit 0 ;;
+    esac
     if [ -n "$MEETDESK_POWER_OPERATION" ]; then
         printf '%s\n' "$grant" > "$(dirname "$0")/power-$MEETDESK_POWER_OPERATION"
         exit 0
@@ -346,6 +349,19 @@ cat >/dev/null
         .json()
         .await?;
     assert_eq!(pulse["grants"].as_array().unwrap().len(), 5);
+
+    let catalog = format!("list:{}", "b".repeat(32));
+    let reply = exchange(&mut input, &mut output,
+        json!({"action":"startMenu", "device":id, "app":catalog})).await?;
+    assert!(reply["notice"].is_null());
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let config = std::fs::read(folder.path().join("app-catalog")).ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+            if config.is_some_and(|c| c["start_menu"] == catalog) { break; }
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await?;
 
     let signed_out = exchange(&mut input, &mut output, json!({"action":"logout"})).await?;
     assert!(signed_out["account"].is_null());
