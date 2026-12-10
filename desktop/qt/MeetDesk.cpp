@@ -1306,7 +1306,11 @@ private:
             label->setText(notice);
             label->setVisible(!notice.isEmpty());
         }
-        elevate->setVisible(flag(state, "canElevate"));
+        elevate->setVisible(flag(state, "canElevate")
+#ifdef Q_OS_WIN
+                            && !DesktopStartup::installedClient()
+#endif
+        );
         elevate->setEnabled(!busy);
         loginElevate->setVisible(elevate->isVisible());
         loginElevate->setEnabled(elevate->isEnabled());
@@ -1543,7 +1547,9 @@ private:
         const auto initialStartup = startup->checkState();
         generalLayout->addWidget(startup);
 #ifdef Q_OS_WIN
-        generalLayout->addWidget(plainLabel("每次登录 Windows 后，确认 UAC 提示即可让 MeetDesk 以管理员身份在后台启动。取消授权会跳过本次启动。已保存账号和密码时会自动登录。"));
+        generalLayout->addWidget(plainLabel(DesktopStartup::installedClient()
+            ? "设备服务随 Windows 启动。启用此选项后，桌面客户端会在登录 Windows 时以当前用户身份启动。"
+            : "登录 Windows 后，确认 UAC 提示即可让便携版在后台启动。"));
 #else
         generalLayout->addWidget(plainLabel("登录系统后在后台启动。已保存账号和密码时会自动登录。"));
 #endif
@@ -1573,7 +1579,30 @@ private:
         auto *install = new QPushButton("安装 MeetDesk 音频驱动…");
         audioLayout->addWidget(install);
         install->setEnabled(QFile::exists(installer));
-        connect(install, &QPushButton::clicked, &dialog, [&, installer] {
+        connect(install, &QPushButton::clicked, &dialog, [&, install, installer] {
+            if (DesktopStartup::installedClient()) {
+                install->setEnabled(false);
+                auto *watcher = new QFutureWatcher<DWORD>(&dialog);
+                connect(watcher, &QFutureWatcher<DWORD>::finished, &dialog, [watcher, install, &dialog] {
+                    const auto code = watcher->result();
+                    install->setEnabled(true);
+                    watcher->deleteLater();
+                    if (code == ERROR_SUCCESS || code == ERROR_SUCCESS_REBOOT_REQUIRED)
+                        QMessageBox::information(&dialog, "虚拟音频", code ? "请重启 Windows 完成驱动安装。" : "驱动已安装，请重新连接会话。");
+                    else QMessageBox::warning(&dialog, "虚拟音频", QString("设备服务请求失败。Windows 错误码 0x%1").arg(code, 8, 16, QChar('0')));
+                });
+                watcher->setFuture(QtConcurrent::run([]() -> DWORD {
+                    HANDLE pipe = CreateFileW(LR"(\\.\pipe\MeetDeskDevices.Audio.v1)", GENERIC_READ, 0,
+                        nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
+                    if (pipe == INVALID_HANDLE_VALUE) return GetLastError();
+                    DWORD code = ERROR_INVALID_DATA, bytes = 0;
+                    if (!ReadFile(pipe, &code, sizeof(code), &bytes, nullptr)) code = GetLastError();
+                    else if (bytes != sizeof(code)) code = ERROR_INVALID_DATA;
+                    CloseHandle(pipe);
+                    return code;
+                }));
+                return;
+            }
             if (!QDesktopServices::openUrl(QUrl::fromLocalFile(installer)))
                 QMessageBox::warning(&dialog, "虚拟音频", "未能启动驱动安装程序。");
         });
@@ -1897,7 +1926,11 @@ int main(int argc, char **argv)
     const bool sessionMode = arguments.value(0) == "--meetdesk-session";
 #ifdef Q_OS_WIN
     // Both the logon task and legacy Run entries pass --background.
-    if (!sessionMode && arguments.contains("--background")) {
+    if (arguments == QStringList{"--installed-logon"}) {
+        if (!DesktopStartup::installedClient() || !DesktopStartup::enabled()) return 0;
+        arguments = QStringList{"--background"};
+    }
+    if (!DesktopStartup::installedClient() && !sessionMode && arguments.contains("--background")) {
         bool known = false;
         if (!DesktopStartup::elevatedAdministrator(&known)) {
             if (!known) return 1;

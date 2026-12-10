@@ -54,6 +54,18 @@ inline QString agentPath()
 #else
 inline const QString runKey = QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
+inline bool installedClient()
+{
+    PWSTR programs = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFilesX64, 0, nullptr, &programs)))
+        return false;
+    const QDir installDir(QDir::fromNativeSeparators(QString::fromWCharArray(programs)) + "/MeetDesk");
+    CoTaskMemFree(programs);
+    return installDir.filePath("MeetDesk.exe").compare(QCoreApplication::applicationFilePath(),
+                                                      Qt::CaseInsensitive) == 0
+        && QFileInfo::exists(installDir.filePath("meetdesk-devices.exe"));
+}
+
 inline bool matchesBackgroundEntry(const QString &command)
 {
     if (command.isEmpty()) return false;
@@ -125,6 +137,8 @@ inline bool enabled()
 #ifdef Q_OS_MACOS
     return QFileInfo::exists(agentPath()) && registered();
 #else
+    if (installedClient())
+        return QSettings("MeetDesk", "Client").value("startAtLogon", true).toBool();
     return matchesBackgroundEntry(QSettings(runKey, QSettings::NativeFormat).value("MeetDesk").toString())
         || startupTask("query") == 0;
 #endif
@@ -132,6 +146,14 @@ inline bool enabled()
 
 inline bool setEnabled(bool enable, QString *error = nullptr)
 {
+#ifdef Q_OS_WIN
+    if (installedClient()) {
+        QSettings settings("MeetDesk", "Client");
+        settings.setValue("startAtLogon", enable);
+        settings.sync();
+        return settings.status() == QSettings::NoError;
+    }
+#endif
     QStringList args{"--background"};
     const auto original = QCoreApplication::arguments().mid(1);
     for (int i = 0; i < original.size(); ++i) {

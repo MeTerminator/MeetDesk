@@ -35,7 +35,8 @@ def build(archive, version, output):
     root = xml.SubElement(product, "Directory", Id="TARGETDIR", Name="SourceDir")
     programs = xml.SubElement(root, "Directory", Id="ProgramFiles64Folder")
     menu = xml.SubElement(root, "Directory", Id="ProgramMenuFolder")
-    app = xml.SubElement(programs, "Directory", Id="INSTALLDIR", Name="MeetDesk")
+    app = xml.SubElement(programs, "Directory", Id="MeetDeskInstallDir", Name="MeetDesk")
+    xml.SubElement(product, "Condition", Message="MeetDesk requires 64-bit Windows with Program Files.").text = "Installed OR (VersionNT64 AND ProgramFiles64Folder)"
     feature = xml.SubElement(product, "Feature", Id="Client", Title="MeetDesk", Level="1")
     directories = {PurePosixPath("."): app}
 
@@ -76,10 +77,21 @@ def build(archive, version, output):
                                       Name=relative.name, KeyPath="yes")
                 if key == "meetdesk.exe":
                     xml.SubElement(file, "Shortcut", Id="StartMenuShortcut", Name="MeetDesk",
-                                   Directory=menu.get("Id"), WorkingDirectory="INSTALLDIR", Advertise="yes")
+                                   Directory=menu.get("Id"), WorkingDirectory=app.get("Id"), Advertise="yes")
+                    xml.SubElement(component, "RegistryValue", Root="HKLM",
+                                   Key=r"Software\Microsoft\Windows\CurrentVersion\Run", Name="MeetDesk",
+                                   Type="string", Value=f'"[#{source}]" --installed-logon')
+                if key == "meetdesk-devices.exe":
+                    xml.SubElement(component, "ServiceInstall", Id="InstallDeviceService",
+                                   Name="MeetDeskDevices", DisplayName="MeetDesk Device Service",
+                                   Type="ownProcess", Start="auto", ErrorControl="normal",
+                                   Description="Provisions the bundled MeetDesk device drivers.")
+                    xml.SubElement(component, "ServiceControl", Id="ControlDeviceService",
+                                   Name="MeetDeskDevices", Start="install", Stop="both",
+                                   Remove="uninstall", Wait="yes")
                 xml.SubElement(feature, "ComponentRef", Id=component_id)
 
-        required = {"meetdesk.exe", "meetdesk-core.exe", "meetdesk-rustdesk.exe",
+        required = {"meetdesk.exe", "meetdesk-devices.exe", "meetdesk-core.exe", "meetdesk-rustdesk.exe",
                     "streaming/moonlight/meetdesk-moonlight.exe", "streaming/sunshine/meetdesk-sunshine.exe"}
         if required - names:
             raise ValueError("Incomplete client: " + ", ".join(sorted(required - names)))
