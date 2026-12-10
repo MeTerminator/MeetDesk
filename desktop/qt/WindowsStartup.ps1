@@ -1,6 +1,18 @@
 # Embedded in the desktop client. Executable paths and arguments are passed as data.
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+function Test-MeetDeskLogonTask($registered) {
+    $definition = $registered.Definition
+    if (!$registered.Enabled -or $definition.Actions.Count -ne 1 -or $definition.Triggers.Count -ne 1) {
+        return $false
+    }
+    $action = $definition.Actions.Item(1)
+    $trigger = $definition.Triggers.Item(1)
+    return ($trigger.Type -eq 9 -and $trigger.Enabled -and $action.Type -eq 0 -and
+        $definition.Principal.LogonType -eq 3 -and $action.Path -eq $env:MEETDESK_STARTUP_EXE -and
+        $action.Arguments -cmatch '^(?:"--background"|--background)(?:\s|$)')
+}
+
 try {
     $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
     $scheduler = New-Object -ComObject Schedule.Service
@@ -23,7 +35,7 @@ try {
             $task.Settings.ExecutionTimeLimit = 'PT0S'
             $task.Settings.Priority = 5 # Normal task priority
             try {
-                $null = $folder.RegisterTaskDefinition($name, $task, 6, $sid, $null, 3)
+                $registered = $folder.RegisterTaskDefinition($name, $task, 6, $sid, $null, 3)
             } catch {
                 if ($_.Exception.HResult -ne -2147024891) { throw } # Access denied
                 # Some accounts can write their Run entry but cannot create a logon task.
@@ -33,9 +45,10 @@ try {
                 }
                 throw
             }
+            if (!(Test-MeetDeskLogonTask $registered)) { throw 'Could not verify the MeetDesk logon task.' }
         }
         'query' {
-            if (!$folder.GetTask($name).Enabled) { exit 1 }
+            if (!(Test-MeetDeskLogonTask ($folder.GetTask($name)))) { exit 1 }
         }
         'disable' {
             $folder.DeleteTask($name, 0)

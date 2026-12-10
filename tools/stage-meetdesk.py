@@ -61,7 +61,7 @@ def stage(role):
     overlay = ROOT / "tools/overlay.py"
     inputs = [Path(__file__).resolve(), overlay]
     if role == "client":
-        inputs += [ROOT / "src/account_http.rs", ROOT / "native/session.rs", ROOT / "native/windows/start_menu.ps1", ROOT / "native/qt_session.rs", ROOT / "native/paths.rs", ROOT / "native/file_locations.rs", ROOT / "native/file_location_icons.rs", ROOT / "native/video_profile.rs", ROOT / "native/moonlight.rs", ROOT / "native/moonlight_relay.rs", ROOT / "native/sunshine.rs", ROOT / "native/session_debug.rs", ROOT / "src/protocol.rs", ROOT / "src/streaming_paths.rs"]
+        inputs += [ROOT / "src/account_http.rs", ROOT / "native/session.rs", ROOT / "native/windows/start_menu.ps1", ROOT / "native/qt_session.rs", ROOT / "native/paths.rs", ROOT / "native/file_locations.rs", ROOT / "native/file_location_icons.rs", ROOT / "native/video_profile.rs", ROOT / "native/moonlight.rs", ROOT / "native/moonlight_relay.rs", ROOT / "native/sunshine.rs", ROOT / "native/windows/sunshine_frames.rs", ROOT / "native/session_debug.rs", ROOT / "src/protocol.rs", ROOT / "src/streaming_paths.rs"]
     digest = fingerprint(source, inputs)
 
     build_root = ROOT / ".build/meetdesk"

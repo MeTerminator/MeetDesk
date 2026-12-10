@@ -54,6 +54,34 @@ inline QString agentPath()
 #else
 inline const QString runKey = QStringLiteral("HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run");
 
+inline bool matchesBackgroundEntry(const QString &command)
+{
+    if (command.isEmpty()) return false;
+    int count = 0;
+    auto argv = CommandLineToArgvW(reinterpret_cast<LPCWSTR>(command.utf16()), &count);
+    if (!argv) return false;
+    const bool matches = count >= 2
+        && QDir::fromNativeSeparators(QString::fromWCharArray(argv[0])).compare(
+               QCoreApplication::applicationFilePath(), Qt::CaseInsensitive) == 0
+        && QString::fromWCharArray(argv[1]) == "--background";
+    LocalFree(argv);
+    return matches;
+}
+
+inline bool elevatedAdministrator(bool *known)
+{
+    *known = false;
+    HANDLE token;
+    TOKEN_ELEVATION elevation{};
+    DWORD returned = 0;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    const bool queried = GetTokenInformation(token, TokenElevation, &elevation, sizeof(elevation), &returned);
+    CloseHandle(token);
+    *known = queried;
+    if (!queried) return false;
+    return elevation.TokenIsElevated && IsUserAnAdmin();
+}
+
 inline bool relaunchAsAdministrator()
 {
     const auto exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath()).toStdWString();
@@ -97,7 +125,8 @@ inline bool enabled()
 #ifdef Q_OS_MACOS
     return QFileInfo::exists(agentPath()) && registered();
 #else
-    return QSettings(runKey, QSettings::NativeFormat).contains("MeetDesk") || startupTask("query") == 0;
+    return matchesBackgroundEntry(QSettings(runKey, QSettings::NativeFormat).value("MeetDesk").toString())
+        || startupTask("query") == 0;
 #endif
 }
 
@@ -164,7 +193,7 @@ inline bool setEnabled(bool enable, QString *error = nullptr)
             const auto exe = QDir::toNativeSeparators(QCoreApplication::applicationFilePath());
             run.setValue("MeetDesk", '"' + exe + "\" " + arguments);
             run.sync();
-            return run.status() == QSettings::NoError;
+            return run.status() == QSettings::NoError && matchesBackgroundEntry(run.value("MeetDesk").toString());
         }
         if (result != 0) return false;
     } else if (startupTask("disable", {}, error) != 0) return false;

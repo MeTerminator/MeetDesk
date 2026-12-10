@@ -649,6 +649,9 @@ fn run(vs: VideoService) -> ResultType<()> {
         log::info!("disable dxgi with option, fall back to gdi");
         c.set_gdi();
     }
+    #[cfg(windows)]
+    let helper_display = (last_portable_service_running && vs.source.is_monitor() && c.current == display_idx)
+        .then(|| display_service::get_display_info(display_idx)).flatten().map(|d| d.name);
     let mut video_qos = VIDEO_QOS.lock().unwrap();
     let mut spf = video_qos.spf();
     let mut quality = video_qos.ratio();
@@ -818,6 +821,12 @@ fn run(vs: VideoService) -> ResultType<()> {
             && !client_record && recorder.lock().unwrap().is_none()
             && !SCREENSHOTS.lock().unwrap().contains_key(&(vs.source, display_idx))
         {
+            #[cfg(windows)]
+            if let Some(name) = helper_display.as_ref().filter(|name| crate::meetdesk_sunshine::helper_frames::wanted(name)) {
+                if let Ok(scrap::Frame::PixelBuffer(buffer)) = c.frame(spf) {
+                    crate::meetdesk_sunshine::helper_frames::publish(name, &buffer);
+                }
+            }
             std::thread::sleep(std::time::Duration::from_millis(30));
             continue;
         }
@@ -830,6 +839,10 @@ fn run(vs: VideoService) -> ResultType<()> {
             Ok(frame) => {
                 repeat_encode_counter = 0;
                 if frame.valid() {
+                    #[cfg(windows)]
+                    if let (Some(name), scrap::Frame::PixelBuffer(buffer)) = (&helper_display, &frame) {
+                        crate::meetdesk_sunshine::helper_frames::publish(name, buffer);
+                    }
                     let screenshot_key = (vs.source, display_idx);
                     let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
                     if let Some(mut screenshot) = screenshot {

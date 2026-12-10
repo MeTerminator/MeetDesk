@@ -343,6 +343,11 @@ impl SharedMemory {
     }
 }
 
+// One producer in the desktop helper and one reader at a time under the host SHMEM lock.
+fn capture_frame_ready(shmem: &SharedMemory) -> &std::sync::atomic::AtomicI32 {
+    unsafe { &*shmem.as_ptr().add(ADDR_CAPTURE_FRAME_COUNTER).cast() }
+}
+
 mod utils {
     use core::slice;
     use std::mem::size_of;
@@ -377,17 +382,6 @@ mod utils {
             } else {
                 false
             }
-        }
-    }
-
-    #[inline]
-    pub fn counter_equal(counter: *const u8) -> bool {
-        unsafe {
-            let wptr = counter;
-            let rptr = counter.add(size_of::<i32>());
-            let iw = ptr_to_i32(wptr);
-            let ir = ptr_to_i32(rptr);
-            iw == ir
         }
     }
 
@@ -584,7 +578,6 @@ pub mod server {
         let mut last_current_display = usize::MAX;
         let mut last_timeout_ms: i32 = 33;
         let mut spf = Duration::from_millis(last_timeout_ms as _);
-        let mut first_frame_captured = false;
         let mut dxgi_failed_times = 0;
         let mut display_width = 0;
         let mut display_height = 0;
@@ -624,7 +617,6 @@ pub mod server {
                         Ok(mut v) => {
                             c = {
                                 last_current_display = current_display;
-                                first_frame_captured = false;
                                 if dxgi_failed_times > MAX_DXGI_FAIL_TIME {
                                     dxgi_failed_times = 0;
                                     v.set_gdi();
@@ -664,11 +656,10 @@ pub mod server {
                         spf = Duration::from_millis(timeout_ms as _);
                     }
                 }
-                if first_frame_captured {
-                    if !utils::counter_equal(shmem.as_ptr().add(ADDR_CAPTURE_FRAME_COUNTER)) {
-                        std::thread::sleep(std::time::Duration::from_millis(1));
-                        continue;
-                    }
+                let ready = capture_frame_ready(&shmem);
+                if ready.load(std::sync::atomic::Ordering::Acquire) != 0 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                    continue;
                 }
                 match c.as_mut().map(|f| f.frame(spf)) {
                     Some(Ok(f)) => match f {
@@ -687,6 +678,7 @@ pub mod server {
                             utils::set_frame_info(
                                 &shmem,
                                 FrameInfo {
+                                    display: last_current_display,
                                     length: f.data().len(),
                                     width: display_width,
                                     height: display_height,
@@ -694,8 +686,7 @@ pub mod server {
                             );
                             shmem.write(ADDR_CAPTURE_FRAME, f.data());
                             shmem.write(ADDR_CAPTURE_WOULDBLOCK, &utils::i32_to_vec(TRUE));
-                            utils::increase_counter(shmem.as_ptr().add(ADDR_CAPTURE_FRAME_COUNTER));
-                            first_frame_captured = true;
+                            ready.store(1, std::sync::atomic::Ordering::Release);
                             dxgi_failed_times = 0;
                         }
                         Frame::Texture(_) => {
@@ -1198,6 +1189,8 @@ pub mod client {
     }
 
     pub struct CapturerPortable {
+        pixels: Vec<u8>,
+        display: usize,
         width: usize,
         height: usize,
     }
@@ -1209,13 +1202,6 @@ pub mod client {
         {
             let mut option = SHMEM.lock().unwrap();
             if let Some(shmem) = option.as_mut() {
-                unsafe {
-                    libc::memset(
-                        shmem.as_ptr().add(ADDR_CURSOR_PARA) as _,
-                        0,
-                        shmem.len().saturating_sub(ADDR_CURSOR_PARA) as _,
-                    );
-                }
                 utils::set_para(
                     shmem,
                     CapturerPara {
@@ -1233,7 +1219,7 @@ pub mod client {
                     height = display.height();
                 }
             }
-            CapturerPortable { width, height }
+            CapturerPortable { pixels: Vec::new(), display: current_display, width, height }
         }
     }
 
@@ -1258,11 +1244,13 @@ pub mod client {
                         },
                     );
                 }
-                if utils::counter_ready(base.add(ADDR_CAPTURE_FRAME_COUNTER)) {
+                let ready = capture_frame_ready(shmem);
+                if ready.load(std::sync::atomic::Ordering::Acquire) != 0 {
                     let frame_info_ptr = shmem.as_ptr().add(ADDR_CAPTURE_FRAME_INFO);
                     let frame_info = frame_info_ptr as *const FrameInfo;
                     let frame_len = (*frame_info).length;
                     if !is_valid_capture_frame_length(shmem.len(), frame_len) {
+                        ready.store(0, std::sync::atomic::Ordering::Release);
                         log::error!(
                             "Portable service frame length exceeds shared memory capacity: frame_len={}, shmem_len={}, frame_addr={}",
                             frame_len,
@@ -1274,14 +1262,15 @@ pub mod client {
                             "invalid portable service frame length".to_string(),
                         ));
                     }
-                    if (*frame_info).width != self.width || (*frame_info).height != self.height {
-                        log::info!(
+                    if (*frame_info).display != self.display || (*frame_info).width != self.width || (*frame_info).height != self.height {
+                        log::debug!(
                             "skip frame, ({},{}) != ({},{})",
                             (*frame_info).width,
                             (*frame_info).height,
                             self.width,
                             self.height,
                         );
+                        ready.store(0, std::sync::atomic::Ordering::Release);
                         return Err(std::io::Error::new(
                             std::io::ErrorKind::WouldBlock,
                             "wouldblock error".to_string(),
@@ -1289,8 +1278,11 @@ pub mod client {
                     }
                     let frame_ptr = base.add(ADDR_CAPTURE_FRAME);
                     let data = slice::from_raw_parts(frame_ptr, frame_len);
+                    self.pixels.clear();
+                    self.pixels.extend_from_slice(data);
+                    ready.store(0, std::sync::atomic::Ordering::Release);
                     Ok(Frame::PixelBuffer(PixelBuffer::with_BGRA(
-                        data,
+                        &self.pixels,
                         self.width,
                         self.height,
                     )))
@@ -1599,6 +1591,7 @@ pub struct CapturerPara {
 
 #[repr(C)]
 pub struct FrameInfo {
+    display: usize,
     length: usize,
     width: usize,
     height: usize,

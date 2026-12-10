@@ -68,7 +68,7 @@ sudo apt install build-essential cmake clang nasm libclang-dev pkg-config protob
 
 登录时勾选「保存账号和密码」，下次启动客户端时会自动登录，网络暂时不可用时会自动重试。主界面的「退出登录」会结束当前登录，已保存的凭据可继续使用。要移除已保存的凭据，取消勾选后登录一次。
 
-macOS 和 Windows 关闭主窗口后仍可按原有共享权限接受远程连接。点击 macOS Dock 或菜单栏图标、Windows 系统托盘图标可恢复窗口。在应用菜单或托盘菜单选择「退出 MeetDesk」可结束后台运行。「设置 → 常规 → 开机自启动」会在当前用户登录系统后后台启动客户端；已保存账号和密码时，客户端会尝试自动登录。
+macOS 和 Windows 关闭主窗口后仍可按原有共享权限接受远程连接。点击 macOS Dock 或菜单栏图标、Windows 系统托盘图标可恢复窗口。在应用菜单或托盘菜单选择「退出 MeetDesk」可结束后台运行。「设置 → 常规 → 开机自启动」会在当前用户登录系统后后台启动客户端；已保存账号和密码时，客户端会尝试自动登录。Windows 便携版在每次登录时请求 UAC 授权，确认后以管理员身份启动，取消则跳过本次后台启动。
 
 macOS 唤醒后会重新检查网络路径和本机在线状态。网络恢复后，客户端会重新连接，并恢复本次登录期间已开启的同账号访问。如果服务器已撤销当前会话，需要重新登录。
 
@@ -210,6 +210,16 @@ macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。�
 3. 可在会话窗口的「控制中心 → 更多 → 远控内核」手动切换。切换内核时保留当前窗口和显示器。切换显示器时，RustDesk 立即开始发送目标屏幕，Moonlight 首帧就绪后在原窗口接续。组件缺失、启动失败或串流中断时，MeetDesk 使用 RustDesk。点击会话标题栏的信号图标可查看当前内核及详细统计。
 
 注销、关闭被控端访问、移除设备或结束会话会关闭受该会话管理的串流。Sunshine 的串流端口仅绑定本机回环地址，管理页及设备发现已从运行流程移除。
+
+## Windows 安装版
+
+Windows x64 安装版使用 MSI。双击安装并确认 Windows 授权后，可以从开始菜单打开 MeetDesk，也可以在「设置 → 应用 → 已安装的应用」中卸载。程序安装到 64 位 Program Files 下的 MeetDesk 目录，账号和设备配置保存在当前用户的配置目录。便携版同级的 `data/` 不会自动迁入。安装程序本身不启用自启动。
+
+发布时先通过现有 Windows 打包流程生成客户端 ZIP，再在安装了 msitools（含 `wixl`）的构建机上运行以下命令。版本号应与客户端发布版本一致，升级发布时递增。
+
+```sh
+python3 tools/package-windows-installer.py dist/MeetDesk-Portable-windows.zip --version 0.2.0
+```
 
 ## Windows 便携版
 

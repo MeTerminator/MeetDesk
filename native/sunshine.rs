@@ -13,7 +13,13 @@ use hbb_common::{
 
 use crate::meetdesk_moonlight_relay::{endpoint, Relay, Sender, VideoQueueBytes, TCP, UDP};
 
+#[cfg(any(windows, test))]
+#[path = "sunshine_frames.rs"]
+pub(crate) mod helper_frames;
+
 pub(super) struct Host {
+    #[cfg(windows)]
+    bridge: Option<helper_frames::Bridge>,
     debug_offset: u64,
     pub(super) debug_profile: Option<(u32, u32, u32)>,
     offer: MeetdeskStreamOffer,
@@ -25,6 +31,7 @@ impl Host {
     pub(super) async fn start(
         id: u32,
         display: String,
+        _grant_id: String,
         hdr: bool,
         batch_video: bool,
         gamepad: bool,
@@ -56,11 +63,22 @@ impl Host {
         }
         #[cfg(windows)]
         command.creation_flags(winapi::um::winbase::CREATE_NO_WINDOW);
+        #[cfg(windows)]
+        let listener = if crate::platform::is_elevated(None).unwrap_or(false) && !crate::platform::is_root() {
+            helper_frames::Bridge::listen().map_err(|e| hbb_common::log::warn!("Desktop capture pipe: {e}")).ok()
+        } else { None };
+        #[cfg(windows)]
+        if let Some((name, _)) = &listener {
+            command.env("MEETDESK_CAPTURE_PIPE", name)
+                .env("MEETDESK_CAPTURE_HOST_PID", std::process::id().to_string());
+        } else {
+            command.env_remove("MEETDESK_CAPTURE_PIPE");
+        }
         let mut process = command
             .env("MEETDESK_SUNSHINE_DATA", data.path())
             .env("MEETDESK_SUNSHINE_SESSION", &token)
             .env("MEETDESK_LIVE_500_KBPS", "1")
-            .env("MEETDESK_SUNSHINE_DISPLAY", display)
+            .env("MEETDESK_SUNSHINE_DISPLAY", &display)
             .env("MEETDESK_TOUCHSCREEN", if touchscreen { "1" } else { "0" })
             .env("MEETDESK_GAMEPAD", if gamepad { "1" } else { "0" })
             .env("MEETDESK_VIDEO_HDR", if hdr { "1" } else { "0" })
@@ -69,6 +87,11 @@ impl Host {
             .stdin(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
+
+        #[cfg(windows)]
+        let bridge = listener.and_then(|(_, pipe)| {
+            process.id().map(|pid| helper_frames::Bridge::start(pipe, pid, display, _grant_id))
+        });
 
         let certificate = time::timeout(Duration::from_secs(40), async {
             let cert_path = data.path().join("credentials/cacert.pem");
@@ -91,6 +114,8 @@ impl Host {
         .await??;
         let relay = Relay::host(address, id, output, batch_video).await?;
         Ok(Self {
+            #[cfg(windows)]
+            bridge,
             offer: MeetdeskStreamOffer {
                 id,
                 port: address.port().into(),
@@ -106,6 +131,11 @@ impl Host {
             relay,
             process: Some((process, data)),
         })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn helper_delivered(&self) -> bool {
+        self.bridge.as_ref().is_some_and(|bridge| bridge.delivered())
     }
 
     pub(super) fn debug_frames(&mut self) -> Option<[f64; 3]> {
@@ -151,6 +181,8 @@ impl Host {
             .and_then(|(process, _)| process.stdin.as_mut())
             .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
         if let Some(name) = display.filter(|s| !s.is_empty() && !s.contains(['\r', '\n'])) {
+            #[cfg(windows)]
+            if let Some(bridge) = &self.bridge { bridge.select(name); }
             stdin.write_all(format!("display {name}\n").as_bytes()).await?;
         }
         let command = if profile.width >= 2 && profile.height >= 2

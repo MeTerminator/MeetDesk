@@ -15,6 +15,7 @@
 #include <winrt/windows.graphics.capture.h>
 
 // local includes
+#include "meetdesk_capture_pipe.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
 #include "src/video.h"
@@ -604,6 +605,9 @@ namespace platf::dxgi {
   class duplication_t {
   public:
     dup_t dup;  ///< Desktop Duplication capture session.
+    meetdesk_capture_pipe helper;
+    display_base_t *helper_display {};
+    std::chrono::steady_clock::time_point next_native_probe {};
     bool report_updates {};
     std::chrono::steady_clock::time_point update_sample_start {};
     unsigned desktop_images {}, merged_updates {}, pointer_only {};

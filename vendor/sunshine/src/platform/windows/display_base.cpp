@@ -65,6 +65,21 @@ namespace platf::dxgi {
     // Capture format will be determined from the first call to AcquireNextFrame()
     display->capture_format = DXGI_FORMAT_UNKNOWN;
 
+    auto open_helper = [&](HRESULT status) {
+      if (!meetdesk_capture_pipe::available(status)) return false;
+      DXGI_OUTPUT_DESC desc {};
+      if (FAILED(display->output->GetDesc(&desc)) || !helper.open(utf_utils::to_utf8(desc.DeviceName))) return false;
+      // The helper has already rotated its BGRA pixels into desktop coordinates.
+      helper_display = display;
+      display->display_rotation = DXGI_MODE_ROTATION_IDENTITY;
+      display->width_before_rotation = display->width;
+      display->height_before_rotation = display->height;
+      display->display_refresh_rate = {30, 1};
+      display->display_refresh_rate_rounded = 30;
+      BOOST_LOG(info) << "Using MeetDesk desktop helper for this display";
+      return true;
+    };
+
     // FIXME: Duplicate output on RX580 in combination with DOOM (2016) --> BSOD
     {
       // IDXGIOutput5 is optional, but can provide improved performance and wide color support
@@ -94,6 +109,7 @@ namespace platf::dxgi {
         // with mode changes and we don't want to accidentally fall back to suboptimal capture if
         // we get unlucky and succeed below.
         if (FAILED(status)) {
+          if (open_helper(status)) return 0;
           BOOST_LOG(warning) << "DuplicateOutput1 Failed [0x"sv << util::hex(status).to_string_view() << ']';
           return -1;
         }
@@ -151,6 +167,27 @@ namespace platf::dxgi {
       return capture_status;
     }
 
+    if (helper.active()) {
+      auto now = std::chrono::steady_clock::now();
+      if (now >= next_native_probe) {
+        next_native_probe = now + 1s;
+        output1_t output;
+        dup_t probe;
+        syncThreadDesktop();
+        if (SUCCEEDED(helper_display->output->QueryInterface(IID_IDXGIOutput1, (void **) &output)) &&
+            SUCCEEDED(output->DuplicateOutput(helper_display->device.get(), &probe))) {
+          return capture_e::reinit;
+        }
+      }
+      auto result = helper.next(helper_display->device.get(), helper_display->width, helper_display->height, res_p);
+      if (result == S_FALSE) return capture_e::timeout;
+      if (FAILED(result)) return capture_e::reinit;
+      frame_info = {};
+      frame_info.AccumulatedFrames = 1;
+      QueryPerformanceCounter(&frame_info.LastPresentTime);
+      return capture_e::ok;
+    }
+
     auto status = dup->AcquireNextFrame(timeout.count(), &frame_info, res_p);
 
     if (report_updates && (status == S_OK || status == DXGI_ERROR_WAIT_TIMEOUT)) {
@@ -190,6 +227,7 @@ namespace platf::dxgi {
       case DXGI_ERROR_WAIT_TIMEOUT:
         return capture_e::timeout;
       case WAIT_ABANDONED:
+      case E_ACCESSDENIED:
       case DXGI_ERROR_ACCESS_LOST:
       case DXGI_ERROR_ACCESS_DENIED:
         return capture_e::reinit;
@@ -223,6 +261,8 @@ namespace platf::dxgi {
         return capture_e::ok;
 
       case DXGI_ERROR_ACCESS_LOST:
+      case DXGI_ERROR_ACCESS_DENIED:
+      case E_ACCESSDENIED:
         return capture_e::reinit;
 
       default:
@@ -483,7 +523,7 @@ namespace platf::dxgi {
       }
 
       status = output1->DuplicateOutput((IUnknown *) device.get(), &dup);
-      if (SUCCEEDED(status)) {
+      if (SUCCEEDED(status) || meetdesk_capture_pipe::available(status)) {
         return true;
       }
 

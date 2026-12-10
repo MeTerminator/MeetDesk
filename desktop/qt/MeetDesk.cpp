@@ -1054,7 +1054,7 @@ private:
         const auto initialStartup = startup->checkState();
         generalLayout->addWidget(startup);
 #ifdef Q_OS_WIN
-        generalLayout->addWidget(plainLabel("登录 Windows 后以管理员身份在后台启动。请在系统提示时确认授权。已保存账号和密码时会自动登录。"));
+        generalLayout->addWidget(plainLabel("每次登录 Windows 后，确认 UAC 提示即可让 MeetDesk 以管理员身份在后台启动。取消授权会跳过本次启动。已保存账号和密码时会自动登录。"));
 #else
         generalLayout->addWidget(plainLabel("登录系统后在后台启动。已保存账号和密码时会自动登录。"));
 #endif
@@ -1414,8 +1414,13 @@ int main(int argc, char **argv)
     const bool sessionMode = arguments.value(0) == "--meetdesk-session";
 #ifdef Q_OS_WIN
     // Both the logon task and legacy Run entries pass --background.
-    if (!sessionMode && arguments.contains("--background") && !IsUserAnAdmin())
-        return DesktopStartup::relaunchAsAdministrator() ? 0 : 1;
+    if (!sessionMode && arguments.contains("--background")) {
+        bool known = false;
+        if (!DesktopStartup::elevatedAdministrator(&known)) {
+            if (!known) return 1;
+            return DesktopStartup::relaunchAsAdministrator() ? 0 : 1;
+        }
+    }
 #endif
     if (arguments == QStringList{"--diagnostics-json"}) {
         QJsonArray screens;
@@ -1498,8 +1503,7 @@ int main(int argc, char **argv)
     // Upgrade an existing login entry only when this installation was launched in the background.
     if (background) {
         const auto legacy = QSettings(DesktopStartup::runKey, QSettings::NativeFormat).value("MeetDesk").toString();
-        const auto prefix = '"' + QDir::toNativeSeparators(app.applicationFilePath()) + "\" ";
-        if (legacy.startsWith(prefix, Qt::CaseInsensitive))
+        if (DesktopStartup::matchesBackgroundEntry(legacy))
             QTimer::singleShot(0, &window, [] { DesktopStartup::setEnabled(true); });
     }
 #endif

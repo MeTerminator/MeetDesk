@@ -71,6 +71,7 @@ replace("Cargo.toml", '[dependencies]\n', '[dependencies]\ntempfile = "=3.10.1"\
 replace("Cargo.lock", ' "termios 0.3.3",\n "tiny-skia",', ' "tempfile",\n "termios 0.3.3",\n "tiny-skia",')
 write("src/account_http.rs", "use hbb_common::anyhow;\n" + (root / "src/account_http.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_debug.rs", (root / "native/session_debug.rs").read_text(encoding="utf-8"))
+write("src/sunshine_frames.rs", (root / "native/windows/sunshine_frames.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_sunshine.rs", (root / "native/sunshine.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_video_profile.rs", (root / "native/video_profile.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight.rs", (root / "native/moonlight.rs").read_text(encoding="utf-8"))
@@ -400,7 +401,11 @@ replace(
         let mut wake_attempted = false;
         let mut start_menu = hbb_common::tokio::task::JoinSet::<String>::new();
         #[cfg(windows)]
+        let sunshine_runs_as_system = crate::platform::windows::is_root();
+        #[cfg(windows)]
         let mut meetdesk_secure_desktop = false;
+        #[cfg(windows)]
+        let mut secure_since = None;
         let (tx_input, _rx_input) = std_mpsc::channel();""",
 )
 replace(
@@ -409,8 +414,17 @@ replace(
     """                    #[cfg(windows)]
                     conn.portable_check();
                     #[cfg(windows)]
-                    if conn.meetdesk_stream_supported {
-                        let secure = crate::platform::windows::is_logon_screen();
+                    // The embedded Sunshine child inherits this host's process token.
+                    // A LocalSystem DXGI capturer can follow desktop switches itself.
+                    if conn.meetdesk_stream_supported && !sunshine_runs_as_system {
+                        let desktop_changed = crate::platform::windows::desktop_changed() || crate::platform::windows::is_logon_screen();
+                        if !desktop_changed { secure_since = None; }
+                        let secure = desktop_changed && {
+                            let since = secure_since.get_or_insert_with(std::time::Instant::now);
+                            !crate::portable_service::client::running()
+                                || (!stream_host.as_ref().is_some_and(|host| host.helper_delivered())
+                                    && since.elapsed() >= std::time::Duration::from_secs(8))
+                        };
                         if secure != meetdesk_secure_desktop {
                             meetdesk_secure_desktop = secure;
                             if secure {
@@ -509,11 +523,12 @@ replace(
                                                     let batch_video = request.batch_video;
                                                     let control = conn.meetdesk_grant.as_ref()
                                                         .is_some_and(|g| g.mode == crate::meetdesk_protocol::Mode::Control);
+                                                    let grant_id = conn.meetdesk_grant.as_ref().unwrap().id.clone();
                                                     let gamepad = control && request.gamepad;
                                                     let touchscreen = control && request.touchscreen;
                                                     stream_start.spawn(async move {
                                                         let result = match display {
-                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, hdr, batch_video, gamepad, touchscreen, output).await,
+                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, grant_id, hdr, batch_video, gamepad, touchscreen, output).await,
                                                             None => Err(std::io::Error::other("selected display is unavailable")),
                                                         };
                                                         (id, result)
