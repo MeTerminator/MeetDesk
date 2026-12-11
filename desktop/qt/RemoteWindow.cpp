@@ -1277,10 +1277,11 @@ private:
     // Remote dimensions are pixels. Qt sizes windows in device-independent units.
     const auto dpr = devicePixelRatioF();
     const QSize local = display->geometry().size();
-    const QSize localPixels = (QSizeF(local) * dpr).toSize();
+    constexpr qreal screenFraction = 0.8;
+    const QSizeF threshold = (QSizeF(local) * dpr) * screenFraction;
     QSize viewport;
-    if (remote.width() > localPixels.width() || remote.height() > localPixels.height()) {
-      const int width = qMin(qRound(local.width() * 0.8), limit.width());
+    if (remote.width() > threshold.width() || remote.height() > threshold.height()) {
+      const int width = qMin(qRound(local.width() * screenFraction), limit.width());
       viewport = remote.scaled(width, limit.height(), Qt::KeepAspectRatio);
     } else {
       viewport = (QSizeF(remote) / dpr).toSize();
