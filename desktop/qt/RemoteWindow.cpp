@@ -47,6 +47,7 @@
 #include <QPushButton>
 #include <QRect>
 #include <QRectF>
+#include <QScreen>
 #include <QSet>
 #include <QSettings>
 #include <QSignalBlocker>
@@ -878,6 +879,10 @@ protected:
     status->hide();
     const bool resized = screen->frame.size() != image.size();
     screen->frame.swap(image);
+    if (initialSizePending && !screen->frame.isNull()) {
+      initialSizePending = false;
+      fitInitialViewport();
+    }
     recycleFrame(std::move(image));
     if (resized) applyRemoteCursor();
     screen->update();
@@ -1250,6 +1255,34 @@ protected:
   }
 
 private:
+  bool initialSizePending = true;
+
+  void fitInitialViewport()
+  {
+    if (isMaximized() || isFullScreen() || !QWidget::screen())
+      return;
+
+    // Measure the toolbar and borders after the connection status has disappeared.
+    layout()->activate();
+    centralWidget()->layout()->activate();
+    const QRect available = QWidget::screen()->availableGeometry();
+    const QSize chrome = size() - screen->size();
+    const QSize decorations = frameGeometry().size() - size();
+    const QSize limit = available.size() - decorations - chrome;
+    if (limit.isEmpty())
+      return;
+
+    const QSize remote = screen->remote.isEmpty() ? screen->frame.size() : screen->remote.size();
+    const QSize viewport = remote.scaled(qMin(screen->width(), limit.width()), limit.height(),
+                                         Qt::KeepAspectRatio);
+    const QSize target = viewport + chrome;
+    setMinimumSize(minimumSize().boundedTo(target).expandedTo(minimumSizeHint()));
+    resize(target);
+    const QRect bounds = frameGeometry();
+    move(qBound(available.left(), bounds.left(), qMax(available.left(), available.right() - bounds.width() + 1)),
+         qBound(available.top(), bounds.top(), qMax(available.top(), available.bottom() - bounds.height() + 1)));
+  }
+
   void applyRemoteCursor()
   {
     if (!screen || viewOnly)

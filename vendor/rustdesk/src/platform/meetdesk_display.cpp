@@ -256,7 +256,15 @@ LRESULT CALLBACK curtainProc(HWND hwnd, UINT msg, WPARAM w, LPARAM l) {
         FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
         SetTextColor(dc, RGB(255,255,255));
         SetBkMode(dc, TRANSPARENT);
+        const LONG shortSide = (std::min)(rect.right - rect.left, rect.bottom - rect.top);
+        const int fontHeight = (std::max)(1L, shortSide / 10);
+        HFONT font = CreateFontW(-fontHeight, 0, 0, 0, FW_BOLD, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY,
+            DEFAULT_PITCH, L"Microsoft YaHei UI");
+        HGDIOBJ previous = font ? SelectObject(dc, font) : nullptr;
         DrawTextW(dc, L"MeetDesk \u8fdc\u7a0b\u4e2d", -1, &rect, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        if (previous) SelectObject(dc, previous);
+        if (font) DeleteObject(font);
         EndPaint(hwnd, &ps);
         return 0;
     }
