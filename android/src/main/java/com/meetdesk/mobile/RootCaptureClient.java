@@ -28,6 +28,8 @@ final class RootCaptureClient implements AutoCloseable {
         void onFrame(byte[] data, long ptsMs, boolean key);
 
         void onError(String message);
+
+        default void onPrivacyState(boolean active, String error) {}
     }
 
     private static final String[] SU_PATHS = {
@@ -239,6 +241,12 @@ final class RootCaptureClient implements AutoCloseable {
                         if (!closed) listener.onError(msg);
                         return;
                     }
+                    case RootHostDaemon.MSG_PRIVACY_STATE: {
+                        boolean active = (in.readUnsignedByte() & 1) != 0;
+                        String error = in.readUTF();
+                        if (!closed) listener.onPrivacyState(active, error);
+                        break;
+                    }
                     default:
                         throw new IOException("未知 Root 守护进程消息类型: " + type);
                 }
@@ -283,6 +291,14 @@ final class RootCaptureClient implements AutoCloseable {
 
     void requestRefreshCapture() {
         send(o -> o.writeByte(RootHostDaemon.CMD_REFRESH_CAPTURE));
+    }
+
+    void setPrivacy(boolean enabled) {
+        send(
+                o -> {
+                    o.writeByte(RootHostDaemon.CMD_PRIVACY);
+                    o.writeByte(enabled ? 1 : 0);
+                });
     }
 
     void sendTouch(int action, float x, float y) {

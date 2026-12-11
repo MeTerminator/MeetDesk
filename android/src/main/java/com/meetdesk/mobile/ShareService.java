@@ -57,6 +57,7 @@ public final class ShareService extends Service implements HostTransport.Screen 
     private volatile MediaCodec encoder;
     private volatile HostTransport host;
     private volatile boolean rootMode;
+    private volatile boolean privacyActive;
     private volatile RootCaptureClient rootClient;
     private PowerManager.WakeLock wakeLock;
     private BroadcastReceiver screenReceiver;
@@ -90,6 +91,18 @@ public final class ShareService extends Service implements HostTransport.Screen 
                 .setOnlyAlertOnce(true)
                 .setSmallIcon(android.R.drawable.ic_menu_view)
                 .setOngoing(true);
+        if (rootMode) {
+            PendingIntent togglePrivacy =
+                    PendingIntent.getService(
+                            this,
+                            3,
+                            new Intent(this, ShareService.class).setAction("privacy"),
+                            PendingIntent.FLAG_IMMUTABLE);
+            notice.addAction(
+                    new Notification.Action.Builder(
+                                    null, privacyActive ? "关闭防窥" : "开启防窥", togglePrivacy)
+                            .build());
+        }
         if (inputEnabled) {
             PendingIntent viewOnly = PendingIntent.getService(this, 2,
                     new Intent(this, ShareService.class).setAction("viewOnly"), PendingIntent.FLAG_IMMUTABLE);
@@ -113,6 +126,12 @@ public final class ShareService extends Service implements HostTransport.Screen 
             setState(state);
             getSystemService(NotificationManager.class).notify(1, notification());
             return START_NOT_STICKY;
+        }
+        if ("privacy".equals(intent.getAction())) {
+            if (rootMode && !stopped) {
+                requestPrivacy(!privacyActive);
+            }
+            return rootMode ? START_REDELIVER_INTENT : START_NOT_STICKY;
         }
         if (projection != null || rootClient != null)
             return rootMode ? START_REDELIVER_INTENT : START_NOT_STICKY;
@@ -347,6 +366,28 @@ public final class ShareService extends Service implements HostTransport.Screen 
                             public void onError(String message) {
                                 errorHolder[0] = message;
                             }
+
+                            @Override
+                            public void onPrivacyState(boolean active, String error) {
+                                privacyActive = active;
+                                HostTransport transport = holder[0];
+                                if (transport != null && !stopped) {
+                                    transport.notifyPrivacyState(active, error);
+                                }
+                                main.post(
+                                        () -> {
+                                            if (stopped) return;
+                                            getSystemService(NotificationManager.class)
+                                                    .notify(1, notification());
+                                            if (error != null && !error.isEmpty()) {
+                                                android.widget.Toast.makeText(
+                                                                ShareService.this,
+                                                                "防窥模式切换失败：" + error,
+                                                                android.widget.Toast.LENGTH_LONG)
+                                                        .show();
+                                            }
+                                        });
+                            }
                         });
                 activeClient.close();
                 if (rootClient == activeClient) rootClient = null;
@@ -412,6 +453,23 @@ public final class ShareService extends Service implements HostTransport.Screen 
 
     public boolean acceptsInput() {
         return inputEnabled && !stopped;
+    }
+
+    @Override
+    public boolean privacySupported() {
+        return rootMode && rootClient != null && !stopped;
+    }
+
+    @Override
+    public boolean privacyActive() {
+        return privacyActive;
+    }
+
+    @Override
+    public void requestPrivacy(boolean enabled) {
+        if (!rootMode) return;
+        RootCaptureClient client = rootClient;
+        if (client != null) client.setPrivacy(enabled);
     }
 
     public synchronized void key(hbb.MessageOuterClass.KeyEvent event) {
@@ -557,6 +615,10 @@ public final class ShareService extends Service implements HostTransport.Screen 
         }
         if (host != null) host.close();
         if (rootClient != null) {
+            if (privacyActive) {
+                rootClient.setPrivacy(false);
+                privacyActive = false;
+            }
             rootClient.close();
             rootClient = null;
         }

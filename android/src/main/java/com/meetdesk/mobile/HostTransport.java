@@ -39,6 +39,16 @@ final class HostTransport implements AutoCloseable {
         void status(String status);
 
         void stop(String reason);
+
+        default boolean privacySupported() {
+            return false;
+        }
+
+        default boolean privacyActive() {
+            return false;
+        }
+
+        default void requestPrivacy(boolean enabled) {}
     }
 
     private final Account account;
@@ -399,10 +409,16 @@ final class HostTransport implements AutoCloseable {
                             .setScale(1)
                             .setOnline(true)
                             .build();
+            String additions =
+                    screen.privacySupported()
+                            ? "{\"meetdesk_download_offsets\":true,\"meetdesk_privacy_curtain\":true,\"meetdesk_super_active\":"
+                                    + screen.privacyActive()
+                                    + "}"
+                            : "{\"meetdesk_download_offsets\":true}";
             PeerInfo info =
                     PeerInfo.newBuilder()
                             .setPlatform("Android")
-                            .setPlatformAdditions("{\"meetdesk_download_offsets\":true}")
+                            .setPlatformAdditions(additions)
                             .setMeetdeskWakeSupported(control)
                             .setHostname(android.os.Build.MODEL)
                             .setUsername("Android")
@@ -519,6 +535,16 @@ final class HostTransport implements AutoCloseable {
                         if (disable != 0) audioEnabled = disable != 2;
                     }
                     if (video && m.hasMisc() && m.getMisc().hasRefreshVideo()) screen.keyframe();
+                    if (control
+                            && m.hasMisc()
+                            && m.getMisc().hasToggleVirtualDisplay()
+                            && m.getMisc().getToggleVirtualDisplay().getDisplay() == -2) {
+                        if (screen.privacySupported()) {
+                            screen.requestPrivacy(m.getMisc().getToggleVirtualDisplay().getOn());
+                        } else {
+                            sendPrivacyError(wire, "防窥模式需要在安卓端启用 Root 权限共享");
+                        }
+                    }
                     if (channels != null && m.hasPortForwardChannel())
                         channels.handle(m.getPortForwardChannel());
                     if (files != null) files.handle(m);
@@ -533,6 +559,7 @@ final class HostTransport implements AutoCloseable {
             synchronized (this) {
                 if (viewer == wire) {
                     screen.endPointerInput();
+                    if (screen.privacyActive()) screen.requestPrivacy(false);
                     viewer = null;
                     sessionId = null;
                 }
@@ -561,6 +588,40 @@ final class HostTransport implements AutoCloseable {
                 && active != null
                 && SystemClock.elapsedRealtime() - verified < 6000
                 && find(active) != null;
+    }
+
+    void notifyPrivacyState(boolean active, String error) {
+        Wire wire = viewer;
+        if (wire == null || !live(sessionId)) return;
+        try {
+            if (error != null && !error.isEmpty()) {
+                sendPrivacyError(wire, error);
+                return;
+            }
+            wire.send(
+                    Message.newBuilder()
+                            .setMessageBox(
+                                    MessageBox.newBuilder()
+                                            .setMsgtype(
+                                                    active
+                                                            ? "meetdesk-super-on"
+                                                            : "meetdesk-super-off"))
+                            .build());
+        } catch (IOException ignored) {
+        }
+    }
+
+    private static void sendPrivacyError(Wire wire, String text) {
+        try {
+            wire.send(
+                    Message.newBuilder()
+                            .setMessageBox(
+                                    MessageBox.newBuilder()
+                                            .setMsgtype("meetdesk-virtual-display-error")
+                                            .setText(text))
+                            .build());
+        } catch (IOException ignored) {
+        }
     }
 
     void audio(byte[] data) {

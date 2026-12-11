@@ -44,6 +44,7 @@ public final class RootHostDaemon {
     static final int MSG_READY = 1;
     static final int MSG_FRAME = 2;
     static final int MSG_ERROR = 3;
+    static final int MSG_PRIVACY_STATE = 4;
 
     static final int CMD_KEYFRAME = 1;
     static final int CMD_TOUCH = 2;
@@ -51,6 +52,7 @@ public final class RootHostDaemon {
     static final int CMD_TEXT = 5;
     static final int CMD_STOP = 6;
     static final int CMD_REFRESH_CAPTURE = 7;
+    static final int CMD_PRIVACY = 8;
 
     private static final int VIRTUAL_DISPLAY_FLAG_PUBLIC = 1 << 0;
     private static final int VIRTUAL_DISPLAY_FLAG_SECURE = 1 << 2;
@@ -68,6 +70,11 @@ public final class RootHostDaemon {
     private volatile boolean stopped;
     private volatile boolean refreshRequested;
     private volatile long lastRefreshTriggerMs;
+    private volatile boolean privacyActive;
+    private volatile boolean privacyPowerModeUsed;
+    private volatile String privacyBacklightPath;
+    private volatile int savedBacklight = -1;
+    private volatile DataOutputStream activeOut;
     private volatile MediaCodec encoder;
     private volatile Object inputManager;
     private volatile Method injectInputMethod;
@@ -225,6 +232,7 @@ public final class RootHostDaemon {
             DataInputStream in =
                     new DataInputStream(new BufferedInputStream(socket.getInputStream()));
             out = new DataOutputStream(new BufferedOutputStream(socket.getOutputStream()));
+            activeOut = out;
 
             out.writeUTF(token);
             out.flush();
@@ -377,6 +385,13 @@ public final class RootHostDaemon {
             return 1;
         } finally {
             stopped = true;
+            if (privacyActive) {
+                try {
+                    applyPrivacyMode(false);
+                } catch (Throwable ignored) {
+                }
+            }
+            activeOut = null;
             try {
                 socket.close();
             } catch (IOException ignored) {
@@ -397,12 +412,18 @@ public final class RootHostDaemon {
         long lastOomMs = SystemClock.elapsedRealtime();
         long lastThawMs = lastOomMs;
         while (!stopped) {
-            SystemClock.sleep(400);
+            SystemClock.sleep(privacyActive ? 200 : 400);
             if (stopped) break;
+            if (privacyActive && !privacyPowerModeUsed && privacyBacklightPath != null) {
+                enforceZeroBacklight();
+            }
             int state = queryDisplayInfo().state;
             if (state != lastState) {
                 unfreezeAppProcess();
                 if (lastState != Display.STATE_ON && state == Display.STATE_ON) {
+                    if (privacyActive) {
+                        enforcePrivacyAfterWake();
+                    }
                     triggerRefresh();
                 }
                 lastState = state;
@@ -416,6 +437,122 @@ public final class RootHostDaemon {
                 applyProcessProtection(false);
                 lastOomMs = now;
             }
+        }
+    }
+
+    private synchronized void handlePrivacyCommand(boolean enabled) {
+        String error = "";
+        try {
+            applyPrivacyMode(enabled);
+        } catch (Throwable t) {
+            error = describeError(t);
+        }
+        DataOutputStream out = activeOut;
+        if (out != null && !stopped) {
+            try {
+                synchronized (out) {
+                    out.writeByte(MSG_PRIVACY_STATE);
+                    out.writeByte(privacyActive ? 1 : 0);
+                    out.writeUTF(error);
+                    out.flush();
+                }
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
+    private synchronized void applyPrivacyMode(boolean enabled) throws Exception {
+        if (enabled == privacyActive) return;
+        if (enabled) {
+            if (setDisplayPowerMode(0)) {
+                privacyPowerModeUsed = true;
+                privacyActive = true;
+                return;
+            }
+            String path = findBacklightBrightnessPath();
+            if (path == null) {
+                throw new IllegalStateException("未找到可用的屏幕电源或背光控制接口");
+            }
+            int current = readIntFile(path, -1);
+            int max = readIntFile(path.replace("/brightness", "/max_brightness"), 255);
+            savedBacklight = current > 0 ? current : Math.max(1, max / 3);
+            privacyBacklightPath = path;
+            privacyPowerModeUsed = false;
+            writeProcFileStrict(path, "0");
+            privacyActive = true;
+        } else {
+            boolean usedPowerMode = privacyPowerModeUsed;
+            String path = privacyBacklightPath;
+            int restore = savedBacklight;
+            privacyActive = false;
+            privacyPowerModeUsed = false;
+            privacyBacklightPath = null;
+            savedBacklight = -1;
+            if (usedPowerMode) {
+                setDisplayPowerMode(2);
+            } else if (path != null) {
+                int target = restore > 0 ? restore : 128;
+                writeProcFile(path, Integer.toString(target));
+            }
+        }
+    }
+
+    private void enforceZeroBacklight() {
+        String path = privacyBacklightPath;
+        if (path == null) return;
+        String current = readShortText(new java.io.File(path));
+        if (!"0".equals(current)) {
+            writeProcFile(path, "0");
+        }
+    }
+
+    private void enforcePrivacyAfterWake() {
+        if (privacyPowerModeUsed) {
+            setDisplayPowerMode(0);
+        } else {
+            enforceZeroBacklight();
+        }
+    }
+
+    private static boolean setDisplayPowerMode(int mode) {
+        try {
+            IBinder token = getPhysicalDisplayToken();
+            if (token == null) return false;
+            Class<?> sc = Class.forName("android.view.SurfaceControl");
+            Method setPower = sc.getMethod("setDisplayPowerMode", IBinder.class, int.class);
+            setPower.invoke(null, token, mode);
+            return true;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String findBacklightBrightnessPath() {
+        java.io.File backlightDir = new java.io.File("/sys/class/backlight");
+        java.io.File[] children = backlightDir.listFiles();
+        if (children != null) {
+            for (java.io.File child : children) {
+                java.io.File brightness = new java.io.File(child, "brightness");
+                if (brightness.isFile()) return brightness.getPath();
+            }
+        }
+        java.io.File legacy = new java.io.File("/sys/class/leds/lcd-backlight/brightness");
+        if (legacy.isFile()) return legacy.getPath();
+        return null;
+    }
+
+    private static int readIntFile(String path, int fallback) {
+        try {
+            String text = readShortText(new java.io.File(path));
+            return text.isEmpty() ? fallback : Integer.parseInt(text);
+        } catch (Throwable ignored) {
+            return fallback;
+        }
+    }
+
+    private static void writeProcFileStrict(String path, String value) throws IOException {
+        try (java.io.FileOutputStream fos = new java.io.FileOutputStream(path)) {
+            fos.write(value.getBytes(java.nio.charset.StandardCharsets.US_ASCII));
         }
     }
 
@@ -594,6 +731,9 @@ public final class RootHostDaemon {
                         return;
                     case CMD_REFRESH_CAPTURE:
                         triggerRefresh();
+                        break;
+                    case CMD_PRIVACY:
+                        handlePrivacyCommand(in.readUnsignedByte() != 0);
                         break;
                     default:
                         break;
