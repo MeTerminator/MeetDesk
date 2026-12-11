@@ -2759,6 +2759,8 @@ public final class MainActivity extends Activity {
                     () -> togglePointerMode(pointer));
             pointer.modeChanged = () -> {
                 toolbarTitle(mode, pointer.modeName());
+                setToolbarIcon(mode, pointer.trackpad ? R.drawable.toolbar_pointer : R.drawable.toolbar_touch,
+                        0xffb8d6ff);
                 String next = pointer.trackpad ? "屏幕触控" : "鼠标指针";
                 mode.setContentDescription(pointer.modeName() + "，点按切换到" + next);
                 mode.setTooltipText("切换到" + next);
@@ -2969,12 +2971,16 @@ public final class MainActivity extends Activity {
             int inset = Math.max(0, (b - t - toolbarButtonHeight()) / 2);
             button.setPadding(dp(2), inset + dp(4), dp(2), inset + dp(2));
         });
-        android.graphics.drawable.Drawable glyph = getDrawable(icon).mutate();
-        glyph.setTint(mode ? 0xffb8d6ff : menu ? Color.WHITE : 0xffd6e3f2);
-        glyph.setBounds(0, 0, dp(21), dp(21));
-        button.setCompoundDrawables(null, glyph, null, null);
+        setToolbarIcon(button, icon, mode ? 0xffb8d6ff : menu ? Color.WHITE : 0xffd6e3f2);
         bar.addView(button, new LinearLayout.LayoutParams(0, cellHeight, 1));
         return button;
+    }
+
+    private void setToolbarIcon(Button button, int icon, int tint) {
+        android.graphics.drawable.Drawable glyph = getDrawable(icon).mutate();
+        glyph.setTint(tint);
+        glyph.setBounds(0, 0, dp(21), dp(21));
+        button.setCompoundDrawables(null, glyph, null, null);
     }
 
     private void systemAction(DesktopSession active, int index) {

@@ -363,6 +363,11 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         view.setOnCapturedPointerListener(this::captured);
         view.setOnGenericMotionListener(this::handle);
         view.setOnTouchListener(this::handle);
+        viewport.portraitTrackpad = (source, event) -> {
+            if (!trackpad || !session.hostInputEnabled || view.getWidth() == 0 || view.getHeight() == 0) return false;
+            if (event.getActionMasked() == MotionEvent.ACTION_DOWN && !view.hasFocus()) view.requestFocus();
+            return trackpadTouch(source, event);
+        };
     }
 
     private void moveCursor(View view, float dx, float dy, int meta) {

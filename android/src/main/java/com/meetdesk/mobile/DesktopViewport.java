@@ -19,6 +19,7 @@ final class DesktopViewport extends FrameLayout {
     final SurfaceView video;
     java.util.function.Consumer<Boolean> captureChanged;
     java.util.function.DoubleConsumer zoomChanged;
+    OnTouchListener portraitTrackpad;
     boolean localGestures = true;
     private boolean watchMode;
     private int accessibleZoomPercent, accessibleActions;
@@ -222,6 +223,13 @@ final class DesktopViewport extends FrameLayout {
         if (ignoreGestureUntilDown) {
             if (action != MotionEvent.ACTION_DOWN) return true;
             ignoreGestureUntilDown = false;
+        }
+        if (!watchMode && portraitTrackpad != null
+                && getResources().getConfiguration().orientation == android.content.res.Configuration.ORIENTATION_PORTRAIT
+                && event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                && event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER
+                && portraitTrackpad.onTouch(this, event)) {
+            return true;
         }
         if (watchMode && action == MotionEvent.ACTION_DOWN && !hasFocus()) requestFocus();
         if (watchMode && event.isFromSource(InputDevice.SOURCE_MOUSE)) {
