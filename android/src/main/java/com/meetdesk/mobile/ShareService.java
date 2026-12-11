@@ -66,14 +66,8 @@ public final class ShareService extends Service implements HostTransport.Screen 
     private volatile boolean inputEnabled;
     private Thread audioThread;
     private float x, y, startX, startY;
-    private long pressed, nextWheelTime;
+    private long pressed;
     private Object pointerConnection;
-    private float pendingWheelX, pendingWheelY, wheelAnchorX, wheelAnchorY;
-    private boolean wheelScheduled;
-    private final Runnable sendWheel = this::sendWheelGesture;
-    private boolean scrollTouchActive;
-    private float scrollTouchX, scrollTouchY;
-    private final Runnable endScrollTouch = this::finishScrollTouchUp;
 
     private Notification notification() {
         String status = sharingStatus();
@@ -452,14 +446,6 @@ public final class ShareService extends Service implements HostTransport.Screen 
             RootCaptureClient client = rootClient;
             if (client == null || stopped) return;
             int mask = event.getMask();
-            if (mask == 3) {
-                if (pressed == 0) queueWheel(event.getX(), event.getY(), false);
-                return;
-            }
-            if (mask == 4) {
-                if (pressed == 0) handleRootTrackpadScroll(client, event.getX(), event.getY());
-                return;
-            }
             if (mask != 0 && mask != 9 && mask != 10) return;
             if (mask == 0 || event.getX() != 0 || event.getY() != 0) {
                 Point size = realSize();
@@ -478,8 +464,6 @@ public final class ShareService extends Service implements HostTransport.Screen 
                                         (event.getY() - (height - scale * size.y) / 2) / scale));
             }
             if (mask == 9) {
-                clearWheel();
-                finishScrollTouch(true);
                 startX = x;
                 startY = y;
                 pressed = SystemClock.elapsedRealtime();
@@ -500,14 +484,6 @@ public final class ShareService extends Service implements HostTransport.Screen 
         }
         if (input == null || stopped) return;
         int mask = event.getMask();
-        if (mask == 3) {
-            if (pressed == 0) queueWheel(event.getX(), event.getY(), false);
-            return;
-        }
-        if (mask == 4) {
-            if (pressed == 0) queueWheel(event.getX(), event.getY(), true);
-            return;
-        }
         // Only absolute movement and primary-button events carry touch coordinates.
         if (mask != 0 && mask != 9 && mask != 10) return;
         if (mask == 0 || event.getX() != 0 || event.getY() != 0) {
@@ -527,7 +503,6 @@ public final class ShareService extends Service implements HostTransport.Screen 
                                     (event.getY() - (height - scale * size.y) / 2) / scale));
         }
         if (mask == 9) {
-            clearWheel();
             startX = x;
             startY = y;
             pressed = SystemClock.elapsedRealtime();
@@ -538,103 +513,13 @@ public final class ShareService extends Service implements HostTransport.Screen 
         }
     }
 
-    private void handleRootTrackpadScroll(RootCaptureClient client, int dx, int dy) {
-        if (dx == 0 && dy == 0) return;
-        Point size = realSize();
-        float gain = Math.max(1.2f, getResources().getDisplayMetrics().density * 0.85f);
-        if (!scrollTouchActive) {
-            scrollTouchX = (x > 0 || y > 0) ? x : size.x * 0.5f;
-            scrollTouchY = (x > 0 || y > 0) ? y : size.y * 0.5f;
-            scrollTouchActive = true;
-            client.sendTouch(MotionEvent.ACTION_DOWN, scrollTouchX, scrollTouchY);
-        }
-        scrollTouchX = Math.max(0, Math.min(size.x - 1, scrollTouchX + dx * gain));
-        scrollTouchY = Math.max(0, Math.min(size.y - 1, scrollTouchY + dy * gain));
-        client.sendTouch(MotionEvent.ACTION_MOVE, scrollTouchX, scrollTouchY);
-        main.removeCallbacks(endScrollTouch);
-        main.postDelayed(endScrollTouch, 140);
-    }
-
-    private synchronized void finishScrollTouchUp() {
-        finishScrollTouch(false);
-    }
-
-    private void finishScrollTouch(boolean cancel) {
-        main.removeCallbacks(endScrollTouch);
-        if (!scrollTouchActive) return;
-        scrollTouchActive = false;
-        RootCaptureClient client = rootClient;
-        if (client != null && !stopped) {
-            client.sendTouch(
-                    cancel ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP,
-                    scrollTouchX,
-                    scrollTouchY);
-        }
-    }
-
-    private void queueWheel(int dx, int dy, boolean pixelDelta) {
-        if (dx == 0 && dy == 0) return;
-        Point size = realSize();
-        if (pixelDelta) {
-            float gain = Math.max(1.2f, getResources().getDisplayMetrics().density * 0.85f);
-            pendingWheelX += dx * gain;
-            pendingWheelY += dy * gain;
-        } else {
-            ViewConfiguration config = ViewConfiguration.get(this);
-            float hFactor = Math.max(config.getScaledHorizontalScrollFactor(), size.x * 0.14f);
-            float vFactor = Math.max(config.getScaledVerticalScrollFactor(), size.y * 0.14f);
-            pendingWheelX += dx * hFactor;
-            pendingWheelY += dy * vFactor;
-        }
-        wheelAnchorX = (x > 0 || y > 0) ? x : size.x * 0.5f;
-        wheelAnchorY = (x > 0 || y > 0) ? y : size.y * 0.5f;
-        if (!wheelScheduled) {
-            wheelScheduled = true;
-            main.postAtTime(sendWheel, Math.max(nextWheelTime, SystemClock.uptimeMillis()));
-        }
-    }
-
-    private synchronized void sendWheelGesture() {
-        wheelScheduled = false;
-        float dx = pendingWheelX, dy = pendingWheelY;
-        pendingWheelX = pendingWheelY = 0;
-        if (stopped || (dx == 0 && dy == 0)) return;
-        if (rootMode) {
-            RootCaptureClient client = rootClient;
-            if (client == null) return;
-            Point size = realSize();
-            PhoneScroll.Axis horizontal = PhoneScroll.axis(wheelAnchorX, dx, size.x);
-            PhoneScroll.Axis vertical = PhoneScroll.axis(wheelAnchorY, dy, size.y);
-            if (horizontal.from == horizontal.to && vertical.from == vertical.to) return;
-            client.sendScroll(horizontal.from, vertical.from, horizontal.to, vertical.to, 110);
-            nextWheelTime = SystemClock.uptimeMillis() + 130;
-            return;
-        }
-        TouchService input = TouchService.active;
-        if (input == null || input.connectionToken != pointerConnection) return;
-        Point size = realSize();
-        PhoneScroll.Axis horizontal = PhoneScroll.axis(wheelAnchorX, dx, size.x);
-        PhoneScroll.Axis vertical = PhoneScroll.axis(wheelAnchorY, dy, size.y);
-        if (horizontal.from == horizontal.to && vertical.from == vertical.to) return;
-        input.gesture(horizontal.from, vertical.from, horizontal.to, vertical.to, 110);
-        nextWheelTime = SystemClock.uptimeMillis() + 130;
-    }
-
-    private void clearWheel() {
-        main.removeCallbacks(sendWheel);
-        wheelScheduled = false;
-        pendingWheelX = pendingWheelY = 0;
-    }
-
     public synchronized void endPointerInput() {
-        clearWheel();
-        finishScrollTouch(true);
         if (rootMode && pressed != 0) {
             RootCaptureClient client = rootClient;
             if (client != null) client.sendTouch(MotionEvent.ACTION_CANCEL, x, y);
         }
         pointerConnection = null;
-        nextWheelTime = pressed = 0;
+        pressed = 0;
         x = y = 0;
     }
 
@@ -655,8 +540,6 @@ public final class ShareService extends Service implements HostTransport.Screen 
     @Override
     public synchronized void onDestroy() {
         stopped = true;
-        clearWheel();
-        finishScrollTouch(true);
         if (audioThread != null) audioThread.interrupt();
         if (screenReceiver != null) {
             try {

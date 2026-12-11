@@ -295,18 +295,6 @@ final class RootCaptureClient implements AutoCloseable {
                 });
     }
 
-    void sendScroll(float fromX, float fromY, float toX, float toY, int durationMs) {
-        send(
-                o -> {
-                    o.writeByte(RootHostDaemon.CMD_SCROLL);
-                    o.writeFloat(fromX);
-                    o.writeFloat(fromY);
-                    o.writeFloat(toX);
-                    o.writeFloat(toY);
-                    o.writeInt(durationMs);
-                });
-    }
-
     void sendKey(int keyCode, int metaState) {
         send(
                 o -> {

@@ -47,7 +47,6 @@ public final class RootHostDaemon {
 
     static final int CMD_KEYFRAME = 1;
     static final int CMD_TOUCH = 2;
-    static final int CMD_SCROLL = 3;
     static final int CMD_KEY = 4;
     static final int CMD_TEXT = 5;
     static final int CMD_STOP = 6;
@@ -579,15 +578,6 @@ public final class RootHostDaemon {
                         injectTouch(action, x, y);
                         break;
                     }
-                    case CMD_SCROLL: {
-                        float fromX = in.readFloat();
-                        float fromY = in.readFloat();
-                        float toX = in.readFloat();
-                        float toY = in.readFloat();
-                        int durationMs = in.readInt();
-                        injectSwipeAsync(fromX, fromY, toX, toY, durationMs);
-                        break;
-                    }
                     case CMD_KEY: {
                         int keyCode = in.readInt();
                         int metaState = in.readInt();
@@ -697,31 +687,6 @@ public final class RootHostDaemon {
                             if (!stopped) triggerRefresh();
                         },
                         "meetdesk-root-wake")
-                .start();
-    }
-
-    private void injectSwipeAsync(
-            float fromX, float fromY, float toX, float toY, int durationMs) {
-        int clamped = Math.max(40, Math.min(2000, durationMs));
-        new Thread(
-                        () -> {
-                            int steps = Math.max(2, clamped / 16);
-                            long start = SystemClock.uptimeMillis();
-                            injectTouch(MotionEvent.ACTION_DOWN, fromX, fromY);
-                            for (int i = 1; i < steps && !stopped; i++) {
-                                float t = (float) i / steps;
-                                float cx = fromX + (toX - fromX) * t;
-                                float cy = fromY + (toY - fromY) * t;
-                                long target = start + (long) clamped * i / steps;
-                                long wait = target - SystemClock.uptimeMillis();
-                                if (wait > 0) SystemClock.sleep(wait);
-                                injectTouch(MotionEvent.ACTION_MOVE, cx, cy);
-                            }
-                            long remaining = start + clamped - SystemClock.uptimeMillis();
-                            if (remaining > 0) SystemClock.sleep(remaining);
-                            injectTouch(MotionEvent.ACTION_UP, toX, toY);
-                        },
-                        "meetdesk-root-swipe")
                 .start();
     }
 
