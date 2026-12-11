@@ -3,12 +3,15 @@
 #include <QApplication>
 #include <QColor>
 #include <QPalette>
+#include <QStyleHints>
 
 void
 applyMeetDeskStyle()
 {
   const auto native = qApp->palette();
-  const bool dark = native.color(QPalette::Window).lightness() < 128;
+  const auto scheme = qApp->styleHints()->colorScheme();
+  const bool dark = scheme == Qt::ColorScheme::Dark ||
+                    (scheme == Qt::ColorScheme::Unknown && native.color(QPalette::Window).lightness() < 128);
   const QColor background(dark ? "#111a25" : "#f5f5f6");
   const QColor surface(dark ? "#1a2735" : "#ffffff");
   const QColor sidebar(dark ? "#16212e" : "#f7f7f8");

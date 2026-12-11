@@ -57,6 +57,7 @@
 #include <QPainterPath>
 #include <QPixmap>
 #include <QStyle>
+#include <QStyleHints>
 #include <QStyledItemDelegate>
 #include <QMap>
 #include <QMessageBox>
@@ -149,7 +150,13 @@ protected:
             painter->setBrush(selectionModel()->isRowSelected(index.row(), index.parent())
                               ? colors.highlight() : colors.alternateBase());
             painter->drawRoundedRect(card, 9, 9);
+            // Qt also paints a selection in the tree indentation, outside the card.
+            QPainterPath outline;
+            outline.addRoundedRect(card, 9, 9);
+            painter->setClipPath(outline, Qt::IntersectClip);
+            QTreeWidget::drawRow(painter, option, index);
             painter->restore();
+            return;
         }
         QTreeWidget::drawRow(painter, option, index);
     }
@@ -458,6 +465,12 @@ public:
         setCentralWidget(pages);
         buildLogin();
         buildWorkspace();
+        connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
+            applyMeetDeskStyle();
+            updateShortcutIcon();
+            rebuildDevices(value(account(), "deviceId"));
+            for (auto *button : directoryDetails) button->setEnabled(!busy);
+        }, Qt::QueuedConnection);
 
         connect(&core, &QProcess::started, this, [this] { request({{"action", "refresh"}}); });
         connect(&core, &QProcess::readyReadStandardOutput, this, [this] { receive(); });
@@ -1031,6 +1044,23 @@ private:
 
     }
 
+    void updateShortcutIcon()
+    {
+        QPixmap plus(88, 88);
+        plus.fill(Qt::transparent);
+        QPainter painter(&plus);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(palette().color(QPalette::Highlight));
+        painter.drawEllipse(0, 0, 88, 88);
+        painter.setPen(QPen(palette().color(QPalette::Link), 3));
+        painter.drawLine(31, 44, 57, 44);
+        painter.drawLine(44, 31, 44, 57);
+        painter.end();
+        plusImage->setPixmap(QIcon(plus).pixmap(QSize(46, 46), devicePixelRatioF()));
+        addShortcut->setIcon(plus);
+    }
+
     void buildDevicePage()
     {
         auto *scroll = new DevicePageScroll;
@@ -1116,28 +1146,16 @@ private:
         layout->addLayout(appGrid);
         addShortcut = new AppShortcut;
         addShortcut->setText("添加");
-        QPixmap plus(88, 88);
-        plus.fill(Qt::transparent);
-        QPainter painter(&plus);
-        painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(Qt::NoPen);
-        painter.setBrush(palette().color(QPalette::Highlight));
-        painter.drawEllipse(0, 0, 88, 88);
-        painter.setPen(QPen(palette().color(QPalette::Link), 3));
-        painter.drawLine(31, 44, 57, 44);
-        painter.drawLine(44, 31, 44, 57);
-        painter.end();
         auto *emptyContent = new QVBoxLayout(emptyShortcut);
         emptyContent->setAlignment(Qt::AlignCenter);
         emptyContent->setSpacing(8);
-        auto *plusImage = new QLabel;
-        plusImage->setPixmap(QIcon(plus).pixmap(QSize(46, 46), devicePixelRatioF()));
+        plusImage = new QLabel;
         auto *emptyLabel = new QLabel("添加应用");
         for (auto *label : {plusImage, emptyLabel}) {
             label->setAttribute(Qt::WA_TransparentForMouseEvents);
             emptyContent->addWidget(label, 0, Qt::AlignCenter);
         }
-        addShortcut->setIcon(plus);
+        updateShortcutIcon();
         addShortcut->setAccessibleName("添加快速启动应用");
         appGrid->addWidget(addShortcut);
         layout->addStretch();
@@ -1907,6 +1925,7 @@ private:
     QPushButton *detail;
     QToolButton *addShortcut;
     QToolButton *emptyShortcut;
+    QLabel *plusImage;
     QPushButton *editShortcuts;
     std::array<QPushButton *, modes.size()> toolButtons;
     ToolLayout *appGrid;
