@@ -219,7 +219,7 @@ MeetDeskDevices 服务以 LocalSystem 运行。用户登录时，服务在该用
 
 从「设置 → 应用 → 已安装的应用」卸载时，Windows Installer 使用管理员权限停止服务和安装目录内的客户端进程，并移除程序文件。交互卸载默认保留当前用户数据。选择删除会清理安装版的登录凭据、设备配置、偏好设置和诊断文件。升级和静默卸载都保留用户数据。
 
-发布时先通过现有 Windows 打包流程生成客户端 ZIP，再在安装了 msitools（含 `wixl`）的构建机上运行以下命令。版本号应与客户端发布版本一致，升级发布时递增。
+发布时先通过现有 Windows 打包流程生成客户端 ZIP，再在安装了 msitools（含 `wixl`）及 Python 包 `pefile` 的构建机上运行以下命令。版本号应与客户端发布版本一致，升级发布时递增。
 
 ```sh
 python3 tools/package-windows-installer.py dist/MeetDesk-Portable-windows.zip --version 0.4.0

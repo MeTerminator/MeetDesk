@@ -10,6 +10,8 @@ import uuid
 import xml.etree.ElementTree as xml
 from zipfile import ZipFile
 
+import pefile
+
 
 # Stable across upgrades of the x64 client.
 UPGRADE_CODE = uuid.UUID("331bee89-85c7-4bd9-9ab3-e76ef3c81bfc")
@@ -21,6 +23,14 @@ def guid(name):
 
 def identifier(prefix, path):
     return prefix + hashlib.sha256(str(path).casefold().encode()).hexdigest()[:32]
+
+
+def file_version(source):
+    with pefile.PE(str(source), fast_load=True) as image:
+        image.parse_data_directories(directories=[pefile.DIRECTORY_ENTRY["IMAGE_DIRECTORY_ENTRY_RESOURCE"]])
+        for info in getattr(image, "VS_FIXEDFILEINFO", []):
+            high, low = info.FileVersionMS, info.FileVersionLS
+            return f"{high >> 16}.{high & 65535}.{low >> 16}.{low & 65535}"
 
 
 def build(archive, version, output):
@@ -105,6 +115,12 @@ def build(archive, version, output):
                                            Id=component_id, Guid=guid(key), Win64="yes")
                 file = xml.SubElement(component, "File", Id=source, Source=source,
                                       Name=relative.name, KeyPath="yes")
+                # MSI costs the new files while the previous version is still installed.
+                # An empty File.Version can make it skip a versioned DLL that the old MSI then removes.
+                if relative.suffix.lower() in {".dll", ".exe", ".sys"}:
+                    resource_version = file_version(staging / source)
+                    if resource_version:
+                        file.set("DefaultVersion", resource_version)
                 if key == "meetdesk.exe":
                     xml.SubElement(file, "Shortcut", Id="StartMenuShortcut", Name="MeetDesk",
                                    Directory=menu.get("Id"), WorkingDirectory=app.get("Id"), Advertise="yes")
