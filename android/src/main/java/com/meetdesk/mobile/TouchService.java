@@ -33,7 +33,17 @@ public final class TouchService extends AccessibilityService {
     }
 
     @Override
-    public void onAccessibilityEvent(AccessibilityEvent ignored) {}
+    public void onAccessibilityEvent(AccessibilityEvent event) {
+        if (event.getEventType() == AccessibilityEvent.TYPE_VIEW_SCROLLED)
+            lastViewScroll = event.getEventTime();
+    }
+
+    private volatile long lastViewScroll = -1;
+
+    boolean isViewScrolling() {
+        long last = lastViewScroll;
+        return last >= 0 && SystemClock.uptimeMillis() - last < 200;
+    }
 
     @Override
     public void onInterrupt() {}
@@ -179,6 +189,19 @@ public final class TouchService extends AccessibilityService {
             case PageDown: return KeyEvent.KEYCODE_PAGE_DOWN;
             default: return KeyEvent.KEYCODE_UNKNOWN;
         }
+    }
+
+    GestureDescription.StrokeDescription scrollSegment(
+            GestureDescription.StrokeDescription previous, float x, float y, float toX, float toY,
+            boolean finish, GestureResultCallback callback) {
+        Path path = new Path();
+        path.moveTo(x, y);
+        if (x != toX || y != toY) path.lineTo(toX, toY);
+        GestureDescription.StrokeDescription stroke = previous == null
+                ? new GestureDescription.StrokeDescription(path, 0, 16, !finish)
+                : previous.continueStroke(path, 0, finish ? 48 : 16, !finish);
+        return dispatchGesture(new GestureDescription.Builder().addStroke(stroke).build(), callback, null)
+                ? stroke : null;
     }
 
     void gesture(float fromX, float fromY, float toX, float toY, long elapsed) {

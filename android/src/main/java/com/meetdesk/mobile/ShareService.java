@@ -1,5 +1,7 @@
 package com.meetdesk.mobile;
 
+import android.accessibilityservice.AccessibilityService.GestureResultCallback;
+import android.accessibilityservice.GestureDescription;
 import android.app.*;
 import android.content.*;
 import android.content.pm.ServiceInfo;
@@ -69,6 +71,19 @@ public final class ShareService extends Service implements HostTransport.Screen 
     private float x, y, startX, startY;
     private long pressed;
     private Object pointerConnection;
+    private boolean hasPointerPosition;
+    private static final int SCROLL_STOP_MASK = 0x106;
+    private boolean trackpadDrag;
+    private boolean primaryDrag;
+    private final PhoneScroll scroll = new PhoneScroll();
+    private final Runnable flushScroll = this::flushScroll;
+    private boolean scrollScheduled;
+    private RootCaptureClient scrollingClient;
+    private TouchService scrollingService;
+    private GestureDescription.StrokeDescription scrollStroke;
+    private int scrollGeneration;
+    private long lastScrollMove;
+    private Point scrollSize;
 
     private Notification notification() {
         String status = sharingStatus();
@@ -500,78 +515,201 @@ public final class ShareService extends Service implements HostTransport.Screen 
 
     public synchronized void pointer(MouseEvent event) {
         if (!acceptsInput()) return;
-        if (rootMode) {
-            RootCaptureClient client = rootClient;
-            if (client == null || stopped) return;
-            int mask = event.getMask();
-            if (mask != 0 && mask != 9 && mask != 10) return;
-            if (mask == 0 || event.getX() != 0 || event.getY() != 0) {
-                Point size = realSize();
-                float scale = Math.min((float) width / size.x, (float) height / size.y);
-                x =
-                        Math.max(
-                                0,
-                                Math.min(
-                                        size.x - 1,
-                                        (event.getX() - (width - scale * size.x) / 2) / scale));
-                y =
-                        Math.max(
-                                0,
-                                Math.min(
-                                        size.y - 1,
-                                        (event.getY() - (height - scale * size.y) / 2) / scale));
-            }
-            if (mask == 9) {
-                startX = x;
-                startY = y;
-                pressed = SystemClock.elapsedRealtime();
-                client.sendTouch(MotionEvent.ACTION_DOWN, x, y);
-            } else if (mask == 0 && pressed != 0) {
-                client.sendTouch(MotionEvent.ACTION_MOVE, x, y);
-            } else if (mask == 10 && pressed != 0) {
-                client.sendTouch(MotionEvent.ACTION_UP, x, y);
-                pressed = 0;
-            }
-            return;
-        }
-        TouchService input = TouchService.active;
-        Object connection = input == null ? null : input.connectionToken;
+        RootCaptureClient client = rootMode ? rootClient : null;
+        TouchService input = rootMode ? null : TouchService.active;
+        Object connection = rootMode ? client : input == null ? null : input.connectionToken;
         if (pointerConnection != connection) {
             endPointerInput();
             pointerConnection = connection;
         }
-        if (input == null || stopped) return;
+        if (connection == null) return;
         int mask = event.getMask();
-        // Only absolute movement and primary-button events carry touch coordinates.
-        if (mask != 0 && mask != 9 && mask != 10) return;
-        if (mask == 0 || event.getX() != 0 || event.getY() != 0) {
+        if (mask == 3 || mask == 4) {
+            if (pressed != 0 || (event.getX() == 0 && event.getY() == 0)) return;
+            if (primaryDrag || (scrollScheduled && trackpadDrag != (mask == 4))) resetScroll();
+            trackpadDrag = mask == 4;
+            if (!scrollScheduled) scrollSize = realSize();
+            ViewConfiguration config = ViewConfiguration.get(this);
+            float scale = Math.min((float) width / scrollSize.x, (float) height / scrollSize.y);
+            if (scale <= 0) return;
+            float dx = event.getX() * (trackpadDrag ? 1 / scale : config.getScaledHorizontalScrollFactor());
+            float dy = event.getY() * (trackpadDrag ? 1 / scale : config.getScaledVerticalScrollFactor());
+            scroll.add(dx, dy, SystemClock.uptimeMillis());
+            if (trackpadDrag || scroll.ready(config.getScaledTouchSlop())) scheduleScroll();
+            return;
+        }
+        if (mask == SCROLL_STOP_MASK) {
+            if (pressed != 0) return;
+            resetScroll();
             Point size = realSize();
             float scale = Math.min((float) width / size.x, (float) height / size.y);
-            x =
-                    Math.max(
-                            0,
-                            Math.min(
-                                    size.x - 1,
-                                    (event.getX() - (width - scale * size.x) / 2) / scale));
-            y =
-                    Math.max(
-                            0,
-                            Math.min(
-                                    size.y - 1,
-                                    (event.getY() - (height - scale * size.y) / 2) / scale));
+            if (scale <= 0) return;
+            float tx = displayCoordinate(event.getX(), width, size.x, scale);
+            float ty = displayCoordinate(event.getY(), height, size.y, scale);
+            if (client != null) {
+                // DOWN stops the fling. CANCEL avoids a click or long press on a stationary view.
+                client.sendTouch(MotionEvent.ACTION_DOWN, tx, ty);
+                client.sendTouch(MotionEvent.ACTION_CANCEL, tx, ty);
+            } else if (input.isViewScrolling()) {
+                input.gesture(tx, ty, tx, ty, 40);
+            }
+            return;
+        }
+        // Button packets can omit coordinates and reuse the most recent pointer position.
+        if (mask != 0 && mask != 9 && mask != 10) return;
+        if (mask == 0 || event.getX() != 0 || event.getY() != 0) {
+            hasPointerPosition = true;
+            Point size = realSize();
+            float scale = Math.min((float) width / size.x, (float) height / size.y);
+            x = displayCoordinate(event.getX(), width, size.x, scale);
+            y = displayCoordinate(event.getY(), height, size.y, scale);
         }
         if (mask == 9) {
+            resetScroll();
             startX = x;
             startY = y;
             pressed = SystemClock.elapsedRealtime();
-        }
-        if (mask == 10 && pressed != 0) {
-            input.gesture(startX, startY, x, y, SystemClock.elapsedRealtime() - pressed);
+            if (client != null) client.sendTouch(MotionEvent.ACTION_DOWN, x, y);
+        } else if (mask == 0 && pressed != 0) {
+            if (client != null) {
+                client.sendTouch(MotionEvent.ACTION_MOVE, x, y);
+            } else if (primaryDrag || x != startX || y != startY) {
+                if (!primaryDrag) {
+                    scroll.beginAtPointer(startX, startY);
+                    scrollSize = realSize();
+                    primaryDrag = true;
+                }
+                scroll.dx = x - scroll.touchX;
+                scroll.dy = y - scroll.touchY;
+                scheduleScroll();
+            }
+        } else if (mask == 10 && pressed != 0) {
+            if (client != null) client.sendTouch(MotionEvent.ACTION_UP, x, y);
+            else if (primaryDrag) {
+                scroll.dx = x - scroll.touchX;
+                scroll.dy = y - scroll.touchY;
+                scheduleScroll();
+            } else input.gesture(startX, startY, x, y, SystemClock.elapsedRealtime() - pressed);
             pressed = 0;
         }
     }
 
+    private static float displayCoordinate(int coordinate, int frameSize, int displaySize, float scale) {
+        return Math.max(0, Math.min(displaySize - 1, (coordinate - (frameSize - scale * displaySize) / 2) / scale));
+    }
+
+    private void scheduleScroll() {
+        if (!scrollScheduled) {
+            scrollScheduled = true;
+            main.post(flushScroll);
+        }
+    }
+
+    private synchronized void flushScroll() {
+        TouchService input = rootMode ? null : TouchService.active;
+        RootCaptureClient client = rootMode ? rootClient : null;
+        Object connection = rootMode ? client : input == null ? null : input.connectionToken;
+        if (!acceptsInput() || connection == null || connection != pointerConnection) {
+            resetScroll();
+            return;
+        }
+        Point size = scrollSize;
+        if (!scroll.active) {
+            if (!trackpadDrag && !scroll.ready(ViewConfiguration.get(this).getScaledTouchSlop())) {
+                scrollScheduled = false;
+                return;
+            }
+            float anchorX = hasPointerPosition ? x : size.x / 2f;
+            float anchorY = hasPointerPosition ? y : size.y / 2f;
+            if (trackpadDrag) scroll.beginAtPointer(anchorX, anchorY);
+            else scroll.begin(anchorX, anchorY, size.x, size.y);
+            if (client != null) {
+                scrollingClient = client;
+                client.sendTouch(MotionEvent.ACTION_DOWN, scroll.touchX, scroll.touchY);
+            }
+        }
+        long now = SystemClock.uptimeMillis();
+        float fromX = scroll.touchX, fromY = scroll.touchY;
+        boolean hasMotion = scroll.dx != 0 || scroll.dy != 0;
+        if (trackpadDrag || primaryDrag) scroll.drag(size.x, size.y);
+        else scroll.move(size.x, size.y);
+        boolean moved = fromX != scroll.touchX || fromY != scroll.touchY;
+        if (moved) lastScrollMove = now;
+        // A sustained drag can run out of screen. Lift only for fresh input pushing
+        // against the edge, then let subsequent packets start the next contact.
+        boolean pushingEdge = !trackpadDrag && hasMotion && !moved;
+        boolean finish = primaryDrag ? pressed == 0 : (pushingEdge || scroll.idle(now)) && now - lastScrollMove >= 80;
+        if (!moved && !finish) {
+            if (primaryDrag) scrollScheduled = false;
+            else main.postDelayed(flushScroll, 16);
+            return;
+        }
+        if (client != null) {
+            client.sendTouch(MotionEvent.ACTION_MOVE, scroll.touchX, scroll.touchY);
+            if (finish) {
+                // A stationary sample clears the velocity from the last moving sample before lift.
+                client.sendTouch(MotionEvent.ACTION_UP, scroll.touchX, scroll.touchY);
+                scrollingClient = null;
+            }
+            scrollSegmentDone(finish);
+        } else {
+            scrollingService = input;
+            int generation = scrollGeneration;
+            scrollStroke = input.scrollSegment(scrollStroke, fromX, fromY, scroll.touchX, scroll.touchY, finish,
+                    new GestureResultCallback() {
+                        @Override public void onCompleted(GestureDescription gesture) {
+                            synchronized (ShareService.this) {
+                                if (generation == scrollGeneration) scrollSegmentDone(finish);
+                            }
+                        }
+                        @Override public void onCancelled(GestureDescription gesture) {
+                            synchronized (ShareService.this) {
+                                if (generation == scrollGeneration) {
+                                    scrollStroke = null;
+                                    resetScroll();
+                                }
+                            }
+                        }
+                    });
+            if (scrollStroke == null) resetScroll();
+            else if (finish) scrollStroke = null;
+        }
+    }
+
+    private void scrollSegmentDone(boolean finish) {
+        if (finish) {
+            scroll.active = false;
+            scrollingService = null;
+            if (primaryDrag || trackpadDrag) {
+                primaryDrag = trackpadDrag = scrollScheduled = false;
+                return;
+            }
+        }
+        main.postDelayed(flushScroll, rootMode ? 16 : 0);
+    }
+
+    private void resetScroll() {
+        primaryDrag = trackpadDrag = false;
+        scrollGeneration++;
+        if (scrollingClient != null) {
+            scrollingClient.sendTouch(MotionEvent.ACTION_CANCEL, scroll.touchX, scroll.touchY);
+            scrollingClient = null;
+        }
+        if (scrollStroke != null) {
+            scrollingService.scrollSegment(scrollStroke, scroll.touchX, scroll.touchY, scroll.touchX, scroll.touchY,
+                    true, null);
+            scrollStroke = null;
+        }
+        scrollingService = null;
+        main.removeCallbacks(flushScroll);
+        scrollScheduled = false;
+        scroll.active = false;
+        scroll.clear();
+    }
+
     public synchronized void endPointerInput() {
+        resetScroll();
+        hasPointerPosition = false;
         if (rootMode && pressed != 0) {
             RootCaptureClient client = rootClient;
             if (client != null) client.sendTouch(MotionEvent.ACTION_CANCEL, x, y);
@@ -598,6 +736,7 @@ public final class ShareService extends Service implements HostTransport.Screen 
     @Override
     public synchronized void onDestroy() {
         stopped = true;
+        endPointerInput();
         if (audioThread != null) audioThread.interrupt();
         if (screenReceiver != null) {
             try {

@@ -927,6 +927,10 @@ private:
         progress->setFixedWidth(70);
         progress->setAccessibleName("正在处理请求");
         bar->addWidget(progress);
+        refresh = new QPushButton("刷新");
+        settings = new QPushButton("设置");
+        bar->addWidget(refresh);
+        bar->addWidget(settings);
         auto *menuButton = new QToolButton;
         menuButton->setObjectName("appMenu");
         menuButton->setIcon(bundledControlIcon("app_menu_20"));
@@ -936,11 +940,11 @@ private:
         menuButton->setPopupMode(QToolButton::InstantPopup);
         auto *menu = new QMenu(menuButton);
         menuButton->setMenu(menu);
-        refresh = menu->addAction("刷新");
-        settings = menu->addAction("设置");
         menu->addAction(elevate);
-        menu->addSeparator();
-        logout = menu->addAction("退出登录");
+        connect(elevate, &QAction::visibleChanged, menuButton, [this, menuButton] {
+            menuButton->setVisible(elevate->isVisible());
+        });
+        menuButton->setVisible(elevate->isVisible());
         bar->addWidget(menuButton);
 
         workspaceNotice = plainLabel();
@@ -1011,8 +1015,9 @@ private:
 
         buildDevicePage();
 
-        connect(settings, &QAction::triggered, this, [this] { settingsDialog(); });
-        connect(refresh, &QAction::triggered, this, [this] { request({{"action", "refresh"}}); });
+        connect(settings, &QPushButton::clicked, this, [this] { settingsDialog(); });
+        connect(refresh, &QPushButton::clicked, this, [this] { request({{"action", "refresh"}}); });
+        logout = new QAction("退出登录", this);
         connect(logout, &QAction::triggered, this, [this] { request({{"action", "logout"}}); });
         connect(navigation, &QListWidget::currentItemChanged, this, [this](QListWidgetItem *item) {
             selected = item ? item->data(Qt::UserRole).toString() : QString();
@@ -1319,7 +1324,7 @@ private:
         progress->setVisible(busy);
         settings->setEnabled(!busy);
         refresh->setEnabled(!busy);
-        logout->setEnabled(!busy);
+        logout->setEnabled(authenticated && !busy);
         detail->setEnabled(!busy);
         addShortcut->setEnabled(!busy);
 
@@ -1564,6 +1569,13 @@ private:
         information->addRow("账号服务器", plainLabel(value(user, "server")));
         information->addRow("信令", plainLabel(value(user, "rendezvous")));
         information->addRow("中继", plainLabel(value(user, "relay")));
+        if (!beforeLogin && !user.isEmpty()) {
+            auto *signOut = new QToolButton;
+            signOut->setToolButtonStyle(Qt::ToolButtonTextOnly);
+            signOut->setDefaultAction(logout);
+            information->addRow(QString(), signOut);
+            connect(signOut, &QToolButton::clicked, &dialog, &QDialog::reject);
+        }
         auto *debug = new QPushButton("会话调试…");
         misc->addWidget(debug);
 #ifdef Q_OS_WIN
@@ -1878,8 +1890,8 @@ private:
     QLabel *loginNotice;
     QProgressBar *progress;
     QAction *elevate;
-    QAction *refresh;
-    QAction *settings;
+    QPushButton *refresh;
+    QPushButton *settings;
     QAction *logout;
     QLabel *workspaceNotice;
     QListWidget *navigation;

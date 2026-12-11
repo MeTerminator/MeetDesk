@@ -191,6 +191,44 @@ public:
     reloadKeyboard();
     setFocusPolicy(view ? Qt::NoFocus : Qt::StrongFocus);
     setMouseTracking(!view);
+#ifdef Q_OS_MACOS
+    if (!view) observeMeetDeskMacScroll(this, [this](QPointF delta, MacScrollPhase phase) {
+      const QPoint cursor = QCursor::pos();
+      const auto canvas = area();
+      const bool overPhone = androidPeer && !frame.isNull() && !remote.isEmpty()
+          && QApplication::widgetAt(cursor) == this && canvas.contains(mapFromGlobal(cursor));
+      if (!trackpadDown && (!overPhone || !buttons.isEmpty())) return false;
+      if (phase == MacScrollPhase::Momentum) return true;
+      if (phase == MacScrollPhase::End || phase == MacScrollPhase::Cancel) {
+        if (trackpadDown && phase == MacScrollPhase::End) {
+          releasedDragPoint = last;
+          stopOnNextContact = true;
+        }
+        finishTrackpadDrag();
+        return true;
+      }
+      if (!trackpadDown && phase == MacScrollPhase::Contact && stopOnNextContact) {
+        // Interrupt at the previous drag's endpoint, in the same scrollable view.
+        sendMouse(ScrollStopMask, releasedDragPoint, {});
+        stopOnNextContact = false;
+      }
+      if (delta.isNull()) return true;
+      if (!trackpadDown) {
+        stopOnNextContact = false;
+        trackpadPoint = mapFromGlobal(cursor);
+        trackpadDown = true;
+        last = remotePoint(trackpadPoint);
+        sendMouse(0, last, {});
+        sendMouse(9, last, {});
+      }
+      trackpadPoint += delta;
+      trackpadPoint.setX(qBound(qreal(canvas.left()), trackpadPoint.x(), qreal(canvas.right())));
+      trackpadPoint.setY(qBound(qreal(canvas.top()), trackpadPoint.y(), qreal(canvas.bottom())));
+      last = remotePoint(trackpadPoint);
+      sendMouse(0, last, {});
+      return true;
+    });
+#endif
     updateInputMethod();
     setAttribute(Qt::WA_OpaquePaintEvent);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -206,6 +244,7 @@ public:
 
   void setPeerPlatform(const QString& platform)
   {
+    androidPeer = platform.compare("Android", Qt::CaseInsensitive) == 0;
     windowsPeer = platform.compare("Windows", Qt::CaseInsensitive) == 0;
     macPeer = platform == "Mac OS" || platform.compare("macOS", Qt::CaseInsensitive) == 0;
     updateInputMethod();
@@ -330,6 +369,8 @@ protected:
     pressed.clear();
     pending.clear();
     localKeys.clear();
+    stopOnNextContact = false;
+    finishTrackpadDrag();
     for (int button : buttons)
       sendMouse((button << 3) | 2, last, {});
     buttons.clear();
@@ -383,6 +424,20 @@ private:
       if (!enabled) input->reset();
       input->update(Qt::ImEnabled);
     }
+  }
+
+  bool androidPeer = false;
+  // Android host extension. The low bits avoid wheel and button transformations.
+  static constexpr int ScrollStopMask = 0x106;
+  bool stopOnNextContact = false;
+  QPoint releasedDragPoint;
+  bool trackpadDown = false;
+  QPointF trackpadPoint;
+  void finishTrackpadDrag()
+  {
+    if (!trackpadDown) return;
+    sendMouse(10, last, {});
+    trackpadDown = false;
   }
 
   bool windowsPeer = false;
@@ -581,6 +636,21 @@ private:
       { { "action", "key" }, { "key", name }, { "down", down }, { "mods", mappedModifiers(event->modifiers()) } });
   }
 
+  QPoint remotePoint(QPointF point) const
+  {
+    const auto canvas = area();
+    const int inputWidth = qMax(1, qRound(remote.width() / (macPeer ? 1.0 : remoteScale)));
+    const int inputHeight = qMax(1, qRound(remote.height() / (macPeer ? 1.0 : remoteScale)));
+    // Map the first and last visible pixel to the corresponding remote desktop edges.
+    auto mapPixel = [](qreal offset, int visible, int target) {
+      if (visible <= 1) return 0;
+      const qreal fraction = qBound(0.0, offset / (visible - 1), 1.0);
+      return qRound(fraction * (target - 1));
+    };
+    return remote.topLeft() + QPoint(mapPixel(point.x() - canvas.x(), canvas.width(), inputWidth),
+                                    mapPixel(point.y() - canvas.y(), canvas.height(), inputHeight));
+  }
+
   void pointer(QMouseEvent* event, int action)
   {
     if (viewOnly || (layoutPending && action != 2) || frame.isNull() || remote.isEmpty())
@@ -610,16 +680,12 @@ private:
     const bool releasing = action == 2 && buttons.contains(button);
     if (!QRectF(canvas).contains(point) && !releasing)
       return;
-    const int inputWidth = qMax(1, qRound(remote.width() / (macPeer ? 1.0 : remoteScale)));
-    const int inputHeight = qMax(1, qRound(remote.height() / (macPeer ? 1.0 : remoteScale)));
-    // Map the first and last visible pixel to the corresponding remote desktop edges.
-    auto mapPixel = [](qreal offset, int visible, int target) {
-      if (visible <= 1) return 0;
-      const qreal fraction = qBound(0.0, offset / (visible - 1), 1.0);
-      return qRound(fraction * (target - 1));
-    };
-    last = remote.topLeft() + QPoint(mapPixel(point.x() - canvas.x(), canvas.width(), inputWidth),
-                                    mapPixel(point.y() - canvas.y(), canvas.height(), inputHeight));
+    if (action == 1) stopOnNextContact = false;
+    if (trackpadDown) {
+      if (action == 0) return;
+      finishTrackpadDrag();
+    }
+    last = remotePoint(point);
     if (action == 1) {
       buttons.insert(button);
       sendMouse(0, last, event->modifiers());

@@ -44,6 +44,29 @@ void observeMeetDeskMacWake(QObject *owner, std::function<void()> wake)
   });
 }
 
+void observeMeetDeskMacScroll(QObject *owner,
+                              std::function<bool(QPointF, MacScrollPhase)> scroll)
+{
+  id monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel
+      handler:^NSEvent *(NSEvent *event) {
+    if (!event.hasPreciseScrollingDeltas ||
+        (event.phase == NSEventPhaseNone && event.momentumPhase == NSEventPhaseNone))
+      return event;
+    // Cocoa reports content scrolling. Undo the user's scroll preference so
+    // screen-space motion always follows the fingers (right/down positive).
+    const double sign = event.directionInvertedFromDevice ? 1.0 : -1.0;
+    const QPointF delta(sign * event.scrollingDeltaX, sign * event.scrollingDeltaY);
+    MacScrollPhase phase = MacScrollPhase::Move;
+    if (event.phase == NSEventPhaseMayBegin || event.phase == NSEventPhaseBegan)
+      phase = MacScrollPhase::Contact;
+    else if (event.phase == NSEventPhaseEnded) phase = MacScrollPhase::End;
+    else if (event.phase == NSEventPhaseCancelled) phase = MacScrollPhase::Cancel;
+    else if (event.momentumPhase != NSEventPhaseNone) phase = MacScrollPhase::Momentum;
+    return scroll(delta, phase) ? nil : event;
+  }];
+  QObject::connect(owner, &QObject::destroyed, [monitor] { [NSEvent removeMonitor:monitor]; });
+}
+
 void activateMeetDeskMacApp()
 {
   [NSApp activateIgnoringOtherApps:YES];

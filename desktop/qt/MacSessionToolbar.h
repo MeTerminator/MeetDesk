@@ -10,6 +10,10 @@ class QAction;
 class QMenu;
 class QWidget;
 
+enum class MacScrollPhase { Contact, Move, End, Cancel, Momentum };
+// Returns true when the remote canvas consumed this event.
+void observeMeetDeskMacScroll(QObject *owner,
+                              std::function<bool(QPointF delta, MacScrollPhase phase)> scroll);
 void activateMeetDeskMacApp();
 void installMeetDeskMacReopenHandler(std::function<void()> reopen);
 void observeMeetDeskMacWake(QObject *owner, std::function<void()> wake);

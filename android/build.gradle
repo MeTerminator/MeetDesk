@@ -10,8 +10,8 @@ android {
         applicationId 'com.meetdesk.mobile'
         minSdk 26
         targetSdk 35
-        versionCode 2
-        versionName '0.3.0'
+        versionCode 3
+        versionName '0.4.0'
     }
     sourceSets.main.assets.srcDir 'build/generated/assets'
     sourceSets.main.java.srcDir 'build/generated/wire'

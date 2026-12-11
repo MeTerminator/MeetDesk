@@ -43,7 +43,7 @@ RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在
 
 - **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。`bin/desktop/MeetDesk.app` 是打包用的中间产物。执行 `MEETDESK_NATIVE_BIN=/path/to/meetdesk-native bash tools/package-macos.sh`，将同架构的原生引擎和 `bin/streaming/` 下的串流组件打入 `dist/MeetDesk.app` 和 DMG。完成后启动 `dist/MeetDesk.app`。最低 macOS 版本取决于构建时使用的 Qt。
 - **Windows**：安装同架构且包含 SVG 模块的 Qt 6.5 或更新版本、CMake、Visual Studio C++ 工具链及 Rust MSVC 工具链。在 Visual Studio Developer PowerShell 中执行 `powershell -File tools/build-desktop-windows.ps1 -QtDir C:/Qt/6.x.x/msvc2022_64`，把路径替换为实际的 Qt 安装目录。脚本将 Qt 应用、Rust 核心及 Qt 运行库部署到 `bin/desktop/`。
-- **Linux**：使用 Qt 6（含 SVG）、CMake、Rust 和原生引擎开发库。在 Debian 13 运行 `bash tools/build-desktop-linux.sh`，然后运行 `bin/linux/meetdesk`。执行 `bash tools/package-linux.sh` 可生成当前架构的 Debian 包；用 `sudo apt install ./dist/MeetDesk-0.3.0-$(dpkg --print-architecture).deb` 安装。在已登录的图形会话中启动 MeetDesk。
+- **Linux**：使用 Qt 6（含 SVG）、CMake、Rust 和原生引擎开发库。在 Debian 13 运行 `bash tools/build-desktop-linux.sh`，然后运行 `bin/linux/meetdesk`。执行 `bash tools/package-linux.sh` 可生成当前架构的 Debian 包；用 `sudo apt install ./dist/MeetDesk-0.4.0-$(dpkg --print-architecture).deb` 安装。在已登录的图形会话中启动 MeetDesk。
 
 <details>
 <summary>Debian 13 原生构建依赖</summary>
@@ -218,7 +218,7 @@ Windows x64 安装版使用 MSI。双击安装并确认 Windows 授权后，可�
 发布时先通过现有 Windows 打包流程生成客户端 ZIP，再在安装了 msitools（含 `wixl`）的构建机上运行以下命令。版本号应与客户端发布版本一致，升级发布时递增。
 
 ```sh
-python3 tools/package-windows-installer.py dist/MeetDesk-Portable-windows.zip --version 0.3.0
+python3 tools/package-windows-installer.py dist/MeetDesk-Portable-windows.zip --version 0.4.0
 ```
 
 ## Windows 便携版
