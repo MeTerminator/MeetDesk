@@ -41,17 +41,24 @@ def build(archive, version, output):
     for name, mode, impersonate in (("ChooseUserData", "immediate", "yes"),
                                     ("StopClients", "deferred", "no"),
                                     ("MigrateStartup", "commit", "yes"),
+                                    ("RemoveLogonTask", "commit", "no"),
+                                    ("StartInstalledService", "commit", "no"),
                                     ("RemoveUserData", "commit", "yes")):
         xml.SubElement(product, "CustomAction", Id=name, BinaryKey="Maintenance",
                        DllEntry=name, Execute=mode, Impersonate=impersonate, Return="check")
     schedule("ChooseUserData", uninstall + " AND UILevel >= 3", Before="InstallInitialize")
     schedule("StopClients", 'Installed OR WIX_UPGRADE_DETECTED', After="StopServices")
-    for name, condition in (("MigrateStartup", 'NOT (REMOVE~="ALL")'),
-                            ("RemoveUserData", uninstall + ' AND PurgeMeetDeskData="1"')):
+    installing = 'NOT (REMOVE~="ALL")'
+    for name, condition, sequence in (("MigrateStartup", installing, 6500),
+                                      ("RemoveLogonTask", installing, 6502),
+                                      ("RemoveUserData", uninstall + ' AND PurgeMeetDeskData="1"', 6504)):
         prepare = "Set" + name
         xml.SubElement(product, "CustomAction", Id=prepare, Property=name, Value="[UserSID]")
-        schedule(prepare, condition, Before=name)
-        schedule(name, condition, Before="InstallFinalize")
+        schedule(prepare, condition, Sequence=str(sequence))
+        schedule(name, condition, Sequence=str(sequence + 1))
+    # Starting the service also opens the dashboard in active sessions. Do it
+    # last, after file installation and all fallible migration commit actions.
+    schedule("StartInstalledService", installing, Sequence="6506")
     root = xml.SubElement(product, "Directory", Id="TARGETDIR", Name="SourceDir")
     programs = xml.SubElement(root, "Directory", Id="ProgramFiles64Folder")
     menu = xml.SubElement(root, "Directory", Id="ProgramMenuFolder")
@@ -107,7 +114,7 @@ def build(archive, version, output):
                                    Type="ownProcess", Start="auto", ErrorControl="normal",
                                    Description="Starts MeetDesk at user logon and provisions its device drivers.")
                     xml.SubElement(component, "ServiceControl", Id="ControlDeviceService",
-                                   Name="MeetDeskDevices", Start="install", Stop="both",
+                                   Name="MeetDeskDevices", Stop="both",
                                    Remove="uninstall", Wait="yes")
                 xml.SubElement(feature, "ComponentRef", Id=component_id)
 

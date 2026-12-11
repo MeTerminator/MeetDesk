@@ -18,8 +18,8 @@ namespace fs = std::filesystem;
 using Microsoft::WRL::ComPtr;
 
 namespace {
-void check(HRESULT hr) {
-    if (FAILED(hr)) throw std::system_error(hr, std::system_category());
+void check(HRESULT hr, const char* operation = "MeetDesk installer") {
+    if (FAILED(hr)) throw std::system_error(hr, std::system_category(), operation);
 }
 
 std::wstring property(MSIHANDLE session, const wchar_t* name) {
@@ -61,36 +61,54 @@ struct Bstr {
     ~Bstr() { SysFreeString(value); }
 };
 
-void removePortableStartup(const std::wstring& sid) {
+std::wstring installerUser(MSIHANDLE session) {
+    const auto sid = property(session, L"CustomActionData");
     PSID parsed = nullptr;
     if (!ConvertStringSidToSidW(sid.c_str(), &parsed)) throw std::runtime_error("Invalid user SID");
     LocalFree(parsed);
+    return sid;
+}
+
+void removePortableRun(const std::wstring& sid) {
     Key run;
-    auto status = RegOpenKeyExW(HKEY_USERS, (sid + L"\\Software\\Microsoft\\Windows\\CurrentVersion\\Run").c_str(),
-        0, KEY_QUERY_VALUE | KEY_SET_VALUE, &run.value);
+    const auto path = sid + L"\\Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+    auto status = RegOpenKeyExW(HKEY_USERS, path.c_str(), 0, KEY_QUERY_VALUE, &run.value);
     if (status != ERROR_FILE_NOT_FOUND && status != ERROR_PATH_NOT_FOUND) {
-        check(HRESULT_FROM_WIN32(status));
+        check(HRESULT_FROM_WIN32(status), "Read legacy MeetDesk Run key");
         wchar_t command[32768];
         DWORD size = sizeof(command);
         status = RegGetValueW(run.value, nullptr, L"MeetDesk", RRF_RT_REG_SZ, nullptr, command, &size);
         if (status != ERROR_FILE_NOT_FOUND) {
-            check(HRESULT_FROM_WIN32(status));
+            check(HRESULT_FROM_WIN32(status), "Read legacy MeetDesk Run entry");
             int argc = 0;
             auto argv = CommandLineToArgvW(command, &argc);
             const bool owned = argv && argc >= 2 && !_wcsicmp(fs::path(argv[0]).filename().c_str(), L"MeetDesk.exe")
                 && !wcscmp(argv[1], L"--background");
             LocalFree(argv);
-            if (owned) check(HRESULT_FROM_WIN32(RegDeleteValueW(run.value, L"MeetDesk")));
+            if (owned) {
+                Key writable;
+                check(HRESULT_FROM_WIN32(RegOpenKeyExW(HKEY_USERS, path.c_str(), 0, KEY_SET_VALUE,
+                                                       &writable.value)), "Open legacy MeetDesk Run entry");
+                check(HRESULT_FROM_WIN32(RegDeleteValueW(writable.value, L"MeetDesk")), "Remove legacy MeetDesk Run entry");
+            }
         }
     }
+}
+
+void removePortableTask(const std::wstring& sid) {
     ComPtr<ITaskService> scheduler;
     check(CoCreateInstance(CLSID_TaskScheduler, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&scheduler)));
     VARIANT empty{};
     check(scheduler->Connect(empty, empty, empty, empty));
     ComPtr<ITaskFolder> root;
     check(scheduler->GetFolder(Bstr(L"\\").value, &root));
-    auto hr = root->DeleteTask(Bstr((L"MeetDesk Logon " + sid).c_str()).value, 0);
-    if (hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) check(hr);
+    Bstr name((L"MeetDesk Logon " + sid).c_str());
+    ComPtr<IRegisteredTask> task;
+    auto hr = root->GetTask(name.value, &task);
+    if (hr == HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) return;
+    check(hr, "Find legacy MeetDesk logon task");
+    hr = root->DeleteTask(name.value, 0);
+    if (hr != HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)) check(hr, "Remove legacy MeetDesk logon task");
 }
 
 void stopInstalledProcesses() {
@@ -165,10 +183,19 @@ void purgeUserData(const std::wstring& expectedSid) {
     }
 }
 
-template<class Action> UINT perform(MSIHANDLE session, Action action) {
+template<class Action> UINT perform(MSIHANDLE session, Action action, bool migratingStartup = false) {
     try { action(); return ERROR_SUCCESS; }
     catch (const std::exception& error) {
         MSIHANDLE record = MsiCreateRecord(0);
+        const auto* system = dynamic_cast<const std::system_error*>(&error);
+        if (migratingStartup && system && system->code().value() == E_ACCESSDENIED) {
+            std::string warning = std::string(error.what()) +
+                " Disable the old portable MeetDesk logon entry in Windows if it is still enabled.";
+            MsiRecordSetStringA(record, 0, warning.c_str());
+            MsiProcessMessage(session, INSTALLMESSAGE_WARNING, record);
+            MsiCloseHandle(record);
+            return ERROR_SUCCESS;
+        }
         MsiRecordSetStringA(record, 0, error.what());
         MsiProcessMessage(session, INSTALLMESSAGE_ERROR, record);
         MsiCloseHandle(record);
@@ -180,11 +207,33 @@ template<class Action> UINT perform(MSIHANDLE session, Action action) {
 #define ACTION(name) extern "C" __declspec(dllexport) UINT __stdcall name(MSIHANDLE session)
 
 ACTION(MigrateStartup) {
+    return perform(session, [&] { removePortableRun(installerUser(session)); }, true);
+}
+
+ACTION(RemoveLogonTask) {
     return perform(session, [&] {
         HRESULT hr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         if (FAILED(hr) && hr != RPC_E_CHANGED_MODE) check(hr);
         struct Apartment { bool owned; ~Apartment() { if (owned) CoUninitialize(); } } apartment{SUCCEEDED(hr)};
-        removePortableStartup(property(session, L"CustomActionData"));
+        removePortableTask(installerUser(session));
+    }, true);
+}
+
+ACTION(StartInstalledService) {
+    return perform(session, [] {
+        struct ServiceHandle {
+            SC_HANDLE value;
+            ~ServiceHandle() { if (value) CloseServiceHandle(value); }
+        };
+        ServiceHandle manager{OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT)};
+        if (!manager.value) check(HRESULT_FROM_WIN32(GetLastError()), "Open service manager");
+        ServiceHandle service{OpenServiceW(manager.value, L"MeetDeskDevices", SERVICE_START)};
+        if (!service.value) check(HRESULT_FROM_WIN32(GetLastError()), "Open MeetDeskDevices");
+        if (!StartServiceW(service.value, 0, nullptr)) {
+            DWORD error = GetLastError();
+            if (error != ERROR_SERVICE_ALREADY_RUNNING)
+                check(HRESULT_FROM_WIN32(error), "Start MeetDeskDevices");
+        }
     });
 }
 
