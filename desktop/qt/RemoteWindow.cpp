@@ -1259,13 +1259,14 @@ private:
 
   void fitInitialViewport()
   {
-    if (isMaximized() || isFullScreen() || !QWidget::screen())
+    const auto* display = QWidget::screen();
+    if (isMaximized() || isFullScreen() || !display)
       return;
 
     // Measure the toolbar and borders after the connection status has disappeared.
     layout()->activate();
     centralWidget()->layout()->activate();
-    const QRect available = QWidget::screen()->availableGeometry();
+    const QRect available = display->availableGeometry();
     const QSize chrome = size() - screen->size();
     const QSize decorations = frameGeometry().size() - size();
     const QSize limit = available.size() - decorations - chrome;
@@ -1273,14 +1274,25 @@ private:
       return;
 
     const QSize remote = screen->remote.isEmpty() ? screen->frame.size() : screen->remote.size();
-    const QSize viewport = remote.scaled(qMin(screen->width(), limit.width()), limit.height(),
-                                         Qt::KeepAspectRatio);
+    // Remote dimensions are pixels. Qt sizes windows in device-independent units.
+    const auto dpr = devicePixelRatioF();
+    const QSize local = display->geometry().size();
+    const QSize localPixels = (QSizeF(local) * dpr).toSize();
+    QSize viewport;
+    if (remote.width() > localPixels.width() || remote.height() > localPixels.height()) {
+      const int width = qMin(qRound(local.width() * 0.8), limit.width());
+      viewport = remote.scaled(width, limit.height(), Qt::KeepAspectRatio);
+    } else {
+      viewport = (QSizeF(remote) / dpr).toSize();
+      if (viewport.width() > limit.width() || viewport.height() > limit.height())
+        viewport.scale(limit, Qt::KeepAspectRatio);
+    }
     const QSize target = viewport + chrome;
     setMinimumSize(minimumSize().boundedTo(target).expandedTo(minimumSizeHint()));
     resize(target);
-    const QRect bounds = frameGeometry();
-    move(qBound(available.left(), bounds.left(), qMax(available.left(), available.right() - bounds.width() + 1)),
-         qBound(available.top(), bounds.top(), qMax(available.top(), available.bottom() - bounds.height() + 1)));
+    QRect bounds = frameGeometry();
+    bounds.moveCenter(available.center());
+    move(bounds.topLeft());
   }
 
   void applyRemoteCursor()
