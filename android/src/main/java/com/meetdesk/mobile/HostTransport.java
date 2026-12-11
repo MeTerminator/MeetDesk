@@ -411,7 +411,7 @@ final class HostTransport implements AutoCloseable {
                             .build();
             String additions =
                     screen.privacySupported()
-                            ? "{\"meetdesk_download_offsets\":true,\"meetdesk_privacy_curtain\":true,\"meetdesk_super_active\":"
+                            ? "{\"meetdesk_download_offsets\":true,\"meetdesk_native_displays\":false,\"meetdesk_privacy_curtain\":true,\"meetdesk_super_active\":"
                                     + screen.privacyActive()
                                     + "}"
                             : "{\"meetdesk_download_offsets\":true}";
