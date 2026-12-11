@@ -18,6 +18,8 @@
 #ifdef __APPLE__
 #include "MacSessionToolbar.h"
 #include "MacHostPermissions.h"
+#endif
+#if defined(__APPLE__) || defined(_WIN32)
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
@@ -1999,32 +2001,54 @@ int main(int argc, char **argv)
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     background = arguments.removeAll("--background") > 0;
 #endif
-#ifdef Q_OS_MACOS
-    // Serialize dashboard startup before creating its core or showing a Dock tile.
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    // Serialize dashboard startup before creating its core.
     const int dataArg = arguments.indexOf("--data-dir");
     const auto profile = dataArg >= 0 ? QFileInfo(arguments.value(dataArg + 1)).absoluteFilePath() : QString();
     const auto key = QCryptographicHash::hash(profile.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
-    const auto endpoint = QDir::temp().filePath("com.meetdesk.dashboard-" + QString::fromLatin1(key));
+    auto endpoint = QDir::temp().filePath("com.meetdesk.dashboard-" + QString::fromLatin1(key));
+#ifdef Q_OS_WIN
+    DWORD sessionId = 0;
+    ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
+    endpoint += "-" + QString::number(sessionId);
+    const auto socketName = QStringLiteral("meetdesk-dashboard-") + QString::fromLatin1(
+        QCryptographicHash::hash(endpoint.toUtf8(), QCryptographicHash::Sha256).toHex());
+    const bool singleDashboard = DesktopStartup::installedClient();
+#else
+    const auto &socketName = endpoint;
+    const bool singleDashboard = true;
+#endif
     QLockFile owner(endpoint + ".lock");
     owner.setStaleLockTime(0);
-    if (!owner.tryLock()) {
+    if (singleDashboard && !owner.tryLock()) {
         if (owner.error() != QLockFile::LockFailedError) return 1;
         if (background) return 0;
         // A simultaneous login launch may still be creating its listener.
         for (int attempt = 0; attempt < 40; ++attempt) {
             QLocalSocket peer;
-            peer.connectToServer(endpoint);
+            peer.connectToServer(socketName);
             if (peer.waitForConnected(100)) return 0;
             if (owner.tryLock()) break;
             QThread::msleep(50);
         }
         if (!owner.isLocked()) return 1;
     }
-    QLocalServer::removeServer(endpoint);
+#ifdef Q_OS_WIN
+    // A Start menu launch may be the first launch when logon startup is disabled.
+    if (singleDashboard && !background && DesktopStartup::hasLinkedAdministratorToken()) {
+        owner.unlock();
+        return DesktopStartup::relaunchAsAdministrator() ? 0 : 1;
+    }
+#endif
     QLocalServer dashboard;
     dashboard.setSocketOptions(QLocalServer::UserAccessOption);
-    if (!dashboard.listen(endpoint)) return 1;
+    if (singleDashboard) {
+        QLocalServer::removeServer(socketName);
+        if (!dashboard.listen(socketName)) return 1;
+    }
+#ifdef Q_OS_MACOS
     setMeetDeskMacDashboardActivationPolicy();
+#endif
 #endif
     DesktopWindow window(arguments);
 #ifdef Q_OS_WIN
@@ -2035,7 +2059,7 @@ int main(int argc, char **argv)
             QTimer::singleShot(0, &window, [] { DesktopStartup::setEnabled(true); });
     }
 #endif
-#ifdef Q_OS_MACOS
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     QObject::connect(&dashboard, &QLocalServer::newConnection, &window, [&] {
         while (auto *peer = dashboard.nextPendingConnection()) peer->deleteLater();
         window.showDesktop();

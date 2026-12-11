@@ -32,6 +32,26 @@ def build(archive, version, output):
                    InstallScope="perMachine")
     xml.SubElement(product, "MajorUpgrade", DowngradeErrorMessage="A newer version of MeetDesk is installed.")
     xml.SubElement(product, "Media", Id="1", Cabinet="client.cab", EmbedCab="yes")
+    actions = xml.SubElement(product, "InstallExecuteSequence")
+    uninstall = 'Installed AND REMOVE~="ALL" AND NOT UPGRADINGPRODUCTCODE'
+
+    def schedule(name, condition, **position):
+        xml.SubElement(actions, "Custom", Action=name, **position).text = condition
+
+    for name, mode, impersonate in (("ChooseUserData", "immediate", "yes"),
+                                    ("StopClients", "deferred", "no"),
+                                    ("MigrateStartup", "commit", "yes"),
+                                    ("RemoveUserData", "commit", "yes")):
+        xml.SubElement(product, "CustomAction", Id=name, BinaryKey="Maintenance",
+                       DllEntry=name, Execute=mode, Impersonate=impersonate, Return="check")
+    schedule("ChooseUserData", uninstall + " AND UILevel >= 3", Before="InstallInitialize")
+    schedule("StopClients", 'Installed OR WIX_UPGRADE_DETECTED', After="StopServices")
+    for name, condition in (("MigrateStartup", 'NOT (REMOVE~="ALL")'),
+                            ("RemoveUserData", uninstall + ' AND PurgeMeetDeskData="1"')):
+        prepare = "Set" + name
+        xml.SubElement(product, "CustomAction", Id=prepare, Property=name, Value="[UserSID]")
+        schedule(prepare, condition, Before=name)
+        schedule(name, condition, Before="InstallFinalize")
     root = xml.SubElement(product, "Directory", Id="TARGETDIR", Name="SourceDir")
     programs = xml.SubElement(root, "Directory", Id="ProgramFiles64Folder")
     menu = xml.SubElement(root, "Directory", Id="ProgramMenuFolder")
@@ -70,6 +90,9 @@ def build(archive, version, output):
                 source = identifier("F", relative)
                 with package.open(item) as src, (staging / source).open("xb") as dst:
                     shutil.copyfileobj(src, dst)
+                if key == "meetdesk-maintenance.dll":
+                    xml.SubElement(product, "Binary", Id="Maintenance", SourceFile=source)
+                    continue
                 component_id = identifier("C", relative)
                 component = xml.SubElement(install_dir(relative.parent), "Component",
                                            Id=component_id, Guid=guid(key), Win64="yes")
@@ -78,20 +101,17 @@ def build(archive, version, output):
                 if key == "meetdesk.exe":
                     xml.SubElement(file, "Shortcut", Id="StartMenuShortcut", Name="MeetDesk",
                                    Directory=menu.get("Id"), WorkingDirectory=app.get("Id"), Advertise="yes")
-                    xml.SubElement(component, "RegistryValue", Root="HKLM",
-                                   Key=r"Software\Microsoft\Windows\CurrentVersion\Run", Name="MeetDesk",
-                                   Type="string", Value=f'"[#{source}]" --installed-logon')
                 if key == "meetdesk-devices.exe":
                     xml.SubElement(component, "ServiceInstall", Id="InstallDeviceService",
                                    Name="MeetDeskDevices", DisplayName="MeetDesk Device Service",
                                    Type="ownProcess", Start="auto", ErrorControl="normal",
-                                   Description="Provisions the bundled MeetDesk device drivers.")
+                                   Description="Starts MeetDesk at user logon and provisions its device drivers.")
                     xml.SubElement(component, "ServiceControl", Id="ControlDeviceService",
                                    Name="MeetDeskDevices", Start="install", Stop="both",
                                    Remove="uninstall", Wait="yes")
                 xml.SubElement(feature, "ComponentRef", Id=component_id)
 
-        required = {"meetdesk.exe", "meetdesk-devices.exe", "meetdesk-core.exe", "meetdesk-rustdesk.exe",
+        required = {"meetdesk.exe", "meetdesk-devices.exe", "meetdesk-maintenance.dll", "meetdesk-core.exe", "meetdesk-rustdesk.exe",
                     "streaming/moonlight/meetdesk-moonlight.exe", "streaming/sunshine/meetdesk-sunshine.exe"}
         if required - names:
             raise ValueError("Incomplete client: " + ", ".join(sorted(required - names)))

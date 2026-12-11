@@ -107,6 +107,18 @@ inline bool relaunchAsAdministrator()
     return ShellExecuteExW(&launch);
 }
 
+inline bool hasLinkedAdministratorToken()
+{
+    HANDLE token = nullptr;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token)) return false;
+    TOKEN_ELEVATION_TYPE type{};
+    DWORD bytes = 0;
+    const bool limited = GetTokenInformation(token, TokenElevationType, &type, sizeof(type), &bytes)
+                         && type == TokenElevationTypeLimited;
+    CloseHandle(token);
+    return limited;
+}
+
 inline int startupTask(const QString &operation, const QString &args = {}, QString *error = nullptr)
 {
     QFile script(":/startup/WindowsStartup.ps1");

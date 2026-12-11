@@ -213,7 +213,11 @@ macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。�
 
 ## Windows 安装版
 
-Windows x64 安装版使用 MSI。双击安装并确认 Windows 授权后，可以从开始菜单打开 MeetDesk，也可以在「设置 → 应用 → 已安装的应用」中卸载。程序安装到 64 位 Program Files 下的 MeetDesk 目录，账号和设备配置保存在当前用户的配置目录。便携版同级的 `data/` 不会自动迁入。安装程序本身不启用自启动。
+Windows x64 安装版使用 MSI。安装时确认 Windows 管理员授权后，程序会安装到 64 位 Program Files 下的 MeetDesk 目录，并清理安装用户的便携版登录任务和旧自启动项。便携版同级的 `data/` 保留在原处。
+
+MeetDeskDevices 服务以 LocalSystem 运行。用户登录时，服务在该用户的桌面会话内按其账户可用的最高权限启动客户端。默认开启登录自启动，可以在客户端设置中关闭。管理员账户的串流主机可启动 LocalSystem 桌面助手，供已授权的 Sunshine 会话在切换至 Windows 安全桌面时使用。
+
+从「设置 → 应用 → 已安装的应用」卸载时，Windows Installer 使用管理员权限停止服务和安装目录内的客户端进程，并移除程序文件。交互卸载默认保留当前用户数据。选择删除会清理安装版的登录凭据、设备配置、偏好设置和诊断文件。升级和静默卸载都保留用户数据。
 
 发布时先通过现有 Windows 打包流程生成客户端 ZIP，再在安装了 msitools（含 `wixl`）的构建机上运行以下命令。版本号应与客户端发布版本一致，升级发布时递增。
 
