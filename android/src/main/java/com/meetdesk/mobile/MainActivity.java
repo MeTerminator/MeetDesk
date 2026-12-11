@@ -412,7 +412,7 @@ public final class MainActivity extends Activity {
                 });
     }
 
-    private boolean pickingFile, shareTools, shareAudio, shareInput;
+    private boolean pickingFile, shareTools, shareAudio, shareInput, shareRoot;
     private Account pendingShareOwner;
     private final Runnable refreshSharing = () -> {
         if (sharing == null) return;
@@ -1246,12 +1246,16 @@ public final class MainActivity extends Activity {
             return;
         }
         shareAudio = false;
-        shareTools = false;
+        shareTools = true;
         shareInput = true;
+        shareRoot = prefs.getBoolean("share_root", false);
         showShareOptions();
     }
 
     private void showShareOptions() {
+        CheckBox rootBox = new CheckBox(this);
+        rootBox.setText("使用 Root 权限共享（绕过系统弹窗与防截屏限制）");
+        rootBox.setChecked(shareRoot);
         CheckBox toolsBox = new CheckBox(this);
         toolsBox.setText("允许文件访问、端口映射和隔离终端");
         toolsBox.setChecked(shareTools);
@@ -1261,6 +1265,7 @@ public final class MainActivity extends Activity {
         LinearLayout choices = new LinearLayout(this);
         choices.setOrientation(LinearLayout.VERTICAL);
         choices.setPadding(dp(20), dp(8), dp(20), dp(4));
+        rootBox.setMinHeight(dp(48));
         toolsBox.setMinHeight(dp(48));
         audioBox.setMinHeight(dp(48));
         boolean touchServiceEnabled = TouchService.active != null;
@@ -1272,11 +1277,12 @@ public final class MainActivity extends Activity {
         TextView permissionHeading = label("共享权限", 15, true);
         permissionHeading.setPadding(0, dp(16), 0, dp(4));
         choices.addView(permissionHeading);
+        choices.addView(rootBox);
         CheckBox inputBox = new CheckBox(this);
         inputBox.setText(Build.VERSION.SDK_INT >= 33 ? "允许远端触控和键盘输入" : "允许远端触控");
         inputBox.setChecked(shareInput);
         inputBox.setMinHeight(dp(48));
-        if (touchServiceEnabled) choices.addView(inputBox);
+        choices.addView(inputBox);
         inputBox.setOnCheckedChangeListener((button, checked) -> shareInput = checked);
         if (Build.VERSION.SDK_INT >= 29) choices.addView(audioBox);
         choices.addView(toolsBox);
@@ -1287,14 +1293,17 @@ public final class MainActivity extends Activity {
                         .setTitle("共享本机屏幕")
                         .setView(scroll)
                         .setPositiveButton(
-                                "选择共享屏幕",
+                                shareRoot ? "以 Root 权限开始共享" : "选择共享屏幕",
                                 (d, w) -> {
                                     pendingShareOwner = account;
+                                    shareRoot = rootBox.isChecked();
+                                    prefs.edit().putBoolean("share_root", shareRoot).apply();
                                     shareTools = toolsBox.isChecked();
-                                    shareAudio = audioBox.isChecked();
+                                    shareAudio = !shareRoot && audioBox.isChecked();
                                     java.util.ArrayList<String> permissions =
                                             new java.util.ArrayList<>();
-                                    if (shareAudio
+                                    if (!shareRoot
+                                            && shareAudio
                                             && checkSelfPermission(
                                                             android.Manifest.permission
                                                                     .RECORD_AUDIO)
@@ -1310,26 +1319,56 @@ public final class MainActivity extends Activity {
                                         permissions.add(
                                                 android.Manifest.permission.POST_NOTIFICATIONS);
                                     }
-                                    if (permissions.isEmpty()) requestProjection();
-                                    else requestPermissions(permissions.toArray(new String[0]), 5);
+                                    if (permissions.isEmpty()) {
+                                        if (shareRoot) startRootSharing();
+                                        else requestProjection();
+                                    } else {
+                                        requestPermissions(permissions.toArray(new String[0]), 5);
+                                    }
                                 })
                         .setNegativeButton("取消", null);
         AlertDialog shareDialog = dialog.create();
+        Button enableAccessibility = null;
         if (!touchServiceEnabled) {
-            Button enable = button("启用远端触控…", () -> {
+            enableAccessibility = button("启用远端触控…", () -> {
                 pendingShareOwner = account;
+                shareRoot = rootBox.isChecked();
                 shareTools = toolsBox.isChecked();
                 shareAudio = audioBox.isChecked();
                 shareDialog.dismiss();
                 startActivityForResult(new android.content.Intent(
                         android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS), 7);
             });
-            enable.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
-            enable.setStateListAnimator(null);
-            enable.setTooltipText("打开系统无障碍设置");
-            choices.addView(enable, choices.indexOfChild(permissionHeading) + 1);
+            enableAccessibility.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+            enableAccessibility.setStateListAnimator(null);
+            enableAccessibility.setTooltipText("打开系统无障碍设置");
+            choices.addView(enableAccessibility, choices.indexOfChild(inputBox));
         }
+        final Button accessibilityButton = enableAccessibility;
+        Runnable syncRootUi = () -> {
+            boolean useRoot = rootBox.isChecked();
+            inputBox.setVisibility(useRoot || touchServiceEnabled ? View.VISIBLE : View.GONE);
+            inputBox.setText(
+                    useRoot || Build.VERSION.SDK_INT >= 33
+                            ? "允许远端触控和键盘输入"
+                            : "允许远端触控");
+            if (accessibilityButton != null) {
+                accessibilityButton.setVisibility(useRoot ? View.GONE : View.VISIBLE);
+            }
+            audioBox.setEnabled(!useRoot);
+            if (useRoot) audioBox.setChecked(false);
+            audioBox.setText(useRoot ? "共享设备播放的声音（Root 模式暂不支持）" : "共享设备播放的声音");
+            Button positive = shareDialog.getButton(AlertDialog.BUTTON_POSITIVE);
+            if (positive != null) {
+                positive.setText(useRoot ? "以 Root 权限开始共享" : "选择共享屏幕");
+            }
+        };
+        rootBox.setOnCheckedChangeListener((button, checked) -> {
+            shareRoot = checked;
+            syncRootUi.run();
+        });
         shareDialog.show();
+        syncRootUi.run();
     }
 
     @Override
@@ -1348,6 +1387,10 @@ public final class MainActivity extends Activity {
             return;
         }
         if (request == 5 && account != null && account == pendingShareOwner) {
+            if (shareRoot) {
+                startRootSharing();
+                return;
+            }
             if (shareAudio
                     && checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
                             != android.content.pm.PackageManager.PERMISSION_GRANTED) {
@@ -1356,6 +1399,24 @@ public final class MainActivity extends Activity {
             }
             requestProjection();
         }
+    }
+
+    private void startRootSharing() {
+        Account owner = pendingShareOwner;
+        pendingShareOwner = null;
+        if (owner == null || account != owner || ShareService.owner != null) return;
+        ShareService.owner = account;
+        try {
+            startForegroundService(new android.content.Intent(this, ShareService.class)
+                    .putExtra("root", true)
+                    .putExtra("input", shareInput)
+                    .putExtra("tools", shareTools));
+        } catch (IllegalStateException | SecurityException failure) {
+            ShareService.owner = null;
+            Toast.makeText(this, "无法启动 Root 屏幕共享：" + failure.getMessage(), Toast.LENGTH_LONG).show();
+            showShareOptions();
+        }
+        refreshSharing.run();
     }
 
     private void requestProjection() {

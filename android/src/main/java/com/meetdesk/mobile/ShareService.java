@@ -56,6 +56,10 @@ public final class ShareService extends Service implements HostTransport.Screen 
     private Surface surface;
     private volatile MediaCodec encoder;
     private volatile HostTransport host;
+    private volatile boolean rootMode;
+    private volatile RootCaptureClient rootClient;
+    private PowerManager.WakeLock wakeLock;
+    private BroadcastReceiver screenReceiver;
     private volatile boolean stopped;
     private int width, height;
     private boolean toolsEnabled, shareAudio;
@@ -67,6 +71,9 @@ public final class ShareService extends Service implements HostTransport.Screen 
     private float pendingWheelX, pendingWheelY, wheelAnchorX, wheelAnchorY;
     private boolean wheelScheduled;
     private final Runnable sendWheel = this::sendWheelGesture;
+    private boolean scrollTouchActive;
+    private float scrollTouchX, scrollTouchY;
+    private final Runnable endScrollTouch = this::finishScrollTouchUp;
 
     private Notification notification() {
         String status = sharingStatus();
@@ -83,7 +90,7 @@ public final class ShareService extends Service implements HostTransport.Screen 
                 .setContentIntent(PendingIntent.getActivity(this, 0,
                         new Intent(this, SharingActivity.class).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
                         PendingIntent.FLAG_IMMUTABLE))
-                .setContentTitle("MeetDesk 屏幕共享")
+                .setContentTitle(rootMode ? "MeetDesk 屏幕共享 (Root)" : "MeetDesk 屏幕共享")
                 .setContentText(status)
                 .setStyle(new Notification.BigTextStyle().bigText(status))
                 .setOnlyAlertOnce(true)
@@ -113,13 +120,37 @@ public final class ShareService extends Service implements HostTransport.Screen 
             getSystemService(NotificationManager.class).notify(1, notification());
             return START_NOT_STICKY;
         }
-        if (projection != null) return START_NOT_STICKY;
+        if (projection != null || rootClient != null)
+            return rootMode ? START_REDELIVER_INTENT : START_NOT_STICKY;
         try {
-            shareAudio = intent.getBooleanExtra("audio", false);
+            rootMode = intent.getBooleanExtra("root", false);
+            shareAudio = !rootMode && intent.getBooleanExtra("audio", false);
             inputEnabled = intent.getBooleanExtra("input", false);
             toolsEnabled = intent.getBooleanExtra("tools", false);
             current = this;
-            setState("正在连接信令服务");
+            setState(rootMode ? "正在请求 Root 权限" : "正在连接信令服务");
+            if (rootMode) {
+                if (Build.VERSION.SDK_INT >= 34)
+                    startForeground(
+                            1,
+                            notification(),
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+                else startForeground(1, notification());
+                acquireRootWakeLock();
+                registerScreenWakeReceiver();
+                Point size = realSize();
+                float scale = Math.min(1f, 1600f / Math.max(size.x, size.y));
+                width = Math.max(2, Math.round(size.x * scale) & ~1);
+                height = Math.max(2, Math.round(size.y * scale) & ~1);
+                int dpi = getResources().getDisplayMetrics().densityDpi;
+                rootClient = new RootCaptureClient(this, width, height, dpi);
+                Account activeAccount = owner;
+                String install =
+                        getSharedPreferences("console", MODE_PRIVATE).getString("install", "");
+                new Thread(() -> captureRoot(activeAccount, install, dpi), "meetdesk-root-capture")
+                        .start();
+                return START_REDELIVER_INTENT;
+            }
             if (Build.VERSION.SDK_INT >= 29)
                 startForeground(
                         1,
@@ -226,6 +257,122 @@ public final class ShareService extends Service implements HostTransport.Screen 
         }
     }
 
+    private void acquireRootWakeLock() {
+        if (wakeLock != null) return;
+        PowerManager pm = getSystemService(PowerManager.class);
+        if (pm == null) return;
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "MeetDesk:RootShare");
+        wakeLock.setReferenceCounted(false);
+        wakeLock.acquire();
+    }
+
+    private void registerScreenWakeReceiver() {
+        if (screenReceiver != null) return;
+        screenReceiver =
+                new BroadcastReceiver() {
+                    @Override
+                    public void onReceive(Context context, Intent intent) {
+                        if (stopped || !rootMode) return;
+                        RootCaptureClient client = rootClient;
+                        if (client != null) client.requestRefreshCapture();
+                    }
+                };
+        IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_ON);
+        filter.addAction(Intent.ACTION_USER_PRESENT);
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenReceiver, filter, Context.RECEIVER_NOT_EXPORTED);
+        } else {
+            registerReceiver(screenReceiver, filter);
+        }
+    }
+
+    private void captureRoot(Account current, String install, int dpi) {
+        final HostTransport[] holder = new HostTransport[1];
+        final boolean[] everReady = new boolean[1];
+        RootCaptureClient client = rootClient;
+        try {
+            while (!stopped) {
+                if (client == null) {
+                    try {
+                        client = new RootCaptureClient(this, width, height, dpi);
+                        rootClient = client;
+                    } catch (Exception e) {
+                        if (!everReady[0]) {
+                            if (!stopped) fail(e);
+                            return;
+                        }
+                        SystemClock.sleep(1500);
+                        continue;
+                    }
+                }
+                final RootCaptureClient activeClient = client;
+                final String[] errorHolder = new String[1];
+                activeClient.runLoop(
+                        new RootCaptureClient.Listener() {
+                            @Override
+                            public void onReady(
+                                    int actualWidth, int actualHeight, String backend) {
+                                if (stopped) return;
+                                everReady[0] = true;
+                                width = actualWidth;
+                                height = actualHeight;
+                                if (holder[0] != null) return;
+                                try {
+                                    HostTransport transport =
+                                            new HostTransport(
+                                                    current,
+                                                    install,
+                                                    ShareService.this,
+                                                    ShareService.this,
+                                                    toolsEnabled);
+                                    synchronized (ShareService.this) {
+                                        if (stopped) {
+                                            transport.close();
+                                            return;
+                                        }
+                                        holder[0] = transport;
+                                        host = transport;
+                                        transport.start();
+                                    }
+                                } catch (Exception e) {
+                                    if (!stopped) fail(e);
+                                    activeClient.close();
+                                }
+                            }
+
+                            @Override
+                            public void onFrame(byte[] data, long ptsMs, boolean key) {
+                                HostTransport transport = holder[0];
+                                if (transport != null && !stopped) {
+                                    transport.frame(data, ptsMs, key);
+                                }
+                            }
+
+                            @Override
+                            public void onError(String message) {
+                                errorHolder[0] = message;
+                            }
+                        });
+                activeClient.close();
+                if (rootClient == activeClient) rootClient = null;
+                client = null;
+                if (stopped) break;
+                if (!everReady[0]) {
+                    String msg = errorHolder[0] != null ? errorHolder[0] : "Root 守护进程未能启动";
+                    stop("无法共享屏幕 · " + msg);
+                    return;
+                }
+                // Daemon exited unexpectedly after sharing started; respawn unless user stopped.
+                SystemClock.sleep(1000);
+            }
+        } finally {
+            HostTransport transport = holder[0];
+            if (transport != null) transport.close();
+            if (client != null) client.close();
+        }
+    }
+
     private void fail(Exception error) {
         stop("无法共享屏幕 · " + error.getMessage());
     }
@@ -254,6 +401,11 @@ public final class ShareService extends Service implements HostTransport.Screen 
     }
 
     public void keyframe() {
+        if (rootMode) {
+            RootCaptureClient client = rootClient;
+            if (client != null) client.requestKeyframe();
+            return;
+        }
         MediaCodec codec = encoder;
         if (codec == null) return;
         Bundle params = new Bundle();
@@ -269,12 +421,77 @@ public final class ShareService extends Service implements HostTransport.Screen 
     }
 
     public synchronized void key(hbb.MessageOuterClass.KeyEvent event) {
+        if (!acceptsInput()) return;
+        if (rootMode) {
+            RootCaptureClient client = rootClient;
+            if (client == null) return;
+            if (!event.hasSeq() && !event.getPress() && !event.getDown()) return;
+            if (event.hasControlKey()
+                    && event.getControlKey() == hbb.MessageOuterClass.ControlKey.Escape) {
+                client.sendKey(android.view.KeyEvent.KEYCODE_BACK, 0);
+                return;
+            }
+            String text = TouchService.editorText(event);
+            if (text != null) {
+                client.sendText(text);
+                return;
+            }
+            int keyCode = TouchService.editorKey(event);
+            if (keyCode != android.view.KeyEvent.KEYCODE_UNKNOWN) {
+                client.sendKey(keyCode, TouchService.editorModifiers(event));
+            }
+            return;
+        }
         TouchService service = TouchService.active;
-        if (acceptsInput() && service != null) service.key(event);
+        if (service != null) service.key(event);
     }
 
     public synchronized void pointer(MouseEvent event) {
         if (!acceptsInput()) return;
+        if (rootMode) {
+            RootCaptureClient client = rootClient;
+            if (client == null || stopped) return;
+            int mask = event.getMask();
+            if (mask == 3) {
+                if (pressed == 0) queueWheel(event.getX(), event.getY(), false);
+                return;
+            }
+            if (mask == 4) {
+                if (pressed == 0) handleRootTrackpadScroll(client, event.getX(), event.getY());
+                return;
+            }
+            if (mask != 0 && mask != 9 && mask != 10) return;
+            if (mask == 0 || event.getX() != 0 || event.getY() != 0) {
+                Point size = realSize();
+                float scale = Math.min((float) width / size.x, (float) height / size.y);
+                x =
+                        Math.max(
+                                0,
+                                Math.min(
+                                        size.x - 1,
+                                        (event.getX() - (width - scale * size.x) / 2) / scale));
+                y =
+                        Math.max(
+                                0,
+                                Math.min(
+                                        size.y - 1,
+                                        (event.getY() - (height - scale * size.y) / 2) / scale));
+            }
+            if (mask == 9) {
+                clearWheel();
+                finishScrollTouch(true);
+                startX = x;
+                startY = y;
+                pressed = SystemClock.elapsedRealtime();
+                client.sendTouch(MotionEvent.ACTION_DOWN, x, y);
+            } else if (mask == 0 && pressed != 0) {
+                client.sendTouch(MotionEvent.ACTION_MOVE, x, y);
+            } else if (mask == 10 && pressed != 0) {
+                client.sendTouch(MotionEvent.ACTION_UP, x, y);
+                pressed = 0;
+            }
+            return;
+        }
         TouchService input = TouchService.active;
         Object connection = input == null ? null : input.connectionToken;
         if (pointerConnection != connection) {
@@ -284,7 +501,11 @@ public final class ShareService extends Service implements HostTransport.Screen 
         if (input == null || stopped) return;
         int mask = event.getMask();
         if (mask == 3) {
-            if (pressed == 0) queueWheel(event.getX(), event.getY());
+            if (pressed == 0) queueWheel(event.getX(), event.getY(), false);
+            return;
+        }
+        if (mask == 4) {
+            if (pressed == 0) queueWheel(event.getX(), event.getY(), true);
             return;
         }
         // Only absolute movement and primary-button events carry touch coordinates.
@@ -317,13 +538,56 @@ public final class ShareService extends Service implements HostTransport.Screen 
         }
     }
 
-    private void queueWheel(int dx, int dy) {
+    private void handleRootTrackpadScroll(RootCaptureClient client, int dx, int dy) {
         if (dx == 0 && dy == 0) return;
-        ViewConfiguration config = ViewConfiguration.get(this);
-        pendingWheelX -= dx * config.getScaledHorizontalScrollFactor();
-        pendingWheelY += dy * config.getScaledVerticalScrollFactor();
-        wheelAnchorX = x;
-        wheelAnchorY = y;
+        Point size = realSize();
+        float gain = Math.max(1.2f, getResources().getDisplayMetrics().density * 0.85f);
+        if (!scrollTouchActive) {
+            scrollTouchX = (x > 0 || y > 0) ? x : size.x * 0.5f;
+            scrollTouchY = (x > 0 || y > 0) ? y : size.y * 0.5f;
+            scrollTouchActive = true;
+            client.sendTouch(MotionEvent.ACTION_DOWN, scrollTouchX, scrollTouchY);
+        }
+        scrollTouchX = Math.max(0, Math.min(size.x - 1, scrollTouchX + dx * gain));
+        scrollTouchY = Math.max(0, Math.min(size.y - 1, scrollTouchY + dy * gain));
+        client.sendTouch(MotionEvent.ACTION_MOVE, scrollTouchX, scrollTouchY);
+        main.removeCallbacks(endScrollTouch);
+        main.postDelayed(endScrollTouch, 140);
+    }
+
+    private synchronized void finishScrollTouchUp() {
+        finishScrollTouch(false);
+    }
+
+    private void finishScrollTouch(boolean cancel) {
+        main.removeCallbacks(endScrollTouch);
+        if (!scrollTouchActive) return;
+        scrollTouchActive = false;
+        RootCaptureClient client = rootClient;
+        if (client != null && !stopped) {
+            client.sendTouch(
+                    cancel ? MotionEvent.ACTION_CANCEL : MotionEvent.ACTION_UP,
+                    scrollTouchX,
+                    scrollTouchY);
+        }
+    }
+
+    private void queueWheel(int dx, int dy, boolean pixelDelta) {
+        if (dx == 0 && dy == 0) return;
+        Point size = realSize();
+        if (pixelDelta) {
+            float gain = Math.max(1.2f, getResources().getDisplayMetrics().density * 0.85f);
+            pendingWheelX += dx * gain;
+            pendingWheelY += dy * gain;
+        } else {
+            ViewConfiguration config = ViewConfiguration.get(this);
+            float hFactor = Math.max(config.getScaledHorizontalScrollFactor(), size.x * 0.14f);
+            float vFactor = Math.max(config.getScaledVerticalScrollFactor(), size.y * 0.14f);
+            pendingWheelX += dx * hFactor;
+            pendingWheelY += dy * vFactor;
+        }
+        wheelAnchorX = (x > 0 || y > 0) ? x : size.x * 0.5f;
+        wheelAnchorY = (x > 0 || y > 0) ? y : size.y * 0.5f;
         if (!wheelScheduled) {
             wheelScheduled = true;
             main.postAtTime(sendWheel, Math.max(nextWheelTime, SystemClock.uptimeMillis()));
@@ -334,8 +598,20 @@ public final class ShareService extends Service implements HostTransport.Screen 
         wheelScheduled = false;
         float dx = pendingWheelX, dy = pendingWheelY;
         pendingWheelX = pendingWheelY = 0;
+        if (stopped || (dx == 0 && dy == 0)) return;
+        if (rootMode) {
+            RootCaptureClient client = rootClient;
+            if (client == null) return;
+            Point size = realSize();
+            PhoneScroll.Axis horizontal = PhoneScroll.axis(wheelAnchorX, dx, size.x);
+            PhoneScroll.Axis vertical = PhoneScroll.axis(wheelAnchorY, dy, size.y);
+            if (horizontal.from == horizontal.to && vertical.from == vertical.to) return;
+            client.sendScroll(horizontal.from, vertical.from, horizontal.to, vertical.to, 110);
+            nextWheelTime = SystemClock.uptimeMillis() + 130;
+            return;
+        }
         TouchService input = TouchService.active;
-        if (input == null || input.connectionToken != pointerConnection || stopped || (dx == 0 && dy == 0)) return;
+        if (input == null || input.connectionToken != pointerConnection) return;
         Point size = realSize();
         PhoneScroll.Axis horizontal = PhoneScroll.axis(wheelAnchorX, dx, size.x);
         PhoneScroll.Axis vertical = PhoneScroll.axis(wheelAnchorY, dy, size.y);
@@ -352,6 +628,11 @@ public final class ShareService extends Service implements HostTransport.Screen 
 
     public synchronized void endPointerInput() {
         clearWheel();
+        finishScrollTouch(true);
+        if (rootMode && pressed != 0) {
+            RootCaptureClient client = rootClient;
+            if (client != null) client.sendTouch(MotionEvent.ACTION_CANCEL, x, y);
+        }
         pointerConnection = null;
         nextWheelTime = pressed = 0;
         x = y = 0;
@@ -375,8 +656,27 @@ public final class ShareService extends Service implements HostTransport.Screen 
     public synchronized void onDestroy() {
         stopped = true;
         clearWheel();
+        finishScrollTouch(true);
         if (audioThread != null) audioThread.interrupt();
+        if (screenReceiver != null) {
+            try {
+                unregisterReceiver(screenReceiver);
+            } catch (IllegalArgumentException ignored) {
+            }
+            screenReceiver = null;
+        }
+        if (wakeLock != null) {
+            try {
+                if (wakeLock.isHeld()) wakeLock.release();
+            } catch (RuntimeException ignored) {
+            }
+            wakeLock = null;
+        }
         if (host != null) host.close();
+        if (rootClient != null) {
+            rootClient.close();
+            rootClient = null;
+        }
         if (display != null) display.release();
         if (projection != null) {
             projection.unregisterCallback(projectionCallback);
