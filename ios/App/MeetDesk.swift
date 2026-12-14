@@ -138,7 +138,8 @@ struct Home: View {
   @AppStorage("onlyOnline") var onlyOnline = false
   @State var error = ""
   @State var query = ""
-  @State var devices = [Device]()
+  // nil until the first successful response, including while retrying.
+  @State var devices: [Device]?
   @State var session: Session?
   @State var folded = Set<Bool>()
   @State private var searchFolded = Set<Bool>()
@@ -153,7 +154,7 @@ struct Home: View {
   @AppStorage("sunshine") var sunshine = true
   @AppStorage("relay") var relay = false
   @Environment(\.scenePhase) var phase
-  @State var choice = ""
+  @State var choice: ProfileSetting?
   var restore = true
   var body: some View {
     NavigationStack(path: $path) {
@@ -364,7 +365,7 @@ struct Home: View {
         if focus != target { deviceFocus = target }
       }
       devices = visible
-      if session == nil, let id = path.first, let reason = DeviceGroups.unavailable(id, in: devices)
+      if session == nil, let id = path.first, let reason = DeviceGroups.unavailable(id, in: visible)
       {
         path.removeAll()
         deviceNotice = reason
@@ -395,16 +396,19 @@ struct Home: View {
                   Text(me ? "我的" : "我的设备").font(.system(size: 13)).foregroundStyle(tint)
                 }.frame(maxWidth: .infinity, minHeight: 48).tile(
                   20, profile == me ? Color(hex: 0xeaf0ff) : .clear)
-              }
+              }.accessibilityAddTraits(profile == me ? .isSelected : [])
             }
           }.padding(.horizontal, 5).padding(.vertical, 4).tile(24).padding(.bottom, 10).padding(
             .top, 6)
         }
       }.padding(.horizontal, 16).padding(.top, layout.compact ? 2 : 18)
         .padding(.bottom, layout.compact ? 2 : 0)
-        .disabled(choosingDevices).accessibilityHidden(choosingDevices)
+        .disabled(choosingDevices || choice != nil)
+        .accessibilityHidden(choosingDevices || choice != nil)
     }.overlay {
-      if choosingDevices {
+      if let choice {
+        profileDialog(choice)
+      } else if choosingDevices {
         ZStack(alignment: .bottom) {
           Button {
             choosingDevices = false
@@ -432,7 +436,7 @@ struct Home: View {
       }
     }
     .navigationDestination(for: String.self) { id in
-      if let d = devices.first(where: { $0.id == id }) {
+      if let d = devices?.first(where: { $0.id == id }) {
         DeviceDetails(
           account: a, d: d, user: login.user, refresh: { await refresh(a, afterEdit: true) }
         ) { mode, launch in
@@ -525,7 +529,7 @@ struct Home: View {
     }.padding(.horizontal, 22).frame(height: 48).tile()
   }
   func list(_ a: Account, _ layout: DeviceSearchLayout) -> some View {
-    let groups = DeviceGroups(devices, query: query, onlyOnline: onlyOnline)
+    let groups = DeviceGroups(devices ?? [], query: query, onlyOnline: onlyOnline)
     let collapsed = groups.search.isEmpty ? $folded : $searchFolded
     let stack =
       layout.searchWidth == nil
@@ -557,7 +561,11 @@ struct Home: View {
     return
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
-          if !error.isEmpty { Text(error).foregroundStyle(.red) }
+          if !error.isEmpty {
+            Text(error).foregroundStyle(.red).padding(.top, 10)
+          } else if devices == nil {
+            Text("正在读取设备…").font(.system(size: 14)).padding(.top, 10)
+          }
           ForEach(onlyOnline ? [true] : [true, false], id: \.self) { online in
             let group = online ? groups.online : groups.offline
             let closed = collapsed.wrappedValue.contains(online)
@@ -611,7 +619,7 @@ struct Home: View {
               }
             }
           }
-          if groups.empty {
+          if devices != nil, error.isEmpty, groups.empty {
             if groups.hidden > 0 {
               Text(normal ? "当前设备均已离线" : "匹配的设备均已离线").padding(.vertical, 10)
               Button {
@@ -650,7 +658,7 @@ struct Home: View {
             23, Color(hex: 0x405d7e))
           VStack(alignment: .leading, spacing: 5) {
             Text(login.user).font(.system(size: 20, weight: .bold))
-            Text(login.server).font(.system(size: 13)).opacity(0.82)
+            Text(login.server).font(.system(size: 13)).foregroundStyle(Color(hex: 0xcfdeed))
           }
         }.foregroundStyle(.white).padding(.horizontal, 18).frame(
           maxWidth: .infinity, minHeight: 92, alignment: .leading
@@ -660,11 +668,11 @@ struct Home: View {
             endPoint: .trailing), in: RoundedRectangle(cornerRadius: 18))
         Text("远控设置").font(.system(size: 16, weight: .bold)).padding(.top, 24).padding(.bottom, 10)
         VStack(spacing: 0) {
-          row("画质", Preset.get(fps).title)
+          row(.quality)
           Divider().padding(.leading, 16)
-          row("解码方式", software ? "软件解码" : "自动选择")
+          row(.decoder)
           Divider().padding(.leading, 16)
-          row("键盘外设", hardware ? "已开启" : "未开启")
+          row(.keyboard)
         }.tile()
         Button {
           login.password = ""
@@ -675,7 +683,7 @@ struct Home: View {
           remember = false
           profile = false
           account = nil
-          devices = []
+          devices = nil
           folded.removeAll()
           searchFolded.removeAll()
           deviceNotice = ""
@@ -687,66 +695,104 @@ struct Home: View {
             maxWidth: .infinity, minHeight: 48)
         }.padding(.top, 16)
       }
-    }.overlay {
-      if !choice.isEmpty {
-        let values =
-          choice == "画质"
-          ? Preset.all.map(\.title) : choice == "解码方式" ? ["自动选择", "软件解码"] : ["未开启", "已开启"]
-        let current =
-          choice == "画质"
-          ? Preset.get(fps).title : values[(choice == "解码方式" ? software : hardware) ? 1 : 0]
-        Choices(title: choice == "画质" ? "远控与观看画质" : choice, values: values, current: current) { i in
-          if let i {
-            switch choice {
-            case "画质": fps = Preset.all[i].id
-            case "解码方式": software = i == 1
-            default: hardware = i == 1
-            }
-          }
-          choice = ""
-        }
+    }
+  }
+  func current(_ setting: ProfileSetting) -> String {
+    switch setting {
+    case .quality: Preset.get(fps).title
+    case .decoder: software ? "软件解码" : "自动选择"
+    case .keyboard: hardware ? "已开启" : "未开启"
+    }
+  }
+  func profileDialog(_ setting: ProfileSetting) -> some View {
+    Choices(setting: setting, current: current(setting)) { index in
+      defer { choice = nil }
+      guard let index else { return }
+      switch setting {
+      case .quality: fps = Preset.all[index].id
+      case .decoder: software = index == 1
+      case .keyboard: hardware = index == 1
       }
     }
   }
-  func row(_ title: String, _ value: String) -> some View {
-    Button {
-      choice = title
+  func row(_ setting: ProfileSetting) -> some View {
+    let value = current(setting)
+    return Button {
+      choice = setting
     } label: {
-      HStack {
-        Text(title).font(.system(size: 16))
-        Spacer()
+      HStack(spacing: 8) {
+        Text(setting.rawValue).font(.system(size: 16))
+        Spacer(minLength: 0)
         Text(value).font(.system(size: 14)).foregroundStyle(Color.muted)
         icon("file_page_next", 14)
-      }.padding(.horizontal, 16).frame(minHeight: 56).contentShape(Rectangle())
+      }.padding(.leading, 16).padding(.trailing, 14).padding(.vertical, 8)
+        .frame(minHeight: 56).contentShape(Rectangle())
+    }.accessibilityLabel(setting.rawValue).accessibilityValue(value)
+  }
+}
+
+enum ProfileSetting: String {
+  case quality = "画质", decoder = "解码方式", keyboard = "键盘外设"
+  var title: String { self == .quality ? "远控与观看画质" : rawValue }
+  var values: [String] {
+    switch self {
+    case .quality: Preset.all.map(\.title)
+    case .decoder: ["自动选择", "软件解码"]
+    case .keyboard: ["未开启", "已开启"]
     }
   }
 }
+
 struct Choices: View {
-  let title: String, values: [String], current: String, select: (Int?) -> Void
+  let setting: ProfileSetting
+  let current: String
+  let select: (Int?) -> Void
   var body: some View {
+    let values = setting.values
     ZStack {
-      Color.black.opacity(0.36).ignoresSafeArea().onTapGesture { select(nil) }
+      Button { select(nil) } label: {
+        Color.black.opacity(0.36).ignoresSafeArea()
+      }.accessibilityLabel("取消").keyboardShortcut(.cancelAction)
+        .accessibilityHidden(setting != .decoder)
       VStack(alignment: .leading, spacing: 0) {
-        Text(title).font(.system(size: 20, weight: .medium)).padding(20)
-        ScrollView {
-          VStack(spacing: 0) {
-            ForEach(values.indices, id: \.self) { i in
-              Button {
-                select(i)
-              } label: {
-                HStack(spacing: 16) {
-                  Image(systemName: values[i] == current ? "largecircle.fill.circle" : "circle")
-                    .foregroundStyle(values[i] == current ? Color.accentMD : .muted)
-                  Text(values[i]).font(.system(size: 16))
-                  Spacer()
-                }.padding(.horizontal, 20).frame(minHeight: 48).contentShape(Rectangle())
+        Text(setting.title).font(.system(size: 20, weight: .medium))
+          .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 8)
+          .accessibilityAddTraits(.isHeader)
+        ScrollViewReader { reader in
+          ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+              if setting == .keyboard {
+                Text("开启后，控制桌面时会将外接键盘输入发送到远端。系统保留的快捷键仍由 iOS 处理。")
+                  .font(.system(size: 14)).foregroundStyle(Color.muted)
+                  .padding(.horizontal, 24).padding(.vertical, 6)
+              }
+              ForEach(values.indices, id: \.self) { i in
+                let selected = values[i] == current
+                Button {
+                  select(i)
+                } label: {
+                  HStack(spacing: 16) {
+                    Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+                      .foregroundStyle(selected ? Color.accentMD : .muted)
+                      .accessibilityHidden(true)
+                    Text(values[i]).font(.system(size: 16))
+                    Spacer(minLength: 0)
+                  }.padding(.horizontal, 24).frame(minHeight: 48).contentShape(Rectangle())
+                }.accessibilityAddTraits(selected ? .isSelected : []).id(i)
               }
             }
+          }.onAppear {
+            if setting == .quality, let index = values.firstIndex(of: current) {
+              reader.scrollTo(index)
+            }
           }
-        }.frame(maxHeight: CGFloat(values.count) * 48)
-        Button("取消") { select(nil) }.foregroundStyle(Color.accentMD).padding(16).frame(
-          maxWidth: .infinity, alignment: .trailing)
-      }.tile(6).frame(maxWidth: 430).padding(12)
-    }
+        }.frame(maxHeight: CGFloat(values.count) * 48 + (setting == .keyboard ? 64 : 0))
+        if setting != .decoder {
+          Button("取消") { select(nil) }.foregroundStyle(Color.accentMD)
+            .frame(minWidth: 64, minHeight: 48).padding(.horizontal, 12)
+            .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+      }.padding(.bottom, 8).tile(12).frame(maxWidth: 430).padding(.horizontal, 26).padding(.vertical, 8)
+    }.accessibilityAction(.escape) { select(nil) }
   }
 }

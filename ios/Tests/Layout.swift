@@ -60,6 +60,9 @@ final class Layout: XCTestCase {
       Home(
         login: Login(server: "https://127.0.0.1:43781", user: "fixture"), remember: true,
         retrySaved: true, error: "无法连接到服务器。", restore: false))
+    try await capture("device-loading", Home(account: a, restore: false))
+    try await capture("device-error", Home(account: a, error: "无法连接到服务器。", restore: false))
+    try await capture("device-none", Home(account: a, devices: [], restore: false))
     try await capture("devices", Home(account: a, devices: list, restore: false))
     try await capture(
       "device-compact",
@@ -76,6 +79,17 @@ final class Layout: XCTestCase {
       Home(
         login: Login(server: "https://127.0.0.1:43781", user: "fixture"), account: a, profile: true,
         restore: false))
+    for (key, setting) in [("quality", ProfileSetting.quality), ("decoder", .decoder), ("keyboard", .keyboard)] {
+      try await capture(
+        "setting-" + key,
+        Home(login: Login(server: "https://127.0.0.1:43781", user: "fixture"), account: a,
+          profile: true, choice: setting, restore: false))
+    }
+    try await capture(
+      "quality-short",
+      Choices(setting: .quality, current: "跟随目标显示器", select: { _ in })
+        .pageStyle().frame(width: 650, height: 240).scaleEffect(0.55)
+        .frame(width: 360, height: 140).frame(maxHeight: .infinity, alignment: .top))
     try await capture(
       "detail",
       NavigationStack {
@@ -413,7 +427,41 @@ final class Layout: XCTestCase {
     let readOnly = try await web.evaluateJavaScript("active.options.disableStdin")
     XCTAssertEqual(readOnly as? Bool, true)
   }
+  @MainActor func testQualityDialogRevealsCurrentChoiceInCompactHeight() async throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    defer { window.isHidden = true }
+    let options = ProfileSetting.quality.values
+    for (name, last) in [(try XCTUnwrap(options.first), false), (try XCTUnwrap(options.last), true)] {
+      let menu = Choices(setting: .quality, current: name, select: { _ in })
+        .frame(width: 340, height: 240)
+      window.rootViewController = UIHostingController(rootView: menu)
+      window.makeKeyAndVisible()
+      try await Task.sleep(for: .milliseconds(350))
+      func findOptions(_ view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView, scroll.contentSize.height >= 48 * CGFloat(options.count) {
+          return scroll
+        }
+        for child in view.subviews {
+          if let scroll = findOptions(child) { return scroll }
+        }
+        return nil
+      }
+      let scroll = try XCTUnwrap(findOptions(window))
+      XCTAssertGreaterThanOrEqual(scroll.bounds.height, 48)
+      XCTAssertLessThan(scroll.bounds.height, 240)
+      if last {
+        XCTAssertEqual(scroll.bounds.maxY, scroll.contentSize.height, accuracy: 1)
+      } else {
+        XCTAssertEqual(scroll.bounds.minY, 0, accuracy: 1)
+      }
+    }
+  }
+
   func testOrderAndPresets() {
+    XCTAssertEqual(ProfileSetting.quality.values, Preset.all.map(\.title))
+    XCTAssertEqual(ProfileSetting.decoder.values, ["自动选择", "软件解码"])
+    XCTAssertEqual(ProfileSetting.keyboard.values, ["未开启", "已开启"])
     XCTAssertEqual(
       Tool.order("wake,wake,invalid,terminal"),
       [.terminal, .files, .view, .tunnel, .restart, .shutdown])
