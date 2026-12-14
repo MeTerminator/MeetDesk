@@ -863,6 +863,36 @@ extension ClientTests {
     XCTAssertNil(s.visibleCursor)
   }
 
+  @MainActor func testPortraitTrackpadStartsAtHostCursor() async throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    s.screen.width = 1001
+    s.screen.height = 501
+    s.screen.x = -1000
+    let pad = RemoteInput.Surface()
+    pad.s = s
+    s.surface = pad
+    pad.trackpad = true
+    pad.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+    pad.picture = CGSize(width: 400, height: 200)
+    for streaming in [false, true] {
+      s.streaming = streaming
+      try await s.handle(.with { $0.cursorPosition.x = -750; $0.cursorPosition.y = 100 })
+      pad.begin(CGPoint(x: 10, y: 50))
+      pad.stroke(CGPoint(x: 50, y: 70))
+      XCTAssertEqual(pad.last.x, 0.35, accuracy: 0.0001)
+      XCTAssertEqual(pad.last.y, 0.3, accuracy: 0.0001)
+      try await s.handle(.with { $0.cursorPosition.x = -750; $0.cursorPosition.y = 100 })
+      pad.finishStroke(CGPoint(x: 90, y: 70))
+      XCTAssertEqual(pad.last.x, 0.45, accuracy: 0.0001)
+      try await s.handle(.with { $0.cursorPosition.x = 123; $0.cursorPosition.y = 100 })
+      pad.begin(CGPoint(x: 90, y: 750))
+      pad.finishStroke(CGPoint(x: 130, y: 750))
+      XCTAssertEqual(pad.last.x, 0.55, accuracy: 0.0001)
+    }
+  }
+
   @MainActor func testMouseSourcesAndTrackpadDrag() throws {
     let account = try Account("https://127.0.0.1", ca: nil)
     let device = Device(

@@ -237,6 +237,13 @@ struct RemoteInput: UIViewRepresentable {
       if watch { return }
       heldStroke = main.buttonHeld && !mouse
       relative = (trackpad && !mouse) || heldStroke
+      // A host-side move or a re-created canvas can leave last at a stale position.
+      // Anchor once per stroke so delayed host updates cannot interrupt a drag.
+      if relative && !heldStroke, let cursor = s?.cursor,
+        (0...1).contains(cursor.x), (0...1).contains(cursor.y)
+      {
+        main.last = cursor
+      }
       if !relative && !rect.contains(point) {
         consumed = true
         return
