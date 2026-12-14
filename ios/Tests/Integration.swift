@@ -23,9 +23,9 @@ final class Integration: XCTestCase {
         s.finish()
         task.cancel()
       }
-      func wait(_ test: () -> Bool) async throws {
+      func wait(_ test: () async throws -> Bool) async throws {
         for _ in 0..<160 {
-          if test() { return }
+          if try await test() { return }
           if let failure = s.failure { throw Failure(mode.rawValue + " " + failure) }
           try await Task.sleep(for: .milliseconds(50))
         }
@@ -76,12 +76,20 @@ final class Integration: XCTestCase {
         defer { window.isHidden = true }
         try await wait { s.terminal.status.contains("42") }
         let web = try XCTUnwrap(s.terminal.web)
+        // The open acknowledgement and initial output arrive in separate packets.
+        func waitForOutput(_ expected: String) async throws {
+          try await wait {
+            let output = try await web.evaluateJavaScript("readableOutput(1).text")
+            return output as? String == expected
+          }
+        }
+        try await waitForOutput("Fixture terminal ready")
         try s.terminal.handle(
           .with {
             $0.data.terminalID = 1
             $0.data.data = Data("hello".utf8)
           })
-        try await Task.sleep(for: .milliseconds(200))
+        try await waitForOutput("Fixture terminal ready\nhello")
         let line = try await web.evaluateJavaScript(
           "active.buffer.active.getLine(1).translateToString(true)")
         XCTAssertEqual(line as? String, "hello")
