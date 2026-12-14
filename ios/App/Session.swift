@@ -249,7 +249,12 @@ struct WindowsText: Sequence, IteratorProtocol {
   var commandOnly = false
   var launchID: String?
   var voiceID: Int64 = 0
-  var mic: Microphone?
+  var mic: (any VoiceInput)?
+  var voiceStatus = "麦克风已关闭"
+  var permissionID: UUID?
+  var lastVoiceRequest: Int64 = 0
+  var queuedVoiceFrames = 0
+  @ObservationIgnored var makeVoiceInput: () -> any VoiceInput = { Microphone() }
   var selectedDisplayKey: Int32? {
     hostControls.selectedKey(peer.displays, index: index)
   }
@@ -329,9 +334,7 @@ struct WindowsText: Sequence, IteratorProtocol {
     writer?.cancel()
     stopStream()
     wire.close()
-    mic?.stop()
-    mic = nil
-    voiceID = 0
+    stopVoice(notify: false)
     audio.stop()
     mappingGrant = nil
     for child in mappings { child.finish() }
@@ -490,7 +493,7 @@ struct WindowsText: Sequence, IteratorProtocol {
     let option = options()
     post(.with { $0.misc.option = option })
   }
-  func post(_ msg: Hbb_Message) {
+  func post(_ msg: Hbb_Message, voiceRequest: Int64? = nil) {
     guard ready, !closed else { return }
     if sendingText {
       switch msg.union {
@@ -523,7 +526,14 @@ struct WindowsText: Sequence, IteratorProtocol {
     writer = Task {
       await previous?.value
       guard !closed else { return }
-      do { try await wire.send(msg) } catch { finish(error.localizedDescription) }
+      if let voiceRequest, voiceRequest != voiceID { return }
+      do {
+        try await wire.send(msg)
+        if let voiceRequest, case .audioFrame = msg.union { voiceFrameSent(voiceRequest) }
+      } catch {
+        if voiceRequest != nil { stopVoice(notify: false, reason: "麦克风通道已断开") }
+        finish(error.localizedDescription)
+      }
     }
   }
   func handle(_ msg: Hbb_Message) async throws {
@@ -644,9 +654,9 @@ struct WindowsText: Sequence, IteratorProtocol {
           }
         }
       case .audioFrame(let f) where !muted: audio.play(f.data)
-      case .voiceCallResponse(let response): await accepted(response)
+      case .voiceCallResponse(let response): accepted(response)
       case .voiceCallRequest(let request) where !request.isConnect && voiceID != 0:
-        await voice(false)
+        stopVoice(notify: false, reason: "被控端已关闭麦克风映射")
       case .messageBox(let box):
         if !hostControls.receive(box.msgtype, title: box.title, text: box.text) {
           status = box.text

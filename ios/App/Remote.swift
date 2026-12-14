@@ -1414,6 +1414,13 @@ struct Desktop: View {
   var landscape: Bool {
     windowSize == .zero ? vertical == .compact : windowSize.width > windowSize.height
   }
+  var microphonePinned: Binding<Bool> {
+    Binding(get: { pins.contains("mic") }, set: { enabled in
+      pins.removeAll { $0 == "mic" }
+      if enabled { pins.append("mic") }
+      UserDefaults.standard.set(pins, forKey: pinKey)
+    })
+  }
   var pinKey: String { "pins." + s.mode.rawValue }
   var mainKeys: [String] { ["exit", "rotate", "sound", "watch", "pip"] }
   var pinChoices: [String] {
@@ -1430,7 +1437,7 @@ struct Desktop: View {
       "exit": s.mode == .control ? "退出远控" : "退出观看", "rotate": "旋转屏幕",
       "sound": s.muted ? "开启声音" : "静音", "watch": s.mode == .control ? "仅观看" : "进入控制模式",
       "pip": "小窗模式", "files": "文件传输", "terminal": "远程终端", "tunnel": "端口映射",
-      "mic": s.voiceID == 0 ? "开启麦克风" : "关闭麦克风", "keyboard": "键盘",
+      "mic": s.voiceAction, "keyboard": "键盘",
       "mouse": virtualMouse ? "隐藏虚拟鼠标" : "显示虚拟鼠标", "display": "显示", "refresh": "刷新画面",
       "pointer": trackpad ? "切换到屏幕触控" : "切换到鼠标指针", "peripherals": "外设", "security": "安全",
       "system": "系统快捷操作", "pad": shortcuts ? "隐藏屏幕按键" : "显示屏幕按键", "tools": "会话工具",
@@ -1499,6 +1506,11 @@ struct Desktop: View {
     default: child = next
     }
   }
+  func menuAction(_ id: String) -> () -> Void {
+    guard id == "mic" else { return { perform(id) } }
+    let command = s.voiceCommand
+    return { command(); panel = false }
+  }
   func perform(_ action: String) {
     switch action {
     case "sound":
@@ -1545,7 +1557,6 @@ struct Desktop: View {
     case "profiles": padOptions = true
     case "keyboard": keyboard.toggle()
     case "mouse": virtualMouse.toggle()
-    case "mic": Task { await s.voice(s.voiceID == 0) }
     case "display":
       optionRoot = "显示"
       extra = true
@@ -1692,9 +1703,7 @@ struct Desktop: View {
               if id == "system" || id == "tools" {
                 menuButton(id, pinnedWidth: width)
               } else {
-                Button {
-                  perform(id)
-                } label: {
+                Button(action: menuAction(id)) {
                   shortcutLabel(id, width: width)
                 }
                 .disabled(!available(id)).accessibilityIdentifier("pin." + id)
@@ -1775,7 +1784,7 @@ struct Desktop: View {
   }
   @ViewBuilder func options(_ items: [String]) -> some View {
     ForEach(items.filter { !pins.contains($0) }, id: \.self) { id in
-      line(labels[id] ?? id) { perform(id) }.disabled(!available(id))
+      line(labels[id] ?? id, nil, menuAction(id)).disabled(!available(id))
     }
   }
   @ViewBuilder var sessionOptions: some View {
@@ -2005,6 +2014,9 @@ struct Desktop: View {
       barReset += 1
       if panel { s.mapping.clearScreen() }
     }
+    .onChange(of: s.voiceStatus) {
+      if !extra && !s.closed { s.hostControls.notice = s.voiceStatus }
+    }
     .onChange(of: s.inPip) {
       barFocus = nil
       barReset += 1
@@ -2083,7 +2095,9 @@ struct Desktop: View {
     }
     .overlay {
       if extra {
-        DesktopOptions(s: s, root: optionRoot, toggleRelay: toggleRelay, close: { extra = false })
+        DesktopOptions(
+          s: s, root: optionRoot, toggleRelay: toggleRelay, close: { extra = false },
+          microphonePinned: microphonePinned)
       }
     }
     .overlay(alignment: .top) {
@@ -2181,7 +2195,7 @@ struct Desktop: View {
       if let muted = s.hostControls.muted {
         Button(muted ? "恢复被控端声音" : "被控端静音") { s.toggleHostMute() }
       }
-      Button(s.voiceID == 0 ? "开启麦克风映射" : "关闭麦克风映射") { Task { await s.voice(s.voiceID == 0) } }
+      Button(s.voiceAction + "映射", action: s.voiceCommand)
 
     }
   }

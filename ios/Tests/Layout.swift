@@ -114,6 +114,25 @@ final class Layout: XCTestCase {
     try await capture(
       "pad-profiles", GamepadSettings(pad: session.mapping, profilesOnly: true, dismiss: {}))
     try await capture("pad-choice", GamepadSettings(pad: session.mapping, dismiss: {}, slot: 3))
+    try await capture(
+      "microphone",
+      ZStack {
+        Color.black
+        DesktopOptions(
+          s: session, root: "麦克风", toggleRelay: {}, close: {}, microphonePinned: .constant(true))
+      })
+    session.peer.platform = "Windows"
+    session.voiceID = 1
+    session.voiceStatus = "等待被控端接受麦克风请求"
+    try await capture(
+      "microphone-wait",
+      ZStack {
+        Color.black
+        DesktopOptions(s: session, root: "麦克风", toggleRelay: {}, close: {})
+      })
+    session.voiceID = 0
+    session.voiceStatus = "麦克风已关闭"
+    session.peer.platform = "android"
     try await capture("desktop", Desktop(s: session, exit: {}, switchRole: {}))
     try await capture("keyboard", Desktop(s: session, exit: {}, switchRole: {}, keyboard: true))
     try await capture("ops", Desktop(s: session, exit: {}, switchRole: {}, panel: true))

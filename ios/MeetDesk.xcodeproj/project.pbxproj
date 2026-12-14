@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		091DAB5656F761717B47B091 /* ScreenPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = 916D51C0B335011AEC46AB40 /* ScreenPad.swift */; };
 		09D8A2B525194BCFA9B734B3 /* Layout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03134B5D4BD356272CDBE5E3 /* Layout.swift */; };
+		0D274FD256DB2FE3ABA55FF1 /* Voice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89BD56626F5F0FAC9B7EEA6D /* Voice.swift */; };
 		14AF269E499D3EBC4F6D53DA /* ClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CF9F53CA8FD2D68B12F009B /* ClientTests.swift */; };
 		1B52C40B2B8E6585D576F9EE /* SwiftProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = 359CE3367CD05FADD95BC82C /* SwiftProtobuf */; };
 		1DAB3F78DEB6421AA16ECAE7 /* Integration.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAFEEE3C08B00604743C642D /* Integration.swift */; };
@@ -33,6 +34,7 @@
 		6EE237AAA4F4444441C456D6 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 393EB54C56AE50214CBAAB0A /* Tools.swift */; };
 		708277B9A76CA2376F174803 /* Viewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD2D5876CFE41CB7C64E0D4A /* Viewport.swift */; };
 		717298408F845A51C271AC4E /* LICENSE in CopyFiles */ = {isa = PBXBuildFile; fileRef = E3414B4E6F766D89743C12CA /* LICENSE */; };
+		7A090A642C00BA03B71613F6 /* VoiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8676A2D04D2AF166DA9A95EE /* VoiceTests.swift */; };
 		7C0500C7C431A70A8A6B8AE9 /* Login.swift in Sources */ = {isa = PBXBuildFile; fileRef = 008E4A8D4348D55DBD386994 /* Login.swift */; };
 		87D43B90816D6B240F381CFE /* High444.bin in Resources */ = {isa = PBXBuildFile; fileRef = 83E552E2CBAF887D6D69DA62 /* High444.bin */; };
 		8BBEAC9849C32BF2F9E15703 /* Notices in Resources */ = {isa = PBXBuildFile; fileRef = 7B73B4DEFE9E9BC48B1B3E0C /* Notices */; };
@@ -108,7 +110,9 @@
 		81DF3E58BAB84B3411E86134 /* Wire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Wire.swift; sourceTree = "<group>"; };
 		8338AA35C6452ED2356ACD5C /* Playback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playback.swift; sourceTree = "<group>"; };
 		83E552E2CBAF887D6D69DA62 /* High444.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = High444.bin; sourceTree = "<group>"; };
+		8676A2D04D2AF166DA9A95EE /* VoiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceTests.swift; sourceTree = "<group>"; };
 		898CAC169A1BDF071B415A61 /* DevicePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePresentation.swift; sourceTree = "<group>"; };
+		89BD56626F5F0FAC9B7EEA6D /* Voice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Voice.swift; sourceTree = "<group>"; };
 		8DF48E8ACDF725090EFD63AF /* desktop-cover.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = "desktop-cover.jpg"; sourceTree = "<group>"; };
 		916D51C0B335011AEC46AB40 /* ScreenPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenPad.swift; sourceTree = "<group>"; };
 		9DD34A6A122C766AA1F1ACB2 /* xterm.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = xterm.js; sourceTree = "<group>"; };
@@ -230,6 +234,7 @@
 				2C403E5647B9AF118118D61C /* VideoMetrics.swift */,
 				13828377217659C75F3B9D7A /* VideoProfile.swift */,
 				CD2D5876CFE41CB7C64E0D4A /* Viewport.swift */,
+				89BD56626F5F0FAC9B7EEA6D /* Voice.swift */,
 				81DF3E58BAB84B3411E86134 /* Wire.swift */,
 			);
 			path = App;
@@ -242,6 +247,7 @@
 				EAFEEE3C08B00604743C642D /* Integration.swift */,
 				03134B5D4BD356272CDBE5E3 /* Layout.swift */,
 				8338AA35C6452ED2356ACD5C /* Playback.swift */,
+				8676A2D04D2AF166DA9A95EE /* VoiceTests.swift */,
 			);
 			path = Tests;
 			sourceTree = "<group>";
@@ -418,6 +424,7 @@
 				37AB030A0C01462B53D4962E /* VideoMetrics.swift in Sources */,
 				F6B0CA1328F38289360915AD /* VideoProfile.swift in Sources */,
 				708277B9A76CA2376F174803 /* Viewport.swift in Sources */,
+				0D274FD256DB2FE3ABA55FF1 /* Voice.swift in Sources */,
 				F95FB378A661D138ABC4D492 /* Wire.swift in Sources */,
 				300F1F493441F4521D0F5346 /* message.pb.swift in Sources */,
 				E831A9368BA0FDDD0B1731C9 /* rendezvous.pb.swift in Sources */,
@@ -432,6 +439,7 @@
 				1DAB3F78DEB6421AA16ECAE7 /* Integration.swift in Sources */,
 				09D8A2B525194BCFA9B734B3 /* Layout.swift in Sources */,
 				BAC5962B3AA2C6015116AFF0 /* Playback.swift in Sources */,
+				7A090A642C00BA03B71613F6 /* VoiceTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -559,7 +567,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;
@@ -672,7 +680,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 26;
+				CURRENT_PROJECT_VERSION = 27;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;

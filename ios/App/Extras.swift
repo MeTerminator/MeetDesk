@@ -1,4 +1,3 @@
-import AVFoundation
 import GameController
 import SwiftUI
 
@@ -385,6 +384,7 @@ struct DesktopOptions: View {
     default: return page
     }
   }
+  var microphonePinned: Binding<Bool> = .constant(false)
   @State private var showMapping = false
   @AppStorage("hardware") var hardware = false
   var page: String { selected.isEmpty ? root : selected }
@@ -587,8 +587,20 @@ struct DesktopOptions: View {
       Toggle("外接键盘映射", isOn: $hardware).frame(minHeight: 48)
       Text("开启后，外接键盘输入会发送到当前控制会话。系统保留的快捷键仍由 iOS 处理。").font(.footnote).foregroundStyle(Color.muted)
     case "麦克风":
-      row(s.voiceID == 0 ? "开启麦克风" : "关闭麦克风") { Task { await s.voice(s.voiceID == 0) } }
-      Text(s.status).font(.footnote).foregroundStyle(Color.muted)
+      Text(s.voiceStatus).font(.system(size: 16)).padding(.bottom, 12)
+      if s.voiceID != 0 && s.mic == nil && s.peer.platform.lowercased() == "windows" {
+        Text("若长时间没有应答，请检查电脑端「音频」中的虚拟音频设置和驱动。")
+          .font(.footnote).foregroundStyle(Color.muted)
+      }
+      Button {
+        microphonePinned.wrappedValue.toggle()
+      } label: {
+        HStack(spacing: 12) {
+          Image(systemName: microphonePinned.wrappedValue ? "checkmark.square.fill" : "square")
+            .foregroundStyle(microphonePinned.wrappedValue ? Color(hex: 0x008577) : Color.muted)
+          Text("加入操作面板快捷栏")
+        }.frame(minHeight: 48)
+      }.accessibilityValue(microphonePinned.wrappedValue ? "已选" : "未选")
     case "启动 Windows 应用":
       if s.menu.state == .loaded {
         TextField("搜索主机应用", text: $query).mdField().autocorrectionDisabled()
@@ -643,6 +655,9 @@ struct DesktopOptions: View {
       }
       Spacer()
       Button(page == "启动 Windows 应用" ? (s.menu.state == .listing ? "取消" : "返回桌面") : "返回") { back() }
+      if page == "麦克风" {
+        Button(s.voiceAction, action: s.voiceCommand).disabled(s.mode != .control || !s.ready)
+      }
       if page == "输入自定义码率" {
         Button("应用") { if let value = VideoRate.parse(rate) { applyBudget(value) } }
           .disabled(VideoRate.parse(rate) == nil).opacity(VideoRate.parse(rate) == nil ? 0.4 : 1)
@@ -662,7 +677,7 @@ struct DesktopOptions: View {
       let wide = geo.size.width > geo.size.height
       let width =
         wide ? min(geo.size.width * 0.5, max(300, min(420, geo.size.width * 0.36))) : geo.size.width
-      ZStack(alignment: wide ? .trailing : .bottom) {
+      ZStack(alignment: page == "麦克风" ? .center : wide ? .trailing : .bottom) {
         Color.black.opacity(page == "网络状态" ? 0.001 : 0.54).ignoresSafeArea().onTapGesture {
           close()
         }
@@ -679,7 +694,10 @@ struct DesktopOptions: View {
           }.frame(maxHeight: .infinity)
           footer
         }.padding(.horizontal, 22).tile(4).padding(16)
-          .frame(width: width, height: wide ? geo.size.height : geo.size.height * 0.67)
+          .frame(
+            width: page == "麦克风" ? min(geo.size.width, 392) : width,
+            height: page == "麦克风"
+              ? min(geo.size.height, 280) : wide ? geo.size.height : geo.size.height * 0.67)
       }
     }.buttonStyle(.plain).foregroundStyle(Color.ink).font(.system(size: 16)).environment(
       \.colorScheme, .light
@@ -744,113 +762,5 @@ private struct PeripheralList: View {
       .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
         refresh()
       }
-  }
-}
-final class Microphone {
-  private let engine = AVAudioEngine()
-  private var installed = false
-  private let encoder = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, nil)
-  deinit { if let encoder { opus_encoder_destroy(encoder) } }
-  func start(_ deliver: @escaping (Data) -> Void) throws {
-    let audio = AVAudioSession.sharedInstance()
-    try audio.setCategory(
-      .playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-    try audio.setActive(true)
-    let node = engine.inputNode
-    let source = node.outputFormat(forBus: 0)
-    guard source.sampleRate > 0, source.channelCount > 0, let encoder,
-      let target = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1),
-      let converter = AVAudioConverter(from: source, to: target)
-    else { throw Failure("麦克风不可用") }
-    var samples = [Float]()
-    node.installTap(onBus: 0, bufferSize: 1024, format: source) { [weak self] input, _ in
-      guard let self,
-        let pcm = AVAudioPCMBuffer(
-          pcmFormat: target,
-          frameCapacity: AVAudioFrameCount(
-            ceil(Double(input.frameLength) * 48000 / source.sampleRate)) + 32)
-      else { return }
-      var consumed = false
-      var error: NSError?
-      converter.convert(to: pcm, error: &error) { _, state in
-        if consumed {
-          state.pointee = .noDataNow
-          return nil
-        }
-        consumed = true
-        state.pointee = .haveData
-        return input
-      }
-      guard error == nil, let data = pcm.floatChannelData else { return }
-      samples.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(pcm.frameLength)))
-      while samples.count >= 960 {
-        var bytes = [UInt8](repeating: 0, count: 1500)
-        let count = opus_encode_float(encoder, samples, 960, &bytes, 1500)
-        samples.removeFirst(960)
-        if count > 0 { deliver(Data(bytes.prefix(Int(count)))) }
-      }
-      withExtendedLifetime(self) {}
-    }
-    installed = true
-    try engine.start()
-  }
-  func stop() {
-    if installed {
-      engine.inputNode.removeTap(onBus: 0)
-      installed = false
-    }
-    engine.stop()
-    try? AVAudioSession.sharedInstance().setCategory(.playback)
-  }
-}
-extension Session {
-  func voice(_ on: Bool) async {
-    guard mode == .control, ready else { return }
-    if on {
-      guard await AVAudioApplication.requestRecordPermission() else {
-        status = "未允许使用麦克风"
-        return
-      }
-      guard ready, !closed else { return }
-    } else {
-      mic?.stop()
-      mic = nil
-    }
-    let time = Int64(Date().timeIntervalSince1970 * 1000)
-    voiceID = on ? time : 0
-    status = on ? "正在等待远端接受麦克风请求" : "麦克风已关闭"
-    post(
-      .with {
-        $0.voiceCallRequest.reqTimestamp = time
-        $0.voiceCallRequest.isConnect = on
-      })
-  }
-  func accepted(_ reply: Hbb_VoiceCallResponse) async {
-    guard mode == .control, voiceID != 0, voiceID == reply.reqTimestamp, mic == nil else { return }
-    guard reply.accepted else {
-      voiceID = 0
-      status = "远端拒绝了麦克风请求"
-      return
-    }
-    let id = voiceID
-    do {
-      let microphone = Microphone()
-      mic = microphone
-      post(
-        .with {
-          $0.misc.audioFormat.channels = 1
-          $0.misc.audioFormat.sampleRate = 48000
-        })
-      try microphone.start { [weak self] bytes in
-        Task { @MainActor in
-          guard let self, self.voiceID == id else { return }
-          self.post(.with { $0.audioFrame.data = bytes })
-        }
-      }
-      status = "正在发送麦克风声音"
-    } catch {
-      await voice(false)
-      status = error.localizedDescription
-    }
   }
 }
