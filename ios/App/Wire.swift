@@ -5,13 +5,16 @@ import Network
 import SwiftProtobuf
 
 struct LANSubnet {
-  let address: IPv4Address
-  let mask: IPv4Address
+  let address: any IPAddress
+  let mask: any IPAddress
 
-  func contains(_ peer: IPv4Address) -> Bool {
+  func contains(_ peer: any IPAddress) -> Bool {
     let bits = mask.rawValue
-    guard bits.contains(where: { $0 != 0 }) else { return false }
-    let local = address.rawValue, remote = peer.rawValue
+    guard bits.count == address.rawValue.count, bits.count == peer.rawValue.count,
+      bits.contains(where: { $0 != 0 })
+    else { return false }
+    let local = address.rawValue
+    let remote = peer.rawValue
     return bits.indices.allSatisfy { (local[$0] ^ remote[$0]) & bits[$0] == 0 }
   }
 
@@ -19,8 +22,14 @@ struct LANSubnet {
     var head: UnsafeMutablePointer<ifaddrs>?
     guard getifaddrs(&head) == 0, let first = head else { return [] }
     defer { freeifaddrs(first) }
-    func ipv4(_ pointer: UnsafeMutablePointer<sockaddr>?) -> IPv4Address? {
-      guard let pointer, pointer.pointee.sa_family == AF_INET else { return nil }
+    func ip(_ pointer: UnsafeMutablePointer<sockaddr>?) -> (any IPAddress)? {
+      guard let pointer else { return nil }
+      if pointer.pointee.sa_family == AF_INET6 {
+        return pointer.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) {
+          withUnsafeBytes(of: $0.pointee.sin6_addr) { IPv6Address(Data($0)) }
+        }
+      }
+      guard pointer.pointee.sa_family == AF_INET else { return nil }
       return pointer.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
         withUnsafeBytes(of: $0.pointee.sin_addr) { IPv4Address(Data($0)) }
       }
@@ -29,7 +38,7 @@ struct LANSubnet {
     for item in sequence(first: first, next: { $0.pointee.ifa_next }) {
       let entry = item.pointee
       guard entry.ifa_flags & UInt32(IFF_UP | IFF_LOOPBACK) == UInt32(IFF_UP),
-        let address = ipv4(entry.ifa_addr), let mask = ipv4(entry.ifa_netmask)
+        let address = ip(entry.ifa_addr), let mask = ip(entry.ifa_netmask)
       else { continue }
       result.append(LANSubnet(address: address, mask: mask))
     }
@@ -63,16 +72,35 @@ struct LANSubnet {
     let b = [UInt8](ip.rawValue)
     return b[0] == 10 || (b[0] == 172 && (16...31).contains(b[1])) || (b[0] == 192 && b[1] == 168)
   }
+  private static func lanEndpoint(_ endpoint: String, networks: [LANSubnet])
+    -> (host: NWEndpoint.Host, port: NWEndpoint.Port, nearby: Bool)?
+  {
+    guard let colon = endpoint.lastIndex(of: ":"),
+      let number = UInt16(endpoint[endpoint.index(after: colon)...]), number > 0,
+      let port = NWEndpoint.Port(rawValue: number)
+    else { return nil }
+    let literal = endpoint[..<colon]
+    if literal.first == "[", literal.last == "]" {
+      let raw = literal.dropFirst().dropLast()
+      guard !raw.contains("%"), let ip = IPv6Address(String(raw)) else { return nil }
+      let nearby = networks.contains { $0.contains(ip) }
+      let first = ip.rawValue[0]
+      // Accept unique-local addresses and on-link global unicast peers only.
+      guard first & 0xfe == 0xfc || (nearby && first & 0xe0 == 0x20) else { return nil }
+      return (.ipv6(ip), port, nearby)
+    }
+    guard let ip = IPv4Address(String(literal)), local(ip) else { return nil }
+    return (.ipv4(ip), port, networks.contains { $0.contains(ip) })
+  }
+
   static func lanCandidates(_ endpoints: [String], networks: [LANSubnet] = LANSubnet.active())
     -> [String]
   {
-    var nearby = [String](), other = [String]()
+    var nearby = [String]()
+    var other = [String]()
     for endpoint in endpoints {
-      let parts = endpoint.split(separator: ":", omittingEmptySubsequences: false)
-      guard parts.count == 2, let ip = IPv4Address(String(parts[0])), local(ip),
-        let port = UInt16(parts[1]), port > 0
-      else { continue }
-      if networks.contains(where: { $0.contains(ip) }) {
+      guard let candidate = lanEndpoint(endpoint, networks: networks) else { continue }
+      if candidate.nearby {
         nearby.append(endpoint)
       } else {
         other.append(endpoint)
@@ -97,21 +125,25 @@ struct LANSubnet {
       socket.resume()
       return
     }
-    guard let url = URL(string: "tcp://" + addr), let host = url.host,
-      let n = UInt16(exactly: url.port ?? Int(port)), n > 0, let p = NWEndpoint.Port(rawValue: n)
-    else { throw Failure("传输地址无效") }
     let options = NWProtocolTCP.Options()
     options.noDelay = true
     let config = NWParameters(tls: nil, tcp: options)
+    let c: NWConnection
     if lan {
-      guard let ip = IPv4Address(host) else { throw Failure("不支持的局域网地址") }
-      guard Self.local(ip)
-      else { throw Failure("非局域网地址") }
+      guard let endpoint = Self.lanEndpoint(addr, networks: LANSubnet.active()) else {
+        throw Failure("不支持的局域网地址")
+      }
       config.prohibitedInterfaceTypes = [.cellular]
+      c = NWConnection(host: endpoint.host, port: endpoint.port, using: config)
+    } else {
+      guard let url = URL(string: "tcp://" + addr), let host = url.host,
+        let n = UInt16(exactly: url.port ?? Int(port)), n > 0, let p = NWEndpoint.Port(rawValue: n)
+      else { throw Failure("传输地址无效") }
+      c = NWConnection(
+        host: NWEndpoint.Host(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))),
+        port: p,
+        using: config)
     }
-    let c = NWConnection(
-      host: NWEndpoint.Host(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))), port: p,
-      using: config)
     let dialLimit: Duration = lan ? .milliseconds(750) : .seconds(4)
     // Bound the TCP dial separately from host authentication.
     let deadline = Task { [weak self] in

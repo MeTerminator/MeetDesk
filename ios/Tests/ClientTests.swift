@@ -112,6 +112,26 @@ extension ClientTests {
     XCTAssertFalse(zero.contains(subnet.address))
   }
 
+  @MainActor func testIPv6LANCandidates() {
+    let mask = IPv6Address("ffff:ffff:ffff:ffff::")!
+    let networks = [
+      LANSubnet(address: IPv6Address("2001:db8:1:2::a")!, mask: mask),
+      LANSubnet(address: IPv6Address("fd12:3456::a")!, mask: mask),
+      LANSubnet(address: IPv4Address("192.168.1.1")!, mask: IPv4Address("255.255.255.0")!),
+    ]
+    let nearby = ["[2001:db8:1:2::1]:3000", "192.168.1.8:10", "[fd12:3456::4]:65535"]
+    let other = ["[fc00::5]:80", "10.0.0.1:80"]
+    let invalid = [
+      "[::1]:1", "[::]:2", "[::ffff:192.168.1.2]:2", "[fe80::1%en0]:3", "[ff02::1]:4",
+      "[2001:db8:1:3::1]:80", "[fd12:3456::4%en0]:2", "fd12:3456::4:123",
+      "[fd12::1]:0", "[fd12::1]:65536", "[fd12::1]", "[fd12::1]:80/path",
+    ]
+    XCTAssertEqual(
+      Wire.lanCandidates(invalid + other + nearby, networks: networks), nearby + other.prefix(1))
+    XCTAssertEqual(
+      Wire.lanCandidates(invalid + other + nearby, networks: []), other + nearby.suffix(2))
+  }
+
   @MainActor func testLocalDialDeadlineEndsBeforeSlowHandshake() async throws {
     let params = NWParameters.tcp
     params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
