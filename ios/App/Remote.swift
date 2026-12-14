@@ -1244,9 +1244,7 @@ struct Browser: View {
             } else if files.browsing && choosing == nil && files.backVisitsDirectory {
               files.revisit(backward: true)
             } else if files.browsing, let position = files.returnToHistory() {
-              historyRestore = position
-              direction = position.upload
-              if position.fromQueue { queue = true } else { records = true }
+              restoreHistory(position)
             } else if files.browsing {
               files.browsing = false
               choosing = nil
@@ -1344,6 +1342,7 @@ struct Browser: View {
       .onChange(of: RemoteFileID(files.directory.path), initial: true) {
         selectedOnly = false
         path = files.directory.path
+        if let position = files.takeHistoryRestore() { restoreHistory(position) }
       }
       .onChange(of: files.loadingDirectory) {
         path = files.browser.pending?.target ?? files.directory.path
@@ -1360,6 +1359,12 @@ struct Browser: View {
         }
       }
   }
+  private func restoreHistory(_ position: HistoryPosition) {
+    historyRestore = position
+    direction = position.upload
+    if position.fromQueue { queue = true } else { records = true }
+  }
+
   var body: some View {
     browserPage
       .photosPicker(
@@ -1399,7 +1404,7 @@ struct Browser: View {
       }
       .sheet(isPresented: $queue, onDismiss: { historyRestore = nil }) {
         TransferQueue(files: files, history: historyRestore?.fromQueue == true,
-          sent: historyRestore?.fromQueue == true, restored: historyRestore)
+          sent: historyRestore?.upload == true, restored: historyRestore)
       }
       .onChange(of: RemoteFileID(files.directory.path)) { details = false }
       .sheet(isPresented: $records, onDismiss: { historyRestore = nil }) {
@@ -2697,10 +2702,7 @@ struct HistoryView: View {
   let restored: HistoryPosition?
   @State private var preview: URL?
   @State private var query: String
-  final class ScrollTracker {
-    var position = HistoryPosition()
-    var applied = false
-  }
+  typealias ScrollTracker = HistoryTracker
   @State private var tracker: ScrollTracker
   @FocusState private var filtering: Bool
   @Environment(\.verticalSizeClass) private var vertical
@@ -2797,7 +2799,7 @@ struct HistoryView: View {
                   }
                 }
                 .onChange(of: query) {
-                  tracker.position = HistoryPosition()
+                  tracker.position = HistoryPosition(upload: upload, fromQueue: fromQueue, query: query)
                   if let first = matches.first { proxy.scrollTo(first.id, anchor: .top) }
                 }
             }
@@ -2805,6 +2807,15 @@ struct HistoryView: View {
         }
       }
       .quickLookPreview($preview)
+    }
+    .onAppear {
+      tracker.position.upload = upload
+      tracker.position.fromQueue = fromQueue
+      tracker.position.query = query
+      files.activeHistory = tracker
+    }
+    .onDisappear {
+      if files.activeHistory === tracker { files.activeHistory = nil }
     }
   }
 }

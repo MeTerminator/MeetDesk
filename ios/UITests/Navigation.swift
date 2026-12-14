@@ -191,10 +191,17 @@ final class Navigation: XCTestCase {
       filter.tap()
       filter.typeText("txt\n")
       tap("只看已选")
-      XCUIDevice.shared.press(.home)
-      XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
-      app.activate()
-      tap("重新连接")
+      func reconnectFiles() {
+        XCUIDevice.shared.press(.home)
+        XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5))
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 5))
+        let reconnect = app.buttons["重新连接"]
+        XCTAssertTrue(reconnect.waitForExistence(timeout: 5))
+        XCTAssertTrue(reconnect.isHittable && reconnect.isEnabled)
+        reconnect.tap()
+      }
+      reconnectFiles()
       XCTAssertTrue(review.waitForExistence(timeout: 12))
       XCTAssertTrue(app.buttons["只看已选"].isSelected)
       XCTAssertFalse(filter.exists)
@@ -212,7 +219,35 @@ final class Navigation: XCTestCase {
       tap("后退")
       XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'test.txt'"))
         .firstMatch.waitForExistence(timeout: 5))
+      let historyFilter = app.textFields["按文件名或路径筛选"]
+      func checkHistoryReconnect(_ title: String) throws {
+        XCTAssertTrue(historyFilter.waitForExistence(timeout: 5))
+        historyFilter.tap()
+        historyFilter.typeText("test.txt\n")
+        reconnectFiles()
+        XCTAssertTrue(historyFilter.waitForExistence(timeout: 12))
+        XCTAssertEqual(historyFilter.value as? String, "test.txt")
+        XCTAssertTrue(app.staticTexts[title].exists)
+        XCTAssertTrue(app.buttons["打开文件"].waitForExistence(timeout: 4))
+        try closeRecordPage()
+      }
+      func closeRecordPage() throws {
+        try XCTUnwrap(app.buttons.matching(NSPredicate(format: "label == '返回'"))
+          .allElementsBoundByIndex.first(where: { $0.isHittable })).tap()
+      }
+      tap("test.txt")
+      tap("更多操作")
+      tap("传输记录")
+      try checkHistoryReconnect("传输记录")
+      XCTAssertTrue(address.waitForExistence(timeout: 5))
+      XCTAssertEqual(address.value as? String, "/test")
       tap("返回")
+      tap("传输中 · 0")
+      tap("查看已接收文件")
+      try checkHistoryReconnect("已接收")
+      XCTAssertTrue(app.staticTexts["传输队列"].waitForExistence(timeout: 5))
+      try closeRecordPage()
+      XCTAssertTrue(app.buttons["从电脑下载"].waitForExistence(timeout: 5))
       tap("返回")
       tap("观看模式")
       let canvas = app.descendants(matching: .any)["remote.canvas"]

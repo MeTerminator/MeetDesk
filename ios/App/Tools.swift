@@ -865,6 +865,15 @@ struct UploadVersion {
     let review: DownloadReviewState
   }
   private var interruptedDraft: Draft?
+  @ObservationIgnored weak var activeHistory: HistoryTracker?
+  private var interruptedHistory: HistoryPosition?
+
+  func takeHistoryRestore() -> HistoryPosition? {
+    guard !directory.path.isEmpty else { return nil }
+    defer { interruptedHistory = nil }
+    return interruptedHistory
+  }
+
   enum Retry { case browse, downloads, uploads }
   private var retry = Retry.browse
   private var recoveryTimeout: Task<Void, Never>?
@@ -944,6 +953,7 @@ struct UploadVersion {
     if selecting, let activeReview, !directory.path.isEmpty, pendingCount == 0 {
       interruptedDraft = Draft(path: directory.path, selected: selected, review: activeReview.snapshot())
     }
+    if let activeHistory { interruptedHistory = activeHistory.position }
     interruptedMedia = activeMedia != nil
     interruptedName = activeUpload?.lastPathComponent ?? activeDownload?.name
     if let activeMedia { mediaQueue.insert(activeMedia.source, at: 0) }
@@ -970,6 +980,9 @@ struct UploadVersion {
         initial = draft.path
         interruptedDraft = draft
         browsing = true
+      } else if let position = previous.interruptedHistory {
+        if !previous.directory.path.isEmpty { initial = previous.directory.path }
+        interruptedHistory = position
       }
       return
     }
@@ -1641,6 +1654,11 @@ struct UploadVersion {
         $0.sendConfirm.offsetBlk = UInt32(progress)
       })
   }
+}
+
+final class HistoryTracker {
+  var position = HistoryPosition()
+  var applied = false
 }
 
 struct HistoryPosition {

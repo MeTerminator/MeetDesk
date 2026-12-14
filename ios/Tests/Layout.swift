@@ -838,7 +838,22 @@ final class Layout: XCTestCase {
     let sheet = try XCTUnwrap(queue.presentedViewController)
     let inQueue = try XCTUnwrap(list(sheet.view))
     XCTAssertEqual(inQueue.contentOffset.y, 1783, accuracy: 2)
+    files.interrupt()
     queue.dismiss(animated: false)
+    let retry = Files(history: files.history)
+    retry.reconnect(from: files, choice: .browse)
+    XCTAssertNil(retry.takeHistoryRestore())
+    retry.interrupt()
+    let next = Files(history: files.history)
+    next.reconnect(from: retry, choice: .browse)
+    try next.receiveDirectory(.with { $0.path = "/origin" })
+    let resumed = try XCTUnwrap(next.takeHistoryRestore())
+    XCTAssertEqual(resumed.upload, true)
+    XCTAssertTrue(resumed.fromQueue)
+    XCTAssertEqual(resumed.query, "demo-")
+    XCTAssertEqual(resumed.top, top)
+    XCTAssertEqual(resumed.clipped, position.clipped, accuracy: 2)
+    XCTAssertNil(next.takeHistoryRestore())
   }
 
   @MainActor func testRestoredTerminalBuffers() async throws {
