@@ -2286,13 +2286,13 @@ struct Desktop: View {
     .onReceive(
       NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
     ) { _ in
-      if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
+      s.refreshControllers()
     }
     .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
-      if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
+      s.refreshControllers()
     }
     .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in
-      if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
+      s.refreshControllers()
     }
     .overlay {
       if extra {

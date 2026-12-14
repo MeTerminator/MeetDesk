@@ -272,6 +272,8 @@ struct WindowsText: Sequence, IteratorProtocol {
   var pausedStream: PausedStream?
   var resumeDeadline: Task<Void, Never>?
   var streamChannel = 0
+  var controllerConnected = false
+  var requestedGamepad = false
   @ObservationIgnored weak var surface: RemoteInput.Surface?
   var inPip = false
   var acceptsInput: Bool { mode == .control && !commandOnly && inputAllowed && !inPip && !closed }
@@ -286,7 +288,7 @@ struct WindowsText: Sequence, IteratorProtocol {
     inPip = active
     if clipboard { clipSync.reset(active: canSyncClipboard) }
     if !active && acceptsInput {
-      if mapping.enabled { mapping.attach() } else { moon?.attachController() }
+      refreshControllers()
     }
   }
   enum DeviceCommand { case power, catalog }
@@ -788,7 +790,7 @@ struct WindowsText: Sequence, IteratorProtocol {
           }
           inputAllowed = info.enabled
           if acceptsInput {
-            if mapping.enabled { mapping.attach() } else { moon?.attachController() }
+            refreshControllers()
           }
           status = info.enabled ? "远端已允许输入" : "远端已关闭输入"
         case .backNotification(let note):

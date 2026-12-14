@@ -660,6 +660,7 @@ struct RemoteInput: UIViewRepresentable {
     bindings = profiles[current] ?? bindings
     loadScreen()
     enabled = preferences.bool(forKey: "pad.enabled")
+    owner.controllerConnected = GCController.controllers().contains { $0.extendedGamepad != nil }
     if enabled { attach() }
   }
   func set(_ flag: Bool) {
@@ -668,7 +669,7 @@ struct RemoteInput: UIViewRepresentable {
     preferences.set(flag, forKey: "pad.enabled")
     if flag { session?.moon?.detachControllers() }
     guard flag else {
-      session?.moon?.attachController()
+      session?.refreshControllers()
       return
     }
     attach()

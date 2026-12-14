@@ -3,6 +3,7 @@ package com.meetdesk.mobile;
 import static org.junit.Assert.*;
 
 import android.view.KeyEvent;
+import android.view.InputDevice;
 
 import hbb.MessageOuterClass;
 import hbb.MessageOuterClass.ControlKey;
@@ -12,6 +13,16 @@ import org.junit.Test;
 import java.util.Arrays;
 
 public class DesktopKeyboardTest {
+    @Test
+    public void onlyPhysicalControllersRequireNativeGamepadStartup() {
+        assertFalse(GamepadMapping.nativeController(InputDevice.SOURCE_KEYBOARD, false));
+        assertFalse(GamepadMapping.nativeController(InputDevice.SOURCE_MOUSE, false));
+        assertFalse(GamepadMapping.nativeController(InputDevice.SOURCE_GAMEPAD, true));
+        assertTrue(GamepadMapping.nativeController(InputDevice.SOURCE_GAMEPAD, false));
+        assertTrue(GamepadMapping.nativeController(
+                InputDevice.SOURCE_JOYSTICK | InputDevice.SOURCE_KEYBOARD, false));
+    }
+
     @Test
     public void unplugAndFocusLossReleaseOnlyOutstandingHostKeys() {
         java.util.List<MessageOuterClass.KeyEvent> sent = new java.util.ArrayList<>();

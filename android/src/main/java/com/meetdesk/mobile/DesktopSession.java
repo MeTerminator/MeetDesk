@@ -119,6 +119,27 @@ final class DesktopSession implements AutoCloseable {
     // Keep TCP channel numbers distinct across reconnects to the same relay.
     final AtomicInteger streamChannels = new AtomicInteger();
     private PausedStream pausedStream;
+    private boolean nativeGamepad;
+    private boolean requestedGamepad;
+
+    synchronized void setNativeGamepad(boolean needed) {
+        nativeGamepad = needed;
+        if (needsGamepad() && !requestedGamepad && (streaming || streamStarting())) {
+            requestStream();
+        }
+    }
+
+    private boolean needsGamepad() {
+        return control && hostInputEnabled && nativeGamepad && !isClosed();
+    }
+
+    synchronized String gamepadStatus() {
+        if (sunshine != null && sunshine.supportsGamepad()) return "原生手柄透传已就绪 · 最多 4 位玩家";
+        if (streaming && !nativeGamepad) return "连接手柄后自动申请原生透传";
+        if (streamStarting() && requestedGamepad) return "正在连接支持手柄透传的 Sunshine";
+        return "当前主机或串流内核未提供原生手柄透传";
+    }
+
     private Runnable resumeTimeout;
     private Runnable pendingOfferTimeout;
 
@@ -813,7 +834,10 @@ final class DesktopSession implements AutoCloseable {
                 PermissionInfo permission = misc.getPermissionInfo();
                 if (permission.getPermission() == PermissionInfo.Permission.Keyboard
                         && hostInputEnabled != permission.getEnabled()) {
-                    hostInputEnabled = permission.getEnabled();
+                    synchronized (this) {
+                        hostInputEnabled = permission.getEnabled();
+                        if (hostInputEnabled) setNativeGamepad(nativeGamepad);
+                    }
                     if (control) ui.status(hostInputEnabled ? "被控端已允许输入" : "被控端已关闭远端输入");
                 }
             }
@@ -1085,6 +1109,7 @@ final class DesktopSession implements AutoCloseable {
         android.util.Size size = streamSize();
         boolean requestHdr = decoding.getAbilityH265() != 0
                 && hdrDecoder(size.getWidth(), size.getHeight()) != null;
+        requestedGamepad = needsGamepad();
         int round = ++streamRound;
         streamIssue = "正在启动 Sunshine";
         // Allow the host its 40-second startup deadline plus transit time.
@@ -1107,7 +1132,7 @@ final class DesktopSession implements AutoCloseable {
                                                         .setDisplay(currentDisplay)
                                                         .setHdr(requestHdr)
                                                         .setBatchVideo(true)
-                                                        .setGamepad(control)
+                                                        .setGamepad(requestedGamepad)
                                                         .setTouchscreen(control)))
                         .build());
     }
@@ -1154,7 +1179,7 @@ final class DesktopSession implements AutoCloseable {
                     : null;
             stopStream();
             pausedStream = paused;
-        } else if (pausedStream != null
+        } else if (pausedStream != null && (!needsGamepad() || requestedGamepad)
                 && pausedStream.matches(streamRound, currentDisplay, hdr, SystemClock.elapsedRealtime())) {
             MeetdeskStreamOffer offer = pausedStream.offer;
             pausedStream = null;

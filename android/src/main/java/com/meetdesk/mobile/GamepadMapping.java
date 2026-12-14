@@ -97,14 +97,30 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
         }
         manager = ui.getSystemService(InputManager.class);
         manager.registerInputDeviceListener(this, null);
+        updateNativeGamepad();
     }
 
     String status() {
         if (enabled) return "手柄输入将按当前映射发送为键盘按键";
-        SunshineStream stream = session.sunshine;
-        return stream != null && stream.supportsGamepad()
-                ? "原生手柄透传已就绪 · 最多 4 位玩家"
-                : "当前主机或串流内核未提供原生手柄透传";
+        return session.gamepadStatus();
+    }
+
+    static boolean nativeController(int sources, boolean virtual) {
+        return !virtual && ((sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK);
+    }
+
+    private void updateNativeGamepad() {
+        if (!enabled) {
+            for (int id : manager.getInputDeviceIds()) {
+                InputDevice input = manager.getInputDevice(id);
+                if (input != null && nativeController(input.getSources(), input.isVirtual())) {
+                    session.setNativeGamepad(true);
+                    return;
+                }
+            }
+        }
+        session.setNativeGamepad(false);
     }
 
     String toggleLabel() {
@@ -115,6 +131,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
         release();
         enabled = !enabled;
         prefs.edit().putBoolean("enabled", enabled).apply();
+        updateNativeGamepad();
         if (!enabled) connectDevices();
     }
 
@@ -429,9 +446,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     }
 
     static boolean controllerButton(int code, int sources) {
-        boolean controller = (sources & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
-                || (sources & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
-        return controller && mappedButton(code) >= 0;
+        return nativeController(sources, false) && mappedButton(code) >= 0;
     }
 
     boolean button(KeyEvent event) {
@@ -643,6 +658,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
 
     @Override
     public void onInputDeviceRemoved(int device) {
+        updateNativeGamepad();
         SunshineStream stream = session.sunshine;
         if (stream != null) stream.controllers.remove(device);
         if (!enabled && device >= 0 && stream != null && stream.supportsGamepad()) {
@@ -661,8 +677,8 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     @Override
     public void onInputDeviceAdded(int device) {
         InputDevice input = manager.getInputDevice(device);
-        if (input == null || input.isVirtual() || !(input.supportsSource(InputDevice.SOURCE_GAMEPAD)
-                || input.supportsSource(InputDevice.SOURCE_JOYSTICK))) return;
+        if (input == null || !nativeController(input.getSources(), input.isVirtual())) return;
+        if (!enabled) session.setNativeGamepad(true);
         connectController(device);
     }
 
@@ -681,8 +697,7 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
     @Override
     public void onInputDeviceChanged(int device) {
         InputDevice input = manager.getInputDevice(device);
-        if (input == null || !(input.supportsSource(InputDevice.SOURCE_GAMEPAD)
-                || input.supportsSource(InputDevice.SOURCE_JOYSTICK))) {
+        if (input == null || !nativeController(input.getSources(), input.isVirtual())) {
             onInputDeviceRemoved(device);
         } else {
             releaseDeviceKeys(device);

@@ -82,6 +82,36 @@ final class PadFeedback {
   }
 }
 
+extension Session {
+  var needsGamepad: Bool { controllerConnected && acceptsInput && !mapping.enabled }
+
+  func refreshControllers() {
+    updateControllers(GCController.controllers().compactMap(\.extendedGamepad))
+  }
+
+  func updateControllers(_ devices: [GCExtendedGamepad]) {
+    controllerConnected = !devices.isEmpty
+    if mapping.enabled {
+      guard UIApplication.shared.applicationState == .active else { return }
+      mapping.attach(devices)
+    } else if needsGamepad && !requestedGamepad && (streaming || streamStarting) {
+      // The host selects its native input backends when Sunshine starts.
+      // Do not restart on disconnect or if the host declined a previous request.
+      requestStream()
+    } else {
+      moon?.attachController()
+    }
+  }
+
+  var controllerStatus: String {
+    if mapping.enabled { return "手柄输入将按当前映射发送为键盘按键" }
+    if moon?.canForward == true { return "原生手柄透传已就绪 · 最多 4 位玩家" }
+    if streaming && !controllerConnected { return "连接手柄后自动申请原生透传" }
+    if streamStarting && requestedGamepad { return "正在连接支持手柄透传的 Sunshine" }
+    return "当前主机或串流内核未提供原生手柄透传"
+  }
+}
+
 extension Moonlight {
   var canForward: Bool {
     owner?.acceptsInput == true && owner?.streaming == true && owner?.mapping.enabled == false

@@ -267,7 +267,7 @@ extension Session {
       } : nil
       stopStream()
       pausedStream = paused
-    } else if let paused = pausedStream,
+    } else if let paused = pausedStream, !needsGamepad || requestedGamepad,
       paused.matches(round: round, display: index, hdr: hdr, now: .now)
     {
       pausedStream = nil
@@ -336,6 +336,7 @@ extension Session {
       return
     }
     round = round == .max ? 1 : round + 1
+    requestedGamepad = needsGamepad
     streamIssue = "正在启动 Sunshine"
     let id = round
     let screen =
@@ -363,7 +364,7 @@ extension Session {
       $0.display = UInt32(index)
       $0.batchVideo = true
       $0.hdr = requestedHDR
-      $0.gamepad = mode == .control
+      $0.gamepad = requestedGamepad
       $0.touchscreen = mode == .control
     }
     post(.with { $0.misc.meetdeskEmbeddedRequest = request })
@@ -647,11 +648,7 @@ struct DesktopOptions: View {
       Text("Ctrl + Shift + F6 进入工具栏，Esc 返回远控画面。").font(.system(size: 14)).foregroundStyle(
         Color.muted
       ).padding(.vertical, 6)
-      Text(
-        s.mapping.enabled
-          ? "手柄输入将按当前映射发送为键盘按键"
-          : s.moon?.canForward == true ? "原生手柄透传已就绪 · 最多 4 位玩家" : "当前主机或串流内核未提供原生手柄透传"
-      ).font(.system(size: 14)).foregroundStyle(Color.muted)
+      Text(s.controllerStatus).font(.system(size: 14)).foregroundStyle(Color.muted)
     case "键盘外设设置":
       Toggle("外接键盘映射", isOn: $hardware).frame(minHeight: 48)
       Text("开启后，外接键盘输入会发送到当前控制会话。系统保留的快捷键仍由 iOS 处理。").font(.footnote).foregroundStyle(Color.muted)

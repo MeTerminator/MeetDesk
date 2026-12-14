@@ -573,6 +573,56 @@ extension ClientTests {
     XCTAssertTrue(PadMapping.events(from: [], to: ["无"]).isEmpty)
   }
 
+  @MainActor func testGamepadNegotiatedOnlyOnDemand() throws {
+    let controller = GCController.withExtendedGamepad()
+    let pad = try XCTUnwrap(controller.extendedGamepad)
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.requestStream()
+    let initial = s.round
+    XCTAssertFalse(s.requestedGamepad)
+    s.mapping.enabled = true
+    s.updateControllers([pad])
+    XCTAssertFalse(s.needsGamepad)
+    XCTAssertEqual(s.round, initial)
+    s.mapping.enabled = false
+    s.updateControllers([pad])
+    XCTAssertTrue(s.requestedGamepad)
+    XCTAssertEqual(s.round, initial + 1)
+    s.updateControllers([])
+    s.updateControllers([pad])
+    XCTAssertEqual(s.round, initial + 1)
+    s.selectKernel(false)
+    s.updateControllers([pad])
+    XCTAssertFalse(s.streamStarting)
+    s.selectKernel(true)
+    XCTAssertTrue(s.requestedGamepad)
+    s.setPictureMode(true)
+    XCTAssertFalse(s.needsGamepad)
+    let viewer = try padSession(.view)
+    defer { viewer.finish() }
+    viewer.updateControllers([pad])
+    XCTAssertFalse(viewer.needsGamepad)
+  }
+
+  @MainActor func testControllerConnectedWhileOnRustDeskInvalidatesUnpreparedOffer() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.preferStream = false
+    s.round = 4
+    s.pausedStream = PausedStream(offer: .with { $0.id = 4 }, display: 0,
+      hdrPreference: s.hdr, requestedHDR: false, pausedAt: .now)
+    s.controllerConnected = true
+    s.selectKernel(true)
+    XCTAssertTrue(s.requestedGamepad)
+    XCTAssertNil(s.pausedStream)
+    XCTAssertEqual(s.round, 5)
+  }
+
   @MainActor func testPerDevicePadHoldsAndStaleCallback() async throws {
     let s = try padSession()
     let p = s.mapping
