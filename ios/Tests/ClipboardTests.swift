@@ -198,6 +198,40 @@ import os
     }
   }
 
+  func testQueuedWindowsRequestsCannotOutliveCancellationOrSuspension() async throws {
+    let s = try makeSession(TestBoard())
+    s.peer.meetdeskStartMenuSupported = true
+    let app = WindowsApp(id: String(repeating: "a", count: 64), name: "Demo")
+    try await withLoopback(s) { _, receive in
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      s.requestApps()
+      s.cancelAppRequest()
+      s.requestApps(app, quickLaunch: true)
+      s.setForeground(false)
+      XCTAssertEqual(s.hostControls.notice, "远控已暂停，未启动 Demo")
+      XCTAssertNil(s.appTimeout)
+      s.setForeground(true)
+      s.requestApps(app)
+      s.menu.timeout()
+      s.completeAppRequest()
+      s.requestApps(app)
+      s.inputAllowed = false
+      s.inputAllowed = true
+      XCTAssertEqual(s.menu.state, .failed("远控已暂停，未启动 Demo"))
+      s.requestApps()
+      gate.cancel()
+      try await receive(.with { $0.misc.meetdeskStartMenuRequest = "list" })
+      try await s.handle(.with { $0.misc.meetdeskStartMenuReply = #"{"apps":[]}"# })
+      s.requestApps(app)
+      try await receive(.with { $0.misc.meetdeskStartMenuRequest = app.id })
+      s.setForeground(false)
+      try await s.handle(.with { $0.misc.meetdeskStartMenuReply = #"{"launched":true}"# })
+      XCTAssertEqual(s.menu.state, .launched)
+    }
+  }
+
   func testRevokedInputDoesNotReplayOnReenable() async throws {
     let s = try makeSession(TestBoard())
     s.peer.platform = "Android"

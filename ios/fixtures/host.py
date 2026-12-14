@@ -9,13 +9,18 @@ from nacl.public import PrivateKey, PublicKey, Box
 from nacl.secret import SecretBox
 from websockets.sync.server import serve as ws_serve
 
+windows = "--windows" in sys.argv
+catalog = [
+    {"id": f"{index:064x}", "name": name}
+    for index, name in enumerate(["Alpha Editor", "Beta Viewer", "Gamma Notes"], 1)
+]
 sign, host = SigningKey.generate(), SigningKey.generate()
 addr = "127.0.0.1"
 cfg = dict(
     listen=addr + ":43781",
     tlsCert="host.pem",
     tlsKey="host.key",
-    devicesFile="dev-fixture.json",
+    devicesFile="dev-fixture-windows.json" if windows else "dev-fixture.json",
     accounts={"fixture": "fixture-test"},
     transport=dict(
         rendezvous=addr + ":43782",
@@ -58,10 +63,10 @@ login = call(
     dict(
         username="fixture",
         password="fixture-test",
-        name="Fixture",
-        installKey="ab" * 32,
+        name="Fixture Windows" if windows else "Fixture",
+        installKey=("ac" if windows else "ab") * 32,
         arch="arm64",
-        platform="android",
+        platform="windows" if windows else "android",
     ),
 )
 token = login["token"]
@@ -188,7 +193,9 @@ def relay(read, send):
         m.Message(
             login_response=m.LoginResponse(
                 peer_info=m.PeerInfo(
-                    platform="Android", features=m.Features(port_forward_mux=True), displays=[m.DisplayInfo(width=128, height=96)]
+                    platform="Windows" if windows else "Android",
+                    meetdesk_start_menu_supported=windows,
+                    features=m.Features(port_forward_mux=True), displays=[m.DisplayInfo(width=128, height=96)]
                 )
             )
         )
@@ -206,6 +213,16 @@ def relay(read, send):
             assert not msg.HasField("key_event")
             assert not msg.HasField("mouse_event")
             assert not msg.HasField("pointer_device_event")
+        if msg.misc.HasField("meetdesk_start_menu_request"):
+            assert windows and mode == "control"
+            request = msg.misc.meetdesk_start_menu_request
+            if request == "list":
+                result = {"apps": catalog}
+            else:
+                assert request in {app["id"] for app in catalog}
+                print("LAUNCH", request, flush=True)
+                result = {"launched": True}
+            put(m.Message(misc=m.Misc(meetdesk_start_menu_reply=json.dumps(result))))
         if msg.HasField("mouse_event"):
             event = msg.mouse_event
             print("MOUSE",event.mask,event.x,event.y,flush=True)

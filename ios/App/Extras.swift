@@ -132,7 +132,13 @@ struct PausedStream {
 }
 
 extension Session {
+  func interruptQueuedLaunch() {
+    guard queuedAppRequest != nil, case .launching(let name) = menu.state else { return }
+    menu.state = .failed("远控已暂停，未启动 " + name)
+    completeAppRequest()
+  }
   func cancelAppRequest() {
+    queuedAppRequest = nil
     appTimeout?.cancel()
     appTimeout = nil
     quickLaunchPending = false

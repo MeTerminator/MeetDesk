@@ -144,6 +144,7 @@ private struct DesktopInputWrites {
   var inputAllowed = true {
     didSet {
       if oldValue && !inputAllowed {
+        interruptQueuedLaunch()
         inputWrites.invalidate(revoked: true)
         cancelText()
       }
@@ -376,6 +377,7 @@ private struct DesktopInputWrites {
     surface?.releaseAll()
     mapping.release()
     moon?.detachControllers()
+    interruptQueuedLaunch()
     inputWrites.invalidate(revoked: false)
   }
 
@@ -408,6 +410,7 @@ private struct DesktopInputWrites {
     hostControls.selectedKey(peer.displays, index: index)
   }
   var menu = StartMenu()
+  @ObservationIgnored var queuedAppRequest: UUID?
   var quickLaunchPending = false
   var appTimeout: Task<Void, Never>?
   var delay: UInt32 = 0
@@ -739,10 +742,24 @@ private struct DesktopInputWrites {
       clipGeneration = clipSync.generation
     default: clipGeneration = nil
     }
+    // Commands may sit behind a large packet. A canceled or expired request must
+    // never start an app after the user has returned to another screen.
+    let request: UUID?
+    if case .meetdeskStartMenuRequest(let value) = msg.misc.union {
+      guard menu.state.pending, value == "list" || acceptsInput else { return }
+      request = UUID()
+      queuedAppRequest = request
+    } else {
+      request = nil
+    }
     let previous = writer
     writer = Task {
       await previous?.value
       guard !closed else { return }
+      if let request {
+        guard queuedAppRequest == request else { return }
+        queuedAppRequest = nil
+      }
       if let inputGeneration {
         guard inputAllowed, inputWrites.shouldWrite(msg, queued: inputGeneration) else { return }
       }

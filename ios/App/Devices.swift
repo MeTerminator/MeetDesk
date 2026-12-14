@@ -456,35 +456,44 @@ struct WindowsAppList: View {
   }
   var body: some View {
     let apps = menu.choices(editing: selection != nil, query: query)
-    VStack(spacing: 0) {
-      TextField("搜索主机应用", text: $query).mdField().autocorrectionDisabled()
-        .textInputAutocapitalization(.never).submitLabel(.search)
-      ScrollView {
-        LazyVStack(spacing: 0) {
-          ForEach(apps) { app in
-            Button {
-              switch action {
-              case .pin(let draft): draft.wrappedValue.formSymmetricDifference([app.id])
-              case .launch(let launch): launch(app)
-              }
-            } label: {
-              HStack {
-                Text(app.name).multilineTextAlignment(.leading)
-                Spacer()
-                if let selection {
-                  Image(
-                    systemName: selection.wrappedValue.contains(app.id)
-                      ? "checkmark.square.fill" : "square"
-                  )
-                  .foregroundStyle(Color.accentMD).accessibilityHidden(true)
+    GeometryReader { geo in
+      // Keep the native text field focused as the keyboard reduces the available height.
+      let split = geo.size.height < 175 && geo.size.width >= 460
+      let layout =
+        split ? AnyLayout(HStackLayout(alignment: .top, spacing: 16))
+        : AnyLayout(VStackLayout(spacing: 0))
+      layout {
+        TextField("搜索主机应用", text: $query).mdField().autocorrectionDisabled()
+          .textInputAutocapitalization(.never).submitLabel(.search)
+          .frame(width: split ? geo.size.width * 0.35 : nil)
+        ScrollView {
+          LazyVStack(spacing: 0) {
+            ForEach(apps) { app in
+              Button {
+                switch action {
+                case .pin(let draft): draft.wrappedValue.formSymmetricDifference([app.id])
+                case .launch(let launch): launch(app)
                 }
-              }.frame(minHeight: 48).contentShape(Rectangle())
-            }.accessibilityAddTraits(
-              selection?.wrappedValue.contains(app.id) == true ? .isSelected : [])
+              } label: {
+                HStack {
+                  Text(app.name).multilineTextAlignment(.leading)
+                  Spacer()
+                  if let selection {
+                    Image(
+                      systemName: selection.wrappedValue.contains(app.id)
+                        ? "checkmark.square.fill" : "square"
+                    )
+                    .foregroundStyle(Color.accentMD).accessibilityHidden(true)
+                  }
+                }.frame(minHeight: 48).contentShape(Rectangle())
+              }.accessibilityIdentifier("windows.catalog." + app.id)
+                .accessibilityAddTraits(
+                  selection?.wrappedValue.contains(app.id) == true ? .isSelected : [])
+            }
           }
-        }
-      }.id(query).scrollDismissesKeyboard(.interactively)
-        .overlay { if apps.isEmpty { Text("没有匹配的应用") } }
+        }.id(query).scrollDismissesKeyboard(.interactively)
+          .overlay { if apps.isEmpty { Text("没有匹配的应用") } }
+      }
     }.buttonStyle(.plain)
   }
 }
@@ -547,9 +556,16 @@ struct Launchers: View {
           catalog = nil
         }
       ) {
-        VStack(alignment: .leading, spacing: 10) {
-          Text(catalog == nil ? "选择 Windows 快捷应用" : "固定 Windows 应用").font(
-            .system(size: 20, weight: .medium))
+        VStack(alignment: .leading, spacing: 4) {
+          HStack(spacing: 8) {
+            Button("取消") { editing = false }.frame(minWidth: 44, minHeight: 44)
+            Spacer(minLength: 0)
+            Text(catalog == nil ? "选择 Windows 快捷应用" : "固定 Windows 应用")
+              .font(.headline).lineLimit(1).minimumScaleFactor(0.75)
+            Spacer(minLength: 0)
+            Button("保存") { save() }.disabled(catalog != nil && catalog?.menu.state != .loaded)
+              .frame(minWidth: 44, minHeight: 44)
+          }.tint(Color(hex: 0x008577))
           if let catalog {
             if catalog.menu.state == .loaded {
               WindowsAppList(menu: catalog.menu, action: .pin($draft))
@@ -565,13 +581,8 @@ struct Launchers: View {
           } else {
             entries(WindowsApp.shortcuts)
           }
-          HStack {
-            Spacer()
-            Button("取消") { editing = false }.padding()
-            Button("保存") { save() }.disabled(catalog != nil && catalog?.menu.state != .loaded)
-              .padding()
-          }.tint(Color(hex: 0x008577))
-        }.padding(22).task(id: catalog?.id) { await catalog?.run() }
+        }.padding(.horizontal, 18).padding(.vertical, 6)
+          .task(id: catalog?.id) { await catalog?.run() }
           .presentationDetents(catalog == nil ? [.height(330)] : [.fraction(0.8)])
       }
   }
@@ -586,9 +597,10 @@ struct Launchers: View {
               Text(app.name).multilineTextAlignment(.leading)
               Spacer()
               Image(systemName: draft.contains(app.id) ? "checkmark.square.fill" : "square")
-                .foregroundStyle(Color.accentMD)
+                .foregroundStyle(Color.accentMD).accessibilityHidden(true)
             }.frame(minHeight: 48).contentShape(Rectangle())
           }.buttonStyle(.plain)
+            .accessibilityAddTraits(draft.contains(app.id) ? .isSelected : [])
         }
       }
     }.scrollDismissesKeyboard(.interactively)

@@ -21,22 +21,42 @@ frame libvpx ivf ivf
 frame libvpx-vp9 ivf vp9
 frame h264 h264 h264
 frame hevc hevc hevc
-NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHONPATH="$PWD" test-env/bin/python -u "$root/ios/fixtures/host.py" >host.log 2>&1 &
-pid=$!
+pid=""
+stop_peer(){
+ if [[ -n "$pid" ]]; then
+   kill "$pid" 2>/dev/null || true
+   wait "$pid" || true
+   pid=""
+ fi
+}
 cleanup(){
- kill "$pid" 2>/dev/null || true
- wait "$pid" || true
- rm -f "$root"/.build/ios/{ca.pem,ca.key,host.key,host.pem,host.csr}
+ stop_peer
+ for file in "$root"/.build/ios/{ca.pem,ca.key,host.key,host.pem,host.csr}; do
+   if [[ -f "$file" ]]; then unlink "$file"; fi
+ done
 }
 trap cleanup EXIT
-for i in {1..150}; do if grep -q "^READY" host.log || ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep .1; done
-grep -q "^READY" host.log || { cat host.log; exit 1; }
-kill -0 "$pid" || { cat host.log;exit 1; }
+start_peer(){
+ cd "$root/.build/ios"
+ : >host.log
+ NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHONPATH="$PWD" test-env/bin/python -u "$root/ios/fixtures/host.py" "$@" >host.log 2>&1 &
+ pid=$!
+ for i in {1..150}; do if grep -q "^READY" host.log || ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep .1; done
+ grep -q "^READY" host.log || { cat host.log; exit 1; }
+ kill -0 "$pid" || { cat host.log;exit 1; }
+}
+start_peer
 cd "$root/ios"
 xcodebuild -scheme MeetDesk -derivedDataPath ../.build/ios/dd -destination "platform=iOS Simulator,id=${1:?Pass an iOS simulator UDID}" test
 
 # Optional controller-only UI test on an isolated simulator with the ephemeral fixture trust root.
-if [[ "${MEETDESK_UI_TESTS:-0}" == 1 ]]; then
+ui=${MEETDESK_UI_TESTS:-0}
+if [[ "$ui" == windows ]]; then
+ stop_peer
+ start_peer --windows
+ cd "$root/ios"
+fi
+if [[ "$ui" == 1 || "$ui" == windows ]]; then
  (
    device=$(xcrun simctl create MDParityUITests "${MEETDESK_UI_DEVICE:-com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro}" "${MEETDESK_UI_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-2}")
    trap 'xcrun simctl shutdown "$device" || true; xcrun simctl delete "$device"' EXIT
@@ -45,4 +65,8 @@ if [[ "${MEETDESK_UI_TESTS:-0}" == 1 ]]; then
    xcrun simctl keychain "$device" add-root-cert "$root/.build/ios/ca.pem"
    xcodebuild -scheme MeetDeskNavigation -derivedDataPath ../.build/ios/dd -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO test
  )
+ if [[ "$ui" == windows ]]; then
+   # The simulated peer must receive exactly one launch, for Beta Viewer.
+   [[ "$(grep '^LAUNCH ' "$root/.build/ios/host.log")" == "$(printf 'LAUNCH %064x' 2)" ]]
+ fi
 fi

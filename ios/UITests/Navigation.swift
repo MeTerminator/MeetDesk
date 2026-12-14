@@ -80,6 +80,54 @@ final class Navigation: XCTestCase {
       XCTAssertEqual(search.value as? String, "fixt")
       tap("清空设备搜索")
       tap("Fixture", 14)
+      if app.staticTexts["Fixture Windows"].exists {
+        defer { XCUIDevice.shared.orientation = .portrait }
+        tap("编辑快速启动")
+        tap("任务管理器")
+        XCTAssertTrue(app.buttons["任务管理器"].isSelected)
+        tap("保存")
+        tap("从主机添加应用")
+        let filter = app.textFields["搜索主机应用"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 12))
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let rotated = XCTNSPredicateExpectation(
+          predicate: NSPredicate { _, _ in
+            filter.isHittable && filter.frame.width > 450
+          }, object: filter)
+        XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 6), .completed)
+        filter.tap()
+        snap("pin-focused")
+        filter.typeText("beta")
+        snap("pin-compact")
+        XCTAssertTrue(app.buttons["Beta Viewer"].isHittable)
+        tap("Beta Viewer")
+        XCTAssertTrue(app.buttons["Beta Viewer"].isSelected)
+        filter.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 4) + "alpha")
+        tap("Alpha Editor")
+        tap("保存")
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(app.buttons["Beta Viewer"].waitForExistence(timeout: 5))
+        XCTAssertLessThan(app.buttons["任务管理器"].frame.minY, app.buttons["Alpha Editor"].frame.minY)
+        XCTAssertLessThan(app.buttons["Alpha Editor"].frame.minY, app.buttons["Beta Viewer"].frame.minY)
+        tap("从主机添加应用")
+        XCTAssertTrue(filter.waitForExistence(timeout: 12))
+        let beta = app.buttons["windows.catalog." + String(format: "%064x", 2)]
+        let alpha = app.buttons["windows.catalog." + String(format: "%064x", 1)]
+        XCTAssertTrue(beta.isSelected)
+        XCTAssertTrue(alpha.isSelected)
+        beta.tap()
+        tap("取消")
+        XCTAssertTrue(filter.waitForNonExistence(timeout: 5))
+        tap("Beta Viewer")
+        XCTAssertTrue(app.descendants(matching: .any)["remote.canvas"].waitForExistence(timeout: 15))
+        tap("操作")
+        tap("退出远控")
+        tap("返回")
+        tap("我的")
+        tap("退出登录")
+        XCTAssertTrue(app.buttons["登录"].waitForExistence(timeout: 6))
+        return
+      }
       snap("detail")
       tap("更多")
       tap("调整顺序")
