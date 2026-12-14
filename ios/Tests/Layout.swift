@@ -83,6 +83,12 @@ final class Layout: XCTestCase {
           account: a, d: d, user: "fixture", refresh: {}, start: { _, _ in }
         ).pageStyle()
       })
+    let windows = Device(
+      id: "windows", name: "Windows", platform: "windows", arch: "x64", online: true, sharing: true)
+    try await capture(
+      "quick-launch", NavigationStack {
+        DeviceDetails(account: a, d: windows, user: "fixture", refresh: {}, start: { _, _ in }).pageStyle()
+      })
     try await capture(
       "more",
       NavigationStack {

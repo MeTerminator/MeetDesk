@@ -232,7 +232,7 @@ struct WindowsText: Sequence, IteratorProtocol {
   var moon: Moonlight?
   @ObservationIgnored weak var surface: RemoteInput.Surface?
   var inPip = false
-  var acceptsInput: Bool { mode == .control && inputAllowed && !inPip && !closed }
+  var acceptsInput: Bool { mode == .control && !commandOnly && inputAllowed && !inPip && !closed }
   func setPictureMode(_ active: Bool) {
     guard active != inPip else { return }
     if active {
@@ -246,7 +246,9 @@ struct WindowsText: Sequence, IteratorProtocol {
       if mapping.enabled { mapping.attach() } else { moon?.attachController() }
     }
   }
-  var commandOnly = false
+  enum DeviceCommand { case power, catalog }
+  var deviceCommand: DeviceCommand?
+  var commandOnly: Bool { deviceCommand != nil }
   var launchID: String?
   var voiceID: Int64 = 0
   var mic: (any VoiceInput)?
@@ -259,7 +261,7 @@ struct WindowsText: Sequence, IteratorProtocol {
     hostControls.selectedKey(peer.displays, index: index)
   }
   var menu = StartMenu()
-  var catalogOnly = false
+  var quickLaunchPending = false
   var appTimeout: Task<Void, Never>?
   var delay: UInt32 = 0
   var files = Files()
@@ -358,6 +360,8 @@ struct WindowsText: Sequence, IteratorProtocol {
   func run(group: Bool = false, shared: Grant? = nil) async {
     guard !started, !closed else { return }
     started = true
+    // The device sheet has one deadline, including authorization and login.
+    if deviceCommand == .catalog { startAppTimeout() }
     guard let welcome = account.welcome else { return finish("请重新登录") }
     do {
       try await account.pulse()
@@ -468,6 +472,12 @@ struct WindowsText: Sequence, IteratorProtocol {
   }
   func options() -> Hbb_OptionMessage {
     .with {
+      if commandOnly {
+        $0.disableClipboard = .yes
+        $0.disableAudio = .yes
+        $0.showRemoteCursor = .no
+        return
+      }
       $0.disableClipboard = mode == .control && clipboard ? .no : .yes
       $0.disableAudio = muted || !mode.desktop ? .yes : .no
       $0.showRemoteCursor = .yes
@@ -495,6 +505,14 @@ struct WindowsText: Sequence, IteratorProtocol {
   }
   func post(_ msg: Hbb_Message, voiceRequest: Int64? = nil) {
     guard ready, !closed else { return }
+    if let deviceCommand {
+      guard case .misc(let misc) = msg.union else { return }
+      switch (deviceCommand, misc.union) {
+      case (.catalog, .meetdeskStartMenuRequest("list")), (.power, .meetdeskShutdown(true)),
+        (.power, .restartRemoteDevice(true)): break
+      default: return
+      }
+    }
     if sendingText {
       switch msg.union {
       case .mouseEvent(let event) where event.mask & 7 == 1: cancelText()
@@ -557,10 +575,7 @@ struct WindowsText: Sequence, IteratorProtocol {
       ready = true
       status = "已连接"
       if commandOnly {
-        if catalogOnly {
-          requestApps()
-          if !menu.state.pending { finish() }
-        }
+        if deviceCommand == .catalog { requestApps() }
         return
       }
       switch mode {
@@ -591,7 +606,7 @@ struct WindowsText: Sequence, IteratorProtocol {
                   $0.keyEvent.press = true
                 })
             } else if let app = menu.pinned.first(where: { $0.id == id }) {
-              requestApps(app)
+              requestApps(app, quickLaunch: true)
             }
           }
         }
@@ -603,6 +618,13 @@ struct WindowsText: Sequence, IteratorProtocol {
       }
       return
     }
+    if case .misc(let misc) = msg.union, case .meetdeskStartMenuReply(let json) = misc.union {
+      guard menu.state.pending else { return }
+      menu.receive(json)
+      completeAppRequest()
+      return
+    }
+    guard !commandOnly else { return }
     switch mode {
     case .files: try files.handle(msg)
     case .terminal: try terminal.handle(msg.terminalResponse)
@@ -672,12 +694,6 @@ struct WindowsText: Sequence, IteratorProtocol {
         case .meetdeskSecureDesktop(let active):
           secure = active
           requestStream()
-        case .meetdeskStartMenuReply(let json):
-          menu.receive(json)
-          if !menu.state.pending {
-            appTimeout?.cancel()
-            if catalogOnly { finish() }
-          }
         case .permissionInfo(let info)
         where info.permission == .keyboard && peer.platform.lowercased() == "android":
           if !info.enabled {

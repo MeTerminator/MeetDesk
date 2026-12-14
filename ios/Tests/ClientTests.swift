@@ -1027,6 +1027,69 @@ extension ClientTests {
     XCTAssertEqual(menu.choices(editing: false, query: " BET "), [b])
     XCTAssertTrue(menu.choices(editing: false, query: "removed").isEmpty)
   }
+  @MainActor func testCatalogDeadlineIncludesLoginAndDoesNotLeaveSessionOpen() async throws {
+    let s = try padSession()
+    s.deviceCommand = .catalog
+    s.startAppTimeout(after: .milliseconds(10))
+    await s.appTimeout?.value
+    XCTAssertTrue(s.closed)
+    XCTAssertNil(s.appTimeout)
+    XCTAssertEqual(s.menu.state, .failed("主机未返回应用目录，请重试"))
+    let old = try padSession()
+    old.deviceCommand = .catalog
+    try await old.handle(.with { $0.loginResponse.peerInfo.platform = "Windows" })
+    XCTAssertTrue(old.closed)
+    XCTAssertEqual(old.menu.state, .failed("此主机版本未提供应用目录"))
+  }
+
+  @MainActor func testDeviceCommandsDoNotRunDesktopHandlers() async throws {
+    for purpose in [Session.DeviceCommand.catalog, .power] {
+      let s = try padSession()
+      defer { s.finish() }
+      s.deviceCommand = purpose
+      s.ready = true
+      s.clipboard = true
+      XCTAssertFalse(s.acceptsInput)
+      XCTAssertEqual(s.options().disableAudio, .yes)
+      XCTAssertEqual(s.options().disableClipboard, .yes)
+      XCTAssertFalse(s.options().hasSupportedDecoding)
+      s.post(.with { $0.keyEvent.chr = 65 })
+      s.post(.with { $0.misc.meetdeskStartMenuRequest = "invalid" })
+      XCTAssertNil(s.writer)
+      try await s.handle(.with { $0.misc.switchDisplay.display = 3 })
+      XCTAssertNotEqual(s.index, 3)
+      XCTAssertNil(s.writer)
+      if purpose == .catalog {
+        s.menu.state = .listing
+        try await s.handle(.with { $0.misc.meetdeskStartMenuReply = #"{"apps":[]}"# })
+        XCTAssertEqual(s.menu.state, .loaded)
+        XCTAssertTrue(s.closed)
+      } else {
+        s.requestApps()
+        XCTAssertNil(s.writer)
+      }
+    }
+  }
+
+  @MainActor func testQuickLaunchFailuresReachDesktopOnlyForPinnedLaunch() async throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    let app = WindowsApp(id: String(repeating: "a", count: 64), name: "Demo")
+    s.requestApps(app, quickLaunch: true)
+    XCTAssertEqual(s.hostControls.notice, "此主机版本未提供应用目录")
+    s.peer.meetdeskStartMenuSupported = true
+    s.requestApps(app, quickLaunch: true)
+    try await s.handle(.with { $0.misc.meetdeskStartMenuReply = #"{"error":"已卸载"}"# })
+    XCTAssertEqual(s.hostControls.notice, "已卸载")
+    XCTAssertFalse(s.quickLaunchPending)
+    XCTAssertNil(s.appTimeout)
+    s.requestApps()
+    try await s.handle(.with { $0.misc.meetdeskStartMenuReply = #"{"error":"未授权"}"# })
+    XCTAssertEqual(s.menu.state, .failed("未授权"))
+    XCTAssertEqual(s.hostControls.notice, "已卸载")
+  }
+
   func testStartMenuReplyLifecycle() {
     var menu = StartMenu()
     menu.state = .listing

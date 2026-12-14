@@ -122,27 +122,48 @@ extension Session {
   func cancelAppRequest() {
     appTimeout?.cancel()
     appTimeout = nil
+    quickLaunchPending = false
     if menu.state.pending { menu.state = .idle }
   }
-  func requestApps(_ app: WindowsApp? = nil) {
+  func startAppTimeout(after delay: Duration = .seconds(22)) {
+    appTimeout?.cancel()
+    appTimeout = Task { [weak self] in
+      do { try await Task.sleep(for: delay) } catch { return }
+      guard let self, !closed else { return }
+      if deviceCommand == .catalog && menu.state == .idle {
+        menu.state = .listing
+      }
+      menu.timeout()
+      completeAppRequest()
+    }
+  }
+  func completeAppRequest() {
+    guard !menu.state.pending else { return }
+    if quickLaunchPending, case .failed(let reason) = menu.state {
+      hostControls.notice = reason
+    }
+    cancelAppRequest()
+    if deviceCommand == .catalog { finish() }
+  }
+  func requestApps(_ app: WindowsApp? = nil, quickLaunch: Bool = false) {
     guard mode == .control, ready, !closed, !menu.state.pending else { return }
+    guard deviceCommand != .power else { return }
+    if let app {
+      guard app.valid, acceptsInput else { return }
+    }
+    quickLaunchPending = quickLaunch && app != nil
     guard peer.meetdeskStartMenuSupported else {
       menu.state = .failed("此主机版本未提供应用目录")
+      completeAppRequest()
       return
     }
     if let app {
-      guard !commandOnly, app.valid, acceptsInput else { return }
       menu.state = .launching(app.name)
     } else {
       menu.state = .listing
     }
     post(.with { $0.misc.meetdeskStartMenuRequest = app?.id ?? "list" })
-    appTimeout?.cancel()
-    appTimeout = Task { [weak self] in
-      do { try await Task.sleep(for: .seconds(22)) } catch { return }
-      self?.menu.timeout()
-      if self?.catalogOnly == true { self?.finish() }
-    }
+    if appTimeout == nil { startAppTimeout() }
   }
   func plan(_ choice: Preset) -> VideoPlan {
     let reset = choice.id != preset.id && choice.fixedKbps > 0

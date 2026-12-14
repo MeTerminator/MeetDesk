@@ -114,7 +114,7 @@ struct DeviceDetails: View {
     } else {
       power = t
       let s = Session(account, d, .control, false)
-      s.commandOnly = true
+      s.deviceCommand = .power
       command = s
       Task { await s.run() }
     }
@@ -453,8 +453,7 @@ struct Launchers: View {
     query = ""
     if fromHost {
       let s = Session(a, d, .control, false)
-      s.commandOnly = true
-      s.catalogOnly = true
+      s.deviceCommand = .catalog
       s.menu.pinned = selected
       catalog = s
     }
@@ -493,7 +492,7 @@ struct Launchers: View {
         Text("＋   从主机添加应用").padding(.leading, 16).frame(
           maxWidth: .infinity, minHeight: 48, alignment: .leading
         ).tile(14)
-      }
+      }.accessibilityLabel("从主机添加应用")
     }.onAppear { selected = WindowsApp.load(scope: scope) }
       .sheet(
         isPresented: $editing,
@@ -513,6 +512,9 @@ struct Launchers: View {
               Text(
                 catalog.failure
                   ?? (catalog.menu.state == .idle ? catalog.status : catalog.menu.state.message))
+              if catalog.closed {
+                Button("重新读取应用目录") { edit(true) }.foregroundStyle(Color.accentMD)
+              }
               Spacer()
             }
           } else {
@@ -524,7 +526,7 @@ struct Launchers: View {
             Button("保存") { save() }.disabled(catalog != nil && catalog?.menu.state != .loaded)
               .padding()
           }.tint(Color(hex: 0x008577))
-        }.padding(22).task { await catalog?.run() }
+        }.padding(22).task(id: catalog?.id) { await catalog?.run() }
           .presentationDetents(catalog == nil ? [.height(330)] : [.large])
       }
   }
