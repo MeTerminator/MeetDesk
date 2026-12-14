@@ -26,6 +26,10 @@ struct PadProfile: Codable, Equatable {
     var row: Int
     var joystick: Bool { id == "八向方向盘" }
     var mouse: Bool { ["左键", "右键", "滚轮"].contains(id) }
+    @MainActor func title(_ pad: PadMapping) -> String {
+      guard let slot else { return id }
+      return PadMapping.labels[slot] + " → " + pad.bindings[slot]
+    }
     func frame(_ size: CGSize, _ style: Style) -> CGRect {
       let side = min(size.width, size.height, (joystick ? 112 : 40) * CGFloat(style.percent) / 100)
       let w = size.width - side
@@ -37,6 +41,9 @@ struct PadProfile: Codable, Equatable {
         ?? (slot == nil && !joystick ? CGFloat(52 + 44 * row) : h - CGFloat(8 + 44 * row))
       return CGRect(x: max(0, min(w, x)), y: max(0, min(h, y)), width: side, height: side)
     }
+  }
+  func resetVisibleKeys(in draft: inout [String: Style]) {
+    for key in keys { draft.removeValue(forKey: key.id) }
   }
   var keys: [Key] {
     var keys = [Key]()
@@ -110,6 +117,7 @@ struct ScreenPad: View {
   let pad: PadMapping
   @Binding var editing: Bool
   @State var draft = [String: PadProfile.Style]()
+  @State private var discardedEdit: UUID?
   @State var picked: PadProfile.Key?
   @Environment(\.scenePhase) var phase
   var body: some View {
@@ -127,11 +135,11 @@ struct ScreenPad: View {
           )
           .frame(width: rect.width, height: rect.height)
           .position(x: rect.midX, y: rect.midY)
-        }
+        }.id(wide)
         if editing {
           VStack(spacing: 4) {
             HStack {
-              Button("重置") { draft.removeAll() }
+              Button("重置") { pad.screen.resetVisibleKeys(in: &draft) }
               Button("取消") { editing = false }
               Button("保存") {
                 if wide { pad.screen.landscape = draft } else { pad.screen.portrait = draft }
@@ -139,22 +147,32 @@ struct ScreenPad: View {
                 editing = false
               }
             }.buttonStyle(.borderedProminent)
-            Text("拖动按键调整位置，轻点设置大小和按压方式").font(.caption).foregroundStyle(.white).padding(4)
+            Text(discardedEdit == nil ? "拖动按键调整位置，轻点设置大小和按压方式" : "已切换布局，未保存的调整已撤销")
+              .font(.caption).foregroundStyle(.white).padding(4)
               .background(.black.opacity(0.6)).allowsHitTesting(false)
+              .task(id: discardedEdit) {
+                guard discardedEdit != nil else { return }
+                UIAccessibility.post(notification: .announcement, argument: "已切换布局，未保存的调整已撤销")
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                discardedEdit = nil
+              }
           }
         }
       }.frame(width: geo.size.width, height: geo.size.height)
         .onChange(of: editing, initial: true) {
           pad.clearScreen()
+          discardedEdit = nil
           draft = stored
         }
-        .onChange(of: wide) {
+        .onChange(of: wide) { wasWide, _ in
+          let previous = wasWide ? pad.screen.landscape : pad.screen.portrait
+          if editing && draft != previous { discardedEdit = UUID() }
           pad.clearScreen()
           picked = nil
           draft = stored
         }
         .confirmationDialog(
-          (picked?.id ?? "") + " · 按键大小",
+          (picked?.title(pad) ?? "") + " · 按键大小",
           isPresented: Binding(get: { picked != nil }, set: { if !$0 { picked = nil } }),
           titleVisibility: .visible, presenting: picked
         ) { key in
@@ -210,6 +228,20 @@ private struct PadButton: View {
       pad.press(key.id, down ? [key.id] : [])
     }
   }
+  // Once a drag starts, returning to its origin must not open the tap menu.
+  func reposition(_ delta: CGSize) -> Bool {
+    let origin = start ?? rect
+    guard start != nil || hypot(delta.width, delta.height) > 5 else { return false }
+    start = origin
+    var next = style
+    next.x = max(
+      0, min(1, (origin.minX + delta.width) / max(1, canvas.width - origin.width)))
+    next.y = max(
+      0,
+      min(1, (origin.minY + delta.height) / max(1, canvas.height - origin.height)))
+    move(next)
+    return true
+  }
   func end() {
     start = nil
     thumb = .zero
@@ -240,23 +272,14 @@ private struct PadButton: View {
         Circle().fill(active ? Color(hex: 0x1765ac) : Color(hex: 0x515c6a).opacity(0.6))
         Text(key.id).font(.system(size: 14)).foregroundStyle(.white)
       }
-    }.contentShape(Circle()).accessibilityElement(children: .ignore).accessibilityLabel(key.id)
+    }.contentShape(Circle()).accessibilityElement(children: .ignore).accessibilityLabel(key.title(pad))
       .accessibilityIdentifier("pad." + key.id).accessibilityAddTraits(.isButton)
       .gesture(
         DragGesture(minimumDistance: 0, coordinateSpace: editing ? .global : .local).updating(
           $tracking
         ) { _, state, _ in state = true }.onChanged { v in
           if editing {
-            let origin = start ?? rect
-            start = origin
-            guard hypot(v.translation.width, v.translation.height) > 5 else { return }
-            var next = style
-            next.x = max(
-              0, min(1, (origin.minX + v.translation.width) / max(1, canvas.width - origin.width)))
-            next.y = max(
-              0,
-              min(1, (origin.minY + v.translation.height) / max(1, canvas.height - origin.height)))
-            move(next)
+            _ = reposition(v.translation)
           } else if key.joystick {
             let x = v.location.x * 2 / max(1, rect.width) - 1
             let y = v.location.y * 2 / max(1, rect.height) - 1
@@ -271,7 +294,7 @@ private struct PadButton: View {
           }
         }.onEnded { v in
           if editing {
-            if hypot(v.translation.width, v.translation.height) <= 5 { select() }
+            if !reposition(v.translation) { select() }
           } else if key.mouse {
             if contact != nil { dragMouse(v.translation) }
           } else if style.lock {

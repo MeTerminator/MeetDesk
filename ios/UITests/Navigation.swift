@@ -48,6 +48,16 @@ final class Navigation: XCTestCase {
         pass.typeText("fixture-test")
         tap("登录")
       }
+      // A fresh simulator can offer to save the synthetic login after navigation.
+      let dismiss = app.buttons.matching(
+        NSPredicate(format: "label IN %@", ["Not Now", "暂不", "以后再说"])
+      ).firstMatch
+      if dismiss.waitForExistence(timeout: 4) {
+        dismiss.tap()
+        let gone = XCTNSPredicateExpectation(
+          predicate: NSPredicate { _, _ in !dismiss.exists }, object: dismiss)
+        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+      }
       tap("Fixture", 14)
       snap("detail")
       tap("更多")
@@ -172,6 +182,7 @@ final class Navigation: XCTestCase {
       tap("编辑当前方案")
       let a = app.buttons["pad.A"]
       XCTAssertTrue(app.buttons["重置"].waitForExistence(timeout: 5))
+      XCTAssertEqual(a.label, "A → 空格")
       let origin = a.frame
       let center = a.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
       center.press(forDuration: 0.2, thenDragTo: center.withOffset(CGVector(dx: -100, dy: -160)))
@@ -212,7 +223,14 @@ final class Navigation: XCTestCase {
       tap("画质与帧率")
       tap("均衡")
       tap("返回")
+      tap("操作")
+      tap("操作方式")
+      tap("编辑当前方案")
+      tap("重置")
+      XCTAssertEqual(a.frame.width, 40, accuracy: 1)
       XCUIDevice.shared.orientation = .landscapeLeft
+      XCTAssertTrue(app.staticTexts["已切换布局，未保存的调整已撤销"].waitForExistence(timeout: 3))
+      tap("取消")
       XCTAssertTrue(app.buttons["操作"].waitForExistence(timeout: 6))
       XCTAssertEqual(a.frame.width, 40, accuracy: 1)
       snap("pad-wide")

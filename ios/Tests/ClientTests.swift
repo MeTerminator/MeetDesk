@@ -1022,6 +1022,31 @@ extension ClientTests {
     XCTAssertEqual(PadMapping.special["F12"], .f12)
   }
 
+  @MainActor func testPadButtonTitlesFollowBindings() throws {
+    let pad = PadMapping()
+    pad.screen.selected = ["Ctrl"]
+    let keys = pad.screen.keys
+    let a = try XCTUnwrap(keys.first { $0.id == "A" })
+    XCTAssertEqual(a.title(pad), "A → 空格")
+    pad.bindings[0] = "F8"
+    XCTAssertEqual(a.title(pad), "A → F8")
+    XCTAssertEqual(keys.first?.title(pad), "左摇杆上 → W")
+    XCTAssertEqual(keys.last?.title(pad), "Ctrl")
+  }
+
+  func testPadResetPreservesHiddenShortcutsAndAlternateDirections() {
+    var profile = PadProfile()
+    profile.selected = ["Ctrl"]
+    let style = PadProfile.Style(x: 0.4, y: 0.3, percent: 125, lock: true)
+    var draft = ["A": style, "Ctrl": style, "Alt": style, "↑": style, "八向方向盘": style]
+    profile.eight = true
+    profile.resetVisibleKeys(in: &draft)
+    XCTAssertEqual(draft, ["Alt": style, "↑": style])
+    profile.eight = false
+    profile.resetVisibleKeys(in: &draft)
+    XCTAssertEqual(draft, ["Alt": style])
+  }
+
   func testPadOrientationAndScale() throws {
     var profile = PadProfile()
     let size = CGSize(width: 390, height: 700)
