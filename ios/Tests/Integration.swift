@@ -377,6 +377,7 @@ extension Integration {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")
     guard let ca = try? Data(contentsOf: path) else { throw XCTSkip("未启动本地测试环境") }
+    XCTAssertEqual(try Login.readCertificate(path), ca)
     let account = try Account("https://127.0.0.1:43781", ca: ca)
     let wire = Wire()
     defer { wire.close() }

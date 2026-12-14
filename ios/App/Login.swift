@@ -14,6 +14,20 @@ struct Login: Codable, Equatable {
   var server = "", user = "", password = ""
   var ca: Data?
 
+  // File providers may omit the size or change it between inspection and reading.
+  static func readCertificate(_ url: URL) throws -> Data {
+    let file = try FileHandle(forReadingFrom: url)
+    defer { try? file.close() }
+    var data = Data()
+    let limit = 65536
+    while let chunk = try file.read(upToCount: limit - data.count), !chunk.isEmpty {
+      data.append(chunk)
+      guard data.count < limit else { throw Failure("证书文件过大") }
+    }
+    _ = try Trust(data)
+    return data
+  }
+
   var normalized: Self {
     var copy = self
     copy.server = server.trimmingCharacters(in: .whitespacesAndNewlines)

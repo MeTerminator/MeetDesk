@@ -35,7 +35,7 @@ struct Card: View {
       + (duplicate ? " · ID " + d.id.suffix(6) : "")
   }
   var platform: String {
-    ["ios": "iOS", "macos": "macOS", "android": "Android", "windows": "Windows", "linux": "Linux"][
+    ["ios": "iOS", "mac os": "macOS", "macos": "macOS", "android": "Android", "windows": "Windows", "linux": "Linux"][
       d.platform.lowercased()] ?? d.platform
   }
   var body: some View {

@@ -3682,6 +3682,26 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  func testLoginCertificateRejectsOversizeAndMalformedFiles() throws {
+    let file = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    for size in [0, 65535, 65536, 70000] {
+      try Data(repeating: 0, count: size).write(to: file)
+      XCTAssertThrowsError(try Login.readCertificate(file)) {
+        XCTAssertEqual($0.localizedDescription, size < 65536 ? "CA 证书格式无效" : "证书文件过大")
+      }
+    }
+  }
+
+  @MainActor func testMacDevicePlatformAliases() throws {
+    let account = try Account("https://localhost", ca: nil)
+    for name in ["mac os", "Mac OS", "macOS"] {
+      let device = Device(id: "desktop", name: "Mac", platform: name, arch: "arm64",
+        online: true, sharing: false)
+      XCTAssertEqual(Card(a: account, d: device, duplicate: false).detail, "macOS · 未开启共享")
+    }
+  }
+
   func testLoginRetryBoundToSavedServerAccountAndCertificate() throws {
     let saved = Login(
       server: "  https://example.invalid/base/// ", user: "  demo  ", password: "  spaces  ",

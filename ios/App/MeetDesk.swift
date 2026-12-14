@@ -151,6 +151,7 @@ struct Home: View {
   @State var remember = false
   @State var retrySaved = false
   @State private var automatic = false
+  @State private var loginSubmission = 0
   @State private var restored = false
   @State private var refreshID: UUID?
   private enum Field { case server, user, password }
@@ -216,14 +217,30 @@ struct Home: View {
         })
     }
   }
+  private var loginStatus: String {
+    if busy { return automatic ? "正在自动登录…" : "正在登录…" }
+    return error.isEmpty ? "登录自托管账号服务" : error
+  }
   var signIn: some View {
+    ScrollViewReader { reader in
+      loginForm
+        // Validation can finish synchronously with the same error as the last attempt.
+        .onChange(of: loginSubmission) { reader.scrollTo("login.top", anchor: .top) }
+        .onChange(of: error) {
+          guard !error.isEmpty else { return }
+          reader.scrollTo("login.top", anchor: .top)
+          UIAccessibility.post(notification: .announcement, argument: error)
+        }
+    }
+  }
+  private var loginForm: some View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         Text("MeetDesk").font(.system(size: 26, weight: .bold)).frame(height: 36)
-        Text(busy ? (automatic ? "正在自动登录…" : "正在登录…") : "登录自托管账号服务").font(.system(size: 14)).frame(
-          height: 22
-        ).padding(.top, 4).padding(
-          .bottom, 8)
+          .accessibilityAddTraits(.isHeader)
+        Text(loginStatus).font(.system(size: 14)).foregroundStyle(error.isEmpty ? Color.ink : .red)
+          .fixedSize(horizontal: false, vertical: true).frame(minHeight: 22)
+          .padding(.top, 4).padding(.bottom, 8)
         TextField(
           "账号服务地址",
           text: Binding(
@@ -263,9 +280,6 @@ struct Home: View {
           }.padding(.leading, 6).frame(height: 32)
         }
         .accessibilityValue(remember ? "已选中" : "未选中")
-        if !error.isEmpty {
-          Text(error).foregroundStyle(.red).font(.footnote).padding(.vertical, 8)
-        }
         if retrySaved && remember {
           Button {
             Task { await connect(usingSaved: true) }
@@ -279,27 +293,30 @@ struct Home: View {
           Text(busy ? "正在登录…" : "登录").mdButton(true)
         }
         Button {
-          retrySaved = false
-          if login.ca == nil { pick = true } else { login.ca = nil }
+          if login.ca == nil {
+            pick = true
+          } else {
+            retrySaved = false
+            login.ca = nil
+            error = ""
+          }
         } label: {
           Text(login.ca == nil ? "选用私有 CA" : "移除私有 CA").mdButton().shadow(
             color: .black.opacity(0.16), radius: 1, y: 2)
         }
       }.disabled(busy).padding(.horizontal, 16).padding(.top, 18).autocorrectionDisabled()
-        .textInputAutocapitalization(.never)
+        .textInputAutocapitalization(.never).id("login.top")
     }.scrollDismissesKeyboard(.interactively)
       .fileImporter(isPresented: $pick, allowedContentTypes: [.data]) { result in
         do {
           let url = try result.get()
           let access = url.startAccessingSecurityScopedResource()
           defer { if access { url.stopAccessingSecurityScopedResource() } }
-          guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) < 65536 else {
-            throw Failure("证书文件过大")
-          }
-          let data = try Data(contentsOf: url)
-          _ = try Trust(data)
-          login.ca = data
+          login.ca = try Login.readCertificate(url)
+          retrySaved = false
           error = ""
+        } catch CocoaError.userCancelled {
+          return
         } catch { self.error = error.localizedDescription }
       }
   }
@@ -326,6 +343,7 @@ struct Home: View {
 
   func connect(usingSaved: Bool = false) async {
     guard !busy, account == nil, !usingSaved || remember else { return }
+    loginSubmission += 1
     retrySaved = false
     field = nil
     automatic = usingSaved

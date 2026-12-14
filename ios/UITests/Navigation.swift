@@ -36,14 +36,40 @@ final class Navigation: XCTestCase {
       let host = app.textFields.firstMatch
       XCTAssertTrue(host.waitForExistence(timeout: 8))
       if app.buttons["登录"].exists {
-        host.tap()
+        func focusAfterRotation(_ field: XCUIElement, landscape: Bool) {
+          let ready = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+              (app.frame.width > app.frame.height) == landscape && field.isHittable
+                && (field.frame.width > app.frame.height) == landscape
+            }, object: field)
+          XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 5), .completed)
+          field.tap()
+          XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        }
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let validation = app.staticTexts["请填写账号和密码"]
+        let pass = app.secureTextFields.firstMatch
+        for _ in 0..<2 {
+          focusAfterRotation(pass, landscape: true)
+          pass.typeText("\n")
+          XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 5))
+          XCTAssertTrue(validation.waitForExistence(timeout: 5))
+          let visible = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in
+              validation.isHittable && app.staticTexts["MeetDesk"].isHittable
+                && validation.frame.maxY < host.frame.minY
+            }, object: validation)
+          XCTAssertEqual(XCTWaiter.wait(for: [visible], timeout: 5), .completed)
+        }
+        snap("login-validation")
+        XCUIDevice.shared.orientation = .portrait
+        focusAfterRotation(host, landscape: false)
         if (host.value as? String)?.hasPrefix("https") != true {
           host.typeText("https://127.0.0.1:43781")
         }
         let user = app.textFields.element(boundBy: 1)
         user.tap()
         if user.value as? String != "fixture" { user.typeText("fixture") }
-        let pass = app.secureTextFields.firstMatch
         pass.tap()
         pass.typeText("fixture-test")
         tap("登录")
