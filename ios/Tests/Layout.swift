@@ -274,6 +274,19 @@ final class Layout: XCTestCase {
     transfers.pauseQueue()
     try await capture("file-paused", TransferQueue(files: transfers))
     transfers.cancel()
+    let interrupted = Files()
+    interrupted.directory.path = "/inbox"
+    interrupted.sentCount = 2
+    interrupted.uploads = [URL.temporaryDirectory.appending(path: "notes.txt")]
+    interrupted.send(URL.temporaryDirectory.appending(path: "设计草图.png"))
+    interrupted.failures = [
+      .init(
+        source: .download(transfers.directory.entries[0]), path: "/outbox",
+        reason: "文件已移动", batch: nil, destination: nil)
+    ]
+    interrupted.interrupt()
+    try await capture(
+      "file-recovery", FileRecovery(files: interrupted, reason: "网络中断", retry: { _, _ in }))
     session.terminal.owner = session
     session.terminal.status = "已连接 · PID 42"
     try await capture("terminal", ShellView(t: session.terminal, hide: {}, exit: {}))

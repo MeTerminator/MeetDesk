@@ -734,6 +734,29 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testUploadWaitsForOriginalDirectoryAfterHomeListing() throws {
+    let owner = try padSession(.files)
+    defer { owner.finish() }
+    let previous = Files()
+    previous.directory.path = "/inbox"
+    let file = URL.temporaryDirectory.appending(path: "waiting")
+    previous.uploads = [file]
+    let next = owner.files
+    next.reconnect(from: previous, choice: .uploads)
+    next.start(owner)
+    try next.receiveDirectory(.with { $0.path = "/home" })
+    XCTAssertTrue(next.recovering)
+    XCTAssertTrue(next.loadingDirectory)
+    XCTAssertFalse(next.busy)
+    XCTAssertEqual(next.uploads, [file])
+    XCTAssertTrue(next.directory.path.isEmpty)
+    owner.ready = true
+    try next.receiveDirectory(.with { $0.path = "/inbox" })
+    XCTAssertEqual(next.activeUpload, file)
+    XCTAssertEqual(next.transferPath, "/inbox")
+    next.cancel()
+  }
+
   @MainActor func testUploadRecoveryRequiresOriginalDirectory() async throws {
     let f = Files()
     f.directory.path = "/inbox"
@@ -811,6 +834,104 @@ extension ClientTests {
     XCTAssertEqual(Files.parentDirectory("/one/two///", windows: false), "/one")
     XCTAssertEqual(Files.parentDirectory("/", windows: false), "/")
   }
+  @MainActor func testSkipConflictContinuesOnlyRemainingUploads() throws {
+    let owner = try padSession(.files)
+    owner.ready = true
+    defer { owner.finish() }
+    let files = owner.files
+    files.owner = owner
+    files.directory.path = "C:\\other"
+    let urls = ["one", "two", "three"].map { URL.temporaryDirectory.appending(path: $0) }
+    files.enqueueUploads(urls, to: "C:\\target")
+    let first = files.job
+    files.overwrite = true
+    files.skipUpload(job: first)
+    XCTAssertEqual(files.activeUpload, urls[1])
+    XCTAssertEqual(files.uploads, [urls[2]])
+    XCTAssertEqual(files.transferPath, "C:\\target")
+    files.skipUpload(job: first)
+    XCTAssertEqual(files.activeUpload, urls[1])
+    files.cancel()
+    XCTAssertEqual(files.pendingCount, 0)
+    XCTAssertEqual(files.transferPath, "C:\\other")
+    files.confirm()
+    XCTAssertNil(files.sending)
+  }
+
+  @MainActor func testDisconnectGroupsFailedAndPendingFilesByOriginalPath() throws {
+    let files = Files()
+    let source = URL.temporaryDirectory.appending(path: "one")
+    let later = URL.temporaryDirectory.appending(path: "two")
+    let entry = Hbb_FileEntry.with {
+      $0.name = "download"; $0.entryType = .file
+    }
+    files.directory.path = "/browse"
+    files.enqueueUploads([source, later, source], to: "/target")
+    files.failures = [
+      .init(source: .upload(source), path: "/target", reason: "busy", batch: nil, destination: nil),
+      .init(source: .upload(source), path: "/other", reason: "busy", batch: nil, destination: nil),
+      .init(
+        source: .download(entry), path: "/other", reason: "offline", batch: nil, destination: nil),
+    ]
+    files.interrupt()
+    let groups = files.recoveryGroups
+    XCTAssertEqual(groups.map(\.path), ["/target", "/other"])
+    XCTAssertEqual(groups.first?.uploads, [source, later])
+    XCTAssertEqual(groups.last?.downloads, [entry])
+    let again = Files()
+    again.reconnect(from: files, choice: .uploads, path: "/target")
+    XCTAssertEqual(again.uploads, [source, later])
+    XCTAssertEqual(again.failures.count, 2)
+    XCTAssertThrowsError(try again.receiveDirectory(.with { $0.path = "/other" }))
+    again.interrupt()
+    let other = Files()
+    other.reconnect(from: again, choice: .downloads, path: "/other")
+    XCTAssertEqual(other.initial, "/other")
+    XCTAssertEqual(other.failures.count, 3)
+    try other.receiveDirectory(
+      .with {
+        $0.path = "/other"; $0.entries = [entry]
+      })
+    XCTAssertEqual(other.selected, ["download"])
+    XCTAssertFalse(other.busy)
+  }
+
+  @MainActor func testCancelRemovesOnlyOwnedCheckpoint() throws {
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let slot = root.appending(path: "part")
+    let files = Files()
+    func partial() throws {
+      files.download(
+        .with {
+          $0.name = "partial"; $0.size = 8
+        })
+      files.checkpoint = slot
+      try files.handle(
+        .with {
+          $0.fileResponse.block.id = files.job; $0.fileResponse.block.data = Data([1, 2])
+        })
+    }
+    try partial()
+    files.pauseQueue()
+    XCTAssertTrue(FileManager.default.fileExists(atPath: slot.path))
+    files.cancel()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: slot.path))
+    try partial()
+    files.cancel()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: slot.path))
+    let longer = Data([1, 2, 3])
+    try longer.write(to: slot)
+    try partial()
+    files.pauseQueue()
+    files.cancel()
+    XCTAssertEqual(try Data(contentsOf: slot), longer)
+    try partial()
+    files.interrupt()
+    XCTAssertEqual(try Data(contentsOf: slot), longer)
+  }
+
   @MainActor func testFailedDownloadRetryUsesOriginalDirectory() async throws {
     let files = Files()
     files.directory.path = "/original"

@@ -450,7 +450,11 @@ struct WindowsText: Sequence, IteratorProtocol {
       login.password = password
       login.option = options()
       switch mode {
-      case .files: login.fileTransfer = .init()
+      case .files:
+        login.fileTransfer = .with {
+          $0.dir = files.initial
+          $0.showHidden = files.hidden
+        }
       case .terminal: login.terminal = .with { $0.meetdeskResume = true }
       case .tunnel: login.portForward = tunnel.destination
       default: break

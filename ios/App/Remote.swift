@@ -40,11 +40,11 @@ struct SessionView: View {
     _session = State(initialValue: session)
 
   }
-  func retry(toggleRelay: Bool = false, files: Files.Retry = .browse) {
+  func retry(toggleRelay: Bool = false, files: Files.Retry = .browse, path: String? = nil) {
     let old = session
     old.finish()
     let next = old.replacement(toggleRelay: toggleRelay)
-    if old.mode == .files { next.files.reconnect(from: old.files, choice: files) }
+    if old.mode == .files { next.files.reconnect(from: old.files, choice: files, path: path) }
     session = next
   }
   @Environment(\.dismiss) var dismiss
@@ -66,23 +66,16 @@ struct SessionView: View {
               if let returnToList { returnToList() } else { exit() }
             }
           ).id(ObjectIdentifier(session))
+        } else if let reason = session.failure, session.mode == .files {
+          FileRecovery(files: session.files, reason: reason) { choice, path in
+            retry(files: choice, path: path)
+          }
         } else if let reason = session.failure {
           ContentUnavailableView {
             Label("连接已结束", systemImage: "network.slash")
           } description: {
             Text(reason)
           } actions: {
-            if session.mode == .files {
-              let files = session.files
-              if !files.downloads.isEmpty {
-                Button("重选未完成下载 · \(files.downloads.count) 项") { retry(files: .downloads) }
-                  .buttonStyle(.borderedProminent)
-              }
-              if !files.uploads.isEmpty {
-                Button("重试未完成上传 · \(files.uploads.count) 项") { retry(files: .uploads) }.buttonStyle(
-                  .borderedProminent)
-              }
-            }
             Button("重新连接") { retry() }.buttonStyle(.borderedProminent)
           }
         } else if !started && session.mode == .tunnel {
@@ -2443,18 +2436,74 @@ struct PickedMedia: Transferable {
   }
 }
 
+struct FileRecovery: View {
+  let files: Files
+  let reason: String
+  let retry: (Files.Retry, String?) -> Void
+
+  var body: some View {
+    let groups = files.recoveryGroups
+    VStack(alignment: .leading, spacing: 12) {
+      Text("文件连接已断开 · " + reason).font(.system(size: 16, weight: .medium))
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 16) {
+          ForEach(Array(files.interruptedSummary.enumerated()), id: \.offset) { _, line in
+            Text(line).textSelection(.enabled)
+          }
+          ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+            if !group.downloads.isEmpty {
+              if groups.count > 1 { Text("下载目录 · " + group.path).font(.footnote) }
+              Button {
+                retry(.downloads, group.path)
+              } label: {
+                Text("重选未完成下载 · \(group.downloads.count) 项").mdButton()
+              }
+            }
+            if !group.uploads.isEmpty {
+              Text("电脑接收目录 · " + group.path)
+              Button {
+                retry(.uploads, group.path)
+              } label: {
+                Text("重试未完成上传 · \(group.uploads.count) 项").mdButton()
+              }
+            }
+          }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+      }
+      Button {
+        retry(.browse, nil)
+      } label: {
+        Text("重新连接").mdButton(true)
+      }
+    }.font(.system(size: 16)).padding(16).background(Color.page).buttonStyle(.plain)
+  }
+}
+
 extension View {
   @MainActor fileprivate func overwritePrompt(_ files: Files, enabled: Bool) -> some View {
-    self
-      .alert(
-        "覆盖远端同名文件？",
-        isPresented: Binding(
-          get: { enabled && files.overwrite }, set: { if enabled { files.overwrite = $0 } })
-      ) {
-        if files.offset > 0 { Button("从 \(files.offset) 字节继续") { files.confirm(files.offset) } }
-        Button("从头覆盖", role: .destructive) { files.confirm() }
-        Button("取消", role: .cancel) { files.cancel() }
+    let job = files.job
+    let offset = files.offset
+    let name = files.filename
+    return self.alert(
+      offset > 0 ? "继续发送" : "覆盖远端同名文件？",
+      isPresented: Binding(
+        get: { enabled && files.overwrite },
+        set: { if enabled && files.job == job { files.overwrite = $0 } })
+    ) {
+      if offset > 0 {
+        Button("继续发送") { if files.job == job { files.confirm(offset) } }
       }
+      Button(offset > 0 ? "从头发送" : "覆盖", role: .destructive) {
+        if files.job == job { files.confirm() }
+      }
+      Button("取消", role: .cancel) { files.skipUpload(job: job) }
+    } message: {
+      if offset > 0 {
+        Text("主机已收到 \(offset) / \(files.size) 字节。继续发送 \(name)？完成后将覆盖目标目录中已有的同名文件。")
+      } else {
+        Text("远端已存在 \(name)，覆盖此文件？")
+      }
+    }
   }
 }
 

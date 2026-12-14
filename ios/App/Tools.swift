@@ -504,7 +504,7 @@ struct DownloadTarget: Sendable {
   var sentCount = 0
   var receivedCount = 0
   private var retryPath: String?
-  var transferPath: String { retryPath ?? directory.path }
+  var transferPath: String { retryPath ?? uploadFolder ?? directory.path }
   func retryFailed(_ item: FailedItem) {
     guard !occupied, pendingCount == 0,
       let index = failures.firstIndex(where: { $0.id == item.id })
@@ -575,15 +575,71 @@ struct DownloadTarget: Sendable {
   enum Retry { case browse, downloads, uploads }
   private var retry = Retry.browse
   private var recoveryTimeout: Task<Void, Never>?
+  private var awaitingInitialDirectory = false
   var recovering: Bool { retry != .browse }
 
+  private(set) var interruptedName: String?
+  private var pausedPart: (url: URL, inode: NSNumber)?
+  private func inode(_ url: URL) -> NSNumber? {
+    (try? FileManager.default.attributesOfItem(atPath: url.path))?[.systemFileNumber] as? NSNumber
+  }
+  struct RecoveryGroup {
+    let path: String
+    var uploads = [URL]()
+    var downloads = [Hbb_FileEntry]()
+  }
+  var recoveryGroups: [RecoveryGroup] {
+    var result = [RecoveryGroup]()
+    var indices = [Data: Int]()
+    var seenUploads = Set<[Data]>()
+    var seenDownloads = Set<[Data]>()
+    func add(_ source: Source, path: String) {
+      let key = Data(path.utf8)
+      let index = indices[key] ?? result.count
+      if index == result.count {
+        indices[key] = index
+        result.append(RecoveryGroup(path: path))
+      }
+      switch source {
+      case .upload(let url):
+        if seenUploads.insert([key, Data(url.absoluteString.utf8)]).inserted {
+          result[index].uploads.append(url)
+        }
+      case .download(let item):
+        if seenDownloads.insert([key, Data(item.name.utf8)]).inserted {
+          result[index].downloads.append(item)
+        }
+      }
+    }
+    let path = transferPath.isEmpty ? initial : transferPath
+    for url in uploads { add(.upload(url), path: path) }
+    for item in downloads { add(.download(item), path: path) }
+    for failure in failures { add(failure.source, path: failure.path) }
+    return result
+  }
+
+  var interruptedSummary: [String] {
+    var lines = ["本次已确认发送 \(sentCount) 项 · 已保存到手机 \(receivedCount) 项"]
+    if let interruptedName { lines.append("未确认完成 · " + interruptedName) }
+    for url in uploads.dropFirst(interruptedName != nil && upload ? 1 : 0) {
+      lines.append("等待发送 · " + url.lastPathComponent)
+    }
+    for item in downloads.dropFirst(interruptedName != nil && !upload ? 1 : 0) {
+      lines.append("等待接收 · " + item.name)
+    }
+    for item in failures { lines.append("失败 · " + item.source.name + " · " + item.reason) }
+    if lines.count > 1 { lines.append("重新连接后，可在原目录重新选择需要传输的文件。") }
+    return lines
+  }
+
   func interrupt() {
+    interruptedName = activeUpload?.lastPathComponent ?? activeDownload?.name
     if let activeUpload { uploads.insert(activeUpload, at: 0) }
     if let activeDownload { downloads.insert(activeDownload, at: 0) }
     stop()
   }
 
-  func reconnect(from previous: Files, choice: Retry) {
+  func reconnect(from previous: Files, choice: Retry, path: String? = nil) {
     initial = previous.transferPath.isEmpty ? previous.initial : previous.transferPath
     receiveDirectoryPath = previous.receiveDirectoryPath
     hidden = previous.hidden
@@ -591,14 +647,46 @@ struct DownloadTarget: Sendable {
     future = previous.future
     browsing = previous.browsing || choice == .downloads
     retry = choice
-    switch choice {
-    case .uploads: uploads = previous.uploads
-    case .downloads: downloads = previous.downloads
-    case .browse: break
+    guard choice != .browse else { return }
+    let groups = previous.recoveryGroups
+    guard
+      let group = groups.first(where: { group in
+        if let path, !group.path.utf8.elementsEqual(path.utf8) { return false }
+        return choice == .uploads ? !group.uploads.isEmpty : !group.downloads.isEmpty
+      })
+    else { retry = .browse; return }
+    initial = group.path
+    if choice == .uploads {
+      uploads = group.uploads
+      uploadFolder = group.path
+    } else {
+      downloads = group.downloads
     }
+    failures = previous.failures.filter { item in
+      guard item.path.utf8.elementsEqual(initial.utf8) else { return true }
+      switch item.source {
+      case .upload: return choice != .uploads
+      case .download: return choice != .downloads
+      }
+    }
+    let prior = previous.transferPath.isEmpty ? previous.initial : previous.transferPath
+    func keep(_ source: Source) {
+      failures.append(
+        FailedItem(
+          source: source, path: prior, reason: "连接已断开", batch: nil,
+          destination: previous.destination))
+    }
+    let same = initial.utf8.elementsEqual(prior.utf8)
+    if choice != .uploads || !same { previous.uploads.forEach { keep(.upload($0)) } }
+    if choice != .downloads || !same { previous.downloads.forEach { keep(.download($0)) } }
   }
 
   func receiveDirectory(_ d: Hbb_FileDirectory) throws {
+    // Some hosts send their home directory before the reply to our explicit ReadDir.
+    if awaitingInitialDirectory {
+      guard initial.utf8.elementsEqual(d.path.utf8) else { return }
+      awaitingInitialDirectory = false
+    }
     // A fallback directory must never become the destination of a retried upload.
     if recovering && (initial.isEmpty || !initial.utf8.elementsEqual(d.path.utf8)) {
       throw Failure("无法确认原目录，请重新连接并选择目录")
@@ -641,7 +729,7 @@ struct DownloadTarget: Sendable {
   var pendingCount: Int { downloads.count + uploads.count + (busy ? 1 : 0) }
   var occupied: Bool { busy || paused || recovering }
   func pauseQueue() {
-    guard !saving else { return }
+    guard !saving, pendingCount > 0 else { return }
     if paused {
       paused = false
       next()
@@ -680,10 +768,11 @@ struct DownloadTarget: Sendable {
     if let raw = UserDefaults.standard.data(forKey: "history." + scope) {
       history = (try? JSONDecoder().decode([TransferRecord].self, from: raw)) ?? []
     }
-    if recovering {
+    awaitingInitialDirectory = !initial.isEmpty
+    if awaitingInitialDirectory {
       recoveryTimeout = Task { [weak self] in
         do { try await Task.sleep(for: .seconds(20)) } catch { return }
-        if self?.recovering == true { self?.owner?.finish("核对原目录超时") }
+        if self?.awaitingInitialDirectory == true { self?.owner?.finish("核对原目录超时") }
       }
     }
     list(initial)
@@ -756,6 +845,7 @@ struct DownloadTarget: Sendable {
     exporting?.cancel()
     exporting = nil
     recoveryTimeout?.cancel()
+    awaitingInitialDirectory = false
     activeUpload = nil
     activeDownload = nil
     preparing?.cancel()
@@ -765,7 +855,13 @@ struct DownloadTarget: Sendable {
     try? file?.close()
     file = nil
     if let temp {
-      if !upload, let checkpoint, progress > 0 { storePart(temp, checkpoint) }
+      if !upload, let checkpoint, progress > 0 {
+        let sourceID = paused ? inode(temp) : nil
+        storePart(temp, checkpoint)
+        if let sourceID, inode(checkpoint) == sourceID {
+          pausedPart = (checkpoint, sourceID)
+        }
+      }
       try? FileManager.default.removeItem(at: temp)
     }
     checkpoint = nil
@@ -773,6 +869,7 @@ struct DownloadTarget: Sendable {
     matching = false
     temp = nil
     busy = false
+    if pendingCount == 0 { paused = false }
     overwrite = false
   }
   func next() {
@@ -785,7 +882,36 @@ struct DownloadTarget: Sendable {
       send(uploads.removeFirst())
     }
   }
+  private func forgetUpload() {
+    if upload && !resumeKey.isEmpty {
+      UserDefaults.standard.removeObject(forKey: resumeKey)
+      resumeKey = ""
+    }
+  }
+
+  func skipUpload(job expected: Int32) {
+    guard busy, upload, job == expected, sending == nil else { return }
+    action(.with { $0.cancel.id = job })
+    finishSkippedUpload()
+  }
+
+  private func finishSkippedUpload() {
+    forgetUpload()
+    retryBatch = nil
+    retryPath = nil
+    if uploads.isEmpty { uploadFolder = nil; paused = false }
+    stop()
+    notice = "已跳过"
+    next()
+  }
+
   func cancel() {
+    if let pausedPart, inode(pausedPart.url) == pausedPart.inode {
+      try? FileManager.default.removeItem(at: pausedPart.url)
+    }
+    pausedPart = nil
+    checkpoint = nil
+    if busy { forgetUpload() }
     destination = nil
     uploadFolder = nil
     retry = .browse
@@ -802,6 +928,7 @@ struct DownloadTarget: Sendable {
     if let error = Self.nameError(name, windows: up && separator == "\\") { throw Failure(error) }
     serial += 1
     job = serial
+    resumeKey = ""
     upload = up
     size = length
     progress = 0
@@ -888,6 +1015,7 @@ struct DownloadTarget: Sendable {
     }
   }
   func confirm(_ start: UInt32 = 0) {
+    guard busy, upload, file != nil, sending == nil, start == 0 || start == offset else { return }
     do { try file?.seek(toOffset: UInt64(start)) } catch {
       failed(error.localizedDescription, cancelRemote: true)
       return
@@ -938,11 +1066,7 @@ struct DownloadTarget: Sendable {
   func handle(_ msg: Hbb_Message) throws {
     if case .sendConfirm(let c) = msg.fileAction.union, busy, upload, c.id == job {
       if c.skip {
-        notice = "已跳过"
-        retryBatch = nil
-        retryPath = nil
-        stop()
-        next()
+        finishSkippedUpload()
       } else {
         stream()
       }
@@ -956,10 +1080,12 @@ struct DownloadTarget: Sendable {
         reveal = nil
         loadingDirectory = false
       }
-      if recovering { throw Failure(e.error) }
+      if recovering || awaitingInitialDirectory { throw Failure(e.error) }
       if busy, e.id == job { failed(e.error) }
     case .digest(let d) where busy && d.id == job:
       if upload {
+        guard sending == nil else { return }
+        offset = 0
         if matching, d.isIdentical, d.fileNum == 0, d.lastModified == modified, d.fileSize == size,
           d.transferredSize <= size
         {
@@ -1040,7 +1166,7 @@ struct DownloadTarget: Sendable {
     }
   }
   private func completed(_ output: DownloadTarget.Output? = nil) {
-    if upload { UserDefaults.standard.removeObject(forKey: resumeKey) }
+    forgetUpload()
     record(output)
     if upload {
       sentCount += 1
@@ -1135,6 +1261,7 @@ extension Files {
         separator: "\0"))
     let slot = folder.appending(path: key)
     checkpoint = slot
+    pausedPart = nil
     guard
       let attrs = try? slot.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
       let count = attrs.fileSize, count > 0, UInt64(count) <= min(size, UInt64(UInt32.max)),
@@ -1148,8 +1275,17 @@ extension Files {
   }
   func storePart(_ temp: URL, _ slot: URL) {
     let fm = FileManager.default
-    try? fm.removeItem(at: slot)
-    try? fm.moveItem(at: temp, to: slot)
+    guard let length = try? temp.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+      length > 0, UInt64(length) == progress, progress <= min(size, UInt64(UInt32.max))
+    else { return }
+    if let existing = try? slot.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]
+    ),
+      let bytes = existing.fileSize, bytes >= length, UInt64(bytes) <= size,
+      let date = existing.contentModificationDate, date.timeIntervalSinceNow > -172800
+    {
+      return
+    }
+    guard rename(temp.path, slot.path) == 0 else { return }
     try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: slot.path)
     let paths =
       (try? fm.contentsOfDirectory(
