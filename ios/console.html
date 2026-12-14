@@ -4,6 +4,13 @@
 <script src="xterm.js"></script><body><script>
 const replaying=new WeakSet(),terms=new Map(),send=x=>webkit.messageHandlers.bridge.postMessage(x)
 let active, activeId=0, font=window.initialTerminal.font, frozen=false, initialized=false
+let pending=!!window.initialTerminal.pending
+function activateReconnect(){
+ if(frozen||!pending)return
+ pending=false
+ terms.forEach(t=>{t.options.disableStdin=false;t.options.cursorBlink=true})
+ active?.focus()
+}
 function freezeSessions(){
  frozen=true
  terms.forEach(t=>{t.options.disableStdin=true;t.options.cursorBlink=false;t.blur()})
@@ -11,9 +18,9 @@ function freezeSessions(){
 function get(id,cols=80,rows=24){
  if(!terms.has(id)){
   const el=document.createElement('div');document.body.append(el)
-  const term=new Terminal({cols,rows,disableStdin:frozen,fontSize:font,scrollback:5000,
-   cursorBlink:!frozen,theme:{background:"#13202b",foreground:"#e1edf0"}})
-  term.open(el);term.onData(input=>{if(!frozen&&!replaying.has(term)&&active===term)send({id,input})})
+  const term=new Terminal({cols,rows,disableStdin:frozen||pending,fontSize:font,scrollback:5000,
+   cursorBlink:!frozen&&!pending,theme:{background:"#13202b",foreground:"#e1edf0"}})
+  term.open(el);term.onData(input=>{if(!frozen&&!pending&&!replaying.has(term)&&active===term)send({id,input})})
   terms.set(id,term);el.hidden=true
  }
  return terms.get(id)
@@ -34,7 +41,7 @@ function fit(){
  if(!frozen)send({id:activeId,ready:!initialized,cols,rows})
  initialized=true
 }
-function show(id){if(active)active.element.parentElement.hidden=true;activeId=id;active=get(id);active.element.parentElement.hidden=false;fit();if(!frozen)active.focus()}
+function show(id){if(active)active.element.parentElement.hidden=true;activeId=id;active=get(id);active.element.parentElement.hidden=false;fit();if(!frozen&&!pending)active.focus()}
 function out(id,s,replay=false){
  const term=get(id),bytes=Uint8Array.from(atob(s),c=>c.charCodeAt(0))
  if(!replay){term.write(bytes);return}

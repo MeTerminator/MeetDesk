@@ -841,6 +841,7 @@ final class Layout: XCTestCase {
       session.finish()
       UserDefaults.standard.removeObject(forKey: key)
     }
+    t.pendingReconnect = true
     t.start(session)
     window.rootViewController = UIHostingController(rootView:
       Console(terminal: t).frame(width: 330, height: 220))
@@ -858,12 +859,22 @@ final class Layout: XCTestCase {
     }
     let initial = try await ids()
     XCTAssertEqual(initial, [5])
+    let paused = try await web.evaluateJavaScript(
+      "active.options.disableStdin && !active.options.cursorBlink && document.activeElement!==active.textarea")
+    XCTAssertEqual(paused as? Bool, true)
+    t.activateReconnect()
+    XCTAssertTrue(t.pendingReconnect)
     try t.handle(.with {
       $0.opened.terminalID = 5; $0.opened.success = true
       $0.opened.persistentSessions = [8, 9, 8, 5]
     })
     let restored = try await ids()
     XCTAssertEqual(restored, [5, 8, 9])
+    t.activateReconnect()
+    XCTAssertFalse(t.pendingReconnect)
+    let resumed = try await web.evaluateJavaScript(
+      "Array.from(terms.values()).every(t=>!t.options.disableStdin && t.options.cursorBlink)")
+    XCTAssertEqual(resumed as? Bool, true)
     try t.handle(.with { $0.opened.terminalID = 9; $0.opened.success = false })
     try t.handle(.with {
       $0.opened.terminalID = 8; $0.opened.success = true; $0.opened.replayTerminalOutput = true

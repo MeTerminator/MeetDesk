@@ -66,6 +66,12 @@ enum TerminalKeys {
     didSet { UserDefaults.standard.set(font, forKey: "terminal.fontSize") }
   }
   weak var web: WKWebView?
+  var pendingReconnect = false
+  func activateReconnect() {
+    guard pendingReconnect, !frozen, active.contains(selected) else { return }
+    pendingReconnect = false
+    script("activateReconnect()")
+  }
   var titles: [Int32: String] = [:]
   var active = Set<Int32>()
   private(set) var frozen = false
@@ -192,7 +198,7 @@ enum TerminalKeys {
     return true
   }
   func input(_ text: String) {
-    guard !frozen, active.contains(selected) else { return }
+    guard !pendingReconnect, !frozen, active.contains(selected) else { return }
     action(
       .with {
         $0.data.terminalID = selected
@@ -328,7 +334,7 @@ struct Console: UIViewRepresentable {
     let config = WKWebViewConfiguration()
     config.userContentController.add(terminal, name: "bridge")
     config.userContentController.addUserScript(WKUserScript(
-      source: "window.initialTerminal = {id:\(terminal.selected), font:\(terminal.font)}",
+      source: "window.initialTerminal = {id:\(terminal.selected), font:\(terminal.font), pending:\(terminal.pendingReconnect)}",
       injectionTime: .atDocumentStart, forMainFrameOnly: true))
     let web = ConsoleWebView(frame: .zero, configuration: config)
     web.navigationDelegate = web

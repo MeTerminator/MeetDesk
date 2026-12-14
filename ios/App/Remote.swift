@@ -402,7 +402,9 @@ struct TerminalWindow: View {
   func retry() {
     guard pending == nil else { return }
     retryError = nil
-    pending = current.replacement()
+    let replacement = current.replacement()
+    replacement.terminal.pendingReconnect = true
+    pending = replacement
   }
   func cancel(_ reason: String) {
     pending?.finish()
@@ -422,7 +424,7 @@ struct TerminalWindow: View {
             ShellView(
               t: session.terminal, hide: hide, exit: close, reconnect: retry,
               retryError: retryError)
-          } else {
+          } else if session === current {
             VStack(spacing: 16) {
               if let reason = session.failure {
                 Text(reason)
@@ -441,6 +443,7 @@ struct TerminalWindow: View {
         .onChange(of: session.terminal.active.contains(session.terminal.selected)) { _, opened in
           if opened, session === pending {
             current = session
+            session.terminal.activateReconnect()
             reconnected(session)
             pending = nil
           }

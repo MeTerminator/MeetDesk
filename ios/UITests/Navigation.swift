@@ -488,10 +488,7 @@ final class Navigation: XCTestCase {
       XCTAssertFalse(app.buttons["输入行"].exists)
       snap("transcript")
       tap("重新连接终端")
-      // The fixture immediately rejects this attempt and destroys the temporary WKWebView.
-      // An AX snapshot during WebContent teardown can leave XCTest waiting for a dead process.
-      Thread.sleep(forTimeInterval: 2)
-      XCTAssertTrue(app.staticTexts["上次输出只读 · 测试重连失败"].waitForExistence(timeout: 10))
+      XCTAssertTrue(app.staticTexts["上次输出只读 · 测试重连失败"].waitForExistence(timeout: 12))
       XCTAssertTrue(app.buttons["复制输出"].exists)
       snap("retry-failed")
       tap("复制输出")
