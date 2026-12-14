@@ -27,6 +27,25 @@ final class MouseCapture: UIViewController {
   override var prefersPointerLocked: Bool { !stopped }
   override var canBecomeFirstResponder: Bool { true }
 
+  override var keyCommands: [UIKeyCommand]? {
+    guard !stopped else { return nil }
+    let sending = surface?.s?.sendingText == true
+    let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [],
+      action: sending ? #selector(cancelText) : #selector(releasePointer))
+    escape.discoverabilityTitle = sending ? "停止发送文字" : "释放鼠标"
+    return [escape]
+  }
+
+  @objc private func cancelText() {
+    guard !stopped, surface?.capture === self else { return }
+    surface?.s?.cancelText()
+  }
+
+  @objc private func releasePointer() {
+    guard surface?.capture === self, surface?.s?.sendingText != true else { return }
+    stop()
+  }
+
   override func viewDidLoad() {
     super.viewDidLoad()
     view.backgroundColor = .clear
@@ -101,15 +120,32 @@ final class MouseCapture: UIViewController {
     }
   }
 
+  // A repeat or key-up from a text cancellation must not also release pointer lock.
+  private var releaseOnEscapeUp: Bool?
+  func beginEscape(_ flags: UIKeyModifierFlags) {
+    guard !stopped, releaseOnEscapeUp == nil else { return }
+    let plain = flags.intersection([.command, .control, .alternate, .shift]).isEmpty
+    releaseOnEscapeUp = !(plain && surface?.s?.sendingText == true)
+    if releaseOnEscapeUp == false { cancelText() }
+  }
+
+  func endEscape() {
+    if releaseOnEscapeUp == true { stop() }
+    releaseOnEscapeUp = nil
+  }
+
   override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    if presses.contains(where: { $0.key?.keyCode == .keyboardEscape }) {
-      stop()
-    } else if locked {
-      surface?.pressesBegan(presses, with: event)
+    let other = presses.filter { press in
+      guard let key = press.key, key.keyCode == .keyboardEscape else { return true }
+      beginEscape(key.modifierFlags)
+      return false
     }
+    if locked && !other.isEmpty { surface?.pressesBegan(other, with: event) }
   }
   override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-    surface?.pressesEnded(presses, with: event)
+    let other = presses.filter { $0.key?.keyCode != .keyboardEscape }
+    if !other.isEmpty { surface?.pressesEnded(other, with: event) }
+    if other.count != presses.count { endEscape() }
   }
   override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) { stop() }
   override func viewDidDisappear(_ animated: Bool) {

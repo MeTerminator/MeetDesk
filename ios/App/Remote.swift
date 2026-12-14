@@ -1571,7 +1571,9 @@ struct Desktop: View {
         session: s, trackpad: trackpad && control, multitouch: nativeTouch && control,
         forwardKeys: hardware,
         physicalKeys: !keyboard && !extra && child == nil
-          && visible == nil && !panel && !pickShortcuts && !padOptions && !s.inPip,
+          && visible == nil && !panel && !pinEditor && !pickShortcuts && !padOptions && !s.inPip
+          && !guidance && message.isEmpty,
+        toolbarFocused: barFocus != nil,
         viewport: Binding(get: { s.viewport }, set: { s.viewport = $0 }), picture: picture,
         toolbar: {
           hiddenBar = false

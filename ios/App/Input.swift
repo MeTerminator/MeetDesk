@@ -7,6 +7,7 @@ struct RemoteInput: UIViewRepresentable {
   let multitouch: Bool
   let forwardKeys: Bool
   let physicalKeys: Bool
+  let toolbarFocused: Bool
   @Binding var viewport: Viewport
   let picture: CGSize
   var toolbar: () -> Void
@@ -22,6 +23,7 @@ struct RemoteInput: UIViewRepresentable {
     if v.forwardKeys && !forwardKeys { v.releaseAll() }
     v.forwardKeys = forwardKeys
     v.wantsKeyboard = physicalKeys
+    v.toolbarFocused = toolbarFocused
     v.multitouch = multitouch
     v.trackpad = trackpad
     v.viewport = viewport
@@ -56,6 +58,7 @@ struct RemoteInput: UIViewRepresentable {
     var changed: ((Viewport) -> Void)?
     var toolbar: (() -> Void)?
     var toolbarInput: ((Int, Bool, Bool) -> Bool)?
+    var toolbarFocused = false
     private var pageKey = DisplayPageKey()
     private var toolbarPending = false
     var interaction: (() -> Void)?
@@ -577,6 +580,67 @@ struct RemoteInput: UIViewRepresentable {
       releaseAll()
       return super.resignFirstResponder()
     }
+    // UIKit also invokes these actions from its shortcut menu without a raw key event.
+    private enum Shortcut: Int {
+      case toolbar = 63, escape = 41, previous = 75, next = 78
+      case zoomIn = 46, zoomOut = 45, fit = 39, left = 80, right = 79, up = 82, down = 81
+      case cancelText = -1
+    }
+    override var keyCommands: [UIKeyCommand]? {
+      guard wantsKeyboard, !small, capture == nil, let s, s.surface === self,
+        s.allowsDesktopShortcuts, watch == !s.controlEnabled else { return nil }
+      func command(_ key: Shortcut, _ input: String, _ name: String,
+        _ flags: UIKeyModifierFlags = []) -> UIKeyCommand {
+        let item = UIKeyCommand(title: name, action: #selector(runShortcut(_:)), input: input,
+          modifierFlags: flags, propertyList: key.rawValue, discoverabilityTitle: name)
+        item.allowsAutomaticMirroring = false
+        return item
+      }
+      if toolbarFocused {
+        var keys = [command(.escape, UIKeyCommand.inputEscape, watch ? "返回观看画面" : "返回远控画面")]
+        if s.peer.displays.count > 1, s.peer.displays.indices.contains(s.index), s.pendingDisplay == nil {
+          keys.append(command(.previous, UIKeyCommand.inputPageUp, "上一块显示屏"))
+          keys.append(command(.next, UIKeyCommand.inputPageDown, "下一块显示屏"))
+        }
+        return keys
+      }
+      var keys = [command(.toolbar, UIKeyCommand.f6, "进入工具栏", watch ? [] : [.control, .shift])]
+      if watch {
+        keys += [
+          command(.zoomIn, "=", "放大画面"), command(.zoomOut, "-", "缩小画面"),
+          command(.fit, "0", "适应屏幕"),
+          command(.left, UIKeyCommand.inputLeftArrow, "放大后向左查看"),
+          command(.right, UIKeyCommand.inputRightArrow, "放大后向右查看"),
+          command(.up, UIKeyCommand.inputUpArrow, "放大后向上查看"),
+          command(.down, UIKeyCommand.inputDownArrow, "放大后向下查看"),
+        ]
+      } else if s.sendingText {
+        keys.append(command(.cancelText, UIKeyCommand.inputEscape, "停止发送文字"))
+      }
+      return keys
+    }
+
+    @objc private func runShortcut(_ sender: UIKeyCommand) {
+      // A menu can outlive a focus change, permission change or display removal.
+      guard isFirstResponder, let usage = sender.propertyList as? Int, let key = Shortcut(rawValue: usage),
+        keyCommands?.contains(where: {
+          $0.propertyList as? Int == usage && $0.modifierFlags == sender.modifierFlags
+            && $0.input == sender.input
+        }) == true else { return }
+      switch key {
+      case .toolbar:
+        guard !toolbarPending, beginToolbarKey(usage, flags: sender.modifierFlags) else { return }
+        _ = endToolbarKey(usage)
+      case .escape, .previous, .next:
+        _ = toolbarInput?(usage, false, true)
+      case .cancelText:
+        s?.cancelText()
+      default:
+        interaction?()
+        localKey(usage)
+      }
+    }
+
     func beginToolbarKey(_ usage: Int, flags: UIKeyModifierFlags) -> Bool {
       guard usage == 63 else { return false }
       if toolbarPending { return true }

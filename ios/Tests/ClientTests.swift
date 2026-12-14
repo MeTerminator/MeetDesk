@@ -1245,6 +1245,89 @@ extension ClientTests {
     XCTAssertFalse(f.beginContact(CGPoint(x: 200, y: 400)))
   }
 
+  @MainActor func testDesktopShortcutMenuFollowsFocusAndPermissions() throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let previous = scene.keyWindow
+    let window = UIWindow(windowScene: scene)
+    let host = UIViewController()
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    let s = try padSession()
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel(); window.isHidden = true; previous?.makeKeyAndVisible() }
+    let f = RemoteInput.Surface()
+    f.s = s
+    s.surface = f
+    f.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
+    f.picture = CGSize(width: 1920, height: 1080)
+    f.wantsKeyboard = true
+    host.view.addSubview(f)
+    XCTAssertTrue(f.becomeFirstResponder())
+    XCTAssertNil(f.keyCommands)
+    s.ready = true
+    s.peer.platform = "Windows"
+    func key(_ name: String) throws -> UIKeyCommand {
+      try XCTUnwrap(f.keyCommands?.first { $0.discoverabilityTitle == name })
+    }
+    func run(_ item: UIKeyCommand) {
+      XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(item.action), to: nil, from: item, for: nil))
+    }
+    var entered = 0
+    f.toolbar = { entered += 1 }
+    let control = try key("进入工具栏")
+    XCTAssertEqual(control.modifierFlags, [.control, .shift])
+    XCTAssertEqual(f.keyCommands?.count, 1)
+    s.sendText("a\nb")
+    try run(key("停止发送文字"))
+    XCTAssertFalse(s.sendingText)
+    XCTAssertEqual(f.keyCommands?.count, 1)
+    s.inputAllowed = false
+    run(control)
+    XCTAssertEqual(entered, 0)
+    f.watch = true
+    run(control)
+    XCTAssertEqual(entered, 0)
+    let zoom = try key("放大画面")
+    run(zoom)
+    XCTAssertEqual(f.viewport.zoom, 1.25)
+    try run(key("放大后向右查看"))
+    XCTAssertLessThan(f.rect.minX, -40)
+    try run(key("适应屏幕"))
+    XCTAssertEqual(f.viewport.zoom, 1)
+    let watch = try key("进入工具栏")
+    XCTAssertEqual(watch.modifierFlags, [])
+    run(watch)
+    XCTAssertEqual(entered, 1)
+    f.toolbarFocused = true
+    var actions = [Int]()
+    f.toolbarInput = { code, _, released in
+      if released { actions.append(code) }
+      return true
+    }
+    run(zoom)
+    XCTAssertEqual(f.viewport.zoom, 1)
+    XCTAssertEqual(f.keyCommands?.count, 1)
+    s.peer.displays = [.init(), .init()]
+    let next = try key("下一块显示屏")
+    run(next)
+    s.pendingDisplay = 1
+    run(next)
+    try run(key("返回观看画面"))
+    XCTAssertEqual(actions, [78, 41])
+    f.toolbarFocused = false
+    s.setForeground(false)
+    XCTAssertNil(f.keyCommands)
+    s.setForeground(true)
+    f.wantsKeyboard = false
+    run(zoom)
+    XCTAssertNil(f.keyCommands)
+    XCTAssertEqual(f.viewport.zoom, 1)
+    s.finish()
+    f.wantsKeyboard = true
+    XCTAssertNil(f.keyCommands)
+  }
+
   @MainActor func testToolbarShortcutCommitsOnceOnRelease() throws {
     let s = try padSession()
     defer { s.finish() }
@@ -1325,6 +1408,42 @@ extension ClientTests {
     XCTAssertEqual(second.consume(1, 0)?.0, 1)
   }
 
+  @MainActor func testCapturedEscapeStopsTextBeforeReleasingPointer() throws {
+    let s = try padSession()
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    s.ready = true
+    s.peer.platform = "Windows"
+    let f = RemoteInput.Surface()
+    f.s = s
+    let capture = MouseCapture()
+    f.capture = capture
+    capture.surface = f
+    let release = try XCTUnwrap(capture.keyCommands?.first)
+    s.sendText("first\nsecond")
+    let cancel = try XCTUnwrap(capture.keyCommands?.first)
+    XCTAssertEqual(cancel.discoverabilityTitle, "停止发送文字")
+    XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(release.action), to: capture,
+      from: release, for: nil))
+    XCTAssertTrue(f.capture === capture && s.sendingText)
+    XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(cancel.action), to: capture,
+      from: cancel, for: nil))
+    XCTAssertFalse(s.sendingText)
+    XCTAssertTrue(f.capture === capture)
+    s.sendText("third\nfourth")
+    capture.beginEscape([])
+    XCTAssertFalse(s.sendingText)
+    capture.beginEscape([])
+    capture.endEscape()
+    XCTAssertTrue(f.capture === capture)
+    capture.beginEscape([])
+    XCTAssertTrue(f.capture === capture)
+    capture.endEscape()
+    XCTAssertNil(f.capture)
+    XCTAssertNil(capture.keyCommands)
+  }
+
   @MainActor func testCaptureTimeoutRestoresCanvasWithoutMouse() async throws {
     guard GCMouse.mice().isEmpty else { throw XCTSkip("Requires a device without an attached mouse") }
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
@@ -1356,6 +1475,7 @@ extension ClientTests {
     host.present(controller, animated: false)
     try await Task.sleep(for: .milliseconds(150))
     XCTAssertTrue(host.presentedViewController === controller)
+    XCTAssertEqual(controller.keyCommands?.first?.discoverabilityTitle, "释放鼠标")
     XCTAssertFalse(s.mouseCaptured)
     let release = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UIButton }.first)
     XCTAssertEqual(release.configuration?.title, "释放鼠标 · Esc")

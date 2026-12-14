@@ -166,17 +166,31 @@ final class Layout: XCTestCase {
       desktop.frame(width: size.width, height: 180).dynamicTypeSize(.accessibility3))
     try await Task.sleep(for: .milliseconds(450))
     let tiny = try XCTUnwrap(s.surface)
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    defer { s.finish(); gate.cancel() }
+    s.writer = gate
+    s.ready = true
+    s.peer.displays = [.init(), .init()]
     let scroll = try XCTUnwrap(scrollRail(window))
     XCTAssertEqual(scroll.contentSize.height, 7 * 44 + 6 * 2, accuracy: 1)
     XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
-    tiny.toolbar?()
-    try await Task.sleep(for: .milliseconds(100))
+    func invoke(_ name: String) throws {
+      let command = try XCTUnwrap(tiny.keyCommands?.first { $0.discoverabilityTitle == name })
+      XCTAssertTrue(UIApplication.shared.sendAction(try XCTUnwrap(command.action), to: nil, from: command, for: nil))
+    }
+    try invoke("进入工具栏")
+    try await Task.sleep(for: .milliseconds(150))
     XCTAssertEqual(tiny.toolbarInput?(82, false, false), true)
     try await Task.sleep(for: .milliseconds(300))
     XCTAssertEqual(scroll.contentOffset.y + scroll.bounds.height, scroll.contentSize.height, accuracy: 1)
     XCTAssertEqual(tiny.toolbarInput?(81, false, false), true)
     try await Task.sleep(for: .milliseconds(300))
     XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+    try invoke("上一块显示屏")
+    XCTAssertEqual(s.pendingDisplay, 1)
+    try invoke("返回远控画面")
+    try await Task.sleep(for: .milliseconds(150))
+    XCTAssertFalse(tiny.toolbarFocused)
   }
 
   @MainActor func testPortraitTrackpad() async throws {

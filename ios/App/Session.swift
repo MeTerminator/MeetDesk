@@ -391,6 +391,9 @@ private struct DesktopInputWrites {
   private(set) var inPip = false
   var controlEnabled: Bool { mode == .control && !commandOnly && inputAllowed && !inPip && !closed }
   var acceptsInput: Bool { controlEnabled && foreground && !covered }
+  var allowsDesktopShortcuts: Bool {
+    ready && mode.desktop && !commandOnly && foreground && !covered && !inPip && !closed
+  }
   var canConfigureClipboard: Bool {
     ready && mode == .control && !commandOnly && !inPip && !closed && foreground && !covered
   }
