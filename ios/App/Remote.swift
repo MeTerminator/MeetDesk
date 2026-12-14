@@ -598,8 +598,11 @@ struct Browser: View {
   @State var name = ""
   @State var query = ""
   @State var entry: Hbb_FileEntry?
-  func toggle(_ e: Hbb_FileEntry) {
-    if !files.selected.insert(e.name).inserted { files.selected.remove(e.name) }
+  @State var saveAs: Hbb_FileEntry?
+  @State var showQueueAfterSelection = false
+  func saveElsewhere(_ entry: Hbb_FileEntry) {
+    saveAs = entry
+    files.selecting = true
   }
   func folder(_ e: Hbb_FileEntry) -> Bool { [.dir, .dirDrive, .dirLink].contains(e.entryType) }
   @Environment(\.dismiss) var dismiss
@@ -626,15 +629,6 @@ struct Browser: View {
       files.future = []
     }
     files.list(target)
-  }
-  func download() {
-    let entries = files.directory.entries.filter {
-      files.selected.contains($0.name) && !folder($0)
-    }
-    files.selected = []
-    selectedOnly = false
-    files.selecting = false
-    files.enqueueDownloads(entries)
   }
   func item(_ title: String, _ asset: String) -> some View {
     VStack(spacing: 8) {
@@ -744,15 +738,9 @@ struct Browser: View {
       }
       HStack(spacing: 1) {
         Button {
-          if files.selecting && !files.selected.isEmpty {
-            download()
-          } else {
-            files.selecting.toggle()
-          }
+          files.selecting = true
         } label: {
-          Text(
-            files.selecting ? files.selected.isEmpty ? "取消" : "下载 \(files.selected.count)" : "多选下载"
-          ).mdButton()
+          Text("多选下载").mdButton()
         }
         Button {
           filter.toggle()
@@ -805,9 +793,11 @@ struct Browser: View {
   func actions(_ e: Hbb_FileEntry) -> some View {
     Group {
       if !folder(e) {
-        Button(files.selected.contains(e.name) ? "取消选择" : "多选") {
+        Button("下载到手机") { files.download(e) }
+        Button("另存为…") { saveElsewhere(e) }
+        Button("多选") {
+          files.selected.insert(e.name)
           files.selecting = true
-          toggle(e)
         }
       }
       Button("复制路径") { UIPasteboard.general.string = files.child(e.name) }
@@ -815,7 +805,7 @@ struct Browser: View {
         entry = e
         details = true
       }
-      Button("重命名会话") {
+      Button("重命名") {
         entry = e
         name = e.name
         editing = true
@@ -836,8 +826,6 @@ struct Browser: View {
               Button {
                 if folder(e) {
                   go(files.child(e.name))
-                } else if files.selecting {
-                  toggle(e)
                 } else {
                   files.download(e)
                 }
@@ -846,15 +834,13 @@ struct Browser: View {
                   Image(
                     systemName: folder(e)
                       ? "folder.fill"
-                      : files.selecting
-                        ? (files.selected.contains(e.name) ? "checkmark.square.fill" : "square")
-                        : "arrow.down.to.line"
+                      : "arrow.down.to.line"
                   ).foregroundStyle(Color.muted)
                   VStack(alignment: .leading, spacing: 3) {
                     Text(e.name).font(.system(size: 16))
                     if !folder(e) {
                       Text(
-                        "\(ByteCountFormatter.string(fromByteCount:Int64(clamping:e.size),countStyle:.file)) · 点按保存到手机下载目录"
+                        "\(fileAmount(e.size)) · 点按保存到手机下载目录"
                       ).font(.system(size: 13)).foregroundStyle(Color.muted)
                     }
                   }
@@ -968,8 +954,27 @@ struct Browser: View {
           } catch { files.notice = error.localizedDescription }
         }
       }
+      .sheet(
+        isPresented: $files.selecting,
+        onDismiss: {
+          saveAs = nil
+          if showQueueAfterSelection {
+            showQueueAfterSelection = false
+            selectedOnly = false
+            queue = true
+          }
+        }
+      ) {
+        DownloadReview(files: files, single: saveAs, query: query, localName: saveAs?.name ?? "") {
+          showQueueAfterSelection = true
+        }
+      }
       .sheet(isPresented: $queue) { TransferQueue(files: files) }
-      .alert("详情", isPresented: $details, presenting: entry) { _ in
+      .alert("详情", isPresented: $details, presenting: entry) { e in
+        if !folder(e) {
+          Button("下载到手机") { files.download(e) }
+          Button("另存为…") { saveElsewhere(e) }
+        }
         Button("关闭") {}
       } message: { e in
         Text(
@@ -1890,6 +1895,171 @@ private struct FileRecordPage<Content: View>: View {
   }
 }
 
+struct DownloadReview: View {
+  @Bindable var files: Files
+  var single: Hbb_FileEntry?
+  @State var query = ""
+  @State var selectedOnly = false
+  @State var localName = ""
+  @State private var choosing = false
+  @State private var error = ""
+  var started: () -> Void
+  @Environment(\.dismiss) private var dismiss
+  var body: some View {
+    FileRecordPage(files: files, title: single == nil ? "选择要下载的文件" : "另存为") {
+      Text("电脑目录  " + files.directory.path).font(.system(size: 14)).foregroundStyle(Color.muted)
+        .lineLimit(1).truncationMode(.middle)
+      if let single {
+        Text(single.name + " · " + fileAmount(single.size)).lineLimit(2)
+        TextField("文件名", text: $localName).mdField().autocorrectionDisabled()
+          .textInputAutocapitalization(.never)
+        if let problem = Files.nameError(localName, windows: false) {
+          Text(problem).foregroundStyle(.red)
+        }
+        Spacer()
+        Button {
+          choosing = true
+        } label: {
+          Text("选择保存目录").mdButton(true)
+        }
+        .disabled(Files.nameError(localName, windows: false) != nil)
+      } else {
+        choices
+      }
+      if !error.isEmpty { Text(error).font(.footnote).foregroundStyle(.red) }
+    }
+    .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
+      do {
+        let url = try result.get()
+        let target = DownloadTarget(folder: url, rename: single == nil ? nil : localName)
+        start(target)
+      } catch { self.error = error.localizedDescription }
+    }
+    .interactiveDismissDisabled(choosing)
+  }
+  var choices: some View {
+    let list = DownloadSelection(
+      entries: files.directory.entries, selected: files.selected, query: query,
+      selectedOnly: selectedOnly)
+    return VStack(spacing: 8) {
+      HStack {
+        Button {
+          selectedOnly.toggle()
+        } label: {
+          Label("只看已选", systemImage: selectedOnly ? "checkmark.square.fill" : "square")
+        }.disabled(list.checked.isEmpty)
+        Spacer()
+        if !selectedOnly {
+          Button(list.actionTitle) { files.selected = list.toggleVisible() }.foregroundStyle(
+            Color.accentMD
+          )
+          .disabled(list.visible.isEmpty)
+        }
+      }.frame(minHeight: 44)
+      if !selectedOnly {
+        HStack {
+          TextField("按文件名筛选", text: $query).mdField().autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+          if !query.isEmpty { Button("清除") { query = "" }.foregroundStyle(Color.accentMD) }
+        }
+      }
+      ScrollView {
+        LazyVStack(spacing: 1) {
+          ForEach(list.visible, id: \.name) { entry in
+            Button {
+              if !files.selected.insert(entry.name).inserted { files.selected.remove(entry.name) }
+              if files.selected.isEmpty { selectedOnly = false }
+            } label: {
+              HStack {
+                Image(
+                  systemName: files.selected.contains(entry.name)
+                    ? "checkmark.square.fill" : "square"
+                )
+                .foregroundStyle(Color.accentMD)
+                Text(entry.name).lineLimit(2).truncationMode(.middle)
+                Spacer()
+                Text(fileAmount(entry.size)).font(.footnote).foregroundStyle(Color.muted)
+              }.padding(.horizontal, 10).frame(minHeight: 54).contentShape(Rectangle())
+            }
+          }
+        }
+      }.scrollDismissesKeyboard(.interactively).overlay {
+        if list.visible.isEmpty { Text("没有匹配的文件") }
+      }
+      Text("已选 \(list.checked.count) 项 · \(fileAmount(list.bytes))   保存到 Downloads")
+        .font(.system(size: 14)).foregroundStyle(Color.muted)
+      HStack(spacing: 4) {
+        Button {
+          choosing = true
+        } label: {
+          Text("选择保存目录").mdButton()
+        }
+        Button {
+          start(nil)
+        } label: {
+          Text("下载到手机").mdButton()
+        }
+      }.disabled(list.checked.isEmpty).opacity(list.checked.isEmpty ? 0.45 : 1)
+    }
+  }
+  func start(_ target: DownloadTarget?) {
+    guard !files.occupied, files.pendingCount == 0, files.owner?.ready == true else {
+      error = "当前无法开始传输"
+      return
+    }
+    let entries =
+      single.map { [$0] }
+      ?? DownloadSelection(
+        entries: files.directory.entries, selected: files.selected, query: "", selectedOnly: false
+      ).checked
+    guard !entries.isEmpty else {
+      error = "所选文件已不可用"
+      return
+    }
+    files.enqueueDownloads(entries, to: target)
+    files.selected = []
+    started()
+    dismiss()
+  }
+}
+
+private struct ReceivedActions: View {
+  let record: TransferRecord
+  @Binding var preview: URL?
+  @State private var url: URL?
+  @State private var scoped = false
+  @State private var unavailable = false
+  var body: some View {
+    HStack {
+      if let url {
+        Button("打开文件") { preview = url }
+        ShareLink(item: url)
+      } else if unavailable {
+        Text("无法读取文件，请检查文件是否已移动或删除").font(.footnote)
+      }
+    }.buttonStyle(.borderless)
+      .onAppear {
+        guard url == nil else { return }
+        if let target = record.url {
+          scoped = target.startAccessingSecurityScopedResource()
+          if FileManager.default.fileExists(atPath: target.path) {
+            url = target
+          } else if scoped {
+            target.stopAccessingSecurityScopedResource()
+            scoped = false
+          }
+        }
+        unavailable = url == nil
+      }.onDisappear {
+        if scoped {
+          url?.stopAccessingSecurityScopedResource()
+          scoped = false
+        }
+        url = nil
+      }
+  }
+}
+
 struct HistoryView: View {
   @State private var preview: URL?
   @State private var query = ""
@@ -1925,13 +2095,8 @@ struct HistoryView: View {
                   files.locate(item)
                   dismiss()
                 }.foregroundStyle(Color.accentMD).disabled(files.occupied || files.pendingCount > 0)
-              } else if let url = item.url {
-                HStack {
-                  Button("打开文件") { preview = url }
-                  ShareLink(item: url)
-                }.buttonStyle(.borderless)
               } else {
-                Text("无法读取文件，请检查文件是否已移动或删除").font(.footnote)
+                ReceivedActions(record: item, preview: $preview)
               }
             }.padding(12).frame(maxWidth: .infinity, alignment: .leading).tile(12)
           }
@@ -1984,7 +2149,7 @@ struct TransferQueue: View {
     VStack(alignment: .leading, spacing: 6) {
       Text(files.filename).font(.system(size: 17)).foregroundStyle(Color.ink).lineLimit(1)
         .truncationMode(.middle)
-      let state = files.paused ? "已暂停" : files.upload ? "正在发送" : "正在接收"
+      let state = files.saving ? "正在保存" : files.paused ? "已暂停" : files.upload ? "正在发送" : "正在接收"
       if files.size > 0 {
         let ratio = min(1, Double(files.progress) / Double(files.size))
         ProgressView(value: ratio)
@@ -2064,7 +2229,7 @@ struct TransferQueue: View {
           }
         }
       }
-      if files.pendingCount > 0 {
+      if files.pendingCount > 0 && !files.saving {
         HStack {
           Button {
             files.pauseQueue()

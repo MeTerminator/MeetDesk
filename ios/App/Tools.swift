@@ -219,6 +219,87 @@ struct Console: UIViewRepresentable {
   }
 }
 
+struct DownloadSelection {
+  static func eligible(_ entry: Hbb_FileEntry) -> Bool {
+    entry.entryType.rawValue >= 4 && Files.nameError(entry.name, windows: false) == nil
+  }
+  let visible: [Hbb_FileEntry]
+  let checked: [Hbb_FileEntry]
+  let bytes: UInt64
+  private let selected: Set<String>
+  private let filtered: Bool
+  private var allVisible: Bool {
+    !visible.isEmpty && visible.allSatisfy { selected.contains($0.name) }
+  }
+  init(entries: [Hbb_FileEntry], selected: Set<String>, query: String, selectedOnly: Bool) {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    filtered = !needle.isEmpty
+    let candidates = entries.filter(Self.eligible)
+    checked = candidates.filter { selected.contains($0.name) }
+    self.selected = Set(checked.map(\.name))
+    visible =
+      selectedOnly
+      ? checked
+      : candidates.filter { needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) }
+    bytes = checked.reduce(0) { total, entry in
+      let (next, overflow) = total.addingReportingOverflow(entry.size)
+      return overflow ? UInt64.max : next
+    }
+  }
+  var actionTitle: String {
+    if filtered { return allVisible ? "取消选中匹配项" : "全选匹配项" }
+    return allVisible ? "取消全选" : "全选"
+  }
+  func toggleVisible() -> Set<String> {
+    let names = visible.map(\.name)
+    return allVisible ? selected.subtracting(names) : selected.union(names)
+  }
+}
+
+struct DownloadTarget: Sendable {
+  let folder: URL
+  var rename: String? = nil
+
+  struct Output {
+    let url: URL
+    let bookmark: Data?
+  }
+
+  func save(_ source: URL, original: String) throws -> Output {
+    let name = rename ?? original
+    guard !["", ".", ".."].contains(name), !name.contains("/"), !name.contains("\\"),
+      !name.contains("\0")
+    else { throw Failure("文件名无效") }
+    let scoped = folder.startAccessingSecurityScopedResource()
+    defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+    var coordination: NSError?
+    var result: Result<Output, Error>?
+    NSFileCoordinator().coordinate(writingItemAt: folder, options: [], error: &coordination) {
+      directory in
+      result = Result {
+        let ext = (name as NSString).pathExtension
+        let base = (name as NSString).deletingPathExtension
+        let suffix = ext.isEmpty ? "" : "." + ext
+        let manager = FileManager.default
+        // An exclusive copy also handles a name taken after the directory was listed.
+        for index in 0...9999 {
+          try Task.checkCancellation()
+          let candidate = index == 0 ? name : "\(base) (\(index))\(suffix)"
+          let url = directory.appending(component: candidate, directoryHint: .notDirectory)
+          do {
+            try manager.copyItem(at: source, to: url)
+          } catch CocoaError.fileWriteFileExists { continue }
+          return Output(url: url, bookmark: try? url.bookmarkData(options: .minimalBookmark))
+        }
+        throw Failure("目录中同名文件过多")
+      }
+    }
+    if let result { return try result.get() }
+    if let coordination { throw coordination }
+    throw Failure("无法写入所选目录")
+  }
+}
+
 @MainActor @Observable final class Files {
   weak var owner: Session?
   var initial = ""
@@ -251,13 +332,18 @@ struct Console: UIViewRepresentable {
     let path: String
     let reason: String
     let batch: UUID?
+    let destination: DownloadTarget?
   }
+  private var destination: DownloadTarget?
+  private var exporting: Task<Void, Never>?
+  var saving: Bool { exporting != nil }
   private var batch: UUID?
   private var retryBatch: UUID?
   var batchTotal = 0
   var batchSaved = 0
-  func enqueueDownloads(_ entries: [Hbb_FileEntry]) {
+  func enqueueDownloads(_ entries: [Hbb_FileEntry], to target: DownloadTarget? = nil) {
     guard !occupied, pendingCount == 0, !entries.isEmpty else { return }
+    destination = target
     batch = UUID()
     batchTotal = entries.count
     batchSaved = 0
@@ -276,6 +362,7 @@ struct Console: UIViewRepresentable {
     failures.remove(at: index)
     retryPath = item.path
     retryBatch = item.batch
+    destination = item.destination
     switch item.source {
     case .download(let entry): download(entry)
     case .upload(let url): send(url)
@@ -285,13 +372,16 @@ struct Console: UIViewRepresentable {
     let current = source ?? activeUpload.map(Source.upload) ?? activeDownload.map(Source.download)
     if let current {
       failures.append(
-        FailedItem(source: current, path: transferPath, reason: reason, batch: retryBatch))
+        FailedItem(
+          source: current, path: transferPath, reason: reason, batch: retryBatch,
+          destination: destination))
     }
     notice = reason
     if cancelRemote && busy { action(.with { $0.cancel.id = job }) }
     stop()
     retryBatch = nil
     retryPath = nil
+    if downloads.isEmpty { destination = nil }
     if pendingCount > 0 {
       // Do not recurse through a batch of invalid filenames.
       Task { [weak self] in self?.next() }
@@ -368,7 +458,7 @@ struct Console: UIViewRepresentable {
       let wanted = Set(downloads.map(\.name))
       downloads = []
       selected = Set(
-        d.entries.filter { $0.entryType == .file && wanted.contains($0.name) }.map(\.name))
+        d.entries.filter { DownloadSelection.eligible($0) && wanted.contains($0.name) }.map(\.name))
       selecting = !selected.isEmpty
       notice = "已重选 \(selected.count) 项，\(wanted.count - selected.count) 项已不可用"
     case .uploads: next()
@@ -378,6 +468,7 @@ struct Console: UIViewRepresentable {
   var pendingCount: Int { downloads.count + uploads.count + (busy ? 1 : 0) }
   var occupied: Bool { busy || paused || recovering }
   func pauseQueue() {
+    guard !saving else { return }
     if paused {
       paused = false
       next()
@@ -439,7 +530,7 @@ struct Console: UIViewRepresentable {
     if separator == "\\", path == "/" { return name }
     return path + (path.hasSuffix(separator) ? "" : separator) + name
   }
-  static func nameError(_ name: String, windows: Bool) -> String? {
+  nonisolated static func nameError(_ name: String, windows: Bool) -> String? {
     guard !["", ".", ".."].contains(name), !name.contains("/"), !name.contains("\\"),
       !name.contains("\0")
     else { return "文件名无效" }
@@ -488,6 +579,8 @@ struct Console: UIViewRepresentable {
     return parent
   }
   func stop() {
+    exporting?.cancel()
+    exporting = nil
     recoveryTimeout?.cancel()
     activeUpload = nil
     activeDownload = nil
@@ -518,6 +611,7 @@ struct Console: UIViewRepresentable {
     }
   }
   func cancel() {
+    destination = nil
     retry = .browse
     retryBatch = nil
     retryPath = nil
@@ -713,12 +807,17 @@ struct Console: UIViewRepresentable {
       progress += UInt64(bytes.count)
     case .done(let d):
       if busy, d.id == job {
+        guard !saving else { return }
         if !upload {
           guard progress == size else { throw Failure("文件接收不完整") }
           do {
             try file?.close()
             file = nil
             guard let source = temp else { throw Failure("下载临时文件不可用") }
+            if let destination {
+              export(source, to: destination)
+              return
+            }
             let folder = URL.documentsDirectory.appending(path: "Downloads").appending(
               path: source.deletingLastPathComponent().lastPathComponent)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -731,23 +830,51 @@ struct Console: UIViewRepresentable {
             return
           }
         }
-        if upload { UserDefaults.standard.removeObject(forKey: resumeKey) }
-        record()
-        if upload {
-          sentCount += 1
-        } else {
-          receivedCount += 1
-          if let batch, retryBatch == batch { batchSaved += 1 }
-        }
-        retryBatch = nil
-        retryPath = nil
-        notice = upload ? "已上传" : "下载完成，可分享或存储到文件"
-        stop()
+        completed()
       }
       refresh()
       next()
     default: break
     }
+  }
+  private func export(_ source: URL, to target: DownloadTarget) {
+    let name = filename
+    let id = job
+    notice = "正在保存 · " + name
+    // The worker owns the temporary file until the provider finishes copying.
+    temp = nil
+    exporting = Task {
+      let copy = Task.detached(priority: .utility) {
+        defer { try? FileManager.default.removeItem(at: source) }
+        return try target.save(source, original: name)
+      }
+      do {
+        let output = try await withTaskCancellationHandler(
+          operation: { try await copy.value }, onCancel: { copy.cancel() })
+        guard !Task.isCancelled, job == id else { return }
+        completed(output)
+        refresh()
+        next()
+      } catch {
+        if !Task.isCancelled, job == id { failed(error.localizedDescription) }
+      }
+    }
+  }
+  private func completed(_ output: DownloadTarget.Output? = nil) {
+    if upload { UserDefaults.standard.removeObject(forKey: resumeKey) }
+    record(output)
+    if upload {
+      sentCount += 1
+    } else {
+      receivedCount += 1
+      if let batch, retryBatch == batch { batchSaved += 1 }
+    }
+    retryBatch = nil
+    retryPath = nil
+    if downloads.isEmpty { destination = nil }
+    notice =
+      output.map { "已保存 · " + $0.url.lastPathComponent } ?? (upload ? "已上传" : "下载完成，可分享或存储到文件")
+    stop()
   }
   func confirmDownload() {
     action(
@@ -766,7 +893,9 @@ struct TransferRecord: Codable, Identifiable {
   let size: UInt64
   let date: Date
   let folder: String?
-  var location: String { upload ? path : "Downloads" }
+  var externalFolder: String? = nil
+  var bookmark: Data? = nil
+  var location: String { upload ? path : externalFolder ?? "Downloads" }
   func matches(_ query: String) -> Bool {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(
       of: "\\", with: "/")
@@ -775,6 +904,12 @@ struct TransferRecord: Codable, Identifiable {
     return needle.isEmpty || full.lowercased().contains(needle.lowercased())
   }
   var url: URL? {
+    if let bookmark {
+      var stale = false
+      return try? URL(
+        resolvingBookmarkData: bookmark, options: .withoutUI, relativeTo: nil,
+        bookmarkDataIsStale: &stale)
+    }
     guard let folder, UUID(uuidString: folder) != nil, !name.contains("/"), name != ".",
       name != ".."
     else { return nil }
@@ -796,11 +931,14 @@ extension Files {
         owner?.device.id ?? "",
       ].joined(separator: "\0"))
   }
-  func record() {
+  func record(_ output: DownloadTarget.Output? = nil) {
     history.insert(
       TransferRecord(
-        id: UUID(), name: filename, path: transferPath, upload: upload, size: size, date: Date(),
-        folder: saved?.deletingLastPathComponent().lastPathComponent), at: 0)
+        id: UUID(), name: output?.url.lastPathComponent ?? filename, path: transferPath,
+        upload: upload, size: size, date: Date(),
+        folder: saved?.deletingLastPathComponent().lastPathComponent,
+        externalFolder: output?.url.deletingLastPathComponent().lastPathComponent,
+        bookmark: output?.bookmark), at: 0)
     history = Array(history.prefix(100))
     persist()
   }

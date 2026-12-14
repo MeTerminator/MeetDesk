@@ -613,3 +613,84 @@ extension ClientTests {
     XCTAssertFalse(sent.matches("other"))
   }
 }
+
+extension ClientTests {
+  func testDownloadSelectionKeepsFilteredItems() {
+    let entries: [Hbb_FileEntry] = [
+      .with {
+        $0.name = "a.txt"
+        $0.entryType = .file
+        $0.size = 12
+      },
+      .with {
+        $0.name = "b.PNG"
+        $0.entryType = .fileLink
+        $0.size = 34
+      },
+      .with {
+        $0.name = "pictures"
+        $0.entryType = .dir
+      },
+    ]
+    XCTAssertFalse(
+      DownloadSelection.eligible(
+        .with {
+          $0.entryType = .file
+          $0.name = "../bad"
+        }))
+    XCTAssertTrue(
+      DownloadSelection.eligible(
+        .with {
+          $0.entryType = .fileLink
+          $0.name = "link"
+        }))
+    let one = DownloadSelection(
+      entries: entries, selected: ["a.txt", "pictures", "missing"], query: " png ",
+      selectedOnly: false)
+    XCTAssertEqual(one.visible.map(\.name), ["b.PNG"])
+    XCTAssertEqual(one.actionTitle, "全选匹配项")
+    XCTAssertEqual(one.bytes, 12)
+    let both = DownloadSelection(
+      entries: entries, selected: one.toggleVisible(), query: "PNG", selectedOnly: false)
+    XCTAssertEqual(both.bytes, 46)
+    XCTAssertEqual(both.toggleVisible(), ["a.txt"])
+    let review = DownloadSelection(
+      entries: entries, selected: both.toggleVisible(), query: "png", selectedOnly: true)
+    XCTAssertEqual(review.visible.map(\.name), ["a.txt"])
+  }
+  func testDownloadTargetPreservesExistingFiles() async throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let manager = FileManager.default
+    try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? manager.removeItem(at: folder) }
+    let source = folder.appending(path: "source")
+    try Data("new".utf8).write(to: source)
+    let original = folder.appending(path: "文档.md")
+    try Data("old".utf8).write(to: original)
+    let target = DownloadTarget(folder: folder, rename: "文档.md")
+    let output = try target.save(source, original: "remote.md")
+    XCTAssertEqual(output.url.lastPathComponent, "文档 (1).md")
+    XCTAssertEqual(try Data(contentsOf: original), Data("old".utf8))
+    XCTAssertEqual(try Data(contentsOf: output.url), Data("new".utf8))
+    let record = TransferRecord(
+      id: UUID(), name: output.url.lastPathComponent, path: "/host", upload: false, size: 3,
+      date: Date(), folder: nil, externalFolder: folder.lastPathComponent, bookmark: output.bookmark
+    )
+    let restored = try JSONDecoder().decode(TransferRecord.self, from: JSONEncoder().encode(record))
+    XCTAssertEqual(try Data(contentsOf: XCTUnwrap(restored.url)), Data("new".utf8))
+    XCTAssertTrue(restored.matches(folder.lastPathComponent + "/文档"))
+    XCTAssertThrowsError(
+      try DownloadTarget(folder: folder, rename: "../outside").save(source, original: "remote"))
+    XCTAssertThrowsError(try DownloadTarget(folder: source).save(source, original: "bad"))
+    let cancelled = Task { () throws -> Void in
+      while !Task.isCancelled { await Task.yield() }
+      _ = try DownloadTarget(folder: folder).save(source, original: "cancelled")
+    }
+    cancelled.cancel()
+    do {
+      try await cancelled.value
+      XCTFail("取消后仍执行保存")
+    } catch is CancellationError {}
+    XCTAssertFalse(manager.fileExists(atPath: folder.appending(path: "cancelled").path))
+  }
+}

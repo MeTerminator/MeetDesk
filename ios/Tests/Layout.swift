@@ -87,6 +87,19 @@ final class Layout: XCTestCase {
     try await capture("browse", Browser(files: session.files))
     let transfers = Files()
     transfers.directory = session.files.directory
+    transfers.directory.entries.append(
+      .with {
+        $0.name = "设计草图.png"
+        $0.entryType = .file
+        $0.size = 2_134_567
+      })
+    transfers.selected = ["设计草图.png"]
+    try await capture("file-select", DownloadReview(files: transfers, started: {}))
+    try await capture(
+      "file-save",
+      DownloadReview(
+        files: transfers, single: transfers.directory.entries[0], localName: "test.txt", started: {}
+      ))
     transfers.history = [
       TransferRecord(
         id: UUID(), name: "test.txt", path: "/test", upload: true, size: 3, date: Date(),
