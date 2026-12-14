@@ -77,11 +77,13 @@ final class Layout: XCTestCase {
           .pageStyle().dynamicTypeSize(.accessibility2)
       })
     let session = Session(a, d, .control, false)
+    try await capture("connecting", DesktopConnecting(session: session, cancel: {}))
     session.ready = true
     session.route = "加密中继"
     session.peer.platform = "android"
     session.screen.width = 128
     session.screen.height = 96
+    try await capture("waiting-frame", Desktop(s: session, exit: {}, switchRole: {}))
     session.image =
       UIGraphicsImageRenderer(size: CGSize(width: 128, height: 96)).image { ctx in
         UIColor.blue.setFill()

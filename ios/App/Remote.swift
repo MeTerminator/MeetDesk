@@ -42,23 +42,8 @@ struct SessionView: View {
   }
   func retry(toggleRelay: Bool = false, files: Files.Retry = .browse) {
     let old = session
-    if toggleRelay { old.finish() }
-    let next = Session(
-      old.account, old.device, old.mode, toggleRelay ? !old.forceRelay : old.forceRelay)
-    next.menu.pinned = old.menu.pinned
-    next.viewport = old.viewport
-    next.hdr = old.hdr
-    next.software = old.software
-    next.chroma444 = old.chroma444
-    next.quality = old.quality
-    next.fps = old.fps
-    next.followDisplay = old.followDisplay
-    next.preferStream = old.preferStream
-    next.muted = old.muted
-    next.budget = old.budget
-    next.tunnel.host = old.tunnel.host
-    next.tunnel.remote = old.tunnel.remote
-    next.tunnel.local = old.tunnel.local
+    old.finish()
+    let next = old.replacement(toggleRelay: toggleRelay)
     if old.mode == .files { next.files.reconnect(from: old.files, choice: files) }
     session = next
   }
@@ -102,6 +87,9 @@ struct SessionView: View {
           }
         } else if !started && session.mode == .tunnel {
           TunnelSetup(t: session.tunnel, parent: session, hide: hide, exit: exit)
+        } else if !session.ready && session.mode.desktop {
+          DesktopConnecting(session: session, cancel: exit)
+            .preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(.hidden)
         } else if !session.ready {
           ProgressView(session.status)
         } else {
@@ -115,18 +103,7 @@ struct SessionView: View {
                 tools.finish()
                 let old = session
                 old.finish()
-                let next = Session(
-                  old.account, old.device, old.mode == .view ? .control : .view, old.forceRelay)
-                next.hdr = old.hdr
-                next.chroma444 = old.chroma444
-                next.followDisplay = old.followDisplay
-                next.fps = old.fps
-                next.quality = old.quality
-                next.budget = old.budget
-                next.muted = old.muted
-                next.preferStream = old.preferStream
-                next.software = old.software
-                session = next
+                session = old.replacement(mode: old.mode == .view ? .control : .view)
               }
             ).id(ObjectIdentifier(session))
           case .tunnel: TunnelSetup(t: session.tunnel, parent: session, hide: hide, exit: exit)
@@ -144,7 +121,7 @@ struct SessionView: View {
           }
         }
         .toolbar(
-          (session.mode.desktop && session.failure != nil)
+          session.mode.desktop
             || (session.failure == nil && (session.ready || !started)) ? .hidden : .visible,
           for: .navigationBar)
     }
@@ -155,7 +132,13 @@ struct SessionView: View {
         FloatingTools(tools: tools).environment(\.colorScheme, .light)
       }
     }
-    .task(id: ObjectIdentifier(session)) { await session.run(group: session.mode == .tunnel) }
+    .task(id: ObjectIdentifier(session)) { [session] in
+      await session.run(group: session.mode == .tunnel)
+    }
+    .modifier(
+      DesktopAwake(
+        enabled: session.mode.desktop && !session.closed && !session.inPip && phase == .active)
+    )
     .onDisappear {
       tools.finish()
       session.finish()
@@ -165,6 +148,66 @@ struct SessionView: View {
     }
   }
 }
+private struct DesktopAwake: ViewModifier {
+  let enabled: Bool
+  @State private var previous: Bool?
+  func update(_ active: Bool) {
+    if active, previous == nil {
+      previous = UIApplication.shared.isIdleTimerDisabled
+      UIApplication.shared.isIdleTimerDisabled = true
+    } else if !active, let previous {
+      UIApplication.shared.isIdleTimerDisabled = previous
+      self.previous = nil
+    }
+  }
+  func body(content: Content) -> some View {
+    content.onChange(of: enabled, initial: true) { update(enabled) }
+      .onDisappear { update(false) }
+  }
+}
+
+struct DesktopConnecting: View {
+  let session: Session
+  let cancel: () -> Void
+  @State private var cancelling = false
+  var message: String {
+    if cancelling { return "正在取消连接" }
+    if session.ready { return "已连接，正在等待首帧" }
+    return session.mode == .control ? "正在连接远控桌面" : "正在连接观看会话"
+  }
+  var body: some View {
+    VStack(spacing: 0) {
+      ProgressView().tint(.white).frame(width: 28, height: 28).accessibilityHidden(true)
+      Text(session.device.name).font(.system(size: 18, weight: .bold))
+        .lineLimit(2).padding(.top, 8).padding(.bottom, 4)
+      Text(message).font(.system(size: 14)).foregroundStyle(Color(hex: 0xc9d2de))
+        .accessibilityIdentifier("desktop.connection.phase")
+        .onChange(of: message) {
+          UIAccessibility.post(notification: .announcement, argument: message)
+        }
+      Button {
+        guard !cancelling else { return }
+        cancelling = true
+        cancel()
+      } label: {
+        Text("取消连接").font(.system(size: 14, weight: .medium))
+          .padding(.horizontal, 16).frame(minHeight: 48).tile(24, Color(hex: 0x34414f))
+      }.buttonStyle(.plain).padding(.top, 8).disabled(cancelling)
+        .accessibilityIdentifier("desktop.connection.cancel")
+        .keyboardShortcut(.cancelAction)
+    }.foregroundStyle(.white).multilineTextAlignment(.center)
+      .padding(.horizontal, 16).padding(.vertical, 12)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Color.black.ignoresSafeArea())
+      .overlay(alignment: .top) {
+        if !session.ready && !cancelling {
+          Text(session.status).font(.system(size: 12)).foregroundStyle(.white).padding(6)
+            .allowsHitTesting(false)
+        }
+      }
+  }
+}
+
 struct RetryDesktop: View {
   let session: Session
   let reason: String
@@ -175,8 +218,11 @@ struct RetryDesktop: View {
   @State private var unavailable: String?
   var body: some View {
     VStack(alignment: .leading, spacing: 18) {
-      Text(session.device.name + (session.image == nil ? " · 未能连接" : " · 连接已断开"))
-        .font(.system(size: 20, weight: .medium))
+      Text(
+        session.device.name
+          + (session.screen.width > 0 || session.image != nil ? " · 连接已断开" : " · 未能连接")
+      )
+      .font(.system(size: 20, weight: .medium))
       let details = VStack(alignment: .leading, spacing: 16) {
         Text(reason == "MeetDesk session authorization expired" ? "会话授权已过期" : reason)
         if let unavailable { Text(unavailable).foregroundStyle(Color.muted) }
@@ -188,7 +234,7 @@ struct RetryDesktop: View {
       HStack(spacing: 18) {
         Spacer(minLength: 0)
         if tools.terminal != nil { Button("返回终端") { tools.visible = .terminal } }
-        Button("返回设备列表", action: leave)
+        Button("返回设备列表", action: leave).keyboardShortcut(.cancelAction)
         Button(session.mode == .control ? "重新控制" : "重新观看", action: retry)
           .disabled(unavailable != nil)
       }.font(.system(size: 15, weight: .medium)).frame(minHeight: 44)
@@ -1772,7 +1818,7 @@ struct Desktop: View {
       if let image = s.image {
         canvas(image, geo.size)
       } else {
-        ProgressView("等待画面").frame(maxWidth: .infinity, maxHeight: .infinity)
+        DesktopConnecting(session: s, cancel: exit)
       }
     }.background(.black).overlay(alignment: .top) {
       Text(

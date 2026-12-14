@@ -273,13 +273,34 @@ struct WindowsText: Sequence, IteratorProtocol {
   }
   var lease: Task<Void, Never>?
   var writer: Task<Void, Never>?
-  var path: String?
+  private(set) var path: String?
+  private var ticket: SessionGrants.Ticket?
+  private var started = false
   let forceRelay: Bool
   init(_ account: Account, _ device: Device, _ mode: Mode, _ forceRelay: Bool) {
     self.account = account
     self.device = device
     self.mode = mode
     self.forceRelay = forceRelay
+  }
+  // Copy presentation settings only. A reconnect must never repeat a launch command.
+  func replacement(mode newMode: Mode? = nil, toggleRelay: Bool = false) -> Session {
+    let next = Session(account, device, newMode ?? mode, toggleRelay ? !forceRelay : forceRelay)
+    next.menu.pinned = menu.pinned
+    next.viewport = viewport
+    next.hdr = hdr
+    next.software = software
+    next.chroma444 = chroma444
+    next.quality = quality
+    next.fps = fps
+    next.followDisplay = followDisplay
+    next.preferStream = preferStream
+    next.muted = muted
+    next.budget = budget
+    next.tunnel.host = tunnel.host
+    next.tunnel.remote = tunnel.remote
+    next.tunnel.local = tunnel.local
+    return next
   }
   func finish(_ reason: String? = nil) {
     guard !closed else { return }
@@ -311,35 +332,52 @@ struct WindowsText: Sequence, IteratorProtocol {
     if mode == .files, reason != nil { files.interrupt() } else { files.stop() }
     releaseGrant()
   }
-  func releaseGrant() {
-    if let path {
-      self.path = nil
-      Task { [account] in _ = try? await account.call("DELETE", path) }
-    }
+  private func releaseGrant() {
+    ticket?.finish()
+    ticket = nil
+    path = nil
+  }
+  private static func validate(_ grant: Grant, target: String, controller: String) throws {
+    guard grant.target == "m" + target.prefix(23),
+      grant.controller == "m" + controller.prefix(23), !grant.id.isEmpty,
+      grant.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
+    else { throw Failure("会话授权无效") }
   }
   func check() throws { if closed || Task.isCancelled { throw CancellationError() } }
   func run(group: Bool = false, shared: Grant? = nil) async {
+    guard !started, !closed else { return }
+    started = true
     guard let welcome = account.welcome else { return finish("请重新登录") }
     do {
       try await account.pulse()
       try check()
       let grant: Grant
+      defer { releaseGrant() }
       if let shared, mode == .tunnel {
+        try Self.validate(shared, target: device.id, controller: welcome.deviceId)
         grant = shared
       } else {
-        let raw = try await account.call(
-          "POST", "sessions", ["target": device.id, "mode": mode.rawValue])
-        grant = try JSONDecoder().decode(Grant.self, from: raw)
+        let key = SessionGrants.Key(target: device.id, mode: mode.rawValue)
+        let request = account.grants.request(
+          key,
+          create: { [weak self, account] in
+            guard self?.closed == false else { throw CancellationError() }
+            let raw = try await account.call(
+              "POST", "sessions", ["target": key.target, "mode": key.mode])
+            let value = try JSONDecoder().decode(Grant.self, from: raw)
+            try Self.validate(value, target: key.target, controller: welcome.deviceId)
+            return value
+          },
+          revoke: { [account] value in
+            _ = try? await account.call("DELETE", "sessions/" + value.id)
+          })
+        ticket = request
+        grant = try await request.result.value
       }
-      guard grant.target == "m" + device.id.prefix(23),
-        grant.controller == "m" + welcome.deviceId.prefix(23), !grant.id.isEmpty,
-        grant.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
-      else { throw Failure("会话授权无效") }
-      let active = "sessions/" + grant.id
-      if shared == nil { path = active }
-      defer { releaseGrant() }
       try check()
+      let active = "sessions/" + grant.id
       if shared == nil {
+        path = active
         lease = Task {
           do {
             while !Task.isCancelled {
@@ -385,6 +423,7 @@ struct WindowsText: Sequence, IteratorProtocol {
       try check()
       status = "正在验证主机"
       guard case .hash(let hash) = try await wire.message().union else { throw Failure("登录质询无效") }
+      try check()
       let first = SHA256.hash(data: Data((grant.secret + hash.salt).utf8))
       let password = Data(SHA256.hash(data: Data(first) + Data(hash.challenge.utf8)))
       var login = Hbb_LoginRequest()
@@ -402,6 +441,7 @@ struct WindowsText: Sequence, IteratorProtocol {
       default: break
       }
       try await wire.send(Hbb_Message.with { $0.loginRequest = login })
+      try check()
       wire.connected()
       status = "等待主机响应"
       watchdog = Task {
@@ -413,7 +453,7 @@ struct WindowsText: Sequence, IteratorProtocol {
         try check()
         try await handle(msg)
       }
-    } catch { finish(error.localizedDescription) }
+    } catch is CancellationError { finish() } catch { finish(error.localizedDescription) }
   }
   func options() -> Hbb_OptionMessage {
     .with {

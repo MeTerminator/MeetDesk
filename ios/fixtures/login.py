@@ -53,7 +53,7 @@ def check(directory):
     openssl("x509", "-req", "-in", "leaf.csr", "-CA", "root.pem", "-CAkey", "root.key",
             "-CAcreateserial", "-out", "leaf.pem", "-days", "2", "-extfile", "ext.cnf")
     subprocess.run(
-        ["swiftc", app / "Account.swift", app / "Login.swift", app / "DevicePresentation.swift",
+        ["swiftc", app / "Account.swift", app / "Login.swift", app / "DevicePresentation.swift", app / "SessionGrants.swift",
          fixtures / "LoginProbe.swift", "-o", "probe"],
         cwd=directory,
         check=True,

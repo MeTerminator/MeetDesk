@@ -805,6 +805,44 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testReconnectKeepsPresentationButDoesNotReplayCommands() throws {
+    let account = try Account("https://127.0.0.1", ca: nil)
+    let device = Device(
+      id: "test", name: "Fixture", platform: "windows", arch: "x64", online: true, sharing: true)
+    let original = Session(account, device, .control, false)
+    original.launchID = "#task"
+    original.menu.pinned = WindowsApp.shortcuts
+    original.hdr = true
+    original.software = true
+    original.preferStream = false
+    original.muted = true
+    original.budget = 3456
+    original.fps = 120
+    original.viewport.key(
+      46, picture: CGSize(width: 320, height: 180), in: CGSize(width: 320, height: 180))
+    original.finish("test")
+    let next = original.replacement(toggleRelay: true)
+    XCTAssertTrue(next.forceRelay)
+    XCTAssertEqual(next.viewport, original.viewport)
+    XCTAssertEqual(next.menu.pinned, WindowsApp.shortcuts)
+    XCTAssertTrue(next.muted && next.hdr && next.software)
+    XCTAssertFalse(next.preferStream)
+    XCTAssertEqual(next.budget, 3456)
+    XCTAssertEqual(next.fps, 120)
+    XCTAssertNil(next.launchID)
+    XCTAssertNil(next.failure)
+    XCTAssertFalse(next.closed || next.ready)
+    XCTAssertEqual(DesktopConnecting(session: next, cancel: {}).message, "正在连接远控桌面")
+    let watch = next.replacement(mode: .view)
+    XCTAssertEqual(watch.viewport, original.viewport)
+    XCTAssertEqual(watch.menu.pinned, original.menu.pinned)
+    XCTAssertEqual(DesktopConnecting(session: watch, cancel: {}).message, "正在连接观看会话")
+    watch.ready = true
+    XCTAssertEqual(DesktopConnecting(session: watch, cancel: {}).message, "已连接，正在等待首帧")
+    next.finish()
+    watch.finish()
+  }
+
   @MainActor func testFailedMappingReleasesSlot() throws {
     let account = try Account("https://127.0.0.1", ca: nil)
     let device = Device(
@@ -1234,5 +1272,69 @@ extension ClientTests {
     _ = await WallpaperStore().image(key, fetch: fetch)
     let total = await counter.count
     XCTAssertEqual(total, 3)
+  }
+}
+
+extension ClientTests {
+  @MainActor func testCancelledAuthorizationReleasesLateGrantBeforeRetry() async throws {
+    let pool = SessionGrants()
+    let key = SessionGrants.Key(target: "desk", mode: "control")
+    let grant = Grant(id: "first", target: "desk", controller: "mobile", secret: "fixture")
+    let (stream, gate) = AsyncStream<Void>.makeStream()
+    let (releasing, allowDelete) = AsyncStream<Void>.makeStream()
+    var events = [String]()
+    let initial = pool.request(
+      key,
+      create: {
+        events.append("started")
+        for await _ in stream { break }
+        events.append("granted")
+        return grant
+      },
+      revoke: { value in
+        events.append("delete " + value.id)
+        for await _ in releasing { break }
+        events.append("deleted")
+      })
+    initial.finish()
+    initial.finish()
+    let retry = pool.request(
+      key,
+      create: {
+        events.append("retry")
+        return grant
+      }, revoke: { _ in })
+    let view = pool.request(
+      .init(target: "desk", mode: "view"), create: { grant }, revoke: { _ in })
+    let another = pool.request(
+      .init(target: "other", mode: "control"), create: { grant }, revoke: { _ in })
+    _ = try await view.result.value
+    _ = try await another.result.value
+    XCTAssertFalse(events.contains("retry"))
+    view.finish()
+    another.finish()
+    gate.finish()
+    _ = try await initial.result.value
+    XCTAssertFalse(events.contains("retry"))
+    allowDelete.finish()
+    _ = try await retry.result.value
+    XCTAssertEqual(events, ["started", "granted", "delete first", "deleted", "retry"])
+    retry.finish()
+  }
+
+  @MainActor func testFailedGrantDoesNotRevokeOrBlockNextAttempt() async throws {
+    let pool = SessionGrants()
+    let key = SessionGrants.Key(target: "desk", mode: "terminal")
+    var deletes = 0
+    let failed = pool.request(
+      key, create: { throw URLError(.notConnectedToInternet) }, revoke: { _ in deletes += 1 })
+    failed.finish()
+    let next = pool.request(
+      key, create: { Grant(id: "retry", target: "desk", controller: "mobile", secret: "fixture") },
+      revoke: { _ in })
+    let grant = try await next.result.value
+    XCTAssertEqual(grant.id, "retry")
+    XCTAssertEqual(deletes, 0)
+    next.finish()
   }
 }

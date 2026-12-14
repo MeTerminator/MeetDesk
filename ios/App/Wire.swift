@@ -9,9 +9,12 @@ import SwiftProtobuf
   private var tx = [UInt8](), rx = [UInt8]()
   private var sent: UInt64 = 0, received: UInt64 = 0
   private var stopped = false
+  private var rendezvous: Wire?
   private var timeout: Task<Void, Never>?
   func close() {
     stopped = true
+    rendezvous?.close()
+    rendezvous = nil
     timeout?.cancel()
     tcp?.cancel()
     ws?.cancel(with: .goingAway, reason: nil)
@@ -161,8 +164,13 @@ import SwiftProtobuf
   func relay(_ peer: String, _ network: NetworkConfig, _ type: Hbb_ConnType, _ http: URLSession)
     async throws
   {
+    guard !stopped else { throw CancellationError() }
     let signal = Wire()
-    defer { signal.close() }
+    rendezvous = signal
+    defer {
+      signal.close()
+      rendezvous = nil
+    }
     try signal.connect(network.rendezvous, 21116, http)
     try await signal.send(
       Hbb_RendezvousMessage.with {
