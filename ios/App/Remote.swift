@@ -794,6 +794,7 @@ struct Browser: View {
   }
   @State var records = false
   @State var editing = false
+  @State var editPath = ""
   @State var deleting = false
   @State var name = ""
   var query: String {
@@ -990,6 +991,7 @@ struct Browser: View {
             }
             Button("新建目录") {
               entry = nil
+              editPath = files.directory.path
               name = ""
               editing = true
             }
@@ -1047,11 +1049,13 @@ struct Browser: View {
             Text("复制路径").mdButton()
           }
           Button {
+            editPath = files.directory.path
             name = e.name; editing = true
           } label: {
             Text("重命名").mdButton()
           }
           Button(role: .destructive) {
+            editPath = files.directory.path
             deleting = true
           } label: {
             Text("删除").foregroundStyle(.red).frame(maxWidth: .infinity, minHeight: 48).tile(10)
@@ -1077,11 +1081,13 @@ struct Browser: View {
       }
       Button("重命名") {
         entry = e
+        editPath = files.directory.path
         name = e.name
         editing = true
       }
       Button("删除", role: .destructive) {
         entry = e
+        editPath = files.directory.path
         deleting = true
       }
     }
@@ -1155,7 +1161,9 @@ struct Browser: View {
           if let first = rows.first { proxy.scrollTo(first.name, anchor: .top) }
         }
         .onChange(of: needle) {
-          if let first = rows.first { proxy.scrollTo(first.name, anchor: .top) }
+          if let name = files.highlighted, rows.contains(where: { $0.name == name }) {
+            proxy.scrollTo(name, anchor: .center)
+          } else if let first = rows.first { proxy.scrollTo(first.name, anchor: .top) }
         }
         .id(folderPath)
           .onChange(of: folderPath, initial: true) {
@@ -1265,6 +1273,9 @@ struct Browser: View {
       } message: {
         Text("退出后，当前传输会中断，等待中的文件也会移出队列。")
       }
+      .onChange(of: files.highlighted) {
+        if files.highlighted != nil { selectedOnly = false }
+      }
       .onChange(of: files.selected.isEmpty) {
         if files.selected.isEmpty { selectedOnly = false }
       }
@@ -1349,21 +1360,7 @@ struct Browser: View {
         Button("确定") {
           guard name != entry?.name, entry?.canManage != false else { return }
           details = false
-          files.serial += 1
-          if let entry {
-            files.action(
-              .with {
-                $0.rename.id = files.serial
-                $0.rename.path = files.child(entry.name)
-                $0.rename.newName = name
-              })
-          } else {
-            files.action(
-              .with {
-                $0.create.id = files.serial
-                $0.create.path = files.child(name)
-              })
-          }
+          files.submitName(name, replacing: entry, at: editPath)
         }.disabled(files.editError(name, replacing: entry?.name) != nil)
         Button("取消", role: .cancel) {}
       } message: {
@@ -1373,20 +1370,7 @@ struct Browser: View {
         Button("删除", role: .destructive) {
           guard let entry, entry.canManage else { return }
           details = false
-          files.serial += 1
-          if folder(entry) {
-            files.action(
-              .with {
-                $0.removeDir.id = files.serial
-                $0.removeDir.path = files.child(entry.name)
-              })
-          } else {
-            files.action(
-              .with {
-                $0.removeFile.id = files.serial
-                $0.removeFile.path = files.child(entry.name)
-              })
-          }
+          files.removeEntry(entry, at: editPath)
         }
         Button("取消", role: .cancel) {}
       }

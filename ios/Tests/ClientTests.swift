@@ -1501,6 +1501,84 @@ extension ClientTests {
     XCTAssertEqual(f.browser.past.first?.path, "/dir-7")
   }
 
+  @MainActor func testEditRevealsConfirmedNameAndKeepsMatchingFilter() throws {
+    let f = Files()
+    f.browsing = true
+    f.directory.path = "/test"
+    f.browser.current.query = "old"
+    f.browser.current.filterOpen = true
+    let folder = Hbb_FileEntry.with { $0.name = ".new"; $0.entryType = .dir }
+    f.submitName(folder.name, replacing: nil, at: "/test")
+    XCTAssertNil(f.highlighted)
+    try f.handle(.with { $0.fileResponse.done.id = f.serial })
+    XCTAssertTrue(f.loadingDirectory)
+    XCTAssertEqual(f.browser.pending?.hidden, true)
+    XCTAssertEqual(f.browser.current.query, "old")
+    try f.receiveDirectory(.with { $0.path = "/test"; $0.entries = [folder] })
+    XCTAssertEqual(f.highlighted, ".new")
+    XCTAssertEqual(f.browser.current.query, ".new")
+    XCTAssertTrue(f.hidden && f.browser.current.filterOpen)
+    XCTAssertTrue(f.browser.past.isEmpty)
+    var renamed = folder
+    renamed.name = ".new-name"
+    f.submitName(renamed.name, replacing: folder, at: "/test")
+    try f.handle(.with { $0.fileResponse.done.id = f.serial })
+    try f.receiveDirectory(.with { $0.path = "/test"; $0.entries = [renamed] })
+    XCTAssertEqual(f.highlighted, ".new-name")
+    XCTAssertEqual(f.browser.current.query, ".new")
+    f.removeEntry(renamed, at: "/test")
+    try f.handle(.with { $0.fileResponse.done.id = f.serial })
+    try f.receiveDirectory(.with { $0.path = "/test" })
+    XCTAssertNil(f.highlighted)
+    XCTAssertFalse(f.notice.contains(renamed.name))
+  }
+
+  @MainActor func testDirectoryEntriesExcludePathComponentsButKeepDrives() throws {
+    let f = Files()
+    let drive = Hbb_FileEntry.with { $0.name = "D:\\"; $0.entryType = .dirDrive }
+    let names = [".", "..", "a/b", "sub\\name", "", "ok.txt"]
+    try f.receiveDirectory(.with {
+      $0.path = "/"
+      $0.entries = [drive] + names.map { name in Hbb_FileEntry.with { $0.name = name } }
+    })
+    XCTAssertEqual(f.directory.entries.map(\.name), [drive.name, "ok.txt"])
+  }
+
+  @MainActor func testLateEditRepliesDoNotRedirectOrReplaceFilter() throws {
+    let f = Files()
+    f.browsing = true
+    f.directory.path = "/a"
+    f.submitName("target", replacing: nil, at: "/a")
+    f.navigate("/b")
+    try f.handle(.with { $0.fileResponse.done.id = f.serial })
+    XCTAssertEqual(f.browser.pending?.target, "/b")
+    try f.receiveDirectory(.with { $0.path = "/b" })
+    try f.receiveDirectory(.with { $0.path = "/b" })
+    XCTAssertEqual(f.directory.path, "/b")
+    XCTAssertNil(f.highlighted)
+    let target = Hbb_FileEntry.with { $0.name = "target"; $0.entryType = .dir }
+    f.submitName("target", replacing: nil, at: "/b")
+    try f.handle(.with { $0.fileResponse.done.id = f.serial })
+    f.browser.current.query = "changed"
+    try f.receiveDirectory(.with { $0.path = "/b"; $0.entries = [target] })
+    XCTAssertEqual(f.browser.current.query, "changed")
+    XCTAssertNil(f.highlighted)
+    let id = f.serial
+    f.removeEntry(target, at: "/a")
+    f.directory.entries[0].modifiedTime = 987
+    f.submitName("other", replacing: target, at: "/b")
+    f.removeEntry(target, at: "/b")
+    XCTAssertEqual(f.serial, id)
+    f.submitName("blocked", replacing: nil, at: "/b")
+    try f.handle(.with {
+      $0.fileResponse.error.id = f.serial
+      $0.fileResponse.error.error = "禁止写入"
+    })
+    XCTAssertNil(f.pendingEdit)
+    XCTAssertFalse(f.loadingDirectory)
+    XCTAssertEqual(f.notice, "禁止写入")
+  }
+
   @MainActor func testDirectoryRefreshCoalescesAcrossNavigation() throws {
     let f = Files()
     f.directory.path = "/old"

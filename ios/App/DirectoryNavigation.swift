@@ -19,7 +19,14 @@ struct DirectoryNavigation {
   }
 
   enum Direction { case open, back, forward }
+  struct Edit {
+    let id: Int32
+    let path: String
+    let query: String
+    let name: String
+  }
   struct Request {
+    var edit: Edit?
     let target: String
     let direction: Direction
     let departure: Visit
@@ -83,6 +90,62 @@ struct DirectoryNavigation {
 }
 
 extension Files {
+  private func canEdit(_ entry: Hbb_FileEntry?, at path: String) -> Bool {
+    guard !occupied, pendingCount == 0, canReceiveHere,
+      path.utf8.elementsEqual(directory.path.utf8),
+      entry.map({ $0.canManage && directory.entries.contains($0) }) ?? true else {
+      notice = "目录已更新或正在传输，请重新选择"
+      return false
+    }
+    return true
+  }
+
+  func submitName(_ name: String, replacing entry: Hbb_FileEntry?, at path: String) {
+    guard canEdit(entry, at: path), name != entry?.name else { return }
+    if let error = editError(name, replacing: entry?.name) {
+      notice = error
+      return
+    }
+    serial += 1
+    pendingEdit = DirectoryNavigation.Edit(id: serial, path: path, query: browser.current.query, name: name)
+    action(.with {
+      if let entry {
+        $0.rename.id = serial
+        $0.rename.path = child(entry.name, in: path)
+        $0.rename.newName = name
+      } else {
+        $0.create.id = serial
+        $0.create.path = child(name, in: path)
+      }
+    })
+  }
+
+  func removeEntry(_ entry: Hbb_FileEntry, at path: String) {
+    guard canEdit(entry, at: path) else { return }
+    serial += 1
+    action(.with {
+      if entry.isDirectory {
+        $0.removeDir.id = serial
+        $0.removeDir.path = child(entry.name, in: path)
+      } else {
+        $0.removeFile.id = serial
+        $0.removeFile.path = child(entry.name, in: path)
+      }
+    })
+  }
+
+  func finishEdit(_ id: Int32) -> Bool {
+    guard let edit = pendingEdit, edit.id == id else { return false }
+    pendingEdit = nil
+    guard browsing, !loadingDirectory, !occupied, pendingCount == 0,
+      directory.path.utf8.elementsEqual(edit.path.utf8), browser.current.query == edit.query
+    else { return false }
+    highlighted = nil
+    navigate(edit.path, hidden: hidden || edit.name.hasPrefix("."))
+    browser.pending?.edit = edit
+    return true
+  }
+
   func navigate(
     _ path: String, direction: DirectoryNavigation.Direction = .open,
     hidden: Bool? = nil, address: Bool = false
@@ -137,13 +200,25 @@ extension Files {
         directoryError(error)
         return false
       }
-    } else if (request.direction != .open || reveal != nil) && !same(reply.path, request.target) {
+    } else if (request.direction != .open || reveal != nil || request.edit != nil)
+      && !same(reply.path, request.target) {
       directoryError("无法确认目标目录")
       return false
     }
     if !same(directory.path, reply.path) { highlighted = nil }
     browser.commit(reply.path)
-    if let located {
+    if let edit = request.edit, browsing, browser.current.query == edit.query {
+      guard let entry = reply.entries.first(where: { same($0.name, edit.name) }) else {
+        notice = "电脑目录中找不到原文件 · " + edit.name
+        return true
+      }
+      let term = edit.query.trimmingCharacters(in: .whitespacesAndNewlines)
+      if !term.isEmpty && !entry.name.localizedCaseInsensitiveContains(term) {
+        browser.current.query = entry.name
+      }
+      highlighted = entry.name
+      notice = "已定位 · " + entry.name
+    } else if let located {
       if located.isHidden || located.name.hasPrefix(".") { hidden = true }
       if !hidden { reply.entries.removeAll { $0.isHidden } }
       let query = browser.current.query.trimmingCharacters(in: .whitespacesAndNewlines)

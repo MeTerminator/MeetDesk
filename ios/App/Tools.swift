@@ -503,6 +503,7 @@ struct UploadVersion {
   var initial = ""
   var directory = Hbb_FileDirectory()
   var browser = DirectoryNavigation()
+  var pendingEdit: DirectoryNavigation.Edit?
   var hidden: Bool {
     get { browser.current.hidden }
     set { browser.current.hidden = newValue }
@@ -591,7 +592,11 @@ struct UploadVersion {
     }
   }
   var reveal: TransferRecord?
-  var highlighted: String?
+  var highlighted: String? {
+    didSet {
+      if let oldValue, highlighted != oldValue, notice == "已定位 · " + oldValue { notice = "" }
+    }
+  }
   func locate(_ record: TransferRecord) {
     guard record.upload, !occupied, pendingCount == 0 else { return }
     guard !loadingDirectory else { return }
@@ -602,7 +607,9 @@ struct UploadVersion {
     reveal = record
     navigate(record.path, hidden: hidden || record.name.hasPrefix("."))
   }
-  var browsing = false
+  var browsing = false {
+    didSet { if !browsing { highlighted = nil } }
+  }
   var receiveDirectoryPath: String?
   private var uploadFolder: String?
   var loadingDirectory = false
@@ -749,6 +756,7 @@ struct UploadVersion {
     defer { drainRefresh() }
     if busy || paused { return }
     recoveryTimeout?.cancel()
+    d.entries.removeAll { $0.entryType != .dirDrive && Self.nameError($0.name, windows: false) != nil }
     guard confirmVisit(&d) else { return }
     if let highlighted, !d.entries.contains(where: { $0.name == highlighted }) {
       self.highlighted = nil
@@ -1173,6 +1181,7 @@ struct UploadVersion {
     case .error(let e):
       notice = e.error
       if recovering || awaitingInitialDirectory { throw Failure(e.error) }
+      if pendingEdit?.id == e.id { pendingEdit = nil }
       if e.id == 0 { directoryError(e.error) }
       if busy, e.id == job { failed(e.error) }
     case .digest(let d) where busy && d.id == job:
@@ -1210,6 +1219,7 @@ struct UploadVersion {
       }
       progress += UInt64(bytes.count)
     case .done(let d):
+      if finishEdit(d.id) { return }
       if busy, d.id == job {
         guard !saving else { return }
         if !upload {
