@@ -215,17 +215,31 @@ final class Layout: XCTestCase {
     session.peer.platform = "android"
     try await capture("desktop", Desktop(s: session, exit: {}, switchRole: {}))
     try await capture("keyboard", Desktop(s: session, exit: {}, switchRole: {}, keyboard: true))
-    try await capture("ops", Desktop(s: session, exit: {}, switchRole: {}, panel: true))
-    try await capture("actions", Desktop(s: session, exit: {}, switchRole: {}, panel: true, tab: 2))
+    let suite = "operation-panel-" + UUID().uuidString
+    let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { store.removePersistentDomain(forName: suite) }
+    func operationPanel(_ group: OperationGroup, pinSettings: Bool = false) -> some View {
+      let desktop = Desktop(s: session, exit: {}, switchRole: {}, panel: true, pinStore: store)
+      store.set(group.rawValue, forKey: "controlMenuGroup")
+      store.set(pinSettings ? desktop.sessionItems : desktop.mainKeys, forKey: desktop.pinKey)
+      return desktop.defaultAppStorage(store)
+    }
+    try await capture("ops", operationPanel(.method))
+    try await capture("actions", operationPanel(.tools))
+    try await capture("ops-pinned", operationPanel(.settings, pinSettings: true))
+    try await capture(
+      "ops-side",
+      operationPanel(.tools)
+        .frame(width: 844, height: 390).scaleEffect(0.45).frame(width: 380, height: 176))
     let deny = Hbb_Message.with {
       $0.misc.permissionInfo.permission = .keyboard
       $0.misc.permissionInfo.enabled = false
     }
     try await capture(
-      "ops-restricted", Desktop(s: session, exit: {}, switchRole: {}, panel: true, tab: 0),
+      "ops-restricted", operationPanel(.method),
       afterMount: { try await session.handle(deny) })
     try await capture(
-      "tools-restricted", Desktop(s: session, exit: {}, switchRole: {}, panel: true, tab: 2))
+      "tools-restricted", operationPanel(.tools))
     var allow = deny
     allow.misc.permissionInfo.enabled = true
     try await session.handle(allow)

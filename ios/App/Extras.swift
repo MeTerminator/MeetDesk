@@ -456,6 +456,10 @@ struct DesktopOptions: View {
         row(unavailable ? item + "（需使用 Moonlight + Sunshine）" : item) { selected = item }
           .disabled(unavailable).opacity(unavailable ? 0.35 : 1)
       }
+      row("刷新画面") {
+        s.refreshPicture()
+        close()
+      }
     case "画质与帧率":
       ForEach(Preset.all) { p in
         row(s.profileTitle(p), p.id == s.preset.id) {

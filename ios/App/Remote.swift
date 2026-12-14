@@ -1441,6 +1441,26 @@ struct FloatingTools: View {
   }
 }
 
+enum OperationGroup: Int {
+  case method, settings, tools
+
+  var title: String {
+    switch self {
+    case .method: "操作方式"
+    case .settings: "会话设置"
+    case .tools: "工具与连接"
+    }
+  }
+
+  static func panelSize(in window: CGSize) -> CGSize {
+    if window.width > window.height {
+      let width = min(window.width / 2, max(300, min(420, (window.width * 0.36).rounded())))
+      return CGSize(width: width, height: window.height)
+    }
+    return CGSize(width: window.width, height: (window.height * 0.67).rounded())
+  }
+}
+
 struct Desktop: View {
   let s: Session
   var tools = DesktopTools()
@@ -1504,7 +1524,7 @@ struct Desktop: View {
     let text: String
     if !control {
       text =
-        "双指张开或捏合可缩放画面。放大后，单指拖动画面即可查看其他区域。点「适应屏幕」恢复全景。\n\n键盘按 + 或 − 缩放，方向键移动视野，0 恢复全景。F6 进入工具栏，Esc 返回画面。"
+        "双指张开或捏合可缩放画面。放大后，单指拖动画面即可查看其他区域。使用外接触控板时，用双指滑动。\n\n使用鼠标时，滚动滚轮可在指针位置缩放，按住左键拖动可平移画面。点「适应屏幕」恢复全景。\n\n键盘按 + 或 − 缩放，方向键移动视野，0 恢复全景。F6 进入工具栏，Esc 返回画面。"
     } else if nativeTouch {
       text = "每个触点都会传给远端。用一根或多根手指操作，手势效果由远端应用决定。"
     } else if trackpad {
@@ -1529,6 +1549,7 @@ struct Desktop: View {
   @State var panel = false
   @AppStorage("controlMenuGroup") var tab = 0
   @State var pinEditor = false
+  var pinStore = UserDefaults.standard
   @State var pins = [String]()
   @State var hiddenBar = false
   @State var barReset = 0
@@ -1563,7 +1584,7 @@ struct Desktop: View {
     Binding(get: { pins.contains("mic") }, set: { enabled in
       pins.removeAll { $0 == "mic" }
       if enabled { pins.append("mic") }
-      UserDefaults.standard.set(pins, forKey: pinKey)
+      pinStore.set(pins, forKey: pinKey)
     })
   }
   var pinKey: String { "pins." + s.mode.rawValue }
@@ -1859,6 +1880,7 @@ struct Desktop: View {
                   shortcutLabel(id, width: width)
                 }
                 .disabled(!available(id)).opacity(available(id) ? 1 : 0.55)
+                .accessibilityLabel(id == "sound" ? (s.muted ? "声音已关闭，点按开启" : "声音已开启，点按静音") : labels[id] ?? id)
                 .accessibilityIdentifier("pin." + id)
               }
             }
@@ -1943,37 +1965,38 @@ struct Desktop: View {
         .opacity(available(id) ? 1 : 0.55)
     }
   }
-  @ViewBuilder var sessionOptions: some View {
-    options(["display", "rotate", "pip", "sound", "watch"])
-    if controlSession {
-      options(["peripherals", "security", "auto", "mic"])
-    } else {
-      options(["exit", "auto", "guide"])
-    }
+  var sessionItems: [String] {
+    ["display", "rotate", "pip", "sound", "watch"]
+      + (controlSession ? ["peripherals", "security", "auto", "mic"] : ["exit", "auto", "guide"])
+  }
+  var toolItems: [String] {
+    ["files", "terminal", "tunnel", "system"]
+      + (s.peer.meetdeskStartMenuSupported ? ["apps"] : []) + ["tools", "exit"]
+  }
+  func groups(excluding pinned: [String]) -> [OperationGroup] {
+    guard controlSession else { return [] }
+    // The input selector remains available even if its shortcut is pinned.
+    var result: [OperationGroup] = [.method]
+    if sessionItems.contains(where: { !pinned.contains($0) }) { result.append(.settings) }
+    if toolItems.contains(where: { !pinned.contains($0) }) { result.append(.tools) }
+    return result
   }
   @ViewBuilder var toolsMenu: some View {
-    ForEach([Mode.files, .terminal, .tunnel].filter { !pins.contains($0.rawValue) }) { mode in
-      line(mode == .terminal ? "远程终端" : mode.title, "device_tool_" + mode.rawValue) {
-        openTool(mode)
+    ForEach(toolItems.filter { !pins.contains($0) }, id: \.self) { id in
+      if id == "system" || id == "tools" {
+        menuButton(id)
+      } else {
+        let asset = id == "exit" ? "session_exit" : id == "apps" ? "toolbar_windows" : "device_tool_" + id
+        line(labels[id] ?? id, asset, menuAction(id)).disabled(!available(id))
+          .opacity(available(id) ? 1 : 0.55)
       }
-    }
-    if !pins.contains("system") { menuButton("system") }
-    if s.peer.meetdeskStartMenuSupported && !pins.contains("apps") {
-      line("启动 Windows 应用", "toolbar_windows") { perform("apps") }.disabled(!control)
-    }
-    if !pins.contains("tools") { menuButton("tools") }
-    options(["exit"])
-    Menu {
-      settings
-    } label: {
-      HStack {
-        Text("更多设置")
-        Spacer()
-      }.frame(minHeight: 48)
     }
   }
   var optionsPanel: some View {
-    VStack(spacing: 5) {
+    let groups = groups(excluding: pins)
+    let index = groups.firstIndex { $0.rawValue == tab } ?? 0
+    let size = OperationGroup.panelSize(in: windowSize)
+    return VStack(spacing: 5) {
       HStack {
         Text("操作").font(.system(size: 22, weight: .bold))
         if s.hostControls.curtain {
@@ -1990,27 +2013,23 @@ struct Desktop: View {
           .frame(maxWidth: .infinity, alignment: .leading).tile(8, Color(hex: 0xeef3fa))
       }
       quick
-      if controlSession { choiceBar(["操作方式", "会话设置", "工具与连接"], $tab) }
+      if !groups.isEmpty {
+        choiceBar(groups.map(\.title), Binding(
+          get: { index },
+          set: { if groups.indices.contains($0) { tab = groups[$0].rawValue } }))
+      }
       ScrollView {
         VStack(spacing: 0) {
-          if !controlSession {
-            sessionOptions
-            line("适应屏幕") {
-              viewport = Viewport()
-              panel = false
-            }
-          } else if tab == 0 {
-            method
-          } else if tab == 1 {
-            sessionOptions
-          } else {
-            toolsMenu
+          switch groups.isEmpty ? .settings : groups[index] {
+          case .method: method
+          case .settings: options(sessionItems)
+          case .tools: toolsMenu
           }
         }.padding(.horizontal, 12)
       }.id(tab)
     }.toggleStyle(AndroidSwitch()).font(.system(size: 15)).foregroundStyle(Color(hex: 0x17283c))
       .padding(.horizontal, 12).padding(.top, 6).frame(
-        maxWidth: landscape ? 420 : .infinity, maxHeight: landscape ? .infinity : 552
+        maxWidth: size.width, maxHeight: size.height
       ).background(alignment: .bottom) {
         Color.white.frame(height: 40).ignoresSafeArea(edges: .bottom)
       }.background(
@@ -2155,7 +2174,7 @@ struct Desktop: View {
         }
       }
     }
-    .onAppear { pins = UserDefaults.standard.stringArray(forKey: pinKey) ?? mainKeys }
+    .onAppear { pins = pinStore.stringArray(forKey: pinKey) ?? mainKeys }
     .onDisappear { pip.end() }
     .onChange(of: control) {
       barFocus = nil
@@ -2197,7 +2216,7 @@ struct Desktop: View {
           title: "编辑快捷栏", items: pinChoices, labels: labels, initial: Set(pins),
           save: { selected in
             pins = pinChoices.filter { selected.contains($0) }
-            UserDefaults.standard.set(pins, forKey: pinKey)
+            pinStore.set(pins, forKey: pinKey)
           }, dismiss: { pinEditor = false })
       }
     }
@@ -2306,48 +2325,6 @@ struct Desktop: View {
     .alert("确认关闭远端设备？", isPresented: $shutdown) {
       Button("关机", role: .destructive) { s.post(.with { $0.misc.meetdeskShutdown = true }) }
       Button("取消", role: .cancel) {}
-    }
-  }
-  @ViewBuilder var settings: some View {
-    Button("会话设置与网络状态") {
-      panel = false
-      optionRoot = "显示"
-      extra = true
-    }
-    Menu("会话工具") {
-      ForEach([Mode.files, .terminal, .tunnel]) { mode in
-        Button(mode.title) { openTool(mode) }
-      }
-    }
-    Button("适应窗口") {
-      viewport = Viewport()
-    }
-    Button("刷新画面") { s.refreshPicture() }
-    Menu("远控与观看画质") {
-      ForEach(Preset.all) { p in
-        Button(s.profileTitle(p)) { s.selectPreset(p) }
-      }
-    }
-    Menu("显示器") {
-      ForEach(s.peer.displays.indices, id: \.self) { i in
-        Button(s.displayTitle(i)) { s.selectDisplay(i) }
-      }
-    }
-    if control {
-      Menu("输入方式") {
-        Toggle("触控板", isOn: $trackpad).disabled(nativeTouch)
-        Toggle("映射外接键盘", isOn: $hardware)
-        if s.streaming, s.moon?.offer.touchscreen == true, mdTouchSupported() != 0 {
-          Toggle("原生多点触控", isOn: $multi)
-        }
-      }
-      Menu("系统快捷操作") { systemActions }
-      Button(s.clipboard ? "关闭文字剪贴板同步" : "同步文字剪贴板") { s.toggleClipboard() }
-      if let muted = s.hostControls.muted {
-        Button(muted ? "恢复被控端声音" : "被控端静音") { s.toggleHostMute() }
-      }
-      Button(s.voiceAction + "映射", action: s.voiceCommand)
-
     }
   }
 }

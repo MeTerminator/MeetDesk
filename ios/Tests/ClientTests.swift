@@ -173,6 +173,55 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testOperationGroupsFollowPinsAndWindowsSupport() throws {
+    let s = try padSession(.control)
+    let viewer = try padSession(.view)
+    defer { s.finish(); viewer.finish() }
+    let panel = Desktop(s: s, exit: {}, switchRole: {})
+    let watch = Desktop(s: viewer, exit: {}, switchRole: {})
+    XCTAssertEqual(watch.groups(excluding: []), [])
+    XCTAssertEqual(watch.sessionItems, watch.pinChoices)
+    XCTAssertEqual(panel.groups(excluding: []), [.method, .settings, .tools])
+    XCTAssertEqual(panel.groups(excluding: panel.sessionItems), [.method, .tools])
+    XCTAssertEqual(panel.groups(excluding: panel.toolItems), [.method, .settings])
+    XCTAssertEqual(panel.groups(excluding: panel.pinChoices), [.method])
+    let pins = panel.pinChoices
+    s.peer.meetdeskStartMenuSupported = true
+    XCTAssertEqual(panel.groups(excluding: pins), [.method, .tools])
+    XCTAssertEqual(panel.groups(excluding: pins + ["apps"]), [.method])
+    XCTAssertEqual(panel.toolItems, ["files", "terminal", "tunnel", "system", "apps", "tools", "exit"])
+  }
+
+  func testAdaptiveOperationPanelSize() {
+    func panel(_ width: CGFloat, _ height: CGFloat) -> CGSize {
+      OperationGroup.panelSize(in: CGSize(width: width, height: height))
+    }
+    XCTAssertEqual(panel(390, 844), CGSize(width: 390, height: 565))
+    XCTAssertEqual(panel(844, 390), CGSize(width: 304, height: 390))
+    XCTAssertEqual(panel(540, 320), CGSize(width: 270, height: 320))
+    XCTAssertEqual(panel(720, 390), CGSize(width: 300, height: 390))
+    XCTAssertEqual(panel(1366, 1024), CGSize(width: 420, height: 1024))
+  }
+
+  @MainActor func testWatchTrackpadPansWhileWheelZoomsAtPointer() {
+    let f = RemoteInput.Surface()
+    f.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+    f.picture = f.bounds.size
+    f.watch = true
+    let kinds = f.gestureRecognizers?.compactMap { ($0 as? UIPanGestureRecognizer)?.allowedScrollTypesMask }
+    XCTAssertEqual(kinds, [.continuous, .discrete])
+    let point = CGPoint(x: 240, y: 140)
+    let original = f.normalize(point)
+    f.hardwareScroll(CGPoint(x: 0, y: 24), discrete: true, focus: point)
+    XCTAssertEqual(f.viewport.zoom, 1.25)
+    XCTAssertEqual(f.normalize(point), original)
+    let rect = f.rect
+    f.hardwareScroll(CGPoint(x: 8, y: -12), discrete: false, focus: point)
+    XCTAssertEqual(f.viewport.zoom, 1.25)
+    XCTAssertEqual(f.rect.minX, rect.minX + 8, accuracy: 0.001)
+    XCTAssertEqual(f.rect.minY, rect.minY - 12, accuracy: 0.001)
+  }
+
   @MainActor func testOperationPanelTracksHostPermissionWithoutChangingRole() async throws {
     let s = try padSession(.control)
     defer { s.finish() }

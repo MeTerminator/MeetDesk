@@ -95,11 +95,13 @@ struct RemoteInput: UIViewRepresentable {
     init() {
       super.init(frame: .zero)
       isMultipleTouchEnabled = true
-      let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrollWheel(_:)))
-      scroll.allowedScrollTypesMask = .all
-      scroll.allowedTouchTypes = []
-      scroll.cancelsTouchesInView = false
-      addGestureRecognizer(scroll)
+      for kind: UIScrollTypeMask in [.continuous, .discrete] {
+        let scroll = UIPanGestureRecognizer(target: self, action: #selector(scrollWheel(_:)))
+        scroll.allowedScrollTypesMask = kind
+        scroll.allowedTouchTypes = []
+        scroll.cancelsTouchesInView = false
+        addGestureRecognizer(scroll)
+      }
       addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
       NotificationCenter.default.addObserver(
         self, selector: #selector(releaseAll), name: UIApplication.willResignActiveNotification,
@@ -204,16 +206,20 @@ struct RemoteInput: UIViewRepresentable {
       ongoingInteraction()
       let delta = g.translation(in: self)
       g.setTranslation(.zero, in: self)
+      hardwareScroll(delta, discrete: g.allowedScrollTypesMask == .discrete,
+        focus: hoverPoint ?? g.location(in: self), modifiers: g.modifierFlags)
+    }
+    func hardwareScroll(_ delta: CGPoint, discrete: Bool, focus: CGPoint,
+      modifiers: UIKeyModifierFlags = []) {
       guard !multitouch else { return }
       if watch {
-        let focus = hoverPoint ?? CGPoint(x: bounds.midX, y: bounds.midY)
-        if hoverPoint != nil {
+        if discrete {
           transform(focus, focus, pow(1.25, delta.y / 24))
         } else {
           transform(.zero, delta)
         }
       } else {
-        main.pointerFlags = g.modifierFlags.remoteKeys
+        main.pointerFlags = modifiers.remoteKeys
         main.scroll(delta, source: .hardware)
         main.pointerFlags = []
       }
