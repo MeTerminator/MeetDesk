@@ -1900,6 +1900,55 @@ extension ClientTests {
     XCTAssertEqual(browse.pendingCount, 0)
   }
 
+  @MainActor func testDownloadDraftRestoresOnlyInOriginalDirectory() throws {
+    let files = Files()
+    let entries = ["é.txt", "e\u{301}.txt", "missing.txt"].map { name in
+      Hbb_FileEntry.with { $0.name = name; $0.entryType = .file }
+    }
+    let review = DownloadReviewState()
+    review.query = "txt"
+    review.selectedOnly = true
+    review.top = entries[1].fileID
+    files.directory.path = "/source"
+    files.browser.current.query = "different"
+    files.activeReview = review
+    files.selecting = true
+    files.selected = [entries[1].fileID, entries[2].fileID]
+    files.interrupt()
+    review.query = ""
+    let retry = Files()
+    retry.reconnect(from: files, choice: .browse)
+    XCTAssertTrue(retry.browsing)
+    XCTAssertFalse(retry.selecting)
+    XCTAssertEqual(retry.initial, "/source")
+    retry.interrupt()
+    let next = Files()
+    next.reconnect(from: retry, choice: .browse)
+    try next.receiveDirectory(.with {
+      $0.path = "/source"
+      $0.entries = Array(entries.prefix(2))
+    })
+    XCTAssertTrue(next.selecting)
+    XCTAssertEqual(next.selected, [entries[1].fileID])
+    XCTAssertEqual(next.activeReview?.query, "txt")
+    XCTAssertEqual(next.activeReview?.top, entries[1].fileID)
+    XCTAssertEqual(next.activeReview?.selectedOnly, true)
+    XCTAssertEqual(next.browser.current.query, "different")
+    XCTAssertEqual(next.notice, "已重选 1 项，1 项已不可用")
+    XCTAssertEqual(next.pendingCount, 0)
+    let other = Files()
+    other.reconnect(from: files, choice: .browse)
+    try other.receiveDirectory(.with { $0.path = "/elsewhere"; $0.entries = entries })
+    XCTAssertFalse(other.selecting)
+    XCTAssertTrue(other.selected.isEmpty)
+    let gone = Files()
+    gone.reconnect(from: files, choice: .browse)
+    try gone.receiveDirectory(.with { $0.path = "/source"; $0.entries = [entries[0]] })
+    XCTAssertTrue(gone.selecting)
+    XCTAssertTrue(gone.selected.isEmpty)
+    XCTAssertEqual(gone.activeReview?.selectedOnly, false)
+  }
+
   @MainActor func testDownloadRecoveryOnlyReselectsAvailableFiles() async throws {
     let f = Files()
     f.directory.path = "/outbox"
@@ -1928,6 +1977,7 @@ extension ClientTests {
       })
     XCTAssertTrue(retry.browsing && retry.selecting)
     XCTAssertEqual(retry.selected, ["available"])
+    XCTAssertEqual(retry.activeReview?.selectedOnly, true)
     XCTAssertEqual(retry.pendingCount, 0)
     XCTAssertFalse(retry.busy)
   }

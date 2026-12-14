@@ -561,6 +561,22 @@ struct UploadVersion {
   }
 }
 
+@MainActor @Observable final class DownloadReviewState {
+  var query = ""
+  var selectedOnly = false
+  @ObservationIgnored var top: RemoteFileID?
+  @ObservationIgnored var checkedTop: RemoteFileID?
+
+  func snapshot() -> DownloadReviewState {
+    let copy = DownloadReviewState()
+    copy.query = query
+    copy.selectedOnly = selectedOnly
+    copy.top = top
+    copy.checkedTop = checkedTop
+    return copy
+  }
+}
+
 @MainActor @Observable final class Files {
   weak var owner: Session?
   var initial = ""
@@ -703,6 +719,8 @@ struct UploadVersion {
   var batchSaved = 0
   func enqueueDownloads(_ entries: [Hbb_FileEntry], to target: DownloadTarget? = nil) {
     guard !occupied, pendingCount == 0, !entries.isEmpty else { return }
+    batchReview = activeReview?.snapshot()
+    activeReview = nil
     destination = target
     batch = UUID()
     queuedBatch = batch
@@ -839,6 +857,14 @@ struct UploadVersion {
   }
   var selected = Set<RemoteFileID>()
   var selecting = false
+  @ObservationIgnored var activeReview: DownloadReviewState?
+  private var batchReview: DownloadReviewState?
+  private struct Draft {
+    let path: String
+    let selected: Set<RemoteFileID>
+    let review: DownloadReviewState
+  }
+  private var interruptedDraft: Draft?
   enum Retry { case browse, downloads, uploads }
   private var retry = Retry.browse
   private var recoveryTimeout: Task<Void, Never>?
@@ -905,12 +931,19 @@ struct UploadVersion {
       lines.append("等待接收 · " + item.name)
     }
     for item in failures { lines.append("失败 · " + item.source.name + " · " + item.reason) }
-    if lines.count > 1 { lines.append("重新连接后，可在原目录重新选择需要传输的文件。") }
+    if let draft = interruptedDraft {
+      lines.append("重新连接后继续选择下载文件 · 已选 \(draft.selected.count) 项")
+    } else if lines.count > 1 {
+      lines.append("重新连接后，可在原目录重新选择需要传输的文件。")
+    }
     return lines
   }
 
   func interrupt() {
     if needsSaveLocation { return }
+    if selecting, let activeReview, !directory.path.isEmpty, pendingCount == 0 {
+      interruptedDraft = Draft(path: directory.path, selected: selected, review: activeReview.snapshot())
+    }
     interruptedMedia = activeMedia != nil
     interruptedName = activeUpload?.lastPathComponent ?? activeDownload?.name
     if let activeMedia { mediaQueue.insert(activeMedia.source, at: 0) }
@@ -932,7 +965,14 @@ struct UploadVersion {
     }
     browsing = previous.browsing || choice == .downloads
     retry = choice
-    guard choice != .browse else { return }
+    if choice == .browse {
+      if let draft = previous.interruptedDraft {
+        initial = draft.path
+        interruptedDraft = draft
+        browsing = true
+      }
+      return
+    }
     let groups = previous.recoveryGroups
     guard
       let group = groups.first(where: { group in
@@ -947,6 +987,10 @@ struct UploadVersion {
       uploadFolder = group.path
     } else {
       downloads = group.downloads
+      let batchPath = previous.directory.path.isEmpty ? previous.initial : previous.directory.path
+      if group.path.utf8.elementsEqual(batchPath.utf8) {
+        batchReview = previous.batchReview?.snapshot()
+      }
     }
     failures = previous.failures.filter { item in
       guard item.path.utf8.elementsEqual(initial.utf8) else { return true }
@@ -1019,9 +1063,26 @@ struct UploadVersion {
       selected = Set(
         d.entries.filter { DownloadSelection.eligible($0) && wanted.contains($0.fileID) }.map(\.fileID))
       selecting = !selected.isEmpty
+      if selecting {
+        let review = batchReview ?? DownloadReviewState()
+        review.selectedOnly = true
+        activeReview = review
+      }
       notice = "已重选 \(selected.count) 项，\(wanted.count - selected.count) 项已不可用"
     case .uploads: next()
-    case .browse: break
+    case .browse:
+      guard let draft = interruptedDraft else { return }
+      interruptedDraft = nil
+      guard draft.path.utf8.elementsEqual(d.path.utf8) else { return }
+      let candidates = d.entries.filter(DownloadSelection.eligible)
+      selected = draft.selected.intersection(candidates.map(\.fileID))
+      let missing = draft.selected.count - selected.count
+      if missing > 0 { notice = "已重选 \(selected.count) 项，\(missing) 项已不可用" }
+      guard !candidates.isEmpty else { return }
+      let review = draft.review.snapshot()
+      if selected.isEmpty { review.selectedOnly = false }
+      activeReview = review
+      selecting = true
     }
   }
   var pendingCount: Int { downloads.count + uploads.count + mediaQueue.count + (busy ? 1 : 0) }

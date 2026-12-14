@@ -1384,6 +1384,7 @@ struct Browser: View {
         isPresented: $files.selecting,
         onDismiss: {
           saveAs = nil
+          files.activeReview = nil
           if showQueueAfterSelection {
             showQueueAfterSelection = false
             selectedOnly = false
@@ -1391,7 +1392,8 @@ struct Browser: View {
           }
         }
       ) {
-        DownloadReview(files: files, single: saveAs, query: query, localName: saveAs?.name ?? "") {
+        DownloadReview(files: files, single: saveAs, query: query, review: files.activeReview,
+          localName: saveAs?.name ?? "") {
           showQueueAfterSelection = true
         }
       }
@@ -2465,9 +2467,18 @@ struct DownloadReview: View {
   var sort: FileOrder { files.browser.current.order }
   @Bindable var files: Files
   var single: Hbb_FileEntry?
-  @State var query = ""
-  @Observable final class Review { var selectedOnly = false }
-  @State var review = Review()
+  @State var review: DownloadReviewState
+
+  init(files: Files, single: Hbb_FileEntry? = nil, query: String = "",
+    review: DownloadReviewState? = nil, localName: String = "", started: @escaping () -> Void) {
+    self.files = files
+    self.single = single
+    let state = review ?? DownloadReviewState()
+    if review == nil { state.query = query }
+    _review = State(initialValue: state)
+    _localName = State(initialValue: localName)
+    self.started = started
+  }
   @FocusState private var filtering: Bool
   @Environment(\.verticalSizeClass) private var vertical
   private var compact: Bool { vertical == .compact && filtering }
@@ -2510,10 +2521,11 @@ struct DownloadReview: View {
       } catch { self.error = error.localizedDescription }
     }
     .interactiveDismissDisabled(choosing)
+    .onAppear { if single == nil { files.activeReview = review } }
   }
   var choices: some View {
     let list = DownloadSelection(
-      entries: sort.sorted(files.directory.entries), selected: files.selected, query: query,
+      entries: sort.sorted(files.directory.entries), selected: files.selected, query: review.query,
       selectedOnly: false)
     return VStack(spacing: 8) {
       if !compact {
@@ -2524,6 +2536,7 @@ struct DownloadReview: View {
           } label: {
             Label("只看已选", systemImage: review.selectedOnly ? "checkmark.square.fill" : "square")
           }.disabled(list.checked.isEmpty)
+            .accessibilityAddTraits(review.selectedOnly ? .isSelected : [])
           Spacer()
           if !review.selectedOnly {
             Button(list.actionTitle) { files.selected = list.toggleVisible() }.foregroundStyle(
@@ -2539,17 +2552,22 @@ struct DownloadReview: View {
         ZStack {
           layout {
             HStack {
-              TextField("按文件名筛选", text: $query).mdField().autocorrectionDisabled()
-                .textInputAutocapitalization(.never).focused($filtering).submitLabel(.done)
-                .onSubmit { filtering = false }
-              if !query.isEmpty {
-                Button("清除") { query = ""; filtering = true }.foregroundStyle(Color.accentMD)
+              if review.selectedOnly {
+                // Preserve the list height without leaving a hidden native text field in focus.
+                Color.clear.frame(height: 52)
+              } else {
+                TextField("按文件名筛选", text: $review.query).mdField().autocorrectionDisabled()
+                  .textInputAutocapitalization(.never).focused($filtering).submitLabel(.done)
+                  .onSubmit { filtering = false }
+                if !review.query.isEmpty {
+                  Button("清除") { review.query = ""; filtering = true }.foregroundStyle(Color.accentMD)
+                }
               }
             }.frame(width: compact ? geo.size.width / 3 : nil)
-            rows(list.visible)
+            rows(list.visible, top: $review.top)
           }.opacity(review.selectedOnly ? 0 : 1)
             .allowsHitTesting(!review.selectedOnly).accessibilityHidden(review.selectedOnly)
-          if review.selectedOnly { rows(list.checked) }
+          if review.selectedOnly { rows(list.checked, top: $review.checkedTop) }
         }
       }
       if !compact {
@@ -2570,8 +2588,9 @@ struct DownloadReview: View {
       }
     }
   }
-  private func rows(_ entries: [Hbb_FileEntry]) -> some View {
-    ScrollViewReader { proxy in
+  private func rows(_ entries: [Hbb_FileEntry], top: Binding<RemoteFileID?>) -> some View {
+    let restore = top.wrappedValue
+    return ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(spacing: 1) {
           ForEach(entries, id: \.fileID) { entry in
@@ -2590,12 +2609,25 @@ struct DownloadReview: View {
                 Text(fileAmount(entry.size)).font(.footnote).foregroundStyle(Color.muted)
               }.padding(.horizontal, 10).frame(minHeight: 54).contentShape(Rectangle())
             }.accessibilityAddTraits(files.selected.contains(entry.fileID) ? .isSelected : [])
+              .id(entry.fileID)
+              .onGeometryChange(for: CGRect?.self) { geometry in
+                let frame = geometry.frame(in: .scrollView)
+                return frame.height > 0 && frame.minY <= 0.5 && frame.maxY > -0.5 ? frame : nil
+              } action: { first in
+                if first != nil { top.wrappedValue = entry.fileID }
+              }
           }
         }
-      }.frame(maxWidth: .infinity, maxHeight: .infinity).scrollDismissesKeyboard(.interactively).overlay {
+      }
+      .onAppear {
+        if let restore, entries.contains(where: { $0.fileID == restore }) {
+          proxy.scrollTo(restore, anchor: .top)
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity).scrollDismissesKeyboard(.interactively).overlay {
         if entries.isEmpty { Text("没有匹配的文件") }
       }
-      .onChange(of: query) {
+      .onChange(of: RemoteFileID(review.query)) {
         if let first = entries.first { proxy.scrollTo(first.fileID, anchor: .top) }
       }
     }

@@ -744,9 +744,10 @@ final class Layout: XCTestCase {
     }
     files.directory.entries.append(.with { $0.name = "photo.png"; $0.entryType = .file })
     files.selected = ["photo.png", "demo-1.txt"]
-    let review = DownloadReview.Review()
+    let review = DownloadReviewState()
+    review.query = "demo"
     window.rootViewController = UIHostingController(rootView: DownloadReview(
-      files: files, query: "demo", review: review, started: {}))
+      files: files, review: review, started: {}))
     window.makeKeyAndVisible()
     defer { window.isHidden = true }
     func lists(_ view: UIView) -> [UIScrollView] {
@@ -769,6 +770,21 @@ final class Layout: XCTestCase {
       XCTAssertTrue(lists(window).first === original)
       XCTAssertEqual(original.contentOffset.y, offset, accuracy: 2)
     }
+    original.setContentOffset(CGPoint(x: 0, y: 1760), animated: false)
+    try await Task.sleep(for: .milliseconds(300))
+    files.directory.path = "/test"
+    files.selecting = true
+    files.interrupt()
+    let next = Files()
+    next.reconnect(from: files, choice: .browse)
+    try next.receiveDirectory(files.directory)
+    let restored = try XCTUnwrap(next.activeReview)
+    XCTAssertNotNil(restored.top)
+    window.rootViewController = UIHostingController(rootView:
+      DownloadReview(files: next, review: restored, started: {}))
+    try await Task.sleep(for: .milliseconds(500))
+    let reopened = try XCTUnwrap(lists(window).first)
+    XCTAssertEqual(reopened.contentOffset.y, 1760, accuracy: 56)
   }
 
   @MainActor func testSentHistoryRestoresScrollAfterLocate() async throws {
