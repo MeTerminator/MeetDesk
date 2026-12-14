@@ -1533,3 +1533,83 @@ extension ClientTests {
     XCTAssertTrue(StreamWatchdog.reason(-999).contains("-999"))
   }
 }
+
+extension ClientTests {
+  func testDirectoryOrderingAndDownloadOrder() {
+    func file(_ name: String, _ size: UInt64, _ time: UInt64) -> Hbb_FileEntry {
+      .with {
+        $0.name = name
+        $0.entryType = .file
+        $0.size = size
+        $0.modifiedTime = time
+      }
+    }
+    let entries: [Hbb_FileEntry] = [
+      file("b2", 4, 1), file("b10", 4, 2), file("A", 1, 1),
+      .with {
+        $0.name = "Z"; $0.entryType = .dir
+      },
+    ]
+    XCTAssertEqual(FileOrder.ascending.sorted(entries).map(\.name), ["Z", "A", "b10", "b2"])
+    XCTAssertEqual(FileOrder.descending.sorted(entries).map(\.name), ["Z", "b2", "b10", "A"])
+    XCTAssertEqual(FileOrder.recent.sorted(entries).map(\.name), ["Z", "b10", "A", "b2"])
+    let sorted = FileOrder.largest.sorted(entries)
+    XCTAssertEqual(sorted.map(\.name), ["Z", "b10", "b2", "A"])
+    let list = DownloadSelection(
+      entries: sorted, selected: ["Z", "b2", "A", "b10"], query: " b ", selectedOnly: false)
+    XCTAssertEqual(list.visible.map(\.name), ["b10", "b2"])
+    XCTAssertEqual(list.checked.map(\.name), ["b10", "b2", "A"])
+    XCTAssertEqual(list.bytes, 9)
+  }
+
+  func testDriveOnlyOpensAtRoot() {
+    var drive = Hbb_FileEntry()
+    drive.entryType = .dirDrive
+    drive.name = "D:"
+    XCTAssertTrue(drive.isDirectory)
+    XCTAssertFalse(drive.canManage)
+    XCTAssertFalse(DownloadSelection.eligible(drive))
+    XCTAssertEqual(drive.browsePath(in: "/", separator: "\\"), "D:\\")
+    drive.name = "D:\\"
+    XCTAssertEqual(drive.browsePath(in: "/", separator: "\\"), "D:\\")
+    drive.entryType = .dir
+    drive.name = "Projects"
+    XCTAssertTrue(drive.canManage)
+    XCTAssertEqual(drive.browsePath(in: "D:\\", separator: "\\"), "D:\\Projects")
+    XCTAssertEqual(drive.browsePath(in: "/home", separator: "/"), "/home/Projects")
+  }
+
+  @MainActor func testRefreshDropsMissingSelection() throws {
+    let files = Files()
+    files.directory.path = "/tmp"
+    files.selected = ["a", "b", "c"]
+    try files.receiveDirectory(
+      .with {
+        $0.path = "/tmp"
+        $0.entries = [
+          .with {
+            $0.name = "a"; $0.entryType = .file
+          },
+          .with {
+            $0.name = "b"; $0.entryType = .dir
+          },
+        ]
+      })
+    XCTAssertEqual(files.selected, ["a"])
+  }
+}
+
+extension ClientTests {
+  func testFileMetadataOmitsInvalidDatesAndDirectorySizes() {
+    var e = Hbb_FileEntry()
+    e.entryType = .dirLink
+    e.size = 42
+    e.isHidden = true
+    XCTAssertEqual(e.metadata(path: "/a"), "电脑路径 · /a\n类型 · 文件夹链接\n属性 · 隐藏")
+    e.entryType = .fileLink
+    e.modifiedTime = .max
+    XCTAssertEqual(e.metadata(path: "/a"), "电脑路径 · /a\n类型 · 文件链接\n属性 · 隐藏\n大小 · 42 字节")
+    e.modifiedTime = 1_700_000_000
+    XCTAssertTrue(e.metadata(path: "/a").contains("修改时间 · "))
+  }
+}

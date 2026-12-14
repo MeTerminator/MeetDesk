@@ -132,6 +132,28 @@ final class Layout: XCTestCase {
         $0.entryType = .dir
       })
     try await capture("file-receive", Browser(files: session.files, choosing: .directory))
+    try await capture("file-filter", Browser(files: session.files, query: " test ", filter: true))
+    try await capture(
+      "file-details",
+      Browser(files: session.files, entry: session.files.directory.entries[0], details: true))
+    try await capture(
+      "folder-details",
+      Browser(files: session.files, entry: session.files.directory.entries[1], details: true))
+    let drives = Files()
+    drives.browsing = true
+    drives.owner = session
+    drives.directory.path = "/"
+    drives.directory.entries = [
+      .with {
+        $0.name = "C:"; $0.entryType = .dirDrive
+      },
+      .with {
+        $0.name = "D:\\"; $0.entryType = .dirDrive
+      },
+    ]
+    session.peer.platform = "Windows"
+    try await capture("file-drives", Browser(files: drives))
+    session.peer.platform = "android"
     let transfers = Files()
     transfers.directory = session.files.directory
     transfers.directory.entries.append(

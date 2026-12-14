@@ -693,7 +693,7 @@ struct Browser: View {
     saveAs = entry
     files.selecting = true
   }
-  func folder(_ e: Hbb_FileEntry) -> Bool { [.dir, .dirDrive, .dirLink].contains(e.entryType) }
+  func folder(_ e: Hbb_FileEntry) -> Bool { e.isDirectory }
   @Environment(\.dismiss) var dismiss
   var exit: (() -> Void)? = nil
   @State var queue = false
@@ -701,7 +701,13 @@ struct Browser: View {
   @State var selectedOnly = false
   @State var filter = false
   @State var path = ""
-  @State var sort = 0
+  @AppStorage(FileOrder.key) var sort: FileOrder = .ascending
+  @FocusState private var searchFocused: Bool
+  @FocusState private var pathFocused: Bool
+  @Environment(\.verticalSizeClass) private var verticalSize
+  var compactSearch: Bool { files.browsing && filter && searchFocused && verticalSize == .compact }
+  var compactPath: Bool { files.browsing && pathFocused && verticalSize == .compact }
+  var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
   @State var direction: Bool?
   @State var media = [PhotosPickerItem]()
   @State var loading = false
@@ -777,27 +783,18 @@ struct Browser: View {
       .disabled(files.occupied || loading)
     }
   }
-  var indexes: [Int] {
-    let entries = files.directory.entries
-    return entries.indices.filter {
-      (choosing == nil || folder(entries[$0]))
-        && (!selectedOnly || files.selected.contains(entries[$0].name))
-        && (query.isEmpty || entries[$0].name.localizedCaseInsensitiveContains(query))
-    }.sorted {
-      let a = entries[$0]
-      let b = entries[$1]
-      if folder(a) != folder(b) { return folder(a) }
-      if sort == 3 { return a.name.localizedStandardCompare(b.name) == .orderedDescending }
-      if sort == 4 { return a.modifiedTime < b.modifiedTime }
-      if sort == 1 { return a.size > b.size }
-      if sort == 2 { return a.modifiedTime > b.modifiedTime }
-      return a.name.localizedStandardCompare(b.name) == .orderedAscending
+  var matches: [Hbb_FileEntry] {
+    let term = needle
+    return files.directory.entries.filter {
+      (choosing == nil || $0.isDirectory)
+        && (!selectedOnly || files.selected.contains($0.name))
+        && (term.isEmpty || $0.name.localizedCaseInsensitiveContains(term))
     }
   }
   var navigation: some View {
     VStack(spacing: 1) {
       TextField("电脑接收目录", text: $path).textInputAutocapitalization(.never).autocorrectionDisabled()
-        .mdField().onSubmit { enterPath() }
+        .mdField().focused($pathFocused).submitLabel(.go).onSubmit { enterPath() }
       HStack(spacing: 1) {
         Button {
           if let old = files.past.popLast() {
@@ -834,64 +831,112 @@ struct Browser: View {
           }.disabled(!files.canReceiveHere)
         }
       }
-      HStack(spacing: 1) {
-        if choosing == nil {
-          Button {
-            files.selecting = true
-          } label: {
-            Text("多选下载").mdButton()
-          }
-        }
-        Button {
-          filter.toggle()
-          query = ""
-        } label: {
-          Text(choosing == nil ? "筛选文件" : "筛选文件夹").mdButton()
-        }
-        Menu {
-          Picker("排序", selection: $sort) {
-            Text("名称 A–Z").tag(0)
-            Text("名称 Z–A").tag(3)
-            Text("文件从大到小").tag(1)
-            Text("最新修改").tag(2)
-            Text("最早修改").tag(4)
-          }
-        } label: {
-          Text("排序").mdButton()
-        }
-        Menu {
-          Button("刷新目录") { files.refresh() }
-          Button("复制当前目录路径") { UIPasteboard.general.string = files.directory.path }
+      if !compactPath {
+        HStack(spacing: 1) {
           if choosing == nil {
-            Button("全选匹配项") {
+            Button {
               files.selecting = true
-              files.selected.formUnion(
-                indexes.map { files.directory.entries[$0] }.filter { !folder($0) }.map(\.name))
-            }
-            Button("取消全选") {
-              files.selected = []
-              selectedOnly = false
-              files.selecting = false
-            }
-            Toggle("只看已选", isOn: $selectedOnly)
-            Button("传输记录") {
-              direction = nil
-              records = true
+            } label: {
+              Text("多选下载").mdButton()
             }
           }
-          Button("新建目录") {
-            entry = nil
-            name = ""
-            editing = true
+          Button {
+            filter = true
+            searchFocused = true
+          } label: {
+            Text(needle.isEmpty ? (choosing == nil ? "筛选文件" : "筛选文件夹") : "筛选 · \(matches.count)")
+              .mdButton()
           }
-          .disabled(!files.canReceiveHere)
-          Toggle("显示隐藏项目", isOn: $files.hidden)
-        } label: {
-          Text("更多操作").mdButton()
+          Menu {
+            Picker("排序", selection: $sort) {
+              ForEach(FileOrder.allCases, id: \.self) { order in Text(order.label).tag(order) }
+            }
+          } label: {
+            Text("排序").mdButton()
+          }
+          Menu {
+            Button("刷新目录") { files.refresh() }
+            Button("复制当前目录路径") { UIPasteboard.general.string = files.directory.path }
+            if choosing == nil {
+              Button("全选匹配项") {
+                files.selecting = true
+                files.selected.formUnion(
+                  matches.filter(DownloadSelection.eligible).map(\.name))
+              }
+              Button("取消全选") {
+                files.selected = []
+                selectedOnly = false
+                files.selecting = false
+              }
+              Toggle("只看已选", isOn: $selectedOnly).disabled(files.selected.isEmpty)
+              Button("传输记录") {
+                direction = nil
+                records = true
+              }
+            }
+            Button("新建目录") {
+              entry = nil
+              name = ""
+              editing = true
+            }
+            .disabled(!files.canReceiveHere)
+            Toggle("显示隐藏项目", isOn: $files.hidden)
+          } label: {
+            Text("更多操作").mdButton()
+          }
         }
       }
-      if filter { TextField("搜索当前目录", text: $query).mdField() }
     }.disabled(files.occupied).onChange(of: files.hidden) { files.refresh() }
+  }
+  var searchBar: some View {
+    HStack {
+      TextField("筛选当前目录", text: $query).mdField().focused($searchFocused)
+        .autocorrectionDisabled().textInputAutocapitalization(.never)
+      Button("清除") { query = "" }
+      Button("收起") {
+        searchFocused = false; filter = false
+      }
+    }.foregroundStyle(Color.accentMD).frame(minHeight: 44)
+  }
+  func entryPage(_ e: Hbb_FileEntry) -> some View {
+    let full = files.child(e.name)
+    return VStack(alignment: .leading, spacing: 8) {
+      Text(e.isDirectory ? "文件夹详情" : "文件详情").font(.system(size: 20)).padding(.vertical, 8)
+      ScrollView {
+        VStack(spacing: 4) {
+          Text(e.metadata(path: full)).font(.system(size: 16)).textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading).padding(12)
+          if !e.isDirectory {
+            Button {
+              details = false
+              files.download(e)
+            } label: {
+              Text("下载到 MeetDesk/Downloads").mdButton(true)
+            }
+            Button {
+              details = false; saveElsewhere(e)
+            } label: {
+              Text("另存为…").mdButton()
+            }
+          }
+          Button {
+            UIPasteboard.general.string = full
+          } label: {
+            Text("复制路径").mdButton()
+          }
+          Button {
+            name = e.name; editing = true
+          } label: {
+            Text("重命名").mdButton()
+          }
+          Button(role: .destructive) {
+            deleting = true
+          } label: {
+            Text("删除").foregroundStyle(.red).frame(maxWidth: .infinity, minHeight: 48).tile(10)
+          }
+        }.disabled(files.occupied || files.loadingDirectory)
+      }
+    }
   }
   func actions(_ e: Hbb_FileEntry) -> some View {
     Group {
@@ -920,113 +965,122 @@ struct Browser: View {
     }
   }
   var directory: some View {
-    ScrollViewReader { proxy in
+    let rows = sort.sorted(matches)
+    return ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(spacing: 0) {
-          ForEach(indexes, id: \.self) { i in
-            let e = files.directory.entries[i]
+          ForEach(rows, id: \.name) { e in
+            let located = files.highlighted == e.name
+            let manage = choosing == nil && e.canManage
             HStack {
               Button {
                 if folder(e) {
-                  go(files.child(e.name))
+                  go(e.browsePath(in: files.directory.path, separator: files.separator))
                 } else {
                   files.download(e)
                 }
               } label: {
                 HStack(spacing: 12) {
-                  Image(
-                    systemName: folder(e)
-                      ? "folder.fill"
-                      : "arrow.down.to.line"
-                  ).foregroundStyle(Color.muted)
+                  Image(systemName: folder(e) ? "folder.fill" : "arrow.down.to.line")
+                    .foregroundStyle(folder(e) ? Color.accentMD : Color.muted)
                   VStack(alignment: .leading, spacing: 3) {
-                    Text(e.name).font(.system(size: 16))
-                    if !folder(e) {
-                      Text(
-                        "\(fileAmount(e.size)) · 点按保存到手机下载目录"
-                      ).font(.system(size: 13)).foregroundStyle(Color.muted)
-                    }
+                    Text(e.name).font(.system(size: 16)).foregroundStyle(
+                      located ? Color.accentMD : Color.ink)
+                    let detail =
+                      folder(e)
+                      ? (e.entryType == .dirDrive ? "磁盘" : "文件夹")
+                      : "\(fileAmount(e.size)) · 点按保存到手机下载目录"
+                    Text((located ? "已定位 · " : "") + detail).font(.system(size: 13))
+                      .foregroundStyle(Color.muted)
                   }
                 }.frame(maxWidth: .infinity, minHeight: 58, alignment: .leading).contentShape(
                   Rectangle())
-              }.contextMenu { if choosing == nil { actions(e) } }
-              if choosing == nil {
-                Menu {
-                  actions(e)
+              }.contextMenu { if manage { actions(e) } }
+              if manage {
+                Button {
+                  entry = e
+                  details = true
                 } label: {
-                  icon("device_tool_more", 24, .muted).frame(width: 44, height: 44)
-                }
+                  icon("device_tool_more", 24, .muted).frame(width: 48, height: 48)
+                }.accessibilityLabel(e.name + " · 更多操作")
               }
             }.padding(.horizontal, 10)
               .background(files.highlighted == e.name ? Color.accentMD.opacity(0.14) : Color.clear)
-              .id(i)
+              .id(e.name)
           }
         }
       }.disabled(files.occupied || files.loadingDirectory)
         .overlay {
           if files.loadingDirectory {
             ProgressView("正在读取目录")
-          } else if indexes.isEmpty {
+          } else if rows.isEmpty {
             Text(
               choosing != nil
-                ? (query.isEmpty ? "没有子文件夹" : "没有匹配的子文件夹")
-                : (query.isEmpty ? "目录为空" : "没有匹配的文件或文件夹")
+                ? (needle.isEmpty ? "没有子文件夹" : "没有匹配的子文件夹")
+                : (needle.isEmpty ? "目录为空" : "没有匹配的文件或文件夹")
             ).foregroundStyle(Color.muted)
           }
         }
         .onChange(of: files.highlighted, initial: true) {
-          guard let name = files.highlighted,
-            let i = files.directory.entries.firstIndex(where: { $0.name == name })
-          else { return }
-          proxy.scrollTo(i, anchor: .center)
+          if let name = files.highlighted { proxy.scrollTo(name, anchor: .center) }
         }
     }
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      HStack {
-        Button {
-          if files.browsing {
-            files.browsing = false
-            choosing = nil
-            query = ""
-            filter = false
-            files.selected = []
-            files.selecting = false
-          } else if files.pendingCount > 0 {
-            confirmExit = true
-          } else {
-            leave()
-          }
-        } label: {
-          Text("‹").font(.system(size: 26)).foregroundStyle(Color.accentMD).frame(
-            width: 48, height: 48
-          ).tile(10)
-        }.accessibilityLabel("返回")
-        Text("文件传输").font(.system(size: 22, weight: .bold))
-        Spacer()
-        Text(files.owner?.device.name ?? "").font(.system(size: 15))
-      }
-      Text(files.owner?.route ?? "").font(.system(size: 14))
-      if loading { ProgressView("正在准备照片或视频") }
-      if !files.notice.isEmpty { Text(files.notice).font(.footnote) }
-      if let url = files.saved { ShareLink("存储到文件或分享", item: url) }
-      if !files.failures.isEmpty {
-        Button("本次连接失败的文件 · \(files.failures.count)") { queue = true }
-      }
-      if files.recovering {
-        ProgressView("正在核对原目录")
-      } else if files.occupied {
+      if !compactSearch && !compactPath {
         HStack {
-          ProgressView(value: Double(files.progress), total: Double(max(1, files.size)))
-          Text("\(Int(Double(files.progress)/Double(max(1,files.size))*100))%")
-          Button(files.paused ? "已暂停" : "查看传输") { queue = true }
+          Button {
+            if details {
+              details = false
+            } else if files.browsing {
+              files.browsing = false
+              choosing = nil
+              query = ""
+              filter = false
+              files.selected = []
+              files.selecting = false
+            } else if files.pendingCount > 0 {
+              confirmExit = true
+            } else {
+              leave()
+            }
+          } label: {
+            Text("‹").font(.system(size: 26)).foregroundStyle(Color.accentMD).frame(
+              width: 48, height: 48
+            ).tile(10)
+          }.accessibilityLabel("返回")
+          Text("文件传输").font(.system(size: 22, weight: .bold))
+          Spacer()
+          Text(files.owner?.device.name ?? "").font(.system(size: 15))
+        }
+        Text(files.owner?.route ?? "").font(.system(size: 14))
+        if loading { ProgressView("正在准备照片或视频") }
+        if !files.notice.isEmpty { Text(files.notice).font(.footnote) }
+        if let url = files.saved { ShareLink("存储到文件或分享", item: url) }
+        if !files.failures.isEmpty {
+          Button("本次连接失败的文件 · \(files.failures.count)") { queue = true }
+        }
+        if files.recovering {
+          ProgressView("正在核对原目录")
+        } else if files.occupied {
+          HStack {
+            ProgressView(value: Double(files.progress), total: Double(max(1, files.size)))
+            Text("\(Int(Double(files.progress)/Double(max(1,files.size))*100))%")
+            Button(files.paused ? "已暂停" : "查看传输") { queue = true }
+          }
         }
       }
-      if files.browsing {
-        navigation
-        directory
-        if let choosing {
+      if details, let entry, entry.canManage {
+        entryPage(entry)
+      } else if files.browsing {
+        if !compactSearch { navigation }
+        let layout = compactSearch ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout())
+        layout {
+          if filter { searchBar }
+          directory.frame(maxWidth: .infinity)
+        }
+        if let choosing, !compactSearch && !compactPath {
           Button {
             useFolder()
           } label: {
@@ -1047,6 +1101,9 @@ struct Browser: View {
         }
       } message: {
         Text("退出后，当前传输会中断，等待中的文件也会移出队列。")
+      }
+      .onChange(of: files.selected.isEmpty) {
+        if files.selected.isEmpty { selectedOnly = false }
       }
       .onChange(of: files.directory.path, initial: true) {
         selectedOnly = false
@@ -1100,17 +1157,7 @@ struct Browser: View {
         }
       }
       .sheet(isPresented: $queue) { TransferQueue(files: files) }
-      .alert("详情", isPresented: $details, presenting: entry) { e in
-        if !folder(e) {
-          Button("下载到手机") { files.download(e) }
-          Button("另存为…") { saveElsewhere(e) }
-        }
-        Button("关闭") {}
-      } message: { e in
-        Text(
-          files.child(e.name) + "\n大小 · " + String(e.size) + " 字节\n修改时间 · "
-            + Date(timeIntervalSince1970: Double(e.modifiedTime)).formatted())
-      }
+      .onChange(of: files.directory.path) { details = false }
       .sheet(isPresented: $records) { HistoryView(files: files, upload: direction) }
       .fileImporter(
         isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true
@@ -1123,7 +1170,8 @@ struct Browser: View {
       .alert(entry == nil ? "新建目录" : "重命名", isPresented: $editing) {
         TextField("名称", text: $name)
         Button("确定") {
-          guard name != entry?.name else { return }
+          guard name != entry?.name, entry?.canManage != false else { return }
+          details = false
           files.serial += 1
           if let entry {
             files.action(
@@ -1146,7 +1194,8 @@ struct Browser: View {
       }
       .alert("删除 \(entry?.name ?? "")？", isPresented: $deleting) {
         Button("删除", role: .destructive) {
-          guard let entry else { return }
+          guard let entry, entry.canManage else { return }
+          details = false
           files.serial += 1
           if folder(entry) {
             files.action(
@@ -2118,6 +2167,7 @@ private struct FileRecordPage<Content: View>: View {
 }
 
 struct DownloadReview: View {
+  @AppStorage(FileOrder.key) private var sort: FileOrder = .ascending
   @Bindable var files: Files
   var single: Hbb_FileEntry?
   @State var query = ""
@@ -2161,7 +2211,7 @@ struct DownloadReview: View {
   }
   var choices: some View {
     let list = DownloadSelection(
-      entries: files.directory.entries, selected: files.selected, query: query,
+      entries: sort.sorted(files.directory.entries), selected: files.selected, query: query,
       selectedOnly: selectedOnly)
     return VStack(spacing: 8) {
       HStack {
@@ -2232,7 +2282,7 @@ struct DownloadReview: View {
     let entries =
       single.map { [$0] }
       ?? DownloadSelection(
-        entries: files.directory.entries, selected: files.selected, query: "", selectedOnly: false
+        entries: sort.sorted(files.directory.entries), selected: files.selected, query: "", selectedOnly: false
       ).checked
     guard !entries.isEmpty else {
       error = "所选文件已不可用"

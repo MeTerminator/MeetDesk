@@ -267,9 +267,62 @@ struct Console: UIViewRepresentable {
   }
 }
 
+extension Hbb_FileEntry {
+  var isDirectory: Bool { entryType.rawValue < 4 }
+  var canManage: Bool { entryType != .dirDrive }
+  func metadata(path: String) -> String {
+    let type: String
+    switch entryType {
+    case .dir: type = "文件夹"
+    case .dirLink: type = "文件夹链接"
+    case .fileLink: type = "文件链接"
+    case .dirDrive: type = "磁盘"
+    default: type = "文件"
+    }
+    var lines = ["电脑路径 · " + path, "类型 · " + type]
+    if isHidden { lines.append("属性 · 隐藏") }
+    if !isDirectory { lines.append("大小 · \(size.formatted()) 字节") }
+    if modifiedTime > 0 && modifiedTime <= UInt64(Int64.max / 1000) {
+      let date = Date(timeIntervalSince1970: Double(modifiedTime))
+      lines.append("修改时间 · " + date.formatted(date: .abbreviated, time: .standard))
+    }
+    return lines.joined(separator: "\n")
+  }
+
+  func browsePath(in parent: String, separator: String) -> String {
+    if entryType == .dirDrive { return name.hasSuffix(separator) ? name : name + separator }
+    return parent + (parent.hasSuffix(separator) ? "" : separator) + name
+  }
+}
+
+enum FileOrder: Int, CaseIterable {
+  case ascending, descending, recent, largest
+  static let key = "file-browser.sort-order"
+  var label: String {
+    switch self {
+    case .ascending: return "名称 A–Z"
+    case .descending: return "名称 Z–A"
+    case .recent: return "最近修改"
+    case .largest: return "文件从大到小"
+    }
+  }
+
+  func sorted(_ entries: [Hbb_FileEntry]) -> [Hbb_FileEntry] {
+    entries.sorted { a, b in
+      if a.isDirectory != b.isDirectory { return a.isDirectory }
+      if self == .recent && a.modifiedTime != b.modifiedTime {
+        return a.modifiedTime > b.modifiedTime
+      }
+      if self == .largest && a.size != b.size { return a.size > b.size }
+      let order = a.name.compare(b.name, options: [.caseInsensitive, .literal])
+      return self == .descending ? order == .orderedDescending : order == .orderedAscending
+    }
+  }
+}
+
 struct DownloadSelection {
   static func eligible(_ entry: Hbb_FileEntry) -> Bool {
-    entry.entryType.rawValue >= 4 && Files.nameError(entry.name, windows: false) == nil
+    !entry.isDirectory && Files.nameError(entry.name, windows: false) == nil
   }
   let visible: [Hbb_FileEntry]
   let checked: [Hbb_FileEntry]
@@ -504,7 +557,11 @@ struct DownloadTarget: Sendable {
     loadingDirectory = false
     if busy || paused { return }
     recoveryTimeout?.cancel()
-    if directory.path != d.path { selected = [] }
+    if directory.path != d.path {
+      selected = []
+    } else if !selected.isEmpty {
+      selected.formIntersection(d.entries.filter(DownloadSelection.eligible).map(\.name))
+    }
     let first = directory.path.isEmpty
     directory = d
     if first && receiveDirectoryPath == nil && canReceiveHere { receiveDirectoryPath = d.path }
