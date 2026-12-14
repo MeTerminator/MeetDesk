@@ -441,16 +441,62 @@ struct MoreTools: View {
       }
   }
 }
+struct WindowsAppList: View {
+  let menu: StartMenu
+  enum Action {
+    case pin(Binding<Set<String>>)
+    case launch((WindowsApp) -> Void)
+  }
+  let action: Action
+  @State var query = ""
+
+  var selection: Binding<Set<String>>? {
+    if case .pin(let draft) = action { return draft }
+    return nil
+  }
+  var body: some View {
+    let apps = menu.choices(editing: selection != nil, query: query)
+    VStack(spacing: 0) {
+      TextField("搜索主机应用", text: $query).mdField().autocorrectionDisabled()
+        .textInputAutocapitalization(.never).submitLabel(.search)
+      ScrollView {
+        LazyVStack(spacing: 0) {
+          ForEach(apps) { app in
+            Button {
+              switch action {
+              case .pin(let draft): draft.wrappedValue.formSymmetricDifference([app.id])
+              case .launch(let launch): launch(app)
+              }
+            } label: {
+              HStack {
+                Text(app.name).multilineTextAlignment(.leading)
+                Spacer()
+                if let selection {
+                  Image(
+                    systemName: selection.wrappedValue.contains(app.id)
+                      ? "checkmark.square.fill" : "square"
+                  )
+                  .foregroundStyle(Color.accentMD).accessibilityHidden(true)
+                }
+              }.frame(minHeight: 48).contentShape(Rectangle())
+            }.accessibilityAddTraits(
+              selection?.wrappedValue.contains(app.id) == true ? .isSelected : [])
+          }
+        }
+      }.id(query).scrollDismissesKeyboard(.interactively)
+        .overlay { if apps.isEmpty { Text("没有匹配的应用") } }
+    }.buttonStyle(.plain)
+  }
+}
+
 struct Launchers: View {
   let a: Account, d: Device, scope: String, launch: (String) -> Void
   @State var selected = [WindowsApp]()
   @State var draft = Set<String>()
   @State var editing = false
-  @State var query = ""
   @State var catalog: Session?
   func edit(_ fromHost: Bool) {
     draft = Set(selected.map(\.id))
-    query = ""
     if fromHost {
       let s = Session(a, d, .control, false)
       s.deviceCommand = .catalog
@@ -506,8 +552,7 @@ struct Launchers: View {
             .system(size: 20, weight: .medium))
           if let catalog {
             if catalog.menu.state == .loaded {
-              TextField("搜索主机应用", text: $query).mdField().autocorrectionDisabled()
-              entries(catalog.menu.choices(editing: true, query: query))
+              WindowsAppList(menu: catalog.menu, action: .pin($draft))
             } else {
               Text(
                 catalog.failure
@@ -527,7 +572,7 @@ struct Launchers: View {
               .padding()
           }.tint(Color(hex: 0x008577))
         }.padding(22).task(id: catalog?.id) { await catalog?.run() }
-          .presentationDetents(catalog == nil ? [.height(330)] : [.large])
+          .presentationDetents(catalog == nil ? [.height(330)] : [.fraction(0.8)])
       }
   }
   func entries(_ apps: [WindowsApp]) -> some View {

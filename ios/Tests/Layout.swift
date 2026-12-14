@@ -107,6 +107,34 @@ final class Layout: XCTestCase {
         DeviceDetails(account: a, d: d, user: "fixture", refresh: {}, start: { _, _ in })
           .pageStyle().dynamicTypeSize(.accessibility2)
       })
+    let chooser = Session(a, windows, .control, false)
+    let catalog = (1...103).map {
+      WindowsApp(id: String(format: "%064x", $0), name: "主机应用 " + String($0))
+    }
+    chooser.menu.state = .listing
+    chooser.menu.pinned = [catalog[102]]
+    chooser.menu.receive(
+      String(decoding: try JSONEncoder().encode(["apps": catalog]), as: UTF8.self))
+    XCTAssertEqual(chooser.menu.choices(editing: false).first, catalog.last)
+    XCTAssertEqual(chooser.menu.choices(editing: true, query: " 应用 2 ").count, 11)
+    let picker = DesktopOptions(s: chooser, root: "启动 Windows 应用", toggleRelay: {}, close: {})
+    try await capture(
+      "app-picker",
+      ZStack {
+        Color.black
+        picker
+      })
+    try await capture(
+      "app-picker-wide",
+      ZStack {
+        Color.black
+        picker
+      }
+      .frame(width: 720, height: 340).scaleEffect(0.5).frame(width: 360, height: 170))
+    try await capture(
+      "app-pin",
+      WindowsAppList(menu: chooser.menu, action: .pin(.constant([catalog[1].id])), query: "应用 2")
+        .padding())
     let session = Session(a, d, .control, false)
     try await capture("connecting", DesktopConnecting(session: session, cancel: {}))
     session.ready = true

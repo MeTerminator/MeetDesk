@@ -387,7 +387,6 @@ struct DesktopOptions: View {
   @State var selected = ""
   @State var password = ""
   @State var notice = ""
-  @State var query = ""
   @State var rate = ""
   @FocusState private var enteringRate: Bool
   var rateTitle: String { s.streaming ? "目标视频码率" : "参考视频码率" }
@@ -623,15 +622,8 @@ struct DesktopOptions: View {
         }.frame(minHeight: 48)
       }.accessibilityValue(microphonePinned.wrappedValue ? "已选" : "未选")
     case "启动 Windows 应用":
-      if s.menu.state == .loaded {
-        TextField("搜索主机应用", text: $query).mdField().autocorrectionDisabled()
-        let apps = s.menu.choices(editing: false, query: query)
-        if apps.isEmpty { Text("没有匹配的应用").padding(.vertical, 18) }
-        ForEach(apps) { app in row(app.name) { s.requestApps(app) } }
-      } else {
-        Text(s.menu.state.message)
-        if case .failed = s.menu.state { row("重新读取应用目录") { s.requestApps() } }
-      }
+      Text(s.menu.state.message)
+      if case .failed = s.menu.state { row("重新读取应用目录") { s.requestApps() } }
     default: EmptyView()
     }
   }
@@ -675,7 +667,10 @@ struct DesktopOptions: View {
         Button(s.forceRelay ? "恢复自动连接" : "本次仅使用中继") { toggleRelay() }
       }
       Spacer()
-      Button(page == "启动 Windows 应用" ? (s.menu.state == .listing ? "取消" : "返回桌面") : "返回") { back() }
+      Button(
+        page == "启动 Windows 应用"
+          ? (s.menu.state == .listing || s.menu.state == .loaded ? "取消" : "返回桌面") : "返回"
+      ) { back() }
       if page == "麦克风" {
         Button(s.voiceAction, action: s.voiceCommand).disabled(s.mode != .control || !s.ready)
       }
@@ -695,30 +690,43 @@ struct DesktopOptions: View {
   }
   var body: some View {
     GeometryReader { geo in
-      let wide = geo.size.width > geo.size.height
+      let picker = page == "启动 Windows 应用" && s.menu.state == .loaded
+      let compactPicker = picker && geo.size.height < 300
+      let wide = !picker && geo.size.width > geo.size.height
       let width =
         wide ? min(geo.size.width * 0.5, max(300, min(420, geo.size.width * 0.36))) : geo.size.width
-      ZStack(alignment: page == "麦克风" ? .center : wide ? .trailing : .bottom) {
+      ZStack(alignment: picker || page == "麦克风" ? .center : wide ? .trailing : .bottom) {
         Color.black.opacity(page == "网络状态" ? 0.001 : 0.54).ignoresSafeArea().onTapGesture {
           close()
         }
         VStack(alignment: .leading, spacing: 0) {
-          Text(pageTitle).font(.system(size: 20, weight: .medium)).lineLimit(2).minimumScaleFactor(
-            0.8
-          )
-          .frame(height: 56)
-          ScrollView {
-            VStack(alignment: .leading, spacing: page == "外设" ? 4 : 0) {
-              contents
-              if !notice.isEmpty { Text(notice).font(.footnote) }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-          }.frame(maxHeight: .infinity)
-          footer
-        }.padding(.horizontal, 22).tile(4).padding(16)
+          if compactPicker {
+            HStack {
+              Text(pageTitle).font(.headline)
+              footer
+            }
+          } else {
+            Text(pageTitle).font(.system(size: 20, weight: .medium)).lineLimit(2)
+              .minimumScaleFactor(0.8)
+              .frame(height: 56)
+          }
+          if picker {
+            WindowsAppList(menu: s.menu, action: .launch { s.requestApps($0) })
+          } else {
+            ScrollView {
+              VStack(alignment: .leading, spacing: page == "外设" ? 4 : 0) {
+                contents
+                if !notice.isEmpty { Text(notice).font(.footnote) }
+              }.frame(maxWidth: .infinity, alignment: .leading)
+            }.frame(maxHeight: .infinity)
+          }
+          if !compactPicker { footer }
+        }.padding(.horizontal, 22).tile(4).padding(compactPicker ? 4 : 16)
           .frame(
             width: page == "麦克风" ? min(geo.size.width, 392) : width,
             height: page == "麦克风"
-              ? min(geo.size.height, 280) : wide ? geo.size.height : geo.size.height * 0.67)
+              ? min(geo.size.height, 280)
+              : wide || compactPicker ? geo.size.height : geo.size.height * (picker ? 0.8 : 0.67))
       }
     }.buttonStyle(.plain).foregroundStyle(Color.ink).font(.system(size: 16)).environment(
       \.colorScheme, .light
