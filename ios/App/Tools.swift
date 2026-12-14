@@ -591,22 +591,70 @@ struct UploadVersion {
       Task { [weak self] in self?.next() }
     }
   }
+  struct HistoryVisit {
+    let record: TransferRecord
+    var targetPath: String
+    let position: HistoryPosition
+    let browsing: Bool
+    let directory: Hbb_FileDirectory
+    let browser: DirectoryNavigation
+    let selected: Set<String>
+    let highlighted: String?
+  }
+  var historyVisit: HistoryVisit?
+  private var restoreVisit: HistoryVisit?
   var reveal: TransferRecord?
   var highlighted: String? {
     didSet {
       if let oldValue, highlighted != oldValue, notice == "已定位 · " + oldValue { notice = "" }
     }
   }
-  func locate(_ record: TransferRecord) {
-    guard record.upload, !occupied, pendingCount == 0 else { return }
-    guard !loadingDirectory else { return }
+  var canLocate: Bool { !occupied && pendingCount == 0 && !loadingDirectory && restoreVisit == nil }
+
+  @discardableResult
+  func locate(_ record: TransferRecord, position: HistoryPosition = HistoryPosition()) -> Bool {
+    guard record.upload, !record.path.isEmpty, canLocate else { return false }
+    historyVisit = HistoryVisit(record: record, targetPath: directory.path, position: position, browsing: browsing,
+      directory: directory, browser: browser, selected: selected, highlighted: highlighted)
     browsing = true
     selecting = false
     selected = []
     highlighted = nil
     reveal = record
     navigate(record.path, hidden: hidden || record.name.hasPrefix("."))
+    // Keep the original scroll position independent, even for a same-folder lookup.
+    browser.current = DirectoryNavigation.Visit(path: directory.path, hidden: hidden,
+      order: browser.current.order)
+    return true
   }
+
+  var backVisitsDirectory: Bool {
+    !loadingDirectory && !occupied && !browser.past.isEmpty
+      && historyVisit?.targetPath != directory.path
+  }
+
+  func returnToHistory() -> HistoryPosition? {
+    guard let visit = historyVisit else { return nil }
+    historyVisit = nil
+    highlighted = nil
+    browsing = visit.browsing
+    restoreVisit = visit
+    restoreHistoryDirectory()
+    return visit.position
+  }
+
+  // A download must finish against its original directory before we replace the listing.
+  private func restoreHistoryDirectory() {
+    guard let visit = restoreVisit, !loadingDirectory, !occupied, pendingCount == 0 else { return }
+    restoreVisit = nil
+    reveal = nil
+    browser = visit.browser
+    directory = visit.directory
+    selected = visit.selected
+    highlighted = visit.highlighted
+    if browsing && !directory.path.isEmpty { refresh() }
+  }
+
   var browsing = false {
     didSet { if !browsing { highlighted = nil } }
   }
@@ -770,6 +818,7 @@ struct UploadVersion {
     directory = d
     if first && receiveDirectoryPath == nil && canReceiveHere { receiveDirectoryPath = d.path }
     if let reveal {
+      historyVisit?.targetPath = d.path
       browser.current.query = ""
       browser.current.filterOpen = false
       if d.entries.contains(where: { $0.name == reveal.name }) {
@@ -873,6 +922,10 @@ struct UploadVersion {
     drainRefresh()
   }
   func drainRefresh() {
+    if restoreVisit != nil {
+      restoreHistoryDirectory()
+      return
+    }
     guard refreshAfterLoad, !loadingDirectory else { return }
     refreshAfterLoad = false
     if !directory.path.isEmpty { list(directory.path) }
@@ -958,7 +1011,10 @@ struct UploadVersion {
     matching = false
     temp = nil
     busy = false
-    if pendingCount == 0 { paused = false }
+    if pendingCount == 0 {
+      paused = false
+      restoreHistoryDirectory()
+    }
     overwrite = false
   }
   func next() {
@@ -1297,6 +1353,20 @@ struct UploadVersion {
         $0.sendConfirm.id = job
         $0.sendConfirm.offsetBlk = UInt32(progress)
       })
+  }
+}
+
+struct HistoryPosition {
+  var upload: Bool? = true
+  var fromQueue = false
+  var query = ""
+  var top: UUID?
+  var clipped: CGFloat = 0
+  var height: CGFloat = 0
+
+  func anchor(viewHeight: CGFloat) -> UnitPoint {
+    let range = viewHeight - height
+    return UnitPoint(x: 0.5, y: range > 0 ? -clipped / range : 0)
   }
 }
 

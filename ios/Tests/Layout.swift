@@ -468,6 +468,61 @@ final class Layout: XCTestCase {
     XCTAssertEqual(restored.contentOffset.y, 0, accuracy: 1)
   }
 
+  @MainActor func testSentHistoryRestoresScrollAfterLocate() async throws {
+    let window = UIWindow(
+      windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+    let files = Files()
+    files.directory.path = "/origin"
+    files.history = (1...48).map { n in
+      TransferRecord(id: UUID(), name: "demo-\(n).txt", path: "/target", upload: true,
+        size: 1024, date: Date(), folder: nil)
+    }
+    func list(_ view: UIView) -> UIScrollView? {
+      if let scroll = view as? UIScrollView, scroll.contentSize.height > 2000 { return scroll }
+      for child in view.subviews { if let scroll = list(child) { return scroll } }
+      return nil
+    }
+    let tracker = HistoryView.ScrollTracker()
+    window.rootViewController = UIHostingController(rootView: HistoryView(
+      files: files, upload: true, restored: HistoryPosition(query: "demo-"), tracker: tracker))
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true }
+    try await Task.sleep(for: .milliseconds(450))
+    let original = try XCTUnwrap(list(window))
+    original.setContentOffset(CGPoint(x: 0, y: 1783), animated: false)
+    try await Task.sleep(for: .milliseconds(350))
+    var position = tracker.position
+    position.query = "demo-"
+    position.fromQueue = true
+    XCTAssertGreaterThan(position.clipped, 0)
+    let top = try XCTUnwrap(position.top)
+    let record = try XCTUnwrap(files.history.first { $0.id == top })
+    XCTAssertTrue(files.locate(record, position: position))
+    try files.receiveDirectory(.with {
+      $0.path = record.path
+      $0.entries = [.with { $0.entryType = .file; $0.name = record.name }]
+    })
+    XCTAssertEqual(files.highlighted, record.name)
+    window.rootViewController = UIHostingController(rootView: Browser(files: files))
+    try await Task.sleep(for: .milliseconds(300))
+    let restored = try XCTUnwrap(files.returnToHistory())
+    let after = HistoryView.ScrollTracker()
+    window.rootViewController = UIHostingController(rootView: HistoryView(
+      files: files, upload: true, fromQueue: true, restored: restored, tracker: after))
+    try await Task.sleep(for: .milliseconds(650))
+    XCTAssertEqual(after.position.top, top)
+    XCTAssertEqual(after.position.clipped, position.clipped, accuracy: 1)
+    XCTAssertEqual(try XCTUnwrap(list(window)).contentOffset.y, 1783, accuracy: 1)
+    let queue = UIHostingController(rootView: TransferQueue(
+      files: files, history: true, sent: true, restored: restored))
+    window.rootViewController = queue
+    try await Task.sleep(for: .milliseconds(900))
+    let sheet = try XCTUnwrap(queue.presentedViewController)
+    let inQueue = try XCTUnwrap(list(sheet.view))
+    XCTAssertEqual(inQueue.contentOffset.y, 1783, accuracy: 2)
+    queue.dismiss(animated: false)
+  }
+
   @MainActor func testTerminalSidebarKeepsWebViewAndOutput() async throws {
     struct Host: View {
       let panel: Panel

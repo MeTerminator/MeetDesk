@@ -1809,6 +1809,60 @@ extension ClientTests {
     XCTAssertEqual(files.activeUpload, missing)
     files.cancel()
   }
+  @MainActor func testHistoryReturnRestoresFilteredQueueAndDirectory() throws {
+    let f = Files()
+    f.browsing = true
+    f.directory.path = "/origin"
+    f.browser.current = .init(path: "/origin", query: "old", filterOpen: true, hidden: true)
+    f.browser.current.position.top = "old.txt"
+    let record = TransferRecord(id: UUID(), name: "doc", path: "/target", upload: true,
+      size: 0, date: Date(), folder: nil)
+    let position = HistoryPosition(fromQueue: true, query: "tar", top: UUID(), clipped: 12, height: 80)
+    XCTAssertTrue(f.locate(record, position: position))
+    XCTAssertFalse(f.canLocate)
+    try f.receiveDirectory(.with { $0.path = "/target"; $0.entries = [.with { $0.name = "doc" }] })
+    XCTAssertFalse(f.backVisitsDirectory)
+    f.navigate("/target/sub")
+    try f.receiveDirectory(.with { $0.path = "/target/sub" })
+    XCTAssertTrue(f.backVisitsDirectory)
+    f.revisit(backward: true)
+    try f.receiveDirectory(.with { $0.path = "/target" })
+    XCTAssertFalse(f.backVisitsDirectory)
+    let restored = try XCTUnwrap(f.returnToHistory())
+    XCTAssertTrue(restored.fromQueue)
+    XCTAssertEqual(restored.query, "tar")
+    XCTAssertEqual(restored.top, position.top)
+    XCTAssertEqual(restored.anchor(viewHeight: 320).y, -0.05, accuracy: 0.0001)
+    XCTAssertEqual(f.directory.path, "/origin")
+    XCTAssertEqual(f.browser.current.position.top, "old.txt")
+    XCTAssertEqual(f.browser.current.query, "old")
+    XCTAssertTrue(f.browser.current.filterOpen)
+    XCTAssertTrue(f.browser.past.isEmpty && f.browser.future.isEmpty)
+    XCTAssertNil(f.returnToHistory())
+  }
+
+  @MainActor func testHistoryReturnDuringReadAndTransfer() throws {
+    let f = Files()
+    f.directory.path = "/before"
+    let record = TransferRecord(id: UUID(), name: "doc", path: "/target", upload: true,
+      size: 0, date: Date(), folder: nil)
+    XCTAssertTrue(f.locate(record))
+    XCTAssertNotNil(f.returnToHistory())
+    XCTAssertFalse(f.browsing)
+    try f.receiveDirectory(.with { $0.path = "/target" })
+    XCTAssertEqual(f.directory.path, "/before")
+    XCTAssertTrue(f.canLocate)
+    XCTAssertTrue(f.locate(record))
+    try f.receiveDirectory(.with { $0.path = "/target" })
+    f.download(.with { $0.name = "doc"; $0.size = 42 })
+    XCTAssertNotNil(f.returnToHistory())
+    XCTAssertEqual(f.transferPath, "/target")
+    f.cancel()
+    XCTAssertEqual(f.directory.path, "/before")
+    XCTAssertNil(f.highlighted)
+    XCTAssertTrue(f.canLocate)
+  }
+
   @MainActor func testLocateSentFileChecksDirectory() async throws {
     let f = Files()
     f.directory.path = "/before"

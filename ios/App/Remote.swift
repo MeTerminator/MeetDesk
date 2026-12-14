@@ -793,6 +793,7 @@ struct Browser: View {
     if purpose != .directory { sendFromPhone(purpose) }
   }
   @State var records = false
+  @State private var historyRestore: HistoryPosition?
   @State var editing = false
   @State var editPath = ""
   @State var deleting = false
@@ -1204,6 +1205,18 @@ struct Browser: View {
           Button {
             if details {
               details = false
+            } else if files.browsing && filter {
+              searchFocused = false
+              filter = false
+            } else if files.browsing && editingPath {
+              pathFocused = false
+              path = files.directory.path
+            } else if files.browsing && choosing == nil && files.backVisitsDirectory {
+              files.revisit(backward: true)
+            } else if files.browsing, let position = files.returnToHistory() {
+              historyRestore = position
+              direction = position.upload
+              if position.fromQueue { queue = true } else { records = true }
             } else if files.browsing {
               files.browsing = false
               choosing = nil
@@ -1290,10 +1303,8 @@ struct Browser: View {
           searchFocused = false
         }
       }
-      .onChange(of: files.reveal?.id) {
-        if files.reveal != nil {
-          query = ""
-          filter = false
+      .onChange(of: files.historyVisit?.record.id) {
+        if files.historyVisit != nil {
           selectedOnly = false
           queue = false
           records = false
@@ -1344,9 +1355,14 @@ struct Browser: View {
           showQueueAfterSelection = true
         }
       }
-      .sheet(isPresented: $queue) { TransferQueue(files: files) }
+      .sheet(isPresented: $queue, onDismiss: { historyRestore = nil }) {
+        TransferQueue(files: files, history: historyRestore?.fromQueue == true,
+          sent: historyRestore?.fromQueue == true, restored: historyRestore)
+      }
       .onChange(of: files.directory.path) { details = false }
-      .sheet(isPresented: $records) { HistoryView(files: files, upload: direction) }
+      .sheet(isPresented: $records, onDismiss: { historyRestore = nil }) {
+        HistoryView(files: files, upload: direction, restored: historyRestore)
+      }
       .fileImporter(
         isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true
       ) {
@@ -2362,17 +2378,20 @@ private func fileAmount(_ bytes: UInt64) -> String {
 private struct FileRecordPage<Content: View>: View {
   let files: Files
   let title: String
+  var compact = false
   @ViewBuilder var content: () -> Content
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      HStack {
-        Back()
-        Text("文件传输").font(.system(size: 22, weight: .bold))
-        Spacer()
-        Text(files.owner?.device.name ?? "").font(.system(size: 15))
+      if !compact {
+        HStack {
+          Back()
+          Text("文件传输").font(.system(size: 22, weight: .bold))
+          Spacer()
+          Text(files.owner?.device.name ?? "").font(.system(size: 15))
+        }
+        if let route = files.owner?.route, !route.isEmpty { Text(route).font(.system(size: 14)) }
+        Text(title).font(.system(size: 20)).padding(.top, 8).padding(.bottom, 12)
       }
-      if let route = files.owner?.route, !route.isEmpty { Text(route).font(.system(size: 14)) }
-      Text(title).font(.system(size: 20)).padding(.top, 8).padding(.bottom, 12)
       content()
     }.padding(.horizontal, 16).padding(.vertical, 10).pageStyle()
   }
@@ -2545,49 +2564,117 @@ private struct ReceivedActions: View {
 }
 
 struct HistoryView: View {
-  @State private var preview: URL?
-  @State private var query = ""
   let files: Files
-  var upload: Bool? = nil
-  var history: [TransferRecord] {
-    files.history.filter { (upload == nil || $0.upload == upload) && $0.matches(query) }
+  let upload: Bool?
+  let fromQueue: Bool
+  let restored: HistoryPosition?
+  @State private var preview: URL?
+  @State private var query: String
+  final class ScrollTracker {
+    var position = HistoryPosition()
+    var applied = false
   }
-  @Environment(\.dismiss) var dismiss
-  var body: some View {
-    FileRecordPage(files: files, title: upload.map { $0 ? "已发送" : "已接收" } ?? "传输记录") {
-      HStack {
-        Image(systemName: "magnifyingglass")
-        TextField("按文件名或路径筛选", text: $query).autocorrectionDisabled().textInputAutocapitalization(
-          .never)
-        if !query.isEmpty { Button("清除") { query = "" }.foregroundStyle(Color.accentMD) }
-      }.padding(.horizontal, 12).frame(height: 48).tile(10)
-      ScrollView {
-        LazyVStack(spacing: 8) {
-          ForEach(history) { item in
-            VStack(alignment: .leading, spacing: 6) {
-              Label(item.name, systemImage: item.upload ? "arrow.up.doc" : "arrow.down.doc").font(
-                .headline)
-              Text((item.upload ? "电脑目录 · " : "保存位置 · ") + item.location).lineLimit(1)
-                .truncationMode(
-                  .middle)
-              Text(
-                item.date.formatted() + " · "
-                  + fileAmount(item.size)
-              ).font(.caption).foregroundStyle(.secondary)
-              if item.upload {
-                Button("定位文件") {
-                  files.locate(item)
-                  dismiss()
-                }.foregroundStyle(Color.accentMD).disabled(files.occupied || files.pendingCount > 0)
-              } else {
-                ReceivedActions(record: item, preview: $preview)
-              }
-            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).tile(12)
-          }
+  @State private var tracker: ScrollTracker
+  @FocusState private var filtering: Bool
+  @Environment(\.verticalSizeClass) private var vertical
+  @Environment(\.dismiss) private var dismiss
+
+  init(files: Files, upload: Bool? = nil, fromQueue: Bool = false, restored: HistoryPosition? = nil,
+    tracker: ScrollTracker = ScrollTracker()) {
+    _tracker = State(initialValue: tracker)
+    self.files = files
+    self.upload = upload
+    self.fromQueue = fromQueue
+    self.restored = restored
+    _query = State(initialValue: restored?.query ?? "")
+  }
+
+  var search: some View {
+    HStack {
+      Image(systemName: "magnifyingglass")
+      TextField("按文件名或路径筛选", text: $query).autocorrectionDisabled()
+        .textInputAutocapitalization(.never).focused($filtering).submitLabel(.done)
+        .onSubmit { filtering = false }
+      if !query.isEmpty { Button("清除") { query = "" }.foregroundStyle(Color.accentMD) }
+    }.padding(.horizontal, 12).frame(height: 48).tile(10)
+  }
+
+  func row(_ item: TransferRecord) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Label(item.name, systemImage: item.upload ? "arrow.up.doc" : "arrow.down.doc").font(.headline)
+      Text(fileAmount(item.size) + " · " + item.date.formatted()).font(.caption).foregroundStyle(.secondary)
+      if !item.location.isEmpty {
+        Text((item.upload ? "电脑目录 · " : "保存位置 · ") + item.location).lineLimit(1)
+          .truncationMode(.middle)
+      }
+      if item.upload {
+        if item.path.isEmpty {
+          Text("此记录未保存文件位置").font(.footnote)
+        } else {
+          Button("定位文件") {
+            var position = tracker.position
+            position.upload = upload
+            position.fromQueue = fromQueue
+            position.query = query
+            if position.top == nil { position.top = item.id }
+            if files.locate(item, position: position) { dismiss() }
+          }.foregroundStyle(Color.accentMD).disabled(!files.canLocate)
         }
-      }.scrollDismissesKeyboard(.interactively).overlay {
-        if history.isEmpty {
-          ContentUnavailableView(query.isEmpty ? "暂无传输记录" : "没有匹配的传输记录", systemImage: "clock")
+      } else {
+        ReceivedActions(record: item, preview: $preview)
+      }
+    }.padding(12).frame(maxWidth: .infinity, alignment: .leading).tile(12)
+      .padding(.bottom, 8)
+      .onGeometryChange(for: CGRect?.self) { geometry in
+        let frame = geometry.frame(in: .scrollView)
+        return frame.minY <= 0.5 && frame.maxY > 0.5 ? frame : nil
+      } action: { frame in
+        if let frame {
+          tracker.position.top = item.id
+          tracker.position.clipped = max(0, -frame.minY)
+          tracker.position.height = frame.height
+        }
+      }
+  }
+
+  var body: some View {
+    let all = files.history.filter { upload == nil || $0.upload == upload }
+    let matches = all.filter { $0.matches(query) }
+    let compact = filtering && vertical == .compact
+    let title = upload.map { $0 ? "已发送" : "已接收" } ?? "传输记录"
+    return FileRecordPage(files: files, title: title, compact: compact) {
+      GeometryReader { geo in
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(spacing: 6))
+        layout {
+          if !all.isEmpty || !query.isEmpty {
+            search.frame(width: compact ? geo.size.width / 3 : nil)
+          }
+          GeometryReader { viewport in
+            ScrollViewReader { proxy in
+              ScrollView {
+                LazyVStack(spacing: 0) {
+                  ForEach(matches) { item in row(item).id(item.id) }
+                }
+              }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                .scrollDismissesKeyboard(.interactively)
+                .overlay {
+                  if matches.isEmpty {
+                    Text(all.isEmpty ? "暂无传输记录" : "没有匹配的传输记录").foregroundStyle(Color.muted)
+                  }
+                }
+                .onAppear {
+                  guard !tracker.applied else { return }
+                  tracker.applied = true
+                  if let restored, let id = restored.top, matches.contains(where: { $0.id == id }) {
+                    proxy.scrollTo(id, anchor: restored.anchor(viewHeight: viewport.size.height))
+                  }
+                }
+                .onChange(of: query) {
+                  tracker.position = HistoryPosition()
+                  if let first = matches.first { proxy.scrollTo(first.id, anchor: .top) }
+                }
+            }
+          }
         }
       }
       .quickLookPreview($preview)
@@ -2684,6 +2771,7 @@ struct TransferQueue: View {
   @State var cancel = false
   @State var history = false
   @State var sent = false
+  @State var restored: HistoryPosition? = nil
   var pausedDownload: Bool { files.paused && !files.busy && !files.downloads.isEmpty }
   var current: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -2784,7 +2872,9 @@ struct TransferQueue: View {
         }
       }
     }
-    .sheet(isPresented: $history) { HistoryView(files: files, upload: sent) }
+    .sheet(isPresented: $history, onDismiss: { restored = nil }) {
+      HistoryView(files: files, upload: sent, fromQueue: true, restored: restored)
+    }
     .overwritePrompt(files, enabled: true)
     .alert("取消当前文件及队列中所有待传文件？", isPresented: $cancel) {
       Button("全部取消", role: .destructive) { files.cancel() }
