@@ -211,6 +211,9 @@ def relay(read, send):
     attempts = {}
     offsets = {}
     upload = bytearray()
+    upload_id = None
+    upload_name = None
+    rejected_upload = False
     pasted = []
     mouse_masks = []
     clipboard_pause = None
@@ -308,21 +311,48 @@ def relay(read, send):
             put(m.Message(file_response=m.FileResponse(block=block)))
             if retry or path != "/test/pause.bin":
                 put(m.Message(file_response=m.FileResponse(done=m.FileTransferDone(id=confirm.id))))
+        if msg.file_action.HasField("cancel") and msg.file_action.cancel.id == upload_id:
+            assert upload_name in ("conflict.bin", "invalid.bin") and not upload
+            print("CANCEL", upload_name, flush=True)
+            upload_id = None
+        if msg.file_action.HasField("receive"):
+            assert upload_id is None, "next upload before previous completion"
+            upload_id = msg.file_action.receive.id
+            upload_name = msg.file_action.receive.files[0].name
+            upload.clear()
         if msg.file_response.HasField("digest"):
-            put(
-                m.Message(
-                    file_action=m.FileAction(
-                        send_confirm=m.FileTransferSendConfirmRequest(
-                            id=msg.file_response.digest.id, offset_blk=0
-                        )
-                    )
-                )
-            )
+            assert msg.file_response.digest.id == upload_id
+            confirm = m.FileTransferSendConfirmRequest(id=upload_id)
+            if upload_name == "conflict.bin":
+                put(m.Message(file_response=m.FileResponse(digest=m.FileTransferDigest(
+                    id=upload_id, is_upload=True))))
+                # A late confirm must not bypass the local overwrite prompt.
+                confirm.offset_blk = 0
+            elif upload_name == "invalid.bin":
+                confirm.file_num = 1
+                confirm.skip = True
+            elif upload_name in ("same.bin", "refused.bin"):
+                confirm.skip = True
+            else:
+                confirm.offset_blk = 0
+            put(m.Message(file_action=m.FileAction(send_confirm=confirm)))
         if msg.file_response.HasField("block"):
+            assert upload_name not in ("same.bin", "refused.bin", "conflict.bin", "invalid.bin")
+            assert msg.file_response.block.id == upload_id
             upload.extend(msg.file_response.block.data)
         if msg.file_response.HasField("done"):
-            assert upload == b"abc"
-            put(msg)
+            assert msg.file_response.done.id == upload_id
+            assert msg.file_response.done.file_num == 1
+            expected = b"" if upload_name in ("same.bin", "refused.bin") else b"abc"
+            assert upload == expected
+            print("UPLOAD", upload_name, len(upload), flush=True)
+            if upload_name == "refused.bin" and not rejected_upload:
+                rejected_upload = True
+                put(m.Message(file_response=m.FileResponse(
+                    error=m.FileTransferError(id=upload_id, error="主机未确认上传"))))
+            else:
+                put(msg)
+            upload_id = None
         if msg.terminal_action.HasField("data") and msg.terminal_action.data.data == b"\x03":
             reject_reconnect.add(grant["controller"])
             put(m.Message(misc=m.Misc(close_reason="测试连接中断")))

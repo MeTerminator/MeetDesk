@@ -1387,14 +1387,16 @@ struct UploadVersion {
       })
     stream()
   }
-  func stream() {
+  func stream(skipPayload: Bool = false) {
     guard let file, let owner, sending == nil else { return }
     let id = job
     let previous = owner.writer
     sending = Task {
       await previous?.value
       do {
-        while !Task.isCancelled {
+        // A matching file needs no blocks, but the host still waits for Done to
+        // release its write job and acknowledge the transfer.
+        while !skipPayload && !Task.isCancelled {
           while self.paused { try await Task.sleep(for: .milliseconds(100)) }
           try Task.checkCancellation()
           let block: Data
@@ -1411,6 +1413,7 @@ struct UploadVersion {
           progress += UInt64(block.count)
           if block.isEmpty { break }
         }
+        while self.paused { try await Task.sleep(for: .milliseconds(100)) }
         try Task.checkCancellation()
         try await owner.wire.send(
           Hbb_Message.with {
@@ -1424,11 +1427,12 @@ struct UploadVersion {
   }
   func handle(_ msg: Hbb_Message) throws {
     if case .sendConfirm(let c) = msg.fileAction.union, busy, upload, c.id == job {
-      if c.skip {
-        finishSkippedUpload()
-      } else {
-        stream()
+      guard sending == nil, !overwrite else { return }
+      guard c.fileNum == 0 else {
+        failed("文件序号无效", cancelRemote: true)
+        return
       }
+      stream(skipPayload: c.skip)
       return
     }
     switch msg.fileResponse.union {

@@ -144,6 +144,30 @@ final class Integration: XCTestCase {
         try await wait { !s.files.busy }
         XCTAssertEqual(s.files.notice, "已上传")
         try await wait { !s.files.loadingDirectory }
+        let sources = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: sources) }
+        let batch = try ["conflict.bin", "same.bin", "refused.bin", "invalid.bin", "fresh.bin"].map { name in
+          let source = sources.appending(path: name)
+          try Data("abc".utf8).write(to: source)
+          return source
+        }
+        let previousSent = s.files.sentCount
+        s.files.enqueueUploads(batch, to: "/test")
+        try await wait { s.files.overwrite }
+        XCTAssertEqual(s.files.filename, "conflict.bin")
+        XCTAssertNil(s.files.sending)
+        s.files.skipUpload(job: s.files.job)
+        try await wait { s.files.pendingCount == 0 && !s.files.loadingDirectory }
+        XCTAssertEqual(s.files.sentCount, previousSent + 2)
+        XCTAssertEqual(s.files.history.prefix(2).map(\.name), ["fresh.bin", "same.bin"])
+        XCTAssertEqual(s.files.failures.map(\.reason), ["主机未确认上传", "文件序号无效"])
+        s.files.retryFailed(try XCTUnwrap(s.files.failures.first))
+        try await wait { s.files.pendingCount == 0 && !s.files.loadingDirectory }
+        XCTAssertEqual(s.files.sentCount, previousSent + 3)
+        XCTAssertEqual(s.files.history.first?.name, "refused.bin")
+        XCTAssertEqual(s.files.history.first?.size, 3)
+        XCTAssertEqual(s.files.failures.map(\.reason), ["文件序号无效"])
         s.files.navigate("/unicode")
         try await wait { s.files.directory.path == "/unicode" }
         let entries = s.files.directory.entries
