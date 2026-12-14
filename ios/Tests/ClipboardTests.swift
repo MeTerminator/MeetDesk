@@ -169,6 +169,68 @@ import os
     try await test(connection, receive)
   }
 
+  func testAndroidClipboardOptOutWhileInputIsPaused() async throws {
+    let board = TestBoard()
+    let s = try makeSession(board)
+    s.peer.platform = "Android"
+    func permission(_ enabled: Bool) async throws {
+      try await s.handle(.with {
+        $0.misc.permissionInfo.permission = .keyboard
+        $0.misc.permissionInfo.enabled = enabled
+      })
+    }
+    try await withLoopback(s) { _, receive in
+      s.toggleClipboard()
+      try await receive(.with { $0.misc.option.disableClipboard = .no })
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      board.string = "queued"
+      s.pasteChanged()
+      s.configure()
+      var paused = s.options()
+      paused.disableClipboard = .yes
+      try await permission(false)
+      XCTAssertTrue(s.canConfigureClipboard)
+      XCTAssertFalse(s.canSyncClipboard)
+      XCTAssertEqual(s.options(), paused)
+      gate.cancel()
+      try await receive(.with { $0.misc.option = paused })
+      try await receive(.with { $0.misc.option.disableClipboard = .yes })
+      s.toggleClipboard()
+      XCTAssertFalse(s.clipboard)
+      try await permission(true)
+      board.string = "still private"
+      s.pasteChanged()
+      try await permission(false)
+      s.toggleClipboard()
+      XCTAssertTrue(s.clipboard)
+      XCTAssertFalse(s.canSyncClipboard)
+      board.string = "paused"
+      s.pasteChanged()
+      try await s.handle(.with { $0.clipboard.content = Data("ignored".utf8) })
+      XCTAssertEqual(board.string, "paused")
+      try await permission(true)
+      try await receive(.with { $0.misc.option.disableClipboard = .no })
+      s.pasteChanged()
+      board.string = "after"
+      s.pasteChanged()
+      try await receive(.with { $0.clipboard.content = Data("after".utf8) })
+    }
+  }
+
+  func testHostInputErrorIsVisibleAndKeepsLastConfirmedState() async throws {
+    let s = try makeSession(TestBoard())
+    defer { s.finish() }
+    try await s.handle(.with { $0.misc.backNotification.blockInputState = .blkOnSucceeded })
+    XCTAssertTrue(s.blocked)
+    try await s.handle(.with { $0.misc.backNotification.blockInputState = .blkOffFailed })
+    XCTAssertTrue(s.blocked)
+    XCTAssertEqual(s.hostControls.error, "被控端未能更改本地输入状态")
+    try await s.handle(.with { $0.misc.backNotification.blockInputState = .blkOffSucceeded })
+    XCTAssertFalse(s.blocked)
+  }
+
   func testClipboardWireAndQueuedCancellation() async throws {
     let board = TestBoard()
     board.string = "private"

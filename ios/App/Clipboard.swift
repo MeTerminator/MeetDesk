@@ -56,10 +56,11 @@ extension Session {
   }
 
   func toggleClipboard() {
-    guard ready, acceptsInput else { return }
+    guard canConfigureClipboard else { return }
     clipboard.toggle()
     clipSync.reset(active: canSyncClipboard)
-    post(.with { $0.misc.option.disableClipboard = clipboard ? .no : .yes })
+    // The permission handler restores the host subscription only if still opted in.
+    if inputAllowed { post(.with { $0.misc.option.disableClipboard = clipboard ? .no : .yes }) }
   }
 
   func pasteChanged() {

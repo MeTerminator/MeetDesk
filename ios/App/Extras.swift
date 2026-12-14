@@ -746,20 +746,35 @@ struct DesktopOptions: View {
   }
   @ViewBuilder var security: some View {
     row(s.clipboard ? "关闭文字剪贴板同步" : "同步文字剪贴板") {
+      guard s.canConfigureClipboard else { return }
       s.toggleClipboard()
+      close()
+    }.disabled(!s.canConfigureClipboard)
+    if !s.inputAllowed {
+      Text(s.clipboard ? "对方已关闭远程输入，文字剪贴板同步已暂停。恢复输入后将继续同步。"
+        : "对方已关闭远程输入。开启同步后，需等对方恢复输入才会生效。")
+        .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
     }
     row(s.autoLock ? "关闭断开后锁屏" : "断开后锁屏") {
       s.autoLock.toggle()
       s.post(.with { $0.misc.option.lockAfterSessionEnd = s.autoLock ? .yes : .no })
+      close()
     }
     row(s.blocked ? "恢复被控端本地输入" : "阻止被控端本地输入") {
       s.post(.with { $0.misc.option.blockInput = s.blocked ? .no : .yes })
+      close()
     }
     if let muted = s.hostControls.muted {
-      row(muted ? "恢复被控端声音" : "被控端静音") { s.toggleHostMute() }
+      row(muted ? "恢复被控端声音" : "被控端静音") {
+        s.toggleHostMute()
+        close()
+      }
     }
     if s.hostControls.curtain {
-      row(s.hostControls.privacy ? "关闭防窥模式" : "开启防窥模式") { virtual(-2, !s.hostControls.privacy) }
+      row(s.hostControls.privacy ? "关闭防窥模式" : "开启防窥模式") {
+        virtual(-2, !s.hostControls.privacy)
+        close()
+      }
     }
     if s.canUnlock { row("自动解锁") { selected = "自动解锁" } }
   }

@@ -391,6 +391,9 @@ private struct DesktopInputWrites {
   private(set) var inPip = false
   var controlEnabled: Bool { mode == .control && !commandOnly && inputAllowed && !inPip && !closed }
   var acceptsInput: Bool { controlEnabled && foreground && !covered }
+  var canConfigureClipboard: Bool {
+    ready && mode == .control && !commandOnly && !inPip && !closed && foreground && !covered
+  }
 
   private func suspendDesktopInput() {
     // Local capture and watch gestures also need cleanup in a view-only session.
@@ -658,7 +661,7 @@ private struct DesktopInputWrites {
         $0.showRemoteCursor = .no
         return
       }
-      $0.disableClipboard = mode == .control && clipboard ? .no : .yes
+      $0.disableClipboard = mode == .control && clipboard && inputAllowed ? .no : .yes
       $0.disableAudio = muted || !mode.desktop ? .yes : .no
       $0.showRemoteCursor = .yes
       $0.customFps = covered ? 5 : min(144, fps)
@@ -788,7 +791,13 @@ private struct DesktopInputWrites {
       if let clipGeneration, !canSyncClipboard || clipSync.generation != clipGeneration { return }
       if let voiceRequest, voiceRequest != voiceID { return }
       do {
-        try await wire.send(msg)
+        var outgoing = msg
+        if case .misc(let misc) = msg.union, case .option(let option) = misc.union,
+          option.disableClipboard == .no, !clipboard || !inputAllowed
+        {
+          outgoing.misc.option.disableClipboard = .yes
+        }
+        try await wire.send(outgoing)
         if let voiceRequest, case .audioFrame = msg.union { voiceFrameSent(voiceRequest) }
       } catch {
         if voiceRequest != nil { stopVoice(notify: false, reason: "麦克风通道已断开") }
@@ -969,6 +978,9 @@ private struct DesktopInputWrites {
             moon?.detachControllers()
           }
           inputAllowed = info.enabled
+          if clipboard {
+            post(.with { $0.misc.option.disableClipboard = info.enabled ? .no : .yes })
+          }
           if acceptsInput {
             refreshControllers()
           }
@@ -977,7 +989,8 @@ private struct DesktopInputWrites {
           switch note.blockInputState {
           case .blkOnSucceeded: blocked = true
           case .blkOffSucceeded: blocked = false
-          case .blkOnFailed, .blkOffFailed: status = "远端未能更改本地输入状态"
+          case .blkOnFailed, .blkOffFailed:
+            hostControls.error = "被控端未能更改本地输入状态"
           default: break
           }
         case .audioFormat(let f): audio.configure(f)

@@ -213,6 +213,7 @@ def relay(read, send):
     upload = bytearray()
     pasted = []
     mouse_masks = []
+    clipboard_pause = None
     while True:
         msg = get()
         print(mode, msg.WhichOneof("union"), flush=True)
@@ -220,6 +221,20 @@ def relay(read, send):
             assert not msg.HasField("key_event")
             assert not msg.HasField("mouse_event")
             assert not msg.HasField("pointer_device_event")
+        # The UI flow uses opt-in and a manual refresh to bracket a temporary input denial.
+        if mode == "control" and not windows:
+            if msg.misc.option.disable_clipboard == m.OptionMessage.No and clipboard_pause is None:
+                clipboard_pause = "requested"
+                put(m.Message(misc=m.Misc(permission_info=m.PermissionInfo(enabled=False))))
+            elif clipboard_pause == "requested" and msg.misc.option.disable_clipboard == m.OptionMessage.Yes:
+                clipboard_pause = "paused"
+            elif clipboard_pause == "paused" and msg.misc.refresh_video:
+                clipboard_pause = "finished"
+                put(m.Message(misc=m.Misc(permission_info=m.PermissionInfo(enabled=True))))
+                print("CLIPBOARD resumed input after opt-out", flush=True)
+            if clipboard_pause in ("paused", "finished"):
+                assert msg.misc.option.disable_clipboard != m.OptionMessage.No
+                assert not msg.HasField("clipboard")
         if msg.misc.HasField("meetdesk_start_menu_request"):
             assert windows and mode == "control"
             request = msg.misc.meetdesk_start_menu_request
