@@ -212,6 +212,7 @@ def relay(read, send):
     offsets = {}
     upload = bytearray()
     pasted = []
+    mouse_masks = []
     while True:
         msg = get()
         print(mode, msg.WhichOneof("union"), flush=True)
@@ -231,11 +232,17 @@ def relay(read, send):
             put(m.Message(misc=m.Misc(meetdesk_start_menu_reply=json.dumps(result))))
         if msg.HasField("mouse_event"):
             event = msg.mouse_event
+            mouse_masks.append(event.mask)
             print("MOUSE",event.mask,event.x,event.y,flush=True)
             if event.mask == 10:
                 put(m.Message(cursor_position=m.CursorPosition(x=event.x,y=event.y)))
         if msg.HasField("key_event"):
             event = msg.key_event
+            if event.seq == "check gestures":
+                # Direct drag, out-and-back trackpad drag, then one right click.
+                assert mouse_masks == [0, 9, 0, 10, 9, 0, 0, 10, 17, 18], mouse_masks
+                put(m.Message(cursor_position=m.CursorPosition(x=32, y=48)))
+                continue
             if event.seq and event.seq != "MeetDesk":
                 assert event.seq == "远程输入测试\nMeetDesk"
             put(m.Message(cursor_position=m.CursorPosition(x=64, y=48)))

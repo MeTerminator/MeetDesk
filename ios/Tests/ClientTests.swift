@@ -1428,6 +1428,42 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testQueuedTrackpadSamples() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    let pad = RemoteInput.Surface()
+    pad.s = s
+    s.surface = pad
+    pad.trackpad = true
+    pad.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+    pad.picture = CGSize(width: 400, height: 200)
+    let p = CGPoint(x: 10, y: 740)
+    let q = CGPoint(x: 50, y: 740)
+    func doubleDown(_ t: TimeInterval) {
+      pad.begin(p, timestamp: t)
+      pad.finishStroke(p, timestamp: t + 0.05)
+      pad.begin(p, timestamp: t + 0.1)
+    }
+    doubleDown(1)
+    pad.sample(p, timestamp: 1.2) { [p, q, p] }
+    XCTAssertTrue(pad.buttonHeld)
+    XCTAssertEqual(pad.last.x, 0.5, accuracy: 0.0001)
+    pad.finishStroke(p, timestamp: 1.25)
+    XCTAssertFalse(pad.buttonHeld)
+    doubleDown(2)
+    pad.sample(p, timestamp: 2.65) { [p] }
+    XCTAssertTrue(pad.buttonHeld)
+    pad.finishStroke(p, timestamp: 2.7)
+    XCTAssertFalse(pad.buttonHeld)
+    pad.begin(p, timestamp: 3)
+    pad.finishStroke(p, timestamp: 3.05)
+    pad.begin(p, timestamp: 4)
+    pad.stroke(q)
+    XCTAssertFalse(pad.buttonHeld, "Two distant taps in the event queue are not a double tap")
+    pad.finishStroke(q, timestamp: 4.1)
+    XCTAssertEqual(pad.last.x, 0.6, accuracy: 0.0001)
+  }
+
   @MainActor func testTrackpadSourceHandoff() async throws {
     let s = try padSession()
     let canvas = RemoteInput.Surface()

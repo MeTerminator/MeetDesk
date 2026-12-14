@@ -118,6 +118,19 @@ final class Integration: XCTestCase {
         if mode == .control {
           try await wait { s.cursor?.x == 79.0 / 127.0 }
           XCTAssertFalse(surface.buttonHeld)
+          surface.trackpad = true
+          surface.viewport = Viewport()
+          surface.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+          let p = CGPoint(x: 20, y: 40)
+          XCTAssertFalse(surface.rect.contains(p))
+          surface.begin(p, timestamp: 1)
+          surface.finishStroke(p, timestamp: 1.05)
+          surface.begin(p, timestamp: 1.1)
+          surface.finishStroke(p, timestamp: 1.2) { [CGPoint(x: 60, y: 40), p] }
+          surface.begin(p, timestamp: 2)
+          surface.finishStroke(p, timestamp: 2.55)
+          s.post(.with { $0.keyEvent.seq = "check gestures"; $0.keyEvent.press = true })
+          try await wait { s.cursor?.x == 32.0 / 127.0 }
         } else {
           XCTAssertNil(s.writer)
         }

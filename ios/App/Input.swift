@@ -86,6 +86,8 @@ struct RemoteInput: UIViewRepresentable {
       heldStroke = false, indirect = false
     private var holdTask: Task<Void, Never>?, tapTask: Task<Void, Never>?
     private var tapLocation = CGPoint.zero
+    private var tapEndedAt: TimeInterval = 0
+    private static let doubleTapMilliseconds = 300
     private weak var trackpadOwner: Surface?
     private var hoverPoint: CGPoint?
     private var main: Surface { small ? s?.surface ?? self : self }
@@ -321,8 +323,11 @@ struct RemoteInput: UIViewRepresentable {
       let pending = tapTask != nil
       tapTask?.cancel()
       tapTask = nil
-      second =
-        pending && !heldStroke && hypot(point.x - tapLocation.x, point.y - tapLocation.y) < 60
+      let interval = timestamp - tapEndedAt
+      let timely = tapEndedAt == 0 || timestamp == 0
+        || (0...Double(Self.doubleTapMilliseconds) / 1000).contains(interval)
+      second = pending && timely && !heldStroke
+        && hypot(point.x - tapLocation.x, point.y - tapLocation.y) < 60
       if pending && !second && !heldStroke { main.click(false, modifiers: tapModifiers) }
       guard !heldStroke else { return }
       holdTask = Task { [weak self] in
@@ -341,6 +346,9 @@ struct RemoteInput: UIViewRepresentable {
       main.button(false, down: true, source: source)
       moved = true
     }
+    private func outsideTap(_ point: CGPoint) -> Bool {
+      hypot(point.x - start.x, point.y - start.y) >= 6
+    }
     func stroke(_ point: CGPoint) {
       guard !consumed else { return }
       if watch {
@@ -348,7 +356,7 @@ struct RemoteInput: UIViewRepresentable {
         previous = point
         return
       }
-      if !moved && !indirect && !heldStroke && hypot(point.x - start.x, point.y - start.y) < 6 {
+      if !moved && !indirect && !heldStroke && !outsideTap(point) {
         return
       }
       holdTask?.cancel()
@@ -361,17 +369,27 @@ struct RemoteInput: UIViewRepresentable {
       }
       previous = point
     }
-    func finishStroke(_ point: CGPoint, timestamp: TimeInterval = 0) {
-      holdTask?.cancel()
-      if !consumed && !watch {
-        // A queued lift can arrive before the long-press task runs.
-        if second && relative && !moved && !indirect && startedAt > 0
-          && timestamp - startedAt >= 0.5
-        {
+    func sample(_ point: CGPoint, timestamp: TimeInterval, history: () -> [CGPoint]) {
+      guard !consumed else { return }
+      if relative && !watch && !moved && !heldStroke && !indirect {
+        // UIKit may batch an excursion and its return in one event. Replay only
+        // the first crossing to recognize a drag without flooding the host.
+        if let crossing = history().first(where: { outsideTap($0) }) {
+          stroke(crossing)
+        } else if !outsideTap(point), startedAt > 0, timestamp - startedAt >= 0.5 {
+          holdTask?.cancel()
           hold()
         }
-        if point != previous { stroke(point) }
-        if !moved && !heldStroke && !indirect {
+      }
+      if point != previous { stroke(point) }
+    }
+    func finishStroke(
+      _ point: CGPoint, timestamp: TimeInterval = 0, history: () -> [CGPoint] = { [] }
+    ) {
+      holdTask?.cancel()
+      if !consumed && !watch {
+        sample(point, timestamp: timestamp, history: history)
+        if !consumed && !moved && !heldStroke && !indirect {
           if !relative {
             pointer(0, normalize(point))
             click(false)
@@ -380,9 +398,10 @@ struct RemoteInput: UIViewRepresentable {
             main.click(false)
           } else {
             tapLocation = point
+            tapEndedAt = timestamp
             tapModifiers = main.mouseModifiers
             tapTask = Task { [weak self] in
-              try? await Task.sleep(for: .milliseconds(280))
+              try? await Task.sleep(for: .milliseconds(Self.doubleTapMilliseconds))
               guard !Task.isCancelled, let self else { return }
               self.tapTask = nil
               self.main.click(false, modifiers: self.tapModifiers)
@@ -470,9 +489,11 @@ struct RemoteInput: UIViewRepresentable {
       let touches = gestureTouches(touches, kind: 3)
       guard !touches.isEmpty else { return }
       for t in touches where fingers[t] != nil { fingers[t] = t.location(in: self) }
-      if fingers.count == 1, let p = fingers.values.first {
+      if fingers.count == 1, let t = touches.first, let p = fingers[t] {
         if watch && indirect, let event, !event.buttonMask.contains(.primary) { consumed = true }
-        stroke(p)
+        sample(p, timestamp: t.timestamp) {
+          event?.coalescedTouches(for: t)?.map { $0.location(in: self) } ?? []
+        }
         if indirect && !consumed && !watch, let mask = event?.buttonMask.rawValue, mask != 0 {
           updateButtons(source, mask: mask)
         }
@@ -486,7 +507,9 @@ struct RemoteInput: UIViewRepresentable {
       let touches = gestureTouches(touches, kind: 2)
       guard !touches.isEmpty else { return }
       if fingers.count == 1, let t = touches.first, fingers[t] != nil {
-        finishStroke(t.location(in: self), timestamp: t.timestamp)
+        finishStroke(t.location(in: self), timestamp: t.timestamp) {
+          event?.coalescedTouches(for: t)?.map { $0.location(in: self) } ?? []
+        }
       }
       for t in touches { fingers.removeValue(forKey: t) }
       // Lifting a third contact can leave a different pair. Do not scroll or
