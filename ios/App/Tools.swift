@@ -558,6 +558,7 @@ struct DownloadTarget: Sendable {
   var receiveDirectoryPath: String?
   private var uploadFolder: String?
   var loadingDirectory = false
+  private var refreshAfterLoad = false
   var canReceiveHere: Bool {
     !loadingDirectory && !directory.path.isEmpty && !(separator == "\\" && directory.path == "/")
   }
@@ -697,10 +698,13 @@ struct DownloadTarget: Sendable {
       throw Failure("无法确认原目录，请重新连接并选择目录")
     }
     loadingDirectory = false
+    defer { drainRefresh() }
     if busy || paused { return }
     recoveryTimeout?.cancel()
-    highlighted = nil
     guard confirmVisit(&d) else { return }
+    if let highlighted, !d.entries.contains(where: { $0.name == highlighted }) {
+      self.highlighted = nil
+    }
     if directory.path != d.path {
       selected = []
     } else if !selected.isEmpty {
@@ -712,7 +716,7 @@ struct DownloadTarget: Sendable {
     if let reveal {
       browser.current.query = ""
       browser.current.filterOpen = false
-      if d.path == reveal.path && d.entries.contains(where: { $0.name == reveal.name }) {
+      if d.entries.contains(where: { $0.name == reveal.name }) {
         highlighted = reveal.name
         notice = "已定位 · " + reveal.name
       } else {
@@ -795,7 +799,17 @@ struct DownloadTarget: Sendable {
         $0.readDir.includeHidden = includeHidden ?? hidden
       })
   }
-  func refresh() { list(directory.path) }
+  // ReadDir replies share id 0. Keep a single request in flight so a late
+  // transfer completion cannot replace the result of a navigation.
+  func refresh() {
+    refreshAfterLoad = true
+    drainRefresh()
+  }
+  func drainRefresh() {
+    guard refreshAfterLoad, !loadingDirectory else { return }
+    refreshAfterLoad = false
+    if !directory.path.isEmpty { list(directory.path) }
+  }
   func child(_ name: String, in folder: String? = nil) -> String {
     let path = folder ?? directory.path
     if separator == "\\", path == "/" { return name }

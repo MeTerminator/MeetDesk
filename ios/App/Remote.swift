@@ -728,6 +728,7 @@ struct Browser: View {
       files.browser.current.query = newValue
       files.browser.current.position.top = nil
       files.browser.current.position.index = 0
+      files.browser.current.position.clipped = 0
     }
   }
   @State var entry: Hbb_FileEntry?
@@ -855,7 +856,7 @@ struct Browser: View {
           go(Files.parentDirectory(files.directory.path, windows: files.separator == "\\"))
         } label: {
           Text("上级").mdButton()
-        }
+        }.disabled(files.directory.path.isEmpty)
         if choosing == nil {
           Button {
             uploadPath = files.directory.path
@@ -872,7 +873,7 @@ struct Browser: View {
               files.selecting = true
             } label: {
               Text("多选下载").mdButton()
-            }
+            }.disabled(!files.directory.entries.contains(where: DownloadSelection.eligible))
           }
           Button {
             filter = true
@@ -893,7 +894,9 @@ struct Browser: View {
           }
           Menu {
             Button("刷新目录") { files.refresh() }
-            Button("复制当前目录路径") { UIPasteboard.general.string = files.directory.path }
+            if files.canReceiveHere {
+              Button("复制当前目录路径") { UIPasteboard.general.string = files.directory.path }
+            }
             if choosing == nil {
               Button("全选匹配项") {
                 files.selecting = true
@@ -917,9 +920,15 @@ struct Browser: View {
               editing = true
             }
             .disabled(!confirmed || !files.canReceiveHere)
-            Toggle("显示隐藏项目", isOn: Binding(get: { files.hidden }, set: { value in
-              files.navigate(files.directory.path, hidden: value)
-            }))
+            Button(files.hidden ? "不显示隐藏项" : "显示隐藏项") {
+              files.navigate(files.directory.path, hidden: !files.hidden)
+            }
+            if choosing == nil {
+              Button("照片与视频") {
+                uploadPath = files.directory.path
+                pickMedia = true
+              }.disabled(!files.canReceiveHere)
+            }
           } label: {
             Text("更多操作").mdButton()
           }
@@ -1008,84 +1017,102 @@ struct Browser: View {
     let folderPath = files.directory.path
     let stored = files.browser.current.position
     let (top, index) = (stored.top, stored.index)
-    return ScrollViewReader { proxy in
-      ScrollView {
-        LazyVStack(spacing: 0) {
-          ForEach(rows, id: \.name) { e in
-            let located = files.highlighted == e.name
-            let manage = choosing == nil && e.canManage
-            HStack {
-              Button {
-                if folder(e) {
-                  go(e.browsePath(in: files.directory.path, separator: files.separator))
-                } else {
-                  files.download(e)
-                }
-              } label: {
-                HStack(spacing: 12) {
-                  Image(systemName: folder(e) ? "folder.fill" : "arrow.down.to.line")
-                    .foregroundStyle(folder(e) ? Color.accentMD : Color.muted)
-                  VStack(alignment: .leading, spacing: 3) {
-                    Text(e.name).font(.system(size: 16)).foregroundStyle(
-                      located ? Color.accentMD : Color.ink)
-                    let detail =
-                      folder(e)
-                      ? (e.entryType == .dirDrive ? "磁盘" : "文件夹")
-                      : "\(fileAmount(e.size)) · 点按保存到手机下载目录"
-                    Text((located ? "已定位 · " : "") + detail).font(.system(size: 13))
-                      .foregroundStyle(Color.muted)
-                  }
-                }.frame(maxWidth: .infinity, minHeight: 58, alignment: .leading).contentShape(
-                  Rectangle())
-              }.contextMenu { if manage { actions(e) } }
-              if manage {
+    let (clipped, height) = (stored.clipped, stored.height)
+    return GeometryReader { viewport in
+      ScrollViewReader { proxy in
+        ScrollView {
+          LazyVStack(spacing: 0) {
+            ForEach(rows, id: \.name) { e in
+              let located = files.highlighted == e.name
+              let manage = choosing == nil && e.canManage
+              HStack {
                 Button {
-                  entry = e
-                  details = true
+                  if folder(e) {
+                    go(e.browsePath(in: files.directory.path, separator: files.separator))
+                  } else {
+                    files.download(e)
+                  }
                 } label: {
-                  icon("device_tool_more", 24, .muted).frame(width: 48, height: 48)
-                }.accessibilityLabel(e.name + " · 更多操作")
-              }
-            }.padding(.horizontal, 10)
-              .background(files.highlighted == e.name ? Color.accentMD.opacity(0.14) : Color.clear)
-              .id(e.name)
-              .onGeometryChange(for: Bool.self) { geometry in
-                let frame = geometry.frame(in: .scrollView)
-                return frame.minY <= 0.5 && frame.maxY > 0.5
-              } action: { first in
-                guard first, folderPath == files.directory.path, !files.loadingDirectory,
-                  let index = rows.firstIndex(where: { $0.name == e.name }) else { return }
-                files.browser.current.position.top = e.name
-                files.browser.current.position.index = index
-              }
+                  HStack(spacing: 12) {
+                    Image(systemName: folder(e) ? "folder.fill" : "arrow.down.to.line")
+                      .foregroundStyle(folder(e) ? Color.accentMD : Color.muted)
+                    VStack(alignment: .leading, spacing: 3) {
+                      Text(e.name).font(.system(size: 16)).foregroundStyle(
+                        located ? Color.accentMD : Color.ink)
+                      let detail =
+                        folder(e)
+                        ? (e.entryType == .dirDrive ? "磁盘" : "文件夹")
+                        : "\(fileAmount(e.size)) · 点按保存到手机下载目录"
+                      Text((located ? "已定位 · " : "") + detail).font(.system(size: 13))
+                        .foregroundStyle(Color.muted)
+                    }
+                  }.frame(maxWidth: .infinity, minHeight: 58, alignment: .leading).contentShape(
+                    Rectangle())
+                }.contextMenu { if manage { actions(e) } }
+                if manage {
+                  Button {
+                    entry = e
+                    details = true
+                  } label: {
+                    icon("device_tool_more", 24, .muted).frame(width: 48, height: 48)
+                  }.accessibilityLabel(e.name + " · 更多操作")
+                }
+              }.padding(.horizontal, 10)
+                .background(files.highlighted == e.name ? Color.accentMD.opacity(0.14) : Color.clear)
+                .id(e.name)
+                .onGeometryChange(for: CGRect?.self) { geometry in
+                  let frame = geometry.frame(in: .scrollView)
+                  return frame.minY <= 0.5 && frame.maxY > 0.5 ? frame : nil
+                } action: { first in
+                  guard let first, folderPath == files.directory.path, !files.loadingDirectory else { return }
+                  if stored.top != e.name || !rows.indices.contains(stored.index)
+                    || rows[stored.index].name != e.name {
+                    guard let index = rows.firstIndex(where: { $0.name == e.name }) else { return }
+                    stored.top = e.name
+                    stored.index = index
+                  }
+                  stored.clipped = max(0, -first.minY)
+                  stored.height = first.height
+                }
+            }
           }
         }
-      }.id(folderPath)
-        .onChange(of: folderPath, initial: true) {
-          guard files.highlighted == nil, let name = top, !rows.isEmpty else { return }
-          let target = rows.contains(where: { $0.name == name }) ? name : rows[min(index, rows.count - 1)].name
-          proxy.scrollTo(target, anchor: .top)
+        .onChange(of: files.browser.current.order) {
+          if let first = rows.first { proxy.scrollTo(first.name, anchor: .top) }
         }
-        .disabled(files.occupied || !confirmed)
-        .opacity(confirmed ? 1 : 0)
-        .overlay {
-          if files.loadingDirectory {
-            ProgressView("正在读取目录")
-          } else if editingPath {
-            Text("点「前往」打开此路径").foregroundStyle(Color.muted)
-          } else if files.directory.path.isEmpty {
-            Text("目录读取失败，请输入路径重试").foregroundStyle(Color.muted)
-          } else if rows.isEmpty {
-            Text(
-              choosing != nil
-                ? (needle.isEmpty ? "没有子文件夹" : "没有匹配的子文件夹")
-                : (needle.isEmpty ? "目录为空" : "没有匹配「\(needle)」的文件或文件夹")
-            ).foregroundStyle(Color.muted)
+        .onChange(of: needle) {
+          if let first = rows.first { proxy.scrollTo(first.name, anchor: .top) }
+        }
+        .id(folderPath)
+          .onChange(of: folderPath, initial: true) {
+            guard files.highlighted == nil, let name = top, !rows.isEmpty else { return }
+            let target = rows.contains(where: { $0.name == name }) ? name : rows[min(index, rows.count - 1)].name
+            // SwiftUI aligns the same fractional point on the row and the viewport.
+            let range = viewport.size.height - height
+            let y = target == name && range > 0 ? -clipped / range : 0
+            proxy.scrollTo(target, anchor: UnitPoint(x: 0.5, y: y))
           }
-        }
-        .onChange(of: files.highlighted, initial: true) {
-          if let name = files.highlighted { proxy.scrollTo(name, anchor: .center) }
-        }
+          .disabled(files.occupied || !confirmed)
+          .opacity(confirmed ? 1 : 0)
+          .overlay {
+            if files.loadingDirectory {
+              ProgressView("正在读取目录")
+            } else if editingPath {
+              Text("点「前往」打开此路径").foregroundStyle(Color.muted)
+            } else if files.directory.path.isEmpty {
+              Text("目录读取失败，请输入路径重试").foregroundStyle(Color.muted)
+            } else if rows.isEmpty {
+              Text(
+                choosing != nil
+                  ? (needle.isEmpty ? "没有子文件夹" : "没有匹配的子文件夹")
+                  : (needle.isEmpty ? "目录为空" : "没有匹配「\(needle)」的文件或文件夹")
+              ).foregroundStyle(Color.muted)
+            }
+          }
+          .onChange(of: files.highlighted, initial: true) {
+            if let name = files.highlighted { proxy.scrollTo(name, anchor: .center) }
+          }
+      }
     }
   }
   var body: some View {
@@ -1136,11 +1163,11 @@ struct Browser: View {
       if details, let entry, entry.canManage {
         entryPage(entry)
       } else if files.browsing {
-        if !compactSearch { navigation }
+        if !compactSearch { navigation.disabled(loading) }
         let layout = compactSearch ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout())
         layout {
           if filter { searchBar }
-          directory.frame(maxWidth: .infinity)
+          directory.frame(maxWidth: .infinity).disabled(loading)
         }
         if let choosing, !compactSearch && !compactPath {
           Button {
@@ -1191,23 +1218,30 @@ struct Browser: View {
         isPresented: $pickMedia, selection: $media, maxSelectionCount: 30,
         matching: .any(of: [.images, .videos])
       )
-      .onChange(of: media) { _, items in
+      .task(id: media) {
+        let items = media
         guard !items.isEmpty else { return }
+        let destination = uploadPath
         loading = true
-        Task {
-          defer {
-            loading = false
-            media = []
-          }
-          do {
-            var urls = [URL]()
-            for item in items {
-              if let asset = try await item.loadTransferable(type: PickedMedia.self) {
-                urls.append(asset.url)
-              }
+        defer {
+          loading = false
+          media = []
+        }
+        var urls = [URL]()
+        do {
+          for item in items {
+            try Task.checkCancellation()
+            guard let asset = try await item.loadTransferable(type: PickedMedia.self) else {
+              throw Failure("照片或视频不可用")
             }
-            files.enqueueUploads(urls, to: uploadPath)
-          } catch { files.notice = error.localizedDescription }
+            urls.append(asset.url)
+          }
+          try Task.checkCancellation()
+          guard !files.occupied, files.pendingCount == 0 else { throw Failure("请等待当前传输完成") }
+          files.enqueueUploads(urls, to: destination)
+        } catch {
+          for url in urls { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+          if !Task.isCancelled { files.notice = error.localizedDescription }
         }
       }
       .sheet(

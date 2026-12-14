@@ -873,6 +873,37 @@ extension ClientTests {
     XCTAssertEqual(f.browser.past.first?.path, "/dir-7")
   }
 
+  @MainActor func testDirectoryRefreshCoalescesAcrossNavigation() throws {
+    let f = Files()
+    f.directory.path = "/old"
+    f.navigate("/next")
+    f.refresh()
+    f.refresh()
+    XCTAssertEqual(f.browser.pending?.target, "/next")
+    let next = Hbb_FileDirectory.with {
+      $0.path = "/next"
+      $0.entries = [.with { $0.name = "readme"; $0.entryType = .file }]
+    }
+    try f.receiveDirectory(next)
+    XCTAssertTrue(f.loadingDirectory)
+    XCTAssertNil(f.browser.pending)
+    XCTAssertEqual(f.directory.path, "/next")
+    f.highlighted = "readme"
+    try f.receiveDirectory(next)
+    XCTAssertFalse(f.loadingDirectory)
+    XCTAssertEqual(f.highlighted, "readme")
+    f.navigate("/missing")
+    f.refresh()
+    f.directoryError("denied")
+    XCTAssertTrue(f.loadingDirectory)
+    XCTAssertEqual(f.directory.path, "/next")
+    XCTAssertEqual(f.browser.past.map(\.path), ["/old"])
+    try f.receiveDirectory(.with { $0.path = "/next" })
+    XCTAssertNil(f.highlighted)
+    XCTAssertFalse(f.loadingDirectory)
+    XCTAssertEqual(f.notice, "denied")
+  }
+
   @MainActor func testAddressSelectionChecksParentAndHiddenStatus() throws {
     let owner = try padSession(.files)
     owner.peer.platform = "Windows"
@@ -1086,6 +1117,8 @@ extension ClientTests {
     }
     try f.receiveDirectory(d)
     XCTAssertNil(f.highlighted)
+    XCTAssertEqual(f.directory.path, "/before")
+    XCTAssertTrue(f.browser.past.isEmpty)
     f.locate(item)
     d.path = item.path
     try f.receiveDirectory(d)

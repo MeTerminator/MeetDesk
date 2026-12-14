@@ -5,6 +5,8 @@ struct DirectoryNavigation {
   final class Position {
     var top: String?
     var index = 0
+    var clipped: CGFloat = 0
+    var height: CGFloat = 0
   }
 
   struct Visit {
@@ -107,6 +109,7 @@ extension Files {
     browser.pending = nil
     reveal = nil
     loadingDirectory = false
+    drainRefresh()
   }
 
   // An absolute file path can produce an error first. Only a file in its confirmed
@@ -134,10 +137,11 @@ extension Files {
         directoryError(error)
         return false
       }
-    } else if request.direction != .open && !same(reply.path, request.target) {
+    } else if (request.direction != .open || reveal != nil) && !same(reply.path, request.target) {
       directoryError("无法确认目标目录")
       return false
     }
+    if !same(directory.path, reply.path) { highlighted = nil }
     browser.commit(reply.path)
     if let located {
       if located.isHidden || located.name.hasPrefix(".") { hidden = true }

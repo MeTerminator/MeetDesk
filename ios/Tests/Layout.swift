@@ -327,19 +327,31 @@ final class Layout: XCTestCase {
     }
     try await Task.sleep(for: .milliseconds(400))
     let scroll = try XCTUnwrap(list(window))
-    scroll.setContentOffset(CGPoint(x: 0, y: 1740), animated: false)
+    scroll.setContentOffset(CGPoint(x: 0, y: 1763), animated: false)
     try await Task.sleep(for: .milliseconds(400))
     let row = try XCTUnwrap(f.browser.current.position.top)
     XCTAssertGreaterThan(f.browser.current.position.index, 20)
+    XCTAssertGreaterThan(f.browser.current.position.clipped, 1)
     f.navigate("/other")
     try f.receiveDirectory(.with { $0.path = "/other" })
+    f.browser.current.order = .largest
+    f.browser.current.query = "other"
     try await Task.sleep(for: .milliseconds(300))
     f.revisit(backward: true)
     try f.receiveDirectory(original)
     try await Task.sleep(for: .milliseconds(450))
     XCTAssertEqual(f.browser.current.position.top, row)
     let restored = try XCTUnwrap(list(window))
-    XCTAssertEqual(restored.contentOffset.y, 1740, accuracy: 60)
+    XCTAssertEqual(restored.contentOffset.y, 1763, accuracy: 1)
+    f.browser.current.order = .descending
+    try await Task.sleep(for: .milliseconds(350))
+    XCTAssertEqual(restored.contentOffset.y, 0, accuracy: 1)
+    XCTAssertEqual(f.browser.current.position.top, "file-099")
+    restored.setContentOffset(CGPoint(x: 0, y: 980), animated: false)
+    try await Task.sleep(for: .milliseconds(200))
+    f.browser.current.query = "file-0"
+    try await Task.sleep(for: .milliseconds(350))
+    XCTAssertEqual(restored.contentOffset.y, 0, accuracy: 1)
   }
 
   @MainActor func testTerminalSidebarKeepsWebViewAndOutput() async throws {
