@@ -302,6 +302,7 @@ private struct ToolDrag: ViewModifier {
   }
 }
 struct MoreTools: View {
+  @Environment(\.dismiss) private var dismiss
   @Binding var order: [Tool]
   let scope: String, open: (Tool) -> Void
   @State var draft = [Tool]()
@@ -312,6 +313,9 @@ struct MoreTools: View {
   @State private var pageWidth: CGFloat = 0
   @ScaledMetric(relativeTo: .subheadline) private var rowFont: CGFloat = 15
   var editing: Bool { !draft.isEmpty }
+  private func back() {
+    if !Tool.cancelEdit(moving: &moving, draft: &draft) { dismiss() }
+  }
   func move(_ t: Tool, _ index: Int) {
     let keyboard = focused == t
     let spoken = spokenFocus == t
@@ -326,11 +330,11 @@ struct MoreTools: View {
     VStack(spacing: 8) {
       HStack(spacing: 12) {
         if editing {
-          Button("取消") { draft = [] }.font(.system(size: 14)).foregroundStyle(Color.accentMD).frame(
+          Button("取消", action: back).font(.system(size: 14)).foregroundStyle(Color.accentMD).frame(
             width: 52, height: 48
-          ).tile(24).accessibilityLabel("取消调整顺序")
+          ).tile(24).accessibilityLabel("取消调整顺序").keyboardShortcut(.cancelAction)
         } else {
-          Back().accessibilityLabel("返回设备详情")
+          Back().accessibilityLabel("返回设备详情").keyboardShortcut(.cancelAction)
         }
         Text("更多工具").font(.system(size: 19, weight: .bold))
         Spacer()
@@ -424,6 +428,7 @@ struct MoreTools: View {
       } action: {
         pageWidth = $0
       }
+      .accessibilityAction(.escape, back)
       .onChange(of: editing) {
         if !editing {
           dropTarget = nil

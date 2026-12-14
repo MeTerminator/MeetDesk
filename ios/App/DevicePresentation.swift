@@ -98,6 +98,16 @@ enum Tool: String, CaseIterable, Identifiable {
     draft.insert(item, at: index)
     return true
   }
+  // Escape closes the picker first, then discards the draft, then leaves More Tools.
+  static func cancelEdit(moving: inout Tool?, draft: inout [Tool]) -> Bool {
+    if moving != nil {
+      moving = nil
+      return true
+    }
+    guard !draft.isEmpty else { return false }
+    draft = []
+    return true
+  }
   static func position(_ index: Int) -> String {
     "第 \(index+1) 位 · " + (index < 3 ? "设备详情" : "更多工具")
   }

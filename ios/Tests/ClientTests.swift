@@ -3587,6 +3587,18 @@ extension ClientTests {
     XCTAssertFalse(DeviceLayout.validName(String(repeating: "e\u{301}", count: 33)))
   }
 
+  func testToolEscapeClosesOnlyTheCurrentLevel() {
+    var moving: Tool? = .tunnel
+    var draft = Tool.allCases
+    XCTAssertTrue(Tool.move(.tunnel, to: 2, in: &draft))
+    XCTAssertTrue(Tool.cancelEdit(moving: &moving, draft: &draft))
+    XCTAssertNil(moving)
+    XCTAssertEqual(draft[2], .tunnel)
+    XCTAssertTrue(Tool.cancelEdit(moving: &moving, draft: &draft))
+    XCTAssertTrue(draft.isEmpty)
+    XCTAssertFalse(Tool.cancelEdit(moving: &moving, draft: &draft))
+  }
+
   func testToolMovesAcrossShortcutBoundary() {
     var order = Tool.order("files,unknown,view,files")
     XCTAssertEqual(order, Tool.allCases)

@@ -135,8 +135,36 @@ final class Navigation: XCTestCase {
       tap("更多")
       tap("调整顺序")
       snap("order")
+      func placeTunnel(_ position: Int) {
+        tap("端口映射")
+        tap("第 \(position) 位")
+        XCTAssertTrue(app.buttons["第 1 位 · 设备详情"].waitForNonExistence(timeout: 4))
+        let tool = app.buttons["端口映射"].firstMatch
+        let moved = XCTNSPredicateExpectation(
+          predicate: NSPredicate { _, _ in
+            (tool.value as? String)?.hasPrefix("第 \(position) 位") == true
+          }, object: tool)
+        XCTAssertEqual(XCTWaiter.wait(for: [moved], timeout: 5), .completed)
+      }
+      placeTunnel(3)
+      tap("取消调整顺序")
+      XCTAssertTrue(app.buttons["调整顺序"].waitForExistence(timeout: 5))
+      tap("调整顺序")
+      XCTAssertTrue((app.buttons["端口映射"].value as? String)?.hasPrefix("第 4 位") == true)
+      placeTunnel(3)
       tap("保存")
       tap("返回")
+      XCTAssertTrue(app.buttons["端口映射"].waitForExistence(timeout: 5))
+      XCTAssertFalse(app.buttons["终端"].exists)
+      tap("返回")
+      tap("Fixture")
+      XCTAssertTrue(app.buttons["端口映射"].waitForExistence(timeout: 5))
+      tap("更多")
+      tap("调整顺序")
+      placeTunnel(4)
+      tap("保存")
+      tap("返回设备详情")
+      XCTAssertTrue(app.buttons["终端"].waitForExistence(timeout: 5))
       tap("文件传输")
       tap("从电脑下载", 15)
       snap("browse")
