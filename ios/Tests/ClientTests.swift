@@ -1092,3 +1092,51 @@ extension ClientTests {
     XCTAssertFalse(controls.receive("other", title: "", text: ""))
   }
 }
+
+extension ClientTests {
+  func testLoginRetryBoundToSavedServerAccountAndCertificate() throws {
+    let saved = Login(
+      server: "  https://example.invalid/base/// ", user: "  demo  ", password: "  spaces  ",
+      ca: Data([1, 2]))
+    let data = try JSONEncoder().encode(saved)
+    let form = saved.withoutPassword.normalized
+    XCTAssertEqual(form.server, "https://example.invalid/base")
+    XCTAssertEqual(form.user, "demo")
+    XCTAssertTrue(form.password.isEmpty)
+    XCTAssertEqual(try form.savedAttempt(data).password, "  spaces  ")
+    var changed = form
+    changed.server += "2"
+    XCTAssertThrowsError(try changed.savedAttempt(data))
+    changed = form
+    changed.ca = nil
+    XCTAssertThrowsError(try changed.savedAttempt(data))
+    changed = form
+    changed.user = "other"
+    XCTAssertThrowsError(try changed.savedAttempt(data))
+    changed = form
+    changed.password = "manual"
+    XCTAssertThrowsError(try changed.savedAttempt(data))
+    XCTAssertThrowsError(try form.savedAttempt(nil))
+    XCTAssertThrowsError(try form.savedAttempt(Data([0])))
+    XCTAssertThrowsError(try form.savedAttempt(JSONEncoder().encode(form)))
+  }
+  func testRememberPasswordAndFailedWriteCleanup() throws {
+    let login = Login(
+      server: "https://example.invalid", user: "fixture", password: "temporary", ca: Data([4]))
+    var stored: Data?
+    try login.persist(remember: true) { stored = $0 }
+    XCTAssertEqual(try login.withoutPassword.savedAttempt(stored), login)
+    try login.persist(remember: false) { stored = $0 }
+    XCTAssertEqual(
+      try JSONDecoder().decode(Login.self, from: XCTUnwrap(stored)), login.withoutPassword)
+    try login.persist(remember: true) { stored = $0 }
+    XCTAssertThrowsError(
+      try login.persist(remember: false) { value in
+        if value != nil { throw CocoaError(.fileWriteNoPermission) }
+        stored = value
+      })
+    XCTAssertNil(stored)
+    XCTAssertThrowsError(
+      try login.persist(remember: true) { _ in throw CocoaError(.fileWriteUnknown) })
+  }
+}

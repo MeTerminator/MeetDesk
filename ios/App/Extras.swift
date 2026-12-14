@@ -445,8 +445,10 @@ struct DesktopOptions: View {
       }.disabled(password.isEmpty)
       if Vault.get(s.unlockKey) != nil {
         row("关闭并清除") {
-          try? Vault.save(s.unlockKey, nil)
-          notice = "已关闭自动解锁"
+          do {
+            try Vault.save(s.unlockKey, nil)
+            notice = "已关闭自动解锁"
+          } catch { notice = "清除解锁密码失败" }
         }
       }
     case "外设":

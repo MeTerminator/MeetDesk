@@ -5,10 +5,6 @@ import UniformTypeIdentifiers
 @main struct MeetDeskApp: App {
   var body: some Scene { WindowGroup { Home().preferredColorScheme(.light) } }
 }
-struct Login: Codable {
-  var server = "", user = "", password = ""
-  var ca: Data?
-}
 extension Color {
   init(hex n: Int) {
     self.init(
@@ -108,6 +104,12 @@ struct Home: View {
   @State var account: Account?
   @State var busy = false
   @State var remember = false
+  @State var retrySaved = false
+  @State private var automatic = false
+  @State private var restored = false
+  @State private var refreshID: UUID?
+  private enum Field { case server, user, password }
+  @FocusState private var field: Field?
   @State var pick = false
   @State var profile = false
   @AppStorage("onlyOnline") var onlyOnline = false
@@ -133,14 +135,17 @@ struct Home: View {
       Group { if let account { dashboard(account) } else { signIn } }.pageStyle()
         .accessibilityHidden(session != nil)
     }.task {
-      guard restore, let data = Vault.get("login"),
-        let saved = try? JSONDecoder().decode(Login.self, from: data)
-      else { return }
-      login = saved
+      guard restore, !restored, account == nil else { return }
+      restored = true
+      guard let data = Vault.get("login") else { return }
+      guard let saved = try? JSONDecoder().decode(Login.self, from: data) else {
+        error = "请重新输入密码"
+        return
+      }
+      login = saved.withoutPassword.normalized
       if !saved.password.isEmpty {
         remember = true
-        await connect()
-        login.password = ""
+        await connect(usingSaved: true)
       }
     }
     .task(id: phase == .active && session == nil ? account.map(ObjectIdentifier.init) : nil) {
@@ -163,24 +168,41 @@ struct Home: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 0) {
         Text("MeetDesk").font(.system(size: 26, weight: .bold)).frame(height: 36)
-        Text("登录自托管账号服务").font(.system(size: 14)).frame(height: 22).padding(.top, 4).padding(
+        Text(busy ? (automatic ? "正在自动登录…" : "正在登录…") : "登录自托管账号服务").font(.system(size: 14)).frame(
+          height: 22
+        ).padding(.top, 4).padding(
           .bottom, 8)
         TextField(
           "账号服务地址",
           text: Binding(
             get: { login.server },
             set: {
-              if login.server != $0 { login.ca = nil }
+              if login.server != $0 {
+                login.ca = nil
+                retrySaved = false
+              }
               login.server = $0
             }), prompt: Text("账号服务地址").foregroundColor(.secondary)
-        ).keyboardType(.URL).mdField()
-        TextField("账号", text: $login.user, prompt: Text("账号").foregroundColor(.secondary))
-          .textContentType(.username).mdField()
-        SecureField("密码", text: $login.password, prompt: Text("密码").foregroundColor(.secondary))
-          .textContentType(.password).submitLabel(.go).onSubmit { Task { await connect() } }
-          .mdField()
+        ).keyboardType(.URL).focused($field, equals: .server).submitLabel(.next).onSubmit {
+          field = .user
+        }.mdField()
+        TextField("账号", text: credential(\.user), prompt: Text("账号").foregroundColor(.secondary))
+          .textContentType(.username).focused($field, equals: .user).submitLabel(.next).onSubmit {
+            field = .password
+          }.mdField()
+        SecureField(
+          "密码", text: credential(\.password), prompt: Text("密码").foregroundColor(.secondary)
+        )
+        .textContentType(.password).focused($field, equals: .password).submitLabel(.go).onSubmit {
+          Task { await connect() }
+        }
+        .mdField()
         Button {
           remember.toggle()
+          if !remember {
+            retrySaved = false
+            forgetPassword()
+          }
         } label: {
           HStack(spacing: 7) {
             Image(systemName: remember ? "checkmark.square.fill" : "square").font(.system(size: 20))
@@ -188,8 +210,16 @@ struct Home: View {
             Text("保存密码，下次自动登录").font(.system(size: 14))
           }.padding(.leading, 6).frame(height: 32)
         }
+        .accessibilityValue(remember ? "已选中" : "未选中")
         if !error.isEmpty {
           Text(error).foregroundStyle(.red).font(.footnote).padding(.vertical, 8)
+        }
+        if retrySaved && remember {
+          Button {
+            Task { await connect(usingSaved: true) }
+          } label: {
+            Text("使用已保存密码重试").mdButton()
+          }.padding(.top, 8)
         }
         Button {
           Task { await connect() }
@@ -197,6 +227,7 @@ struct Home: View {
           Text(busy ? "正在登录…" : "登录").mdButton(true)
         }
         Button {
+          retrySaved = false
           if login.ca == nil { pick = true } else { login.ca = nil }
         } label: {
           Text(login.ca == nil ? "选用私有 CA" : "移除私有 CA").mdButton().shadow(
@@ -220,30 +251,86 @@ struct Home: View {
         } catch { self.error = error.localizedDescription }
       }
   }
-  func connect() async {
-    guard !busy else { return }
-    guard !login.user.isEmpty, !login.password.isEmpty else {
-      error = "请填写账号和密码"
-      return
-    }
+  private func credential(_ key: WritableKeyPath<Login, String>) -> Binding<String> {
+    Binding(
+      get: { login[keyPath: key] },
+      set: {
+        retrySaved = false
+        login[keyPath: key] = $0
+      })
+  }
+
+  func forgetPassword() {
+    do {
+      if let data = Vault.get("login"),
+        let saved = try? JSONDecoder().decode(Login.self, from: data)
+      {
+        try saved.persist(remember: false) { try Vault.save("login", $0) }
+      } else {
+        try Vault.save("login", nil)
+      }
+    } catch { self.error = "清理本机登录密钥失败" }
+  }
+
+  func connect(usingSaved: Bool = false) async {
+    guard !busy, account == nil, !usingSaved || remember else { return }
+    retrySaved = false
+    field = nil
+    automatic = usingSaved
     busy = true
     error = ""
-    defer { busy = false }
+    defer {
+      busy = false
+      automatic = false
+    }
     do {
-      let next = try Account(login.server, ca: login.ca)
-      try await next.login(login.user, login.password, UIDevice.current.model)
-      var saved = login
-      if !remember { saved.password = "" }
-      try Vault.save("login", JSONEncoder().encode(saved))
-      login.password = ""
+      let attempt = usingSaved ? try login.savedAttempt(Vault.get("login")) : login.normalized
+      guard !attempt.user.isEmpty, !attempt.password.isEmpty else {
+        error = "请填写账号和密码"
+        return
+      }
+      let next = try Account(attempt.server, ca: attempt.ca)
+      try await next.login(attempt.user, attempt.password, UIDevice.current.model)
+      if Task.isCancelled {
+        Task { try? await next.call("POST", "logout") }
+        return
+      }
+      if !usingSaved {
+        do {
+          try attempt.persist(remember: remember) { try Vault.save("login", $0) }
+        } catch {
+          remember = false
+          deviceNotice = "已登录，但未能保存登录信息"
+        }
+      }
+      login = attempt.withoutPassword
       account = next
-    } catch { self.error = error.localizedDescription }
+    } catch {
+      guard !Task.isCancelled else { return }
+      self.error = error.localizedDescription
+      if usingSaved {
+        if error is LoginFailure {
+          remember = false
+          forgetPassword()
+        } else {
+          retrySaved = remember
+        }
+      }
+    }
   }
-  func refresh(_ account: Account) async {
+  func refresh(_ account: Account, afterEdit: Bool = false) async {
+    guard refreshID == nil || afterEdit else { return }
+    guard self.account === account, phase == .active, session == nil else { return }
+    let id = UUID()
+    refreshID = id
+    defer { if refreshID == id { refreshID = nil } }
     do {
       try await account.pulse()
+      guard !Task.isCancelled, refreshID == id, session == nil else { return }
       let list = try JSONDecoder().decode([Device].self, from: await account.call("GET", "devices"))
-      guard !Task.isCancelled, self.account === account else { return }
+      guard !Task.isCancelled, self.account === account, refreshID == id, session == nil,
+        phase == .active
+      else { return }
       devices = list.filter { $0.id != account.welcome?.deviceId }
       if session == nil, let id = path.first, let reason = DeviceGroups.unavailable(id, in: devices)
       {
@@ -252,7 +339,11 @@ struct Home: View {
       }
       error = ""
     } catch {
-      if !Task.isCancelled, self.account === account { self.error = error.localizedDescription }
+      if !Task.isCancelled, self.account === account, refreshID == id, session == nil,
+        phase == .active
+      {
+        self.error = error.localizedDescription
+      }
     }
   }
   func dashboard(_ a: Account) -> some View {
@@ -276,7 +367,7 @@ struct Home: View {
       .navigationDestination(for: String.self) { id in
         if let d = devices.first(where: { $0.id == id }) {
           DeviceDetails(
-            account: a, d: d, user: login.user, refresh: { await refresh(a) }
+            account: a, d: d, user: login.user, refresh: { await refresh(a, afterEdit: true) }
           ) { mode, launch in
             let s = Session(a, d, mode, relay)
             if mode == .tunnel { s.tunnel.remote = "" }
@@ -316,21 +407,37 @@ struct Home: View {
           Task { await refresh(a) }
         } label: {
           icon("device_refresh", 22).frame(width: 48, height: 48).tile(24)
-        }.accessibilityLabel("刷新")
+        }.accessibilityLabel("刷新设备列表").disabled(refreshID != nil)
       }
       HStack(spacing: 14) {
-        Image(systemName: "magnifyingglass").font(.system(size: 18, weight: .medium))
-          .foregroundStyle(.secondary)
+        Button {
+          searching = true
+          DispatchQueue.main.async {
+            guard searching, path.isEmpty, session == nil, !profile else { return }
+            UIApplication.shared.sendAction(
+              #selector(UIResponderStandardEditActions.selectAll(_:)), to: nil, from: nil, for: nil)
+          }
+        } label: {
+          Image(systemName: "magnifyingglass").font(.system(size: 18, weight: .medium))
+            .foregroundStyle(.secondary).frame(height: 44).contentShape(Rectangle())
+        }.accessibilityLabel("查找设备").keyboardShortcut("f", modifiers: .control)
+          .disabled(!path.isEmpty || session != nil)
         TextField(
           "查找设备名称或 ID", text: $query, prompt: Text("查找设备名称或 ID").foregroundColor(.secondary)
         ).font(.system(size: 18)).autocorrectionDisabled().textInputAutocapitalization(.never)
-          .focused($searching)
+          .focused($searching).submitLabel(.search).onSubmit { searching = false }
+          .onKeyPress(.escape, phases: .down) { event in
+            guard event.modifiers.isEmpty, !query.isEmpty else { return .ignored }
+            query = ""
+            return .handled
+          }
         if !query.isEmpty {
           Button {
             query = ""
           } label: {
             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-          }
+              .frame(width: 32, height: 44).contentShape(Rectangle())
+          }.accessibilityLabel("清空设备搜索")
         }
       }.padding(.horizontal, 22).frame(height: 48).tile().padding(.top, 8)
       ScrollView {
@@ -430,7 +537,10 @@ struct Home: View {
         }.tile()
         Button {
           login.password = ""
-          try? Vault.save("login", JSONEncoder().encode(login))
+          error = ""
+          forgetPassword()
+          retrySaved = false
+          refreshID = nil
           remember = false
           profile = false
           account = nil
@@ -440,7 +550,6 @@ struct Home: View {
           deviceNotice = ""
           path.removeAll()
           query = ""
-          error = ""
           Task { try? await a.call("POST", "logout") }
         } label: {
           Text("退出登录").font(.system(size: 15)).foregroundStyle(Color(hex: 0x93514f)).frame(

@@ -42,7 +42,10 @@ enum Vault {
   static func save(_ key: String, _ value: Data?) throws {
     var q = query(key)
     guard let value else {
-      SecItemDelete(q as CFDictionary)
+      let status = SecItemDelete(q as CFDictionary)
+      guard status == errSecSuccess || status == errSecItemNotFound else {
+        throw Failure("清理本机登录密钥失败")
+      }
       return
     }
     let fields =
@@ -98,7 +101,8 @@ final class Account {
   private(set) var welcome: Welcome?
   init(_ address: String, ca: Data?) throws {
     guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
-      url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+      url.scheme?.lowercased() == "https", url.host?.isEmpty == false, url.user == nil,
+      url.password == nil,
       url.query == nil, url.fragment == nil
     else { throw Failure("请输入 HTTPS 账号服务地址") }
     base = url.appending(path: "v1")
@@ -127,7 +131,9 @@ final class Account {
     case 200..<300:
       guard data.count <= 1_048_576 else { throw Failure("响应过大") }
       return data
-    case 401: throw Failure(path == "login" ? "账号或密码无效" : "登录已失效，请重新登录")
+    case 401:
+      if path == "login" { throw LoginFailure.invalidCredentials }
+      throw Failure("登录已失效，请重新登录")
     case 409: throw Failure("设备状态冲突，请检查共享状态及已有会话")
     default: throw Failure("账号服务返回 \(code)")
     }

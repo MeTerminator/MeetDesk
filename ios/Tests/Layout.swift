@@ -40,6 +40,11 @@ final class Layout: XCTestCase {
       ),
     ]
     try await capture("login", Home(restore: false))
+    try await capture(
+      "login-retry",
+      Home(
+        login: Login(server: "https://127.0.0.1:43781", user: "fixture"), remember: true,
+        retrySaved: true, error: "无法连接到服务器。", restore: false))
     try await capture("devices", Home(account: a, devices: list, restore: false))
     try await capture(
       "profile",
