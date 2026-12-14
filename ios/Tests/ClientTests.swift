@@ -106,6 +106,55 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testStreamOfferRetryAndStaleReply() throws {
+    let a = try Account("https://127.0.0.1", ca: nil)
+    let d = Device(
+      id: "abc", name: "test", platform: "windows", arch: "x64", online: true, sharing: true)
+    let s = Session(a, d, .control, false)
+    s.peer.meetdeskEmbeddedStream = true
+    s.ready = true
+    s.requestStream()
+    let initial = s.round
+    XCTAssertFalse(s.canRetryStream)
+    s.retryStreamPort()
+    s.retryStreamPort()
+    XCTAssertEqual(s.round, initial + 2)
+    s.retryStreamPort()
+    XCTAssertTrue(s.canRetryStream)
+    XCTAssertTrue(s.streamIssue.contains("端口"))
+    s.launch(.with { $0.id = s.round })
+    XCTAssertTrue(s.streamIssue.contains("端口"))
+    s.selectKernel(true)
+    XCTAssertEqual(s.round, initial + 3)
+    s.launch(.with { $0.id = initial })
+    XCTAssertFalse(s.canRetryStream)
+    s.selectKernel(false)
+    XCTAssertFalse(s.preferStream)
+    XCTAssertNil(s.streamPreparation)
+    s.secure = true
+    s.selectKernel(true)
+    XCTAssertFalse(s.preferStream)
+    s.secure = false
+    s.selectKernel(true)
+    s.screen.width = 1920
+    s.screen.height = 1080
+    s.changeResolution(
+      .with {
+        $0.width = 1920
+        $0.height = 1080
+      })
+    XCTAssertNil(s.resolutionTimeout)
+    s.changeResolution(
+      .with {
+        $0.width = 1280
+        $0.height = 720
+      })
+    XCTAssertNotNil(s.resolutionTimeout)
+    XCTAssertNil(s.streamPreparation)
+    s.finish()
+    XCTAssertNil(s.resolutionTimeout)
+    XCTAssertFalse(s.canRetryStream)
+  }
   @MainActor func testVideoPresetAndRateChanges() throws {
     let a = try Account("https://127.0.0.1", ca: nil)
     let d = Device(
@@ -1442,5 +1491,45 @@ extension ClientTests {
     XCTAssertEqual(plan.fps, 120)
     XCTAssertTrue(plan.choice(preset, screen: screen, streaming: true).contains("主机限 120 FPS"))
     XCTAssertTrue(plan.choice(preset, screen: screen, streaming: false).contains("生效 120 FPS"))
+  }
+}
+
+extension ClientTests {
+  func testStreamSequenceIgnoresLateAndDuplicateFrames() {
+    var sequence = StreamSequence()
+    for number: Int32 in [-4, -3, 0, -1, 0, 1] { sequence.record(number, host: 0, assembly: -1) }
+    XCTAssertEqual(
+      sequence.summary, "本次串流 · 收到 4 帧 · 解码前帧号缺口 2 帧\n最近 4 帧均值 · 主机处理 暂无数据 · 手机组帧 暂无数据")
+    var wrap = StreamSequence()
+    wrap.record(.max, host: 0, assembly: 0)
+    wrap.record(.min, host: 0, assembly: 0)
+    wrap.record(.max, host: 0, assembly: 0)
+    XCTAssertEqual(wrap.received, 2)
+    XCTAssertEqual(wrap.missing, 0)
+  }
+  func testStreamSequenceRecentTiming() {
+    var sequence = StreamSequence()
+    sequence.record(1, host: 900, assembly: 90000)
+    for number in 2...59 { sequence.record(Int32(number), host: 0, assembly: -1) }
+    sequence.record(60, host: 12, assembly: 0)
+    sequence.record(60, host: 900, assembly: 90000)
+    sequence.record(61, host: 24, assembly: 3000)
+    XCTAssertEqual(
+      sequence.summary, "本次串流 · 收到 61 帧 · 解码前帧号缺口 0 帧\n最近 60 帧均值 · 主机处理 1.8 ms · 手机组帧 1.5 ms")
+  }
+  func testStreamRecoveryRestartsDeadlineOnlyOnProgress() {
+    var watch = StreamWatchdog()
+    XCTAssertEqual(watch.check(received: 0, now: 0), .wait)
+    XCTAssertEqual(watch.check(received: 0, now: 5.99), .wait)
+    XCTAssertEqual(watch.check(received: 0, now: 6), .keyFrame)
+    XCTAssertEqual(watch.check(received: 0, now: 11), .wait)
+    XCTAssertEqual(watch.check(received: 2, now: 12), .wait)
+    XCTAssertEqual(watch.check(received: 2, now: 17.99), .wait)
+    XCTAssertEqual(watch.check(received: 2, now: 18), .keyFrame)
+    XCTAssertEqual(watch.check(received: 2, now: 23.99), .wait)
+    XCTAssertEqual(watch.check(received: 2, now: 24), .fallback)
+    XCTAssertTrue(StreamWatchdog.reason(-101).contains("完整视频帧"))
+    XCTAssertTrue(StreamWatchdog.reason(-104).contains("转换失败"))
+    XCTAssertTrue(StreamWatchdog.reason(-999).contains("-999"))
   }
 }

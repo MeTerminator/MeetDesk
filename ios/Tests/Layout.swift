@@ -97,6 +97,18 @@ final class Layout: XCTestCase {
           DesktopOptions(s: session, root: page, toggleRelay: {}, close: {})
         })
     }
+    session.peer.meetdeskEmbeddedStream = true
+    session.streamIssue = "Sunshine 视频中断，请求关键帧后仍未恢复"
+    session.streamFailed = true
+    try await capture(
+      "network-retry",
+      ZStack {
+        Color.black
+        DesktopOptions(s: session, root: "网络状态", toggleRelay: {}, close: {})
+      })
+    session.peer.meetdeskEmbeddedStream = false
+    session.streamIssue = ""
+    session.streamFailed = false
     try await capture("desktop", Desktop(s: session, exit: {}, switchRole: {}))
     try await capture("keyboard", Desktop(s: session, exit: {}, switchRole: {}, keyboard: true))
     try await capture("ops", Desktop(s: session, exit: {}, switchRole: {}, panel: true))

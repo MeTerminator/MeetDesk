@@ -6,7 +6,7 @@
 
 // All connection lifetimes are serialized by Moonlight.worker.
 static MDFrame sink;
-static void (^failure)(void);
+static void (^failure)(int);
 static int hevc, tenBit, fullChroma;
 static MDRumble motors;
 static void rumble(uint16_t player,uint16_t low,uint16_t high) {
@@ -15,7 +15,7 @@ static void rumble(uint16_t player,uint16_t low,uint16_t high) {
 void mdRequestIDR(void) { LiRequestIdrFrame(); }
 static void ended(int code) {
   if (failure)
-    failure();
+    failure(code);
 }
 static int setup(int format, int w, int h, int rate, void *ctx, int flags) {
   tenBit = (format & VIDEO_FORMAT_MASK_10BIT) != 0;
@@ -38,13 +38,18 @@ static int submit(PDECODE_UNIT unit) {
     memcpy(buf + n, e->data, e->length);
     n += e->length;
   }
-  int accepted = n == unit->fullLength && sink(buf, n, hevc, tenBit, fullChroma, unit->hdrActive);
+  int64_t assemblyUs = unit->enqueueTimeUs >= unit->receiveTimeUs
+                           ? (int64_t)(unit->enqueueTimeUs - unit->receiveTimeUs)
+                           : -1;
+  int accepted = n == unit->fullLength &&
+                 sink(buf, n, hevc, tenBit, fullChroma, unit->hdrActive,
+                      unit->frameNumber, unit->frameHostProcessingLatency, assemblyUs);
   free(buf);
   return accepted ? DR_OK : DR_NEED_IDR;
 }
 int mdStart(const char *version, const char *gfe, const char *url, int modes,
             int w, int h, int fps, int rate, int profile, const uint8_t *key,
-            const uint8_t *iv, MDFrame frame, MDRumble rumbleSink, void (^onEnd)(void)) {
+            const uint8_t *iv, MDFrame frame, MDRumble rumbleSink, void (^onEnd)(int)) {
   SERVER_INFORMATION host;
   STREAM_CONFIGURATION config;
   DECODER_RENDERER_CALLBACKS video;

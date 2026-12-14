@@ -18,12 +18,13 @@ CVPixelBufferRef annexDecode(VTDecompressionSessionRef session,
                              CMVideoFormatDescriptionRef format,
                              const uint8_t *bytes,
                              size_t size, OSStatus *result) CF_RETURNS_RETAINED;
-typedef int (^MDFrame)(const uint8_t *data, int len, int hevc, int tenBit, int fullChroma, int hdr);
+typedef int (^MDFrame)(const uint8_t *data, int len, int hevc, int tenBit, int fullChroma, int hdr,
+                       int32_t number, uint16_t hostTenthsMs, int64_t assemblyUs);
 typedef void (^MDRumble)(uint16_t player, uint16_t low, uint16_t high);
 void mdRequestIDR(void);
 int mdStart(const char *version, const char *gfe, const char *url, int modes,
             int w, int h, int fps, int rate, int profile, const uint8_t *key,
-            const uint8_t *iv, MDFrame frame, MDRumble rumble, void (^ended)(void));
+            const uint8_t *iv, MDFrame frame, MDRumble rumble, void (^ended)(int));
 void mdStop(int started);
 void mdInterrupt(void);
 void mdPad(short number, short active, int buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly,

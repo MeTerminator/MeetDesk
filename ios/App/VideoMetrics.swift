@@ -81,6 +81,7 @@ extension Session {
       lines.append("等待视频采样")
     }
     if streaming {
+      if let moon { lines.append(moon.frameSummary) }
       lines.append("Sunshine 码流色彩采样 " + (activeColor == .high444 ? "4:4:4" : "4:2:0"))
       lines.append(
         activeColor == .main10 ? (hostHDR ? "HDR10 · 主机 HDR" : "Main10 · 主机 SDR") : "标准（SDR）")
@@ -91,6 +92,7 @@ extension Session {
       lines.append("解码器 " + decoder)
     }
     if delay > 0 { lines.append("控制连接往返延迟 \(delay) ms") }
+    if !streamIssue.isEmpty { lines.append(streamIssue) }
     if !streamNote.isEmpty { lines.append(streamNote) }
     if !status.isEmpty && !["已连接", "Sunshine"].contains(status) { lines.append(status) }
     return lines.joined(separator: "\n")

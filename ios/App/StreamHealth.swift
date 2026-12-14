@@ -1,0 +1,73 @@
+import Foundation
+
+/// Frame numbers are unsigned counters on the wire, exposed as signed 32-bit values.
+struct StreamSequence: Sendable {
+  private struct Sample: Sendable {
+    let hostTenthsMS: UInt16
+    let assemblyUS: Int64
+  }
+  private var samples = [Sample]()
+  private var last: Int32?
+  private(set) var received: UInt64 = 0
+  private(set) var missing: UInt64 = 0
+
+  mutating func record(_ number: Int32, host: UInt16, assembly: Int64) {
+    if let last {
+      let step = number &- last
+      guard step > 0 else { return }
+      missing += UInt64(step - 1)
+    }
+    last = number
+    let sample = Sample(hostTenthsMS: host, assemblyUS: assembly)
+    if samples.count < 60 { samples.append(sample) } else { samples[Int(received % 60)] = sample }
+    received += 1
+  }
+
+  var summary: String {
+    let counts = "本次串流 · 收到 \(received) 帧 · 解码前帧号缺口 \(missing) 帧"
+    guard !samples.isEmpty else { return counts }
+    func mean(_ values: [Double]) -> String {
+      guard !values.isEmpty else { return "暂无数据" }
+      return String(
+        format: "%.1f ms", locale: Locale(identifier: "en_US_POSIX"),
+        values.reduce(0, +) / Double(values.count))
+    }
+    let host = mean(samples.compactMap { $0.hostTenthsMS > 0 ? Double($0.hostTenthsMS) / 10 : nil })
+    let assembly = mean(
+      samples.compactMap { $0.assemblyUS >= 0 ? Double($0.assemblyUS) / 1000 : nil })
+    return counts + "\n最近 \(samples.count) 帧均值 · 主机处理 \(host) · 手机组帧 \(assembly)"
+  }
+}
+
+struct StreamWatchdog {
+  enum Action { case wait, keyFrame, fallback }
+  private var observed: UInt64?
+  private var since: TimeInterval = 0
+  private var requested = false
+
+  mutating func check(received: UInt64, now: TimeInterval) -> Action {
+    if observed != received {
+      observed = received
+      since = now
+      requested = false
+    } else if now - since >= 6 {
+      if requested { return .fallback }
+      requested = true
+      since = now
+      return .keyFrame
+    }
+    return .wait
+  }
+
+  static func reason(_ code: Int32) -> String {
+    switch code {
+    case 0: return "串流主机已结束 Sunshine"
+    case -100: return "Sunshine 未收到视频数据"
+    case -101: return "Sunshine 未收到完整视频帧"
+    case -102: return "Sunshine 连接提前结束"
+    case -103: return "Sunshine 无法捕获受保护的画面"
+    case -104: return "Sunshine 主机画面转换失败"
+    default: return "Sunshine 连接已中断（\(code)）"
+    }
+  }
+}

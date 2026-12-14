@@ -213,6 +213,10 @@ struct WindowsText: Sequence, IteratorProtocol {
   @ObservationIgnored var metrics = VideoMetrics()
   let mapping = PadMapping()
   var streamPreparation: Task<Void, Never>?
+  var resolutionTimeout: Task<Void, Never>?
+  var streamIssue = ""
+  var streamFailed = false
+  var portRetries = 0
   var requestedHDR = false
   var activeColor = StreamColor.standard
   var streamColor = ""

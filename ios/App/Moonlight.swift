@@ -53,6 +53,9 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
   var stopped = false, native = false
   var task: Task<Void, Never>?, receiver: Task<Void, Never>?
   let stopSignal = DispatchSemaphore(value: 0)
+  private let sequence = OSAllocatedUnfairLock(initialState: StreamSequence())
+  var frameSummary: String { sequence.withLock { $0 }.summary }
+  private var monitor: Task<Void, Never>?
   let video = Video()
   var slots = ControllerSlots<ObjectIdentifier>()
   var pads = [Int: GCExtendedGamepad]()
@@ -76,6 +79,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
     if owner?.mapping.enabled != true { detachControllers() }
     task?.cancel()
     receiver?.cancel()
+    monitor?.cancel()
     http.invalidateAndCancel()
     for server in listeners { server.cancel() }
     for socket in sockets.values { socket.cancel() }
@@ -87,16 +91,37 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
     }
   }
   func fail(_ reason: String) {
-    guard !stopped else { return }
-    owner?.stopStream()
-    owner?.status = "已切回 RustDesk · " + reason
+    guard !stopped, let owner, owner.moon === self else { return }
+    owner.streamEnded(reason)
+  }
+  private func monitorFrames() {
+    guard !stopped, owner?.moon === self else { return }
+    monitor = Task { [weak self] in
+      var watchdog = StreamWatchdog()
+      while !Task.isCancelled {
+        guard let self, !self.stopped, self.owner?.moon === self else { return }
+        let count = self.sequence.withLock { $0.received }
+        switch watchdog.check(received: count, now: ProcessInfo.processInfo.systemUptime) {
+        case .wait: break
+        case .keyFrame: mdRequestIDR()
+        case .fallback:
+          self.fail("Sunshine 视频中断，请求关键帧后仍未恢复")
+          return
+        }
+        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+      }
+    }
   }
   func start() {
     task = Task {
       do {
         for offset in [-5, 21, 9, 10, 11] {
           try Task.checkCancellation()
-          try await listen(offset)
+          do { try await listen(offset) } catch NWError.posix(.EADDRINUSE) {
+            guard !stopped, let owner, owner.moon === self else { return }
+            owner.retryStreamPort()
+            return
+          }
         }
         try await launch()
       } catch { fail(error.localizedDescription) }
@@ -132,6 +157,9 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
         case .ready:
           waiting.withLock { $0 = false }
           cont.resume()
+        case .waiting(.posix(.EADDRINUSE)):
+          waiting.withLock { $0 = false }
+          cont.resume(throwing: NWError.posix(.EADDRINUSE))
         case .failed(let e):
           waiting.withLock { $0 = false }
           cont.resume(throwing: e)
@@ -288,6 +316,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
             if firstFrame {
               s.streaming = true
               s.status = "Sunshine"
+              s.streamIssue = ""
               s.post(.with { $0.misc.meetdeskEmbeddedActive = self.offer.id })
               self.attachController()
             }
@@ -308,14 +337,17 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
         }
       }
     }
+    let sequence = self.sequence
+    let termination = OSAllocatedUnfairLock<Int32?>(initialState: nil)
     native = true
     Self.worker.async { [weak self] in
       if signal.wait(timeout: .now()) == .success { return }
       let code = mdStart(
         version, info["GfeVersion"] ?? "", endpoint,
         modes, w, h, fps, rate, profile, key, iv,
-        { ptr, n, hevc, ten, full, hdr in
+        { ptr, n, hevc, ten, full, hdr, number, host, assembly in
           guard let ptr else { return 0 }
+          sequence.withLock { $0.record(number, host: host, assembly: assembly) }
           let color: StreamColor = ten != 0 ? .main10 : full != 0 ? .high444 : .standard
           if case .enqueued = producer.yield(
             (Data(bytes: ptr, count: Int(n)), hevc != 0, color, hdr != 0))
@@ -326,11 +358,23 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
         },
         { [weak self] player, low, high in
           Task { @MainActor in self?.rumble(Int(player), low, high) }
-        }, { signal.signal() })
-      if code == 0 { signal.wait() }
+        },
+        { reason in
+          termination.withLock { $0 = reason }
+          signal.signal()
+        })
+      if code == 0 {
+        Task { @MainActor in self?.monitorFrames() }
+        signal.wait()
+      }
       mdStop(code == 0 ? 1 : 0)
       producer.finish()
-      Task { @MainActor in self?.fail("串流连接结束") }
+      let reason =
+        termination.withLock { $0 }.map(StreamWatchdog.reason) ?? "Sunshine 启动失败（\(code)）"
+      Task { @MainActor in
+        self?.native = false
+        self?.fail(reason)
+      }
     }
     try await Task.sleep(for: .seconds(18))
     if !s.streaming { fail("等待画面超时") }

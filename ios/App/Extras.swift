@@ -207,15 +207,74 @@ extension Session {
   func refreshPicture() {
     if streaming { mdRequestIDR() } else { post(.with { $0.misc.refreshVideo = true }) }
   }
-  func requestStream() {
-    stopStream()
-    guard preferStream, !software, mode.desktop, peer.meetdeskEmbeddedStream, !secure, ready,
-      index >= 0
-    else {
+  var streamStartRequirement: String {
+    if !ready || !mode.desktop || closed || commandOnly || index < 0 { return "等待桌面会话就绪" }
+    if !peer.meetdeskEmbeddedStream { return "主机未提供 Sunshine" }
+    if secure { return "安全桌面使用 RustDesk" }
+    if software { return "请先将解码方式改为自动选择" }
+    return ""
+  }
+  var canRetryStream: Bool {
+    streamFailed && preferStream && streamStartRequirement.isEmpty
+  }
+  func selectKernel(_ enabled: Bool) {
+    if enabled {
+      guard !streaming, streamStartRequirement.isEmpty else { return }
+    } else if !preferStream {
       return
     }
-    round &+= 1
-    status = "正在协商 Sunshine"
+    preferStream = enabled
+    requestStream()
+  }
+  func requestStream() {
+    portRetries = 0
+    requestStreamOffer()
+  }
+  func retryStreamPort() {
+    guard portRetries < 2 else {
+      streamEnded("串流端口已被占用，请重试")
+      return
+    }
+    portRetries += 1
+    requestStreamOffer()
+  }
+  func streamEnded(_ reason: String) {
+    let resizing = resizeCheck != nil
+    let wasLive = streaming
+    stopStream()
+    guard !closed, ready, preferStream else { return }
+    if resizing {
+      requestStream()
+      return
+    }
+    streamFailed = true
+    streamIssue = reason.isEmpty ? "Sunshine 未连接" : reason
+    if !wasLive { post(.with { $0.misc.refreshVideo = true }) }
+  }
+  func changeResolution(_ size: Hbb_Resolution) {
+    guard mode == .control, ready, !closed, index >= 0 else { return }
+    if preferStream && (screen.width != size.width || screen.height != size.height) {
+      stopStream()
+      resolutionTimeout = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        guard let self, !self.closed, self.ready else { return }
+        self.requestStream()
+      }
+    }
+    post(
+      .with {
+        $0.misc.changeDisplayResolution.display = Int32(index)
+        $0.misc.changeDisplayResolution.resolution = size
+      })
+  }
+  private func requestStreamOffer() {
+    stopStream()
+    guard preferStream, streamStartRequirement.isEmpty else {
+      if secure { streamIssue = "Windows 安全桌面 · 由 RustDesk 显示" }
+      return
+    }
+    round = round == .max ? 1 : round + 1
+    streamIssue = "正在启动 Sunshine"
     let id = round
     let screen =
       surface?.window?.screen
@@ -230,6 +289,9 @@ extension Session {
       self.requestedHDR = supported
       if self.hdr && !supported { self.streamNote = displayHDR ? "本机解码器不支持 HDR10" : "当前显示屏不支持 HDR" }
       self.sendStreamRequest()
+      do { try await Task.sleep(for: .seconds(20)) } catch { return }
+      guard self.round == id, self.moon == nil, !self.closed else { return }
+      self.streamEnded("等待 Sunshine 串流授权超时")
     }
   }
   private func sendStreamRequest() {
@@ -244,6 +306,10 @@ extension Session {
     post(.with { $0.misc.meetdeskEmbeddedRequest = request })
   }
   func stopStream() {
+    resolutionTimeout?.cancel()
+    resolutionTimeout = nil
+    streamFailed = false
+    streamIssue = ""
     resizeCheck?.cancel()
     resizeCheck = nil
     streamPreparation?.cancel()
@@ -256,19 +322,22 @@ extension Session {
     hostHDR = false
     streamNote = ""
     if streaming {
+      if status == "Sunshine" { status = "已连接" }
       streaming = false
       post(.with { $0.misc.meetdeskEmbeddedActive = 0 })
       post(.with { $0.misc.refreshVideo = true })
     }
   }
   func launch(_ offer: Hbb_MeetdeskStreamOffer) {
-    guard offer.id == round, round != 0, preferStream, !software, ready, !closed, !secure,
-      moon == nil
+    guard offer.id == round, round != 0, preferStream, streamStartRequirement.isEmpty,
+      moon == nil, streamPreparation != nil
     else { return }
+    streamPreparation?.cancel()
+    streamPreparation = nil
     do {
       moon = try Moonlight(self, offer)
       moon?.start()
-    } catch { status = error.localizedDescription }
+    } catch { streamEnded(error.localizedDescription) }
   }
   var liveProfile: Hbb_MeetdeskStreamProfile {
     let reduce = covered && peer.meetdeskLiveDisplay && streamRate >= minLiveRate
@@ -308,6 +377,10 @@ struct DesktopOptions: View {
     switch page {
     case "自定义码率": return rateTitle + " · 当前 " + currentRate
     case "输入自定义码率": return rateTitle + " · 0.5–500 Mbps"
+    case "串流内核":
+      let kernel = s.streaming ? "Sunshine" : "RustDesk"
+      let detail = !s.streamIssue.isEmpty ? s.streamIssue : s.streamStartRequirement
+      return detail.isEmpty ? kernel : kernel + " · " + detail
     case "HDR": return "Sunshine 动态范围"
     default: return page
     }
@@ -379,16 +452,15 @@ struct DesktopOptions: View {
         }
       }
     case "串流内核":
-      row("使用 RustDesk", !s.streaming) {
-        s.preferStream = false
-        s.requestStream()
+      row("使用 RustDesk", !s.preferStream) {
+        s.selectKernel(false)
         back()
       }
-      row(s.peer.meetdeskEmbeddedStream ? "连接 Sunshine" : "连接 Sunshine · 主机未提供", s.streaming) {
-        s.preferStream = true
-        s.requestStream()
+      let reason = s.streamStartRequirement
+      row(reason.isEmpty ? "连接 Sunshine" : "连接 Sunshine · " + reason, s.streaming) {
+        s.selectKernel(true)
         back()
-      }.disabled(!s.peer.meetdeskEmbeddedStream || s.software)
+      }.disabled(!reason.isEmpty)
     case "自定义码率":
       ForEach(VideoRate.options.indices, id: \.self) { i in
         let item = VideoRate.options[i]
@@ -449,16 +521,13 @@ struct DesktopOptions: View {
         }.disabled(!s.peer.meetdeskEmbeddedStream)
       }
     case "分辨率":
-      if s.peer.resolutions.resolutions.isEmpty { Text("主机没有报告可切换的分辨率") }
+      if s.peer.resolutions.resolutions.isEmpty {
+        Text("当前 \(s.screen.width) × \(s.screen.height)，主机没有报告可切换的分辨率")
+      }
       ForEach(s.peer.resolutions.resolutions.indices, id: \.self) { i in
         let r = s.peer.resolutions.resolutions[i]
         row("\(r.width) × \(r.height)", r.width == s.screen.width && r.height == s.screen.height) {
-          s.stopStream()
-          s.post(
-            .with {
-              $0.misc.changeDisplayResolution.display = Int32(s.index)
-              $0.misc.changeDisplayResolution.resolution = r
-            })
+          s.changeResolution(r)
           back()
         }
       }
@@ -579,9 +648,7 @@ struct DesktopOptions: View {
           .disabled(VideoRate.parse(rate) == nil).opacity(VideoRate.parse(rate) == nil ? 0.4 : 1)
       }
       if page == "网络状态" {
-        if s.peer.meetdeskEmbeddedStream && !s.streaming && s.moon == nil && s.preferStream
-          && !s.software && !s.secure
-        {
+        if s.canRetryStream {
           Button("重试 Sunshine") { s.requestStream() }
         } else {
           Button("关闭") { close() }
