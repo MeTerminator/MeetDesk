@@ -39,7 +39,7 @@ struct SessionView: View {
     _session = State(initialValue: session)
 
   }
-  func retry(toggleRelay: Bool = false) {
+  func retry(toggleRelay: Bool = false, files: Files.Retry = .browse) {
     let old = session
     if toggleRelay { old.finish() }
     let next = Session(
@@ -57,7 +57,7 @@ struct SessionView: View {
     next.tunnel.host = old.tunnel.host
     next.tunnel.remote = old.tunnel.remote
     next.tunnel.local = old.tunnel.local
-    next.files.initial = old.files.directory.path
+    if old.mode == .files { next.files.reconnect(from: old.files, choice: files) }
     session = next
   }
   @Environment(\.dismiss) var dismiss
@@ -85,6 +85,17 @@ struct SessionView: View {
           } description: {
             Text(reason)
           } actions: {
+            if session.mode == .files {
+              let files = session.files
+              if !files.downloads.isEmpty {
+                Button("重选未完成下载 · \(files.downloads.count) 项") { retry(files: .downloads) }
+                  .buttonStyle(.borderedProminent)
+              }
+              if !files.uploads.isEmpty {
+                Button("重试未完成上传 · \(files.uploads.count) 项") { retry(files: .uploads) }.buttonStyle(
+                  .borderedProminent)
+              }
+            }
             Button("重新连接") { retry() }.buttonStyle(.borderedProminent)
           }
         } else if !started && session.mode == .tunnel {
@@ -581,43 +592,42 @@ struct Browser: View {
   @Bindable var files: Files
   @State var importing = false
   @State var records = false
-  @State var selected = Set<String>()
   @State var editing = false
   @State var deleting = false
   @State var name = ""
   @State var query = ""
   @State var entry: Hbb_FileEntry?
   func toggle(_ e: Hbb_FileEntry) {
-    if !selected.insert(e.name).inserted { selected.remove(e.name) }
+    if !files.selected.insert(e.name).inserted { files.selected.remove(e.name) }
   }
   func folder(_ e: Hbb_FileEntry) -> Bool { [.dir, .dirDrive, .dirLink].contains(e.entryType) }
   @Environment(\.dismiss) var dismiss
   var exit: (() -> Void)? = nil
-  @State var browsing = false
   @State var queue = false
   @State var details = false
   @State var selectedOnly = false
   @State var filter = false
-  @State var selecting = false
   @State var path = ""
-  @State var past = [String]()
-  @State var future = [String]()
   @State var sort = 0
   @State var direction: Bool?
   @State var media = [PhotosPickerItem]()
   @State var loading = false
+  @State var confirmExit = false
+  func leave() { if let exit { exit() } else { dismiss() } }
   func go(_ target: String) {
     if target != files.directory.path {
-      past.append(files.directory.path)
-      future = []
+      files.past.append(files.directory.path)
+      files.future = []
     }
     files.list(target)
   }
   func download() {
-    files.downloads = files.directory.entries.filter { selected.contains($0.name) && !folder($0) }
-    selected = []
+    files.downloads = files.directory.entries.filter {
+      files.selected.contains($0.name) && !folder($0)
+    }
+    files.selected = []
     selectedOnly = false
-    selecting = false
+    files.selecting = false
     files.next()
   }
   func item(_ title: String, _ asset: String) -> some View {
@@ -649,7 +659,7 @@ struct Browser: View {
             item("发送文件", "send_document")
           }
           Button {
-            browsing = true
+            files.browsing = true
           } label: {
             item("从电脑下载", "download_to_phone")
           }
@@ -657,7 +667,7 @@ struct Browser: View {
         Text("传输记录").font(.system(size: 17)).frame(maxWidth: .infinity, alignment: .leading)
           .padding(.top, 18)
         VStack(spacing: 1) {
-          record("传输中 · \((files.busy ? 1:0)+files.uploads.count+files.downloads.count)") {
+          record("传输中 · \(files.pendingCount)") {
             queue = true
           }
           record("已接收 · \(files.history.filter{!$0.upload}.count)") {
@@ -670,13 +680,13 @@ struct Browser: View {
           }
         }
       }
-      record("电脑接收目录  ·  " + files.directory.path) { browsing = true }
+      record("电脑接收目录  ·  " + files.directory.path) { files.browsing = true }
     }
   }
   var indexes: [Int] {
     let entries = files.directory.entries
     return entries.indices.filter {
-      (!selectedOnly || selected.contains(entries[$0].name))
+      (!selectedOnly || files.selected.contains(entries[$0].name))
         && (query.isEmpty || entries[$0].name.localizedCaseInsensitiveContains(query))
     }.sorted {
       let a = entries[$0]
@@ -695,16 +705,16 @@ struct Browser: View {
         .mdField().onSubmit { go(path) }
       HStack(spacing: 1) {
         Button {
-          if let old = past.popLast() {
-            future.append(files.directory.path)
+          if let old = files.past.popLast() {
+            files.future.append(files.directory.path)
             files.list(old)
           }
         } label: {
           Text("后退").mdButton()
         }
         Button {
-          if let next = future.popLast() {
-            past.append(files.directory.path)
+          if let next = files.future.popLast() {
+            files.past.append(files.directory.path)
             files.list(next)
           }
         } label: {
@@ -716,8 +726,8 @@ struct Browser: View {
           Text("前往").mdButton()
         }
         Button {
-          past.append(files.directory.path)
-          future = []
+          files.past.append(files.directory.path)
+          files.future = []
           files.parent()
         } label: {
           Text("上级").mdButton()
@@ -730,9 +740,15 @@ struct Browser: View {
       }
       HStack(spacing: 1) {
         Button {
-          if selecting && !selected.isEmpty { download() } else { selecting.toggle() }
+          if files.selecting && !files.selected.isEmpty {
+            download()
+          } else {
+            files.selecting.toggle()
+          }
         } label: {
-          Text(selecting ? selected.isEmpty ? "取消" : "下载 \(selected.count)" : "多选下载").mdButton()
+          Text(
+            files.selecting ? files.selected.isEmpty ? "取消" : "下载 \(files.selected.count)" : "多选下载"
+          ).mdButton()
         }
         Button {
           filter.toggle()
@@ -755,14 +771,14 @@ struct Browser: View {
           Button("刷新目录") { files.refresh() }
           Button("复制当前目录路径") { UIPasteboard.general.string = files.directory.path }
           Button("全选匹配项") {
-            selecting = true
-            selected.formUnion(
+            files.selecting = true
+            files.selected.formUnion(
               indexes.map { files.directory.entries[$0] }.filter { !folder($0) }.map(\.name))
           }
           Button("取消全选") {
-            selected = []
+            files.selected = []
             selectedOnly = false
-            selecting = false
+            files.selecting = false
           }
           Toggle("只看已选", isOn: $selectedOnly)
           Button("传输记录") {
@@ -785,8 +801,8 @@ struct Browser: View {
   func actions(_ e: Hbb_FileEntry) -> some View {
     Group {
       if !folder(e) {
-        Button(selected.contains(e.name) ? "取消选择" : "多选") {
-          selecting = true
+        Button(files.selected.contains(e.name) ? "取消选择" : "多选") {
+          files.selecting = true
           toggle(e)
         }
       }
@@ -815,7 +831,7 @@ struct Browser: View {
             Button {
               if folder(e) {
                 go(files.child(e.name))
-              } else if selecting {
+              } else if files.selecting {
                 toggle(e)
               } else {
                 files.download(e)
@@ -825,8 +841,8 @@ struct Browser: View {
                 Image(
                   systemName: folder(e)
                     ? "folder.fill"
-                    : selecting
-                      ? (selected.contains(e.name) ? "checkmark.square.fill" : "square")
+                    : files.selecting
+                      ? (files.selected.contains(e.name) ? "checkmark.square.fill" : "square")
                       : "arrow.down.to.line"
                 ).foregroundStyle(Color.muted)
                 VStack(alignment: .leading, spacing: 3) {
@@ -854,14 +870,14 @@ struct Browser: View {
     VStack(alignment: .leading, spacing: 6) {
       HStack {
         Button {
-          if browsing {
-            browsing = false
-            selected = []
-            selecting = false
-          } else if let exit {
-            exit()
+          if files.browsing {
+            files.browsing = false
+            files.selected = []
+            files.selecting = false
+          } else if files.pendingCount > 0 {
+            confirmExit = true
           } else {
-            dismiss()
+            leave()
           }
         } label: {
           Text("‹").font(.system(size: 26)).foregroundStyle(Color.accentMD).frame(
@@ -876,22 +892,33 @@ struct Browser: View {
       if loading { ProgressView("正在准备照片或视频") }
       if !files.notice.isEmpty { Text(files.notice).font(.footnote) }
       if let url = files.saved { ShareLink("存储到文件或分享", item: url) }
-      if files.occupied {
+      if files.recovering {
+        ProgressView("正在核对原目录")
+      } else if files.occupied {
         HStack {
           ProgressView(value: Double(files.progress), total: Double(max(1, files.size)))
           Text("\(Int(Double(files.progress)/Double(max(1,files.size))*100))%")
           Button(files.paused ? "已暂停" : "查看传输") { queue = true }
         }
       }
-      if browsing {
+      if files.browsing {
         navigation
         directory
       } else {
         landing
       }
     }.padding(.horizontal, 16).padding(.vertical, 10).pageStyle()
+      .interactiveDismissDisabled(files.pendingCount > 0)
+      .alert("退出文件传输？", isPresented: $confirmExit) {
+        Button("留在此页", role: .cancel) {}
+        Button("退出传输", role: .destructive) {
+          files.cancel()
+          leave()
+        }
+      } message: {
+        Text("退出后，当前传输会中断，等待中的文件也会移出队列。")
+      }
       .onChange(of: files.directory.path, initial: true) {
-        selected = []
         selectedOnly = false
         path = files.directory.path
       }

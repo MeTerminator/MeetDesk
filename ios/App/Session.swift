@@ -258,7 +258,7 @@ struct WindowsText: Sequence, IteratorProtocol {
     for child in mappings { child.finish() }
     mappings = []
     tunnel.stop()
-    files.stop()
+    if mode == .files, reason != nil { files.interrupt() } else { files.stop() }
     releaseGrant()
   }
   func releaseGrant() {

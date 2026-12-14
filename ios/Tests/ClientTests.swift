@@ -441,3 +441,69 @@ extension ClientTests {
     XCTAssertTrue(port.closed)
   }
 }
+
+extension ClientTests {
+  @MainActor func testUploadRecoveryRequiresOriginalDirectory() async throws {
+    let f = Files()
+    f.directory.path = "/inbox"
+    f.hidden = true
+    f.past = ["/"]
+    let urls = ["first", "second"].map { URL.temporaryDirectory.appending(path: $0) }
+    f.uploads = [urls[1]]
+    f.send(urls[0])
+    f.interrupt()
+    XCTAssertEqual(f.uploads, urls)
+    let retry = Files()
+    retry.reconnect(from: f, choice: .uploads)
+    XCTAssertTrue(retry.hidden)
+    XCTAssertEqual(retry.past, ["/"])
+    XCTAssertThrowsError(try retry.receiveDirectory(.with { $0.path = "/other" }))
+    XCTAssertFalse(retry.busy)
+    retry.interrupt()
+    let again = Files()
+    again.reconnect(from: retry, choice: .uploads)
+    XCTAssertEqual(again.initial, "/inbox")
+    XCTAssertEqual(again.uploads, urls)
+    try again.receiveDirectory(f.directory)
+    XCTAssertFalse(again.recovering)
+    again.cancel()
+    again.interrupt()
+    XCTAssertEqual(again.pendingCount, 0)
+    let browse = Files()
+    browse.reconnect(from: f, choice: .browse)
+    XCTAssertEqual(browse.initial, "/inbox")
+    XCTAssertEqual(browse.pendingCount, 0)
+  }
+
+  @MainActor func testDownloadRecoveryOnlyReselectsAvailableFiles() async throws {
+    let f = Files()
+    f.directory.path = "/outbox"
+    let items = ["available", "missing", "folder"].map { name in
+      Hbb_FileEntry.with {
+        $0.name = name
+        $0.entryType = .file
+      }
+    }
+    f.downloads = Array(items.dropFirst())
+    f.download(items[0])
+    f.interrupt()
+    XCTAssertEqual(f.downloads, items)
+    let retry = Files()
+    retry.reconnect(from: f, choice: .downloads)
+    try retry.handle(
+      .with {
+        $0.fileResponse.dir.path = f.directory.path
+        $0.fileResponse.dir.entries = [
+          items[0],
+          .with {
+            $0.name = "folder"
+            $0.entryType = .dir
+          },
+        ]
+      })
+    XCTAssertTrue(retry.browsing && retry.selecting)
+    XCTAssertEqual(retry.selected, ["available"])
+    XCTAssertEqual(retry.pendingCount, 0)
+    XCTAssertFalse(retry.busy)
+  }
+}

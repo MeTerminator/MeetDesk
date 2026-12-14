@@ -78,7 +78,8 @@ final class Layout: XCTestCase {
       }
     ]
     try await capture("files", Browser(files: session.files))
-    try await capture("browse", Browser(files: session.files, browsing: true))
+    session.files.browsing = true
+    try await capture("browse", Browser(files: session.files))
     session.terminal.owner = session
     session.terminal.status = "已连接 · PID 42"
     try await capture("terminal", ShellView(t: session.terminal, hide: {}, exit: {}))

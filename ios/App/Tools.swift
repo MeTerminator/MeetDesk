@@ -228,8 +228,62 @@ struct Console: UIViewRepresentable {
   var busy = false
   var paused = false
   var activeDownload: Hbb_FileEntry?
+  var activeUpload: URL?
+  var browsing = false
+  var past = [String]()
+  var future = [String]()
+  var selected = Set<String>()
+  var selecting = false
+  enum Retry { case browse, downloads, uploads }
+  private var retry = Retry.browse
+  private var recoveryTimeout: Task<Void, Never>?
+  var recovering: Bool { retry != .browse }
+
+  func interrupt() {
+    if let activeUpload { uploads.insert(activeUpload, at: 0) }
+    if let activeDownload { downloads.insert(activeDownload, at: 0) }
+    stop()
+  }
+
+  func reconnect(from previous: Files, choice: Retry) {
+    initial = previous.directory.path.isEmpty ? previous.initial : previous.directory.path
+    hidden = previous.hidden
+    past = previous.past
+    future = previous.future
+    browsing = previous.browsing || choice == .downloads
+    retry = choice
+    switch choice {
+    case .uploads: uploads = previous.uploads
+    case .downloads: downloads = previous.downloads
+    case .browse: break
+    }
+  }
+
+  func receiveDirectory(_ d: Hbb_FileDirectory) throws {
+    // A fallback directory must never become the destination of a retried upload.
+    if recovering && (initial.isEmpty || !initial.utf8.elementsEqual(d.path.utf8)) {
+      throw Failure("无法确认原目录，请重新连接并选择目录")
+    }
+    if busy || paused { return }
+    recoveryTimeout?.cancel()
+    if directory.path != d.path { selected = [] }
+    directory = d
+    let choice = retry
+    retry = .browse
+    switch choice {
+    case .downloads:
+      let wanted = Set(downloads.map(\.name))
+      downloads = []
+      selected = Set(
+        d.entries.filter { $0.entryType == .file && wanted.contains($0.name) }.map(\.name))
+      selecting = !selected.isEmpty
+      notice = "已重选 \(selected.count) 项，\(wanted.count - selected.count) 项已不可用"
+    case .uploads: next()
+    case .browse: break
+    }
+  }
   var pendingCount: Int { downloads.count + uploads.count + (busy ? 1 : 0) }
-  var occupied: Bool { busy || paused }
+  var occupied: Bool { busy || paused || recovering }
   func pauseQueue() {
     if paused {
       paused = false
@@ -269,6 +323,12 @@ struct Console: UIViewRepresentable {
     if let raw = UserDefaults.standard.data(forKey: "history." + scope) {
       history = (try? JSONDecoder().decode([TransferRecord].self, from: raw)) ?? []
     }
+    if recovering {
+      recoveryTimeout = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(20)) } catch { return }
+        if self?.recovering == true { self?.owner?.finish("核对原目录超时") }
+      }
+    }
     list(initial)
   }
   func action(_ a: Hbb_FileAction) { owner?.post(.with { $0.fileAction = a }) }
@@ -293,6 +353,9 @@ struct Console: UIViewRepresentable {
     list(String(path[...split]))
   }
   func stop() {
+    recoveryTimeout?.cancel()
+    activeUpload = nil
+    activeDownload = nil
     preparing?.cancel()
     preparing = nil
     sending?.cancel()
@@ -311,7 +374,7 @@ struct Console: UIViewRepresentable {
     overwrite = false
   }
   func next() {
-    guard !paused, !busy, owner?.ready == true else { return }
+    guard !occupied, owner?.ready == true else { return }
     if !downloads.isEmpty {
       download(downloads.removeFirst())
     } else if !uploads.isEmpty {
@@ -319,6 +382,7 @@ struct Console: UIViewRepresentable {
     }
   }
   func cancel() {
+    retry = .browse
     paused = false
     downloads = []
     uploads = []
@@ -364,6 +428,7 @@ struct Console: UIViewRepresentable {
       notice = error.localizedDescription
       return
     }
+    activeUpload = url
     let copy = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     let id = job
     preparing = Task {
@@ -439,7 +504,12 @@ struct Console: UIViewRepresentable {
         while !Task.isCancelled {
           while self.paused { try await Task.sleep(for: .milliseconds(100)) }
           try Task.checkCancellation()
-          let block = try file.read(upToCount: 65536) ?? Data()
+          let block: Data
+          do { block = try file.read(upToCount: 65536) ?? Data() } catch {
+            notice = error.localizedDescription
+            cancel()
+            return
+          }
           try await owner.wire.send(
             Hbb_Message.with {
               $0.fileResponse.block.id = id
@@ -456,10 +526,7 @@ struct Console: UIViewRepresentable {
             $0.fileResponse.done.fileNum = 1
           })
       } catch {
-        if !Task.isCancelled {
-          notice = error.localizedDescription
-          cancel()
-        }
+        if !Task.isCancelled { owner.finish(error.localizedDescription) }
       }
     }
   }
@@ -468,16 +535,21 @@ struct Console: UIViewRepresentable {
       if c.skip {
         notice = "已跳过"
         stop()
+        next()
       } else {
         stream()
       }
       return
     }
     switch msg.fileResponse.union {
-    case .dir(let d) where d.id == 0: directory = d
+    case .dir(let d) where d.id == 0: try receiveDirectory(d)
     case .error(let e):
       notice = e.error
-      if e.id == job { stop() }
+      if recovering { throw Failure(e.error) }
+      if busy, e.id == job {
+        stop()
+        next()
+      }
     case .digest(let d) where busy && d.id == job:
       if upload {
         if matching, d.isIdentical, d.fileNum == 0, d.lastModified == modified, d.fileSize == size,
