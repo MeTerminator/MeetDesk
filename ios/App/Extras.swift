@@ -208,6 +208,7 @@ extension Session {
   }
   func updateVideo(_ previous: VideoPlan) {
     let next = videoPlan
+    if displayFPS <= 60 { surface?.refresh.stop() }
     let resized = next.width != previous.width || next.height != previous.height
     if moon != nil {
       if !streaming || !peer.meetdeskLiveDisplay || next.target < minLiveRate
@@ -229,6 +230,9 @@ extension Session {
     configure()
   }
   func display(_ picture: CGImage) {
+    if let surface, !inPip, !closed {
+      surface.refresh.submit(in: surface.window, fps: Int(displayFPS))
+    }
     image = picture
     if resizeCheck != nil, picture.width == Int(videoPlan.width),
       picture.height == Int(videoPlan.height)
@@ -416,7 +420,8 @@ extension Session {
       $0.trueColor = activeColor == .high444
       $0.fps = reduce ? 5 : UInt32(fps)
       $0.bitrateKbps = UInt32(reduce ? minLiveRate : streamRate)
-      $0.selectedDisplay = UInt32(clamping: index)
+      // selectedDisplay is one-based and reserved for an explicit switch.
+      // The mobile switch path uses switchDisplay + captureDisplays separately.
       $0.width = UInt32(streamSize.0)
       $0.height = UInt32(streamSize.1)
     }

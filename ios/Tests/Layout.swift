@@ -57,6 +57,72 @@ final class Layout: XCTestCase {
     }
   }
 
+  @MainActor func testDesktopDisplayLinkTracksSceneAndStopsWhenIdle() async throws {
+    XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CADisableMinimumFrameDurationOnPhone") as? Bool, true)
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    let account = try Account("https://localhost", ca: nil)
+    let device = Device(id: "refresh", name: "Test", platform: "windows", arch: "x64",
+      online: true, sharing: true)
+    let s = Session(account, device, .view, false)
+    defer { s.finish(); window.isHidden = true }
+    s.screen.width = 1920
+    s.screen.height = 1080
+    s.fps = 240
+    let renderer = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 90))
+    let frames = try (0..<12).map { n in
+      try XCTUnwrap(renderer.image { context in
+        UIColor.darkGray.setFill()
+        context.fill(CGRect(x: 0, y: 0, width: 160, height: 90))
+        UIColor.white.setFill()
+        context.fill(CGRect(x: n * 12, y: 32, width: 14, height: 20))
+      }.cgImage)
+    }
+    s.image = frames[0]
+    window.rootViewController = UIHostingController(rootView: Desktop(s: s, exit: {}, switchRole: {}))
+    window.makeKeyAndVisible()
+    try await Task.sleep(for: .milliseconds(400))
+    let surface = try XCTUnwrap(s.surface)
+    let refresh = surface.refresh
+    let maximum = scene.screen.maximumFramesPerSecond
+    let request = DesktopRefresh.target(fps: 144, maximum: maximum)
+    for n in 0..<120 {
+      s.display(frames[n % frames.count])
+      try await Task.sleep(for: .milliseconds(8))
+    }
+    print("REFRESH maximum", maximum, "request", refresh.requested, "callbacks", refresh.measured)
+    XCTAssertEqual(refresh.requested, request)
+    if request > 0 {
+      XCTAssertGreaterThan(refresh.measured, 0)
+      XCTAssertTrue(s.diagnostics(at: 0).contains("刷新回调"))
+    }
+    s.coverVideo(true)
+    XCTAssertEqual(refresh.requested, 0)
+    s.display(frames[0])
+    XCTAssertEqual(refresh.requested, 0)
+    s.coverVideo(false)
+    s.streaming = true
+    s.display(frames[1])
+    let sunshine = DesktopRefresh.target(fps: 240, maximum: maximum)
+    XCTAssertEqual(refresh.requested, sunshine)
+    s.setPictureMode(true)
+    s.display(frames[2])
+    XCTAssertEqual(refresh.requested, 0)
+    s.setPictureMode(false)
+    s.display(frames[3])
+    XCTAssertEqual(refresh.requested, sunshine)
+    s.selectPreset(Preset.get(60))
+    XCTAssertEqual(refresh.requested, 0)
+    s.fps = 240
+    s.display(frames[4])
+    try await Task.sleep(for: .milliseconds(1050))
+    XCTAssertEqual(refresh.requested, 0)
+    XCTAssertEqual(refresh.measured, 0)
+    s.display(frames[5])
+    s.finish()
+    XCTAssertEqual(refresh.requested, 0)
+  }
+
   @MainActor func testPages() async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)

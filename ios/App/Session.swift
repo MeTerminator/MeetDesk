@@ -257,6 +257,10 @@ struct WindowsText: Sequence, IteratorProtocol {
     }
     set { Preset.get(Int(newValue)).apply(self) }
   }
+  var displayFPS: Int32 {
+    if covered { return 5 }
+    return streaming ? fps : min(144, fps)
+  }
   var followDisplay: Bool { preset.id == 0 }
   var budget: Int32 {
     get { customKbps > 0 ? customKbps : preset.fixedKbps }
@@ -268,6 +272,7 @@ struct WindowsText: Sequence, IteratorProtocol {
   func coverVideo(_ value: Bool) {
     guard mode.desktop, !closed, covered != value else { return }
     covered = value
+    if value { surface?.refresh.stop() }
     if ready { configure() }
   }
   @ObservationIgnored var metrics = VideoMetrics()
@@ -303,6 +308,7 @@ struct WindowsText: Sequence, IteratorProtocol {
   func setPictureMode(_ active: Bool) {
     guard active != inPip else { return }
     if active {
+      surface?.refresh.stop()
       cancelText()
       surface?.releaseAll()
       mapping.release()
@@ -392,6 +398,7 @@ struct WindowsText: Sequence, IteratorProtocol {
     clipSync.reset(active: false)
     clearDisplayRequest()
     surface?.stopCapture()
+    surface?.refresh.stop()
     mapping.release()
     cancelText()
     closed = true

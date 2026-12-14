@@ -43,8 +43,12 @@ struct RemoteInput: UIViewRepresentable {
       }
     }
   }
-  static func dismantleUIView(_ v: Surface, coordinator: ()) { v.releaseAll() }
+  static func dismantleUIView(_ v: Surface, coordinator: ()) {
+    v.refresh.stop()
+    v.releaseAll()
+  }
   final class Surface: UIView {
+    let refresh = DesktopRefresh()
     weak var s: Session?
     var forwardKeys = false
     var wantsKeyboard = false, watch = false, small = false, trackpad = false, multitouch = false
@@ -89,6 +93,7 @@ struct RemoteInput: UIViewRepresentable {
     override func didMoveToWindow() {
       super.didMoveToWindow()
       if window == nil {
+        refresh.stop()
         releaseAll()
       } else if wantsKeyboard && !isFirstResponder {
         becomeFirstResponder()

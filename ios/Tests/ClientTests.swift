@@ -483,6 +483,37 @@ extension ClientTests {
     XCTAssertNil(s.resolutionTimeout)
     XCTAssertFalse(s.canRetryStream)
   }
+  @MainActor func testRefreshRequestsKeepRemoteAndLocalLimitsSeparate() throws {
+    let s = try padSession(.view)
+    defer { s.finish() }
+    s.fps = 240
+    XCTAssertEqual(s.displayFPS, 144)
+    XCTAssertEqual(s.options().customFps, 144)
+    s.streaming = true
+    XCTAssertEqual(s.displayFPS, 240)
+    XCTAssertEqual(s.liveProfile.fps, 240)
+    s.index = 2
+    let packet = try Hbb_MeetdeskStreamProfile(serializedBytes: s.liveProfile.serializedData())
+    XCTAssertEqual(packet.selectedDisplay, 0)
+    XCTAssertEqual(packet.fps, 240)
+    XCTAssertEqual(DesktopRefresh.target(fps: Int(s.displayFPS), maximum: 120), 120)
+    XCTAssertEqual(DesktopRefresh.target(fps: 90, maximum: 120), 90)
+    XCTAssertEqual(DesktopRefresh.target(fps: 120, maximum: 60), 0)
+    XCTAssertEqual(DesktopRefresh.target(fps: 60, maximum: 120), 0)
+    s.screen.meetdeskPhysicalFpsLimit = 90
+    XCTAssertEqual(s.displayFPS, 90)
+    s.coverVideo(true)
+    XCTAssertEqual(s.displayFPS, 5)
+    XCTAssertTrue(s.diagnostics(at: 0).contains("目标 90 FPS"))
+    s.peer.meetdeskLiveDisplay = true
+    XCTAssertTrue(s.diagnostics(at: 0).contains("目标 5 FPS · 1 Mbps"))
+    XCTAssertEqual(s.liveProfile.selectedDisplay, 0)
+    s.streaming = false
+    XCTAssertTrue(s.diagnostics(at: 0).contains("目标 5 FPS · 参考码率 500 kbps"))
+    s.coverVideo(false)
+    XCTAssertEqual(s.displayFPS, 90)
+  }
+
   @MainActor func testVideoPresetAndRateChanges() throws {
     let a = try Account("https://127.0.0.1", ca: nil)
     let d = Device(

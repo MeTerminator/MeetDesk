@@ -49,6 +49,74 @@ struct VideoMetrics {
   var average: Double { recent.reduce(0, +) / Double(max(1, recent.count)) }
 }
 
+// Give Core Animation a frame-rate preference while a high-rate desktop is active.
+// Decoded images still go straight to SwiftUI. No extra frame is queued for the next tick.
+@MainActor final class DesktopRefresh {
+  private var link: CADisplayLink?
+  private weak var scene: UIWindowScene?
+  private var lastFrame: CFTimeInterval = 0
+  private var firstTick: CFTimeInterval = 0
+  private var intervals = 0
+  private(set) var requested = 0
+  private(set) var measured = 0
+
+  static func target(fps: Int, maximum: Int) -> Int {
+    let rate = min(fps, maximum)
+    return rate > 60 ? rate : 0
+  }
+
+  func submit(in window: UIWindow?, fps: Int) {
+    guard fps > 60, let scene = window?.windowScene, scene.activationState == .foregroundActive else {
+      stop()
+      return
+    }
+    let rate = Self.target(fps: fps, maximum: scene.screen.maximumFramesPerSecond)
+    guard rate > 0 else { stop(); return }
+    lastFrame = CACurrentMediaTime()
+    if link != nil, self.scene === scene, rate == requested { return }
+    stop()
+    let next: CADisplayLink?
+    if #available(iOS 27.0, *) {
+      next = scene.displayLink(target: self, selector: #selector(tick(_:)))
+    } else {
+      next = scene.screen.displayLink(withTarget: self, selector: #selector(tick(_:)))
+    }
+    guard let next else { return }
+    let hz = Float(rate)
+    next.preferredFrameRateRange = CAFrameRateRange(minimum: hz, maximum: hz, preferred: hz)
+    self.scene = scene
+    requested = rate
+    link = next
+    next.add(to: .main, forMode: .common)
+  }
+
+  @objc private func tick(_ sender: CADisplayLink) {
+    guard sender === link else { return }
+    guard scene?.activationState == .foregroundActive, CACurrentMediaTime() - lastFrame < 0.75 else {
+      stop()
+      return
+    }
+    if firstTick == 0 { firstTick = sender.timestamp; return }
+    intervals += 1
+    let elapsed = sender.timestamp - firstTick
+    guard elapsed >= 0.5 else { return }
+    measured = Int((Double(intervals) / elapsed).rounded())
+    intervals = 0
+    firstTick = sender.timestamp
+  }
+
+  func stop() {
+    guard let link else { return }
+    link.invalidate()
+    self.link = nil
+    scene = nil
+    requested = 0
+    measured = 0
+    firstTick = 0
+    intervals = 0
+  }
+}
+
 extension Session {
   func videoSummary(at now: Double) -> String {
     let kernel = streaming ? "Sunshine" : "RustDesk"
@@ -60,12 +128,17 @@ extension Session {
   }
   func diagnostics(at now: Double) -> String {
     let rates = metrics.rates(at: now)
-    let plan = videoPlan
-    let limit =
-      streaming
-      ? VideoRate.format(plan.target)
-      : budget > 0 ? "参考码率 " + VideoRate.format(budget) : "自动码率"
-    let effective = streaming ? plan.fps : min(144, plan.fps)
+    let effective: Int32
+    let limit: String
+    if streaming {
+      let profile = liveProfile
+      effective = Int32(profile.fps)
+      limit = VideoRate.format(Int32(profile.bitrateKbps))
+    } else {
+      effective = displayFPS
+      let kbps = covered ? 500 : budget
+      limit = kbps > 0 ? "参考码率 " + VideoRate.format(kbps) : "自动码率"
+    }
     let kernel = streaming ? "Sunshine" : "RustDesk"
     let codec = metrics.path == kernel && !metrics.codec.isEmpty ? metrics.codec : "等待视频帧"
     let size = image.map { " · 串流 \($0.width) × \($0.height)" } ?? ""
@@ -79,6 +152,10 @@ extension Session {
       lines.append("视频数据 " + VideoRate.measured(rates.kbps))
     } else {
       lines.append("等待视频采样")
+    }
+    if let refresh = surface?.refresh, refresh.requested > 0 {
+      let sample = refresh.measured > 0 ? " · 刷新回调 \(refresh.measured) Hz" : ""
+      lines.append("本机请求 \(refresh.requested) Hz" + sample)
     }
     if streaming {
       if let moon { lines.append(moon.frameSummary) }
