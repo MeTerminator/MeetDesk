@@ -308,6 +308,33 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testRepeatedKernelSelectionAndDisplayEventsKeepNegotiation() async throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.peer.meetdeskEmbeddedStream = true
+    s.screen.width = 1920
+    s.screen.height = 1080
+    s.ready = true
+    s.requestStream()
+    let round = s.round
+    XCTAssertTrue(s.streamStarting)
+    s.selectKernel(true)
+    try await s.handle(.with { $0.misc.meetdeskSecureDesktop = false })
+    try await s.handle(.with {
+      $0.misc.switchDisplay.width = 1920
+      $0.misc.switchDisplay.height = 1080
+      $0.misc.switchDisplay.cursorEmbedded = true
+    })
+    XCTAssertEqual(s.round, round)
+    XCTAssertTrue(s.screen.cursorEmbedded)
+    try await s.handle(.with { $0.misc.switchDisplay.display = 1 })
+    XCTAssertEqual(s.round, round + 1)
+    s.selectKernel(false)
+    XCTAssertFalse(s.streamStarting)
+    s.selectKernel(true)
+    XCTAssertEqual(s.round, round + 2)
+  }
+
   @MainActor func testStreamOfferRetryAndStaleReply() throws {
     let a = try Account("https://127.0.0.1", ca: nil)
     let d = Device(

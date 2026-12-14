@@ -3601,6 +3601,7 @@ public final class MainActivity extends Activity {
                                 new String[] {"使用 RustDesk", "连接 Sunshine"},
                                 n -> {
                                     if (active.kernelSelected(n == 1)) return "当前";
+                                    if (n == 1 && active.streamStarting()) return "正在连接";
                                     return n == 1 ? active.streamStartRequirement() : "";
                                 },
                                 n -> active.selectKernel(n == 1));

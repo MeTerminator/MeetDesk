@@ -237,9 +237,12 @@ extension Session {
   var canRetryStream: Bool {
     streamFailed && preferStream && streamStartRequirement.isEmpty
   }
+  var streamStarting: Bool {
+    !streaming && (streamPreparation != nil || moon != nil)
+  }
   func selectKernel(_ enabled: Bool) {
     if enabled {
-      guard !streaming, streamStartRequirement.isEmpty else { return }
+      guard !streaming, !streamStarting, streamStartRequirement.isEmpty else { return }
     } else if !preferStream {
       return
     }
@@ -309,7 +312,8 @@ extension Session {
       self.requestedHDR = supported
       if self.hdr && !supported { self.streamNote = displayHDR ? "本机解码器不支持 HDR10" : "当前显示屏不支持 HDR" }
       self.sendStreamRequest()
-      do { try await Task.sleep(for: .seconds(20)) } catch { return }
+      // The host allows 40 seconds for encoder probing and port setup.
+      do { try await Task.sleep(for: .seconds(42)) } catch { return }
       guard self.round == id, self.moon == nil, !self.closed else { return }
       self.streamEnded("等待 Sunshine 串流授权超时")
     }
@@ -480,7 +484,7 @@ struct DesktopOptions: View {
         s.selectKernel(false)
         back()
       }
-      let reason = s.streamStartRequirement
+      let reason = s.streamStarting ? "正在连接" : s.streamStartRequirement
       row(reason.isEmpty ? "连接 Sunshine" : "连接 Sunshine · " + reason, s.streaming) {
         s.selectKernel(true)
         back()

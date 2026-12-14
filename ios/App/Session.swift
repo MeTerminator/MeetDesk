@@ -763,6 +763,7 @@ struct WindowsText: Sequence, IteratorProtocol {
         case .meetdeskStreamOffer(let offer): launch(offer)
         case .meetdeskMoonlightRelay(let payload): moon?.receive(payload)
         case .meetdeskSecureDesktop(let active):
+          guard active != secure else { break }
           secure = active
           requestStream()
         case .permissionInfo(let info)
@@ -787,6 +788,7 @@ struct WindowsText: Sequence, IteratorProtocol {
           }
         case .audioFormat(let f): audio.configure(f)
         case .switchDisplay(let d):
+          let changed = index != Int(d.display) || screen.width != d.width || screen.height != d.height
           index = Int(d.display)
           if pendingDisplay == index { clearDisplayRequest() }
           screen.x = d.x
@@ -799,8 +801,11 @@ struct WindowsText: Sequence, IteratorProtocol {
           }
           screen.width = d.width
           screen.height = d.height
-          cursor = nil
-          requestStream()
+          screen.cursorEmbedded = d.cursorEmbedded
+          if changed {
+            cursor = nil
+            requestStream()
+          }
           configure()
         default: break
         }

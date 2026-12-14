@@ -114,6 +114,17 @@ final class DesktopSession implements AutoCloseable {
     private volatile String outputSize = "";
     volatile SunshineStream sunshine;
     private int streamRound;
+    private Runnable pendingOfferTimeout;
+
+    synchronized boolean streamStarting() {
+        return !streaming && (pendingOfferTimeout != null || sunshine != null);
+    }
+
+    private void clearOfferTimeout() {
+        if (pendingOfferTimeout != null) main.removeCallbacks(pendingOfferTimeout);
+        pendingOfferTimeout = null;
+    }
+
     private android.util.Size liveStreamSize;
     private boolean resizingStream;
     private final Runnable verifyStreamSize = this::checkStreamSize;
@@ -808,7 +819,7 @@ final class DesktopSession implements AutoCloseable {
                 acceptStream(misc.getMeetdeskStreamOffer());
                 return;
             }
-            if (misc.hasMeetdeskSecureDesktop()) {
+            if (misc.hasMeetdeskSecureDesktop() && secureDesktop != misc.getMeetdeskSecureDesktop()) {
                 secureDesktop = misc.getMeetdeskSecureDesktop();
                 ui.kernelChanged();
                 if (secureDesktop) {
@@ -1065,6 +1076,16 @@ final class DesktopSession implements AutoCloseable {
                 && hdrDecoder(size.getWidth(), size.getHeight()) != null;
         int round = ++streamRound;
         streamIssue = "正在启动 Sunshine";
+        // Allow the host its 40-second startup deadline plus transit time.
+        pendingOfferTimeout = () -> {
+            synchronized (this) {
+                if (round != streamRound || pendingOfferTimeout == null || isClosed()) return;
+                pendingOfferTimeout = null;
+                streamFailure("等待 Sunshine 串流授权超时");
+                ui.kernelChanged();
+            }
+        };
+        main.postDelayed(pendingOfferTimeout, 42000);
         transmit(
                 Message.newBuilder()
                         .setMisc(
@@ -1081,6 +1102,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private synchronized void stopStream() {
+        clearOfferTimeout();
         waitingForDisplayMode = false;
         main.removeCallbacks(resumeAfterResolutionChange);
         main.removeCallbacks(verifyStreamSize);
@@ -1108,18 +1130,19 @@ final class DesktopSession implements AutoCloseable {
 
     synchronized void selectKernel(boolean enabled) {
         // A manual connection attempt while on fallback also serves as a retry.
-        if (kernelSelected(enabled)) return;
+        if (kernelSelected(enabled) || (enabled && streamStarting())) return;
         useSunshine = enabled;
         streamIssue = "";
         requestStream();
     }
 
     private synchronized void acceptStream(MeetdeskStreamOffer offer) {
-        if (offer.getId() != streamRound
+        if (pendingOfferTimeout == null || offer.getId() != streamRound
                 || !useSunshine
                 || secureDesktop
                 || isClosed()
                 || sunshine != null) return;
+        clearOfferTimeout();
         try {
             int bitrate = bitrateKbps();
             android.util.Size size = streamSize();
