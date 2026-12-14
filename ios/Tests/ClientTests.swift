@@ -1,0 +1,357 @@
+import CryptoKit
+import Network
+import XCTest
+
+@testable import MeetDesk
+
+final class ClientTests: XCTestCase {
+  @MainActor func testFraming() async throws {
+    for count in [0, 1, 63, 64, 16383, 16384, 4_194_303, 4_194_304] {
+      let frame = Wire.frame(Data(count: count))
+      let n = Int(frame[0] & 3) + 1
+      XCTAssertEqual(frame.count, count + n)
+      XCTAssertEqual(frame.prefix(n).reversed().reduce(0) { ($0 << 8) + Int($1) } >> 2, count)
+    }
+  }
+  @MainActor func testSignature() async throws {
+    let key = Curve25519.Signing.PrivateKey()
+    var peer = Hbb_IdPk()
+    peer.id = "test"
+    peer.pk = Data(repeating: 1, count: 32)
+    let data = try peer.serializedData()
+    let signed = try key.signature(for: data) + data
+    let pub = key.publicKey.rawRepresentation
+    XCTAssertEqual(try Wire.identity("test", pub, signed), peer)
+    XCTAssertThrowsError(try Wire.identity("other", pub, signed))
+    XCTAssertThrowsError(try Wire.identity("test", pub, signed + Data([1])))
+  }
+  func testInvalidEndpoint() throws {
+    for s in [
+      "http://localhost", "https://user@localhost", "https://localhost/?x",
+      "https://localhost/#test",
+    ] { XCTAssertThrowsError(try Account(s, ca: nil)) }
+    XCTAssertThrowsError(try Account("https://localhost", ca: Data([1])))
+  }
+  @MainActor func testViewOnly() async throws {
+    let s = Session(
+      try Account("https://localhost", ca: nil),
+      Device(id: "x", name: "x", platform: "android", arch: "arm64", online: true, sharing: true),
+      .view, false)
+    s.ready = true
+    s.post(.with { $0.keyEvent.seq = "x" })
+    s.post(.with { $0.mouseEvent.mask = 9 })
+    s.post(.with { $0.misc.meetdeskShutdown = true })
+    s.post(.with { $0.clipboard.content = Data([1]) })
+    XCTAssertNil(s.writer)
+    s.finish()
+  }
+}
+
+extension ClientTests {
+  @MainActor func testInterruptedDownload() throws {
+    let f = Files()
+    let file = Hbb_FileEntry.with {
+      $0.name = UUID().uuidString
+      $0.size = 6
+      $0.entryType = .file
+    }
+    func begin() throws {
+      f.download(file)
+      try f.handle(
+        .with {
+          $0.fileResponse.digest.id = f.job
+          $0.fileResponse.digest.fileSize = 6
+          $0.fileResponse.digest.lastModified = 1234
+        })
+    }
+    try begin()
+    try f.handle(
+      .with {
+        $0.fileResponse.block.id = f.job
+        $0.fileResponse.block.data = Data("abc".utf8)
+      })
+    f.stop()
+    try begin()
+    XCTAssertEqual(f.progress, 3)
+    try f.handle(
+      .with {
+        $0.fileResponse.block.id = f.job
+        $0.fileResponse.block.data = Data("def".utf8)
+      })
+    try f.handle(.with { $0.fileResponse.done.id = f.job })
+    let saved = try XCTUnwrap(f.saved)
+    XCTAssertEqual(try Data(contentsOf: saved), Data("abcdef".utf8))
+    try FileManager.default.removeItem(at: saved)
+  }
+  @MainActor func testFileBoundaries() throws {
+    let f = Files()
+    for bad in ["/etc", "..", "folder/file", "folder\\file", ""] {
+      f.download(.with { $0.name = bad })
+      XCTAssertFalse(f.busy)
+      XCTAssertNil(f.temp)
+    }
+    XCTAssertThrowsError(try unpack(Data(repeating: 0, count: 4_194_305), false))
+    XCTAssertThrowsError(try unpack(Data([1, 2, 3]), true))
+  }
+  @MainActor func testWakeAddress() throws {
+    XCTAssertEqual(try WakeView.parse("02:10:20:30:40:50"), Data([2, 16, 32, 48, 64, 80]))
+    for invalid in ["FF:FF:FF:FF:FF:FF", "00-00-00-00-00-00", "123"] {
+      XCTAssertThrowsError(try WakeView.parse(invalid))
+    }
+  }
+  @MainActor func testInputScaling() throws {
+    XCTAssertTrue(Wire.local(IPv4Address("192.168.0.4")!))
+    XCTAssertFalse(Wire.local(IPv4Address("127.0.0.1")!))
+    let surface = RemoteInput.Surface()
+    surface.frame = CGRect(x: 0, y: 0, width: 400, height: 250)
+    XCTAssertEqual(surface.normalize(CGPoint(x: 200, y: 125)), CGPoint(x: 0.5, y: 0.5))
+    XCTAssertEqual(surface.normalize(CGPoint(x: -30, y: 600)), CGPoint(x: 0, y: 1))
+  }
+}
+
+extension ClientTests {
+  @MainActor func testControllerPresets() throws {
+    let a = try Account("https://127.0.0.1", ca: nil)
+    let d = Device(
+      id: "abc", name: "test", platform: "windows", arch: "x64", online: true, sharing: true)
+    let s = Session(a, d, .control, false)
+    Preset.get(10).apply(s)
+    XCTAssertEqual(s.budget, 500)
+    XCTAssertEqual(s.options().customFps, 10)
+    Preset.get(30).apply(s)
+    XCTAssertEqual(s.options().imageQuality, .balanced)
+    Preset.get(0).apply(s)
+    XCTAssertTrue(s.followDisplay)
+    s.peer.platform = "Windows"
+    s.peer.version = "1.5.0"
+    XCTAssertFalse(s.canUnlock)
+    s.peer.version = "1.5.1"
+    XCTAssertTrue(s.canUnlock)
+    let v = Session(a, d, .view, false)
+    v.peer = s.peer
+    XCTAssertFalse(v.canUnlock)
+    XCTAssertNil(v.addMapping())
+    s.finish()
+    v.finish()
+  }
+  @MainActor func testQueuePauseAndCancel() throws {
+    let files = Files()
+    let entry = Hbb_FileEntry.with {
+      $0.name = "queue.txt"
+      $0.size = 8
+      $0.entryType = .file
+    }
+    files.download(entry)
+    files.pauseQueue()
+    XCTAssertTrue(files.paused)
+    XCTAssertFalse(files.busy)
+    XCTAssertEqual(files.pendingCount, 1)
+    XCTAssertEqual(files.downloads.first?.name, "queue.txt")
+    files.cancel()
+    XCTAssertFalse(files.paused)
+    XCTAssertEqual(files.pendingCount, 0)
+  }
+  @MainActor func testSimultaneousPadKeys() {
+    let pad = PadMapping()
+    pad.touch("up", [8], true)
+    pad.touch("A", [0], true)
+    XCTAssertEqual(pad.pressed, ["↑", "空格"])
+    pad.touch("A", [0], false)
+    XCTAssertEqual(pad.pressed, ["↑"])
+    pad.release()
+    XCTAssertTrue(pad.pressed.isEmpty)
+  }
+}
+
+extension ClientTests {
+  func testKeyboardLayouts() throws {
+    var state = KeyboardState()
+    XCTAssertEqual(state.rows(wide: false, mac: false).map(\.count), [11, 11, 10, 9, 6, 7])
+    XCTAssertEqual(state.rows(wide: true, mac: true)[0].last, "F12")
+    XCTAssertEqual(state.rows(wide: true, mac: true).last?[1], "Alt")
+    XCTAssertEqual(state.rows(wide: false, mac: false)[4][1], "Meta")
+    XCTAssertNil(state.press("Shift", platform: "Android"))
+    let a = try XCTUnwrap(state.press("a", platform: "Android"))
+    XCTAssertEqual(a.chr, 65)
+    XCTAssertEqual(a.modifiers, [.shift])
+    XCTAssertTrue(state.modifiers.isEmpty)
+    _ = state.press("Caps", platform: "Windows")
+    _ = state.press("Shift", platform: "Windows")
+    XCTAssertEqual(state.press("a", platform: "Windows")?.chr, 97)
+    _ = state.press("Caps", platform: "Windows")
+    _ = state.press("Fn", platform: "MacOS")
+    XCTAssertEqual(state.press("复制", platform: "MacOS")?.modifiers, [.meta])
+    XCTAssertEqual(state.press("剪切", platform: "linux")?.modifiers, [.control])
+    XCTAssertEqual(state.press("F12", platform: "linux")?.controlKey, .f12)
+    _ = state.press("数字区", platform: "Windows")
+    XCTAssertEqual(state.press("7", platform: "Windows")?.controlKey, .numpad7)
+    XCTAssertEqual(state.press("回车", platform: "Windows")?.modifiers, [.numLock])
+    _ = state.press("符号", platform: "Windows")
+    XCTAssertEqual(state.press("{", platform: "Windows")?.unicode, 123)
+    XCTAssertEqual(state.rows(wide: false, mac: false)[1][6], "{")
+    for row in state.rows(wide: false, mac: false) { XCTAssertEqual(Set(row).count, row.count) }
+  }
+  @MainActor func testPictureModeReleasesInput() throws {
+    let s = Session(
+      try Account("https://localhost", ca: nil),
+      Device(id: "x", name: "x", platform: "android", arch: "arm64", online: true, sharing: true),
+      .control, false)
+    s.ready = true
+    s.mapping.touch("A", [0], true)
+    s.setPictureMode(true)
+    XCTAssertFalse(s.acceptsInput)
+    XCTAssertTrue(s.mapping.pressed.isEmpty)
+    s.post(.with { $0.keyEvent.seq = "test" })
+    XCTAssertNil(s.writer)
+    s.setPictureMode(false)
+    XCTAssertTrue(s.acceptsInput)
+    s.finish()
+  }
+}
+extension ClientTests {
+  @MainActor func testWakePacketAndBroadcast() throws {
+    let address = try WakeView.parse("  02:12:34:56:78:9A ")
+    let bytes = try WakePacket.magic(address)
+    XCTAssertEqual(bytes.count, 102)
+    XCTAssertEqual(bytes.prefix(6), Data(repeating: 255, count: 6))
+    for i in 1...16 { XCTAssertEqual(bytes.subdata(in: i * 6..<i * 6 + 6), address) }
+    XCTAssertNil(WakePacket.broadcastAddress(0x0a00_0001, mask: 0xffff_ffff))
+    XCTAssertNil(WakePacket.broadcastAddress(0x0a00_0001, mask: 0xffff_00ff))
+    XCTAssertEqual(WakePacket.broadcastAddress(0x0a00_0101, mask: 0xffff_fe00), 0x0a00_01ff)
+    XCTAssertEqual(WakePacket.broadcastAddress(0xc0a8_010a, mask: 0xffff_ff00), 0xc0a8_01ff)
+  }
+}
+
+extension ClientTests {
+  @MainActor func testPadDirectionsAndSharedHolds() {
+    let p = PadMapping()
+    XCTAssertTrue(PadProfile.directions(0.1, 0.1).isEmpty)
+    for (i, expected) in [[15], [13, 15], [13], [13, 14], [14], [12, 14], [12], [12, 15]]
+      .enumerated()
+    {
+      let angle = CGFloat(i) * .pi / 4
+      let slots = PadProfile.directions(cos(angle), sin(angle))
+      XCTAssertEqual(slots, expected)
+      p.touch("pad", slots, true)
+      XCTAssertEqual(p.pressed, Set(expected.map { p.bindings[$0] }))
+    }
+    p.physical = ["W", "Ctrl"]
+    p.reconcile()
+    XCTAssertEqual(p.pressed, ["W", "D", "Ctrl"])
+    p.clearScreen()
+    XCTAssertEqual(p.pressed, ["W", "Ctrl"])
+    p.touch("up", [12], true)
+    p.physical = []
+    p.reconcile()
+    XCTAssertEqual(p.pressed, ["W"])
+    p.release()
+    XCTAssertTrue(p.pressed.isEmpty)
+    XCTAssertEqual(PadMapping.special["F12"], .f12)
+  }
+
+  func testPadOrientationAndScale() throws {
+    var profile = PadProfile()
+    let size = CGSize(width: 390, height: 700)
+    XCTAssertEqual(
+      profile.keys.first?.frame(size, .init()), CGRect(x: 52, y: 608, width: 40, height: 40))
+    profile.eight = true
+    profile.selected = ["Ctrl", "左键", "滚轮"]
+    profile.portrait["A"] = .init(x: 0.5, y: 1, percent: 200, lock: true)
+    let saved = try JSONDecoder().decode(PadProfile.self, from: JSONEncoder().encode(profile))
+    XCTAssertEqual(saved, profile)
+    XCTAssertEqual(saved.keys.count, 8)
+    XCTAssertEqual(
+      saved.keys[0].frame(size, .init()), CGRect(x: 8, y: 580, width: 112, height: 112))
+    let a = saved.keys[1]
+    XCTAssertEqual(a.id, "A")
+    XCTAssertEqual(
+      a.frame(size, saved.portrait["A"]!), CGRect(x: 155, y: 620, width: 80, height: 80))
+    XCTAssertNil(saved.landscape["A"])
+    XCTAssertEqual(saved.keys[5].frame(size, .init()).origin, CGPoint(x: 8, y: 52))
+  }
+}
+
+extension ClientTests {
+  @MainActor func testAnchoredViewportAndNavigation() {
+    let view = CGSize(width: 400, height: 600)
+    let picture = Viewport.fit(CGSize(width: 800, height: 600), in: view)
+    let f = RemoteInput.Surface()
+    f.frame = CGRect(origin: .zero, size: view)
+    f.picture = picture
+    f.watch = true
+    let focus = CGPoint(x: 250, y: 300)
+    XCTAssertEqual(f.rect, CGRect(x: 0, y: 150, width: 400, height: 300))
+    let origin = f.normalize(focus)
+    f.transform(focus, focus, 2)
+    XCTAssertEqual(f.normalize(focus), origin)
+    XCTAssertEqual(f.viewport.zoom, 2)
+    f.localKey(79)
+    XCTAssertEqual(f.rect.minX, -298, accuracy: 0.001)
+    f.transform(.zero, CGPoint(x: 900, y: -900), 10)
+    XCTAssertEqual(f.viewport.zoom, 4)
+    XCTAssertEqual(f.rect.minX, 0, accuracy: 0.001)
+    XCTAssertEqual(f.rect.maxY, 600, accuracy: 0.001)
+    f.localKey(39)
+    XCTAssertEqual(f.viewport, Viewport())
+    f.accessibilityIncrement()
+    XCTAssertEqual(f.viewport.zoom, 1.25)
+    f.accessibilityDecrement()
+    XCTAssertEqual(f.viewport.zoom, 1)
+    f.watch = false
+    f.localKey(46)
+    XCTAssertEqual(f.viewport.zoom, 1)
+  }
+  func testWheelFractions() {
+    var wheel = WheelSteps()
+    XCTAssertNil(wheel.consume(CGPoint(x: 0, y: 15), windows: false))
+    XCTAssertNil(wheel.consume(CGPoint(x: 0, y: -10), windows: false))
+    let step = wheel.consume(CGPoint(x: -24, y: 19), windows: false)
+    XCTAssertEqual(step?.0, 3)
+    XCTAssertEqual(step?.1, -1)
+    XCTAssertEqual(step?.2, 1)
+    let precise = wheel.consume(CGPoint(x: 0, y: 24), windows: true)
+    XCTAssertEqual(precise?.0, 4)
+    XCTAssertEqual(precise?.2, 120)
+  }
+  @MainActor func testMouseSourcesAndTrackpadDrag() throws {
+    let account = try Account("https://127.0.0.1", ca: nil)
+    let device = Device(
+      id: "local", name: "fixture", platform: "android", arch: "arm64", online: true, sharing: true)
+    let s = Session(account, device, .control, false)
+    let f = RemoteInput.Surface()
+    f.s = s
+    s.surface = f
+    f.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+    let p = CGPoint(x: 100, y: 100)
+    f.begin(p)
+    f.stroke(CGPoint(x: 140, y: 150))
+    XCTAssertTrue(f.buttonHeld)
+    f.finishStroke(CGPoint(x: 140, y: 150))
+    XCTAssertFalse(f.buttonHeld)
+    f.trackpad = true
+    f.begin(p)
+    f.finishStroke(p)
+    f.begin(p)
+    f.stroke(CGPoint(x: 120, y: 100))
+    XCTAssertTrue(f.buttonHeld)
+    f.cancelStroke()
+    XCTAssertFalse(f.buttonHeld)
+    f.button(false, down: true, source: "virtual")
+    f.button(false, down: true, source: "mapped")
+    f.button(false, down: false, source: "mapped")
+    let mini = RemoteInput.Surface()
+    mini.s = s
+    mini.trackpad = true
+    mini.small = true
+    for _ in 0..<2 {
+      mini.begin(p)
+      mini.finishStroke(CGPoint(x: 120, y: 100))
+      XCTAssertTrue(f.buttonHeld)
+    }
+    XCTAssertEqual(f.last.x, 0.5, accuracy: 0.0001)
+    s.setPictureMode(true)
+    XCTAssertFalse(f.buttonHeld)
+    f.button(false, down: true, source: "virtual")
+    XCTAssertFalse(f.buttonHeld)
+  }
+}

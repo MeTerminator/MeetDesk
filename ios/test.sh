@@ -1,0 +1,48 @@
+#!/bin/bash
+# Real account broker, ephemeral CA and a synthetic encrypted peer, all on loopback.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+cargo build --locked --no-default-features --bin meetdesk-server
+root=$PWD
+bash ios/prepare.sh iphonesimulator
+cd .build/ios
+if [[ ! -x test-env/bin/python ]]; then python3 -m venv test-env; fi
+test-env/bin/python -m pip install 'websockets==15.0.1' 'pynacl==1.6.2' 'protobuf>=6.33,<8'
+for p in "$root"/vendor/rustdesk/libs/{base/protos/message,hbb_common/protos/rendezvous}.proto; do
+ protoc -I "$(dirname "$p")" --python_out=. "$p"
+done
+ssl="${OPENSSL:-/opt/homebrew/opt/openssl@3/bin/openssl}"
+"$ssl" req -new -newkey rsa:2048 -nodes -x509 -days 2 -subj /CN=MeetDeskFixture -addext "keyUsage=critical,keyCertSign,cRLSign" -keyout ca.key -out ca.pem
+"$ssl" req -new -newkey rsa:2048 -nodes -subj /CN=localhost -keyout host.key -out host.csr
+printf '%s\n' 'subjectAltName=DNS:localhost,IP:127.0.0.1' 'extendedKeyUsage=serverAuth' 'basicConstraints=CA:FALSE' > ext
+"$ssl" x509 -req -in host.csr -CA ca.pem -CAkey ca.key -CAcreateserial -days 1 -extfile ext -out host.pem
+frame(){ ffmpeg -loglevel error -f lavfi -i color=c=blue:s=128x96 -frames:v 1 -c:v "$1" -f "$2" -y "test.$3"; }
+frame libvpx ivf ivf
+frame libvpx-vp9 ivf vp9
+frame h264 h264 h264
+frame hevc hevc hevc
+NO_PROXY=127.0.0.1 no_proxy=127.0.0.1 PYTHONPATH="$PWD" test-env/bin/python -u "$root/ios/fixtures/host.py" >host.log 2>&1 &
+pid=$!
+cleanup(){
+ kill "$pid" 2>/dev/null || true
+ wait "$pid" || true
+ rm -f "$root"/.build/ios/{ca.pem,ca.key,host.key,host.pem,host.csr}
+}
+trap cleanup EXIT
+for i in {1..150}; do if grep -q "^READY" host.log || ! kill -0 "$pid" 2>/dev/null; then break; fi; sleep .1; done
+grep -q "^READY" host.log || { cat host.log; exit 1; }
+kill -0 "$pid" || { cat host.log;exit 1; }
+cd "$root/ios"
+xcodebuild -scheme MeetDesk -derivedDataPath ../.build/ios/dd -destination "platform=iOS Simulator,id=${1:?Pass an iOS simulator UDID}" test
+
+# Optional controller-only UI test on an isolated simulator with the ephemeral fixture trust root.
+if [[ "${MEETDESK_UI_TESTS:-0}" == 1 ]]; then
+ (
+   device=$(xcrun simctl create MDParityUITests "${MEETDESK_UI_DEVICE:-com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro}" "${MEETDESK_UI_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-2}")
+   trap 'xcrun simctl shutdown "$device" || true; xcrun simctl delete "$device"' EXIT
+   xcrun simctl boot "$device"
+   xcrun simctl bootstatus "$device"
+   xcrun simctl keychain "$device" add-root-cert "$root/.build/ios/ca.pem"
+   xcodebuild -scheme MeetDeskNavigation -derivedDataPath ../.build/ios/dd -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO test
+ )
+fi

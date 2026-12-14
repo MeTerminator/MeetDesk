@@ -1,0 +1,632 @@
+import CryptoKit
+import SwiftUI
+import WebKit
+
+func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
+  let limit = 4 * 1024 * 1024
+  guard data.count <= limit else { throw Failure("数据块过大") }
+  if !compressed { return data }
+  var buffer = Data(count: limit)
+  let count = buffer.withUnsafeMutableBytes { dst in
+    data.withUnsafeBytes { src in
+      ZSTD_decompress(dst.baseAddress, limit, src.baseAddress, src.count)
+    }
+  }
+  guard ZSTD_isError(count) == 0, count <= limit else { throw Failure("数据解压失败") }
+  return buffer.prefix(count)
+}
+
+@MainActor @Observable final class Terminal: NSObject, WKScriptMessageHandler {
+  weak var owner: Session?
+  var selected: Int32 = 1
+  var ids: [Int32] = [1]
+  var cols: UInt32 = 80
+  var rows: UInt32 = 24
+  var status = "正在打开终端"
+  private(set) var openError: String?
+  static let fontSizes = [12, 14, 16, 18, 20, 24]
+  var font = UserDefaults.standard.object(forKey: "terminal.fontSize") as? Int ?? 14 {
+    didSet { UserDefaults.standard.set(font, forKey: "terminal.fontSize") }
+  }
+  weak var web: WKWebView?
+  var titles: [Int32: String] = [:]
+  var active = Set<Int32>()
+  private(set) var frozen = false
+  private(set) var resumable = false
+  private var pids: [Int32: UInt32] = [:]
+  var selectedKey: String {
+    guard let owner else { return "terminal.detached" }
+    return "terminal."
+      + Files.digest(
+        [
+          owner.account.base.absoluteString,
+          owner.account.welcome?.deviceId ?? "", owner.device.id,
+        ].joined(separator: "|"))
+  }
+  func freeze() {
+    frozen = true
+    web?.endEditing(true)
+    script("freezeSessions()")
+  }
+  func rename(_ name: String) {
+    let value = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+    titles[selected] = value.isEmpty ? nil : value
+    if resumable, let pid = pids[selected], pid != 0 {
+      UserDefaults.standard.set(titles[selected], forKey: selectedKey + ".name.\(selected)")
+      UserDefaults.standard.set(Int(pid), forKey: selectedKey + ".pid.\(selected)")
+    }
+  }
+  func title(_ id: Int32) -> String { titles[id] ?? "会话 \(id)" }
+  func start(_ session: Session) {
+    owner = session
+    if let id = Int32(exactly: UserDefaults.standard.integer(forKey: selectedKey)), id > 0,
+      id < Int32.max
+    {
+      selected = id
+      ids = [id]
+    }
+  }
+  func find(_ text: String, _ direction: Int) {
+    guard !text.isEmpty else { return }
+    web?.callAsyncJavaScript(
+      "searchBuffer(query,direction)", arguments: ["query": text, "direction": direction], in: nil,
+      in: .page, completionHandler: nil)
+  }
+  func script(_ js: String) { web?.evaluateJavaScript(js) }
+  func action(_ a: Hbb_TerminalAction) {
+    guard !frozen else { return }
+    owner?.post(.with { $0.terminalAction = a })
+  }
+  func select(_ id: Int32) {
+    guard id > 0, id < Int32.max, ids.contains(id) || (!frozen && ids.count < 8) else { return }
+    selected = id
+    openError = nil
+    if !ids.contains(id) { ids.append(id) }
+    script("show(\(id))")
+    if frozen { return }
+    if active.contains(id) {
+      if resumable { UserDefaults.standard.set(Int(id), forKey: selectedKey) }
+      return
+    }
+    action(
+      .with {
+        $0.open.terminalID = id
+        $0.open.cols = cols
+        $0.open.rows = rows
+      })
+  }
+  func paste(_ text: String, enter: Bool) {
+    guard !frozen, active.contains(selected), text.utf16.count <= 1_048_576 else { return }
+    web?.callAsyncJavaScript(
+      "pasteText(id,text,enter)",
+      arguments: ["id": selected, "text": text, "enter": enter], in: nil, in: .page,
+      completionHandler: nil)
+  }
+  func input(_ text: String) {
+    guard !frozen, active.contains(selected) else { return }
+    action(
+      .with {
+        $0.data.terminalID = selected
+        $0.data.data = Data(text.utf8)
+      })
+  }
+  func userContentController(
+    _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
+  ) {
+    guard !frozen, message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else {
+      return
+    }
+    if let text = body["input"] as? String, body["id"] as? Int32 == selected { input(text) }
+    if let c = body["cols"] as? UInt32, let r = body["rows"] as? UInt32 {
+      cols = c
+      rows = r
+      if body["ready"] != nil {
+        select(selected)
+      } else {
+        action(
+          .with {
+            $0.resize.terminalID = selected
+            $0.resize.cols = c
+            $0.resize.rows = r
+          })
+      }
+    }
+  }
+  func handle(_ r: Hbb_TerminalResponse) throws {
+    guard !frozen else { return }
+    switch r.union {
+    case .opened(let o):
+      guard ids.contains(o.terminalID) else { return }
+      guard o.success else {
+        status = o.message.isEmpty ? "无法打开终端" : o.message
+        if selected == o.terminalID { openError = status }
+        return
+      }
+      if selected == o.terminalID { openError = nil }
+      active.insert(o.terminalID)
+      resumable = o.serviceID.hasPrefix("mdterm1-")
+      let id = o.terminalID
+      let defaults = UserDefaults.standard
+      let nameKey = selectedKey + ".name.\(id)"
+      let pidKey = selectedKey + ".pid.\(id)"
+      pids[id] = o.pid
+      if resumable && o.pid != 0 && defaults.integer(forKey: pidKey) == Int(o.pid) {
+        titles[id] = defaults.string(forKey: nameKey)
+      } else {
+        defaults.removeObject(forKey: nameKey)
+        defaults.removeObject(forKey: pidKey)
+        titles[id] = nil
+      }
+      if !resumable {
+        defaults.removeObject(forKey: selectedKey)
+      } else if selected == id {
+        defaults.set(Int(id), forKey: selectedKey)
+      }
+      if selected == o.terminalID { status = "已连接 · PID \(o.pid)" }
+      for id in o.persistentSessions where id > 0 && id < Int32.max && !ids.contains(id) {
+        guard ids.count < 8 else { break }
+        ids.append(id)
+        action(
+          .with {
+            $0.open.terminalID = id
+            $0.open.cols = cols
+            $0.open.rows = rows
+          })
+      }
+    case .data(let d):
+      guard ids.contains(d.terminalID) else { return }
+      let base64 = try unpack(d.data, d.compressed).base64EncodedString()
+      script("out(\(d.terminalID),'\(base64)')")
+    case .closed(let c):
+      active.remove(c.terminalID)
+      pids[c.terminalID] = nil
+      titles[c.terminalID] = nil
+      UserDefaults.standard.removeObject(forKey: selectedKey + ".name.\(c.terminalID)")
+      UserDefaults.standard.removeObject(forKey: selectedKey + ".pid.\(c.terminalID)")
+      ids.removeAll { $0 == c.terminalID }
+      script("dispose(\(c.terminalID))")
+      if selected == c.terminalID, let first = ids.first { select(first) }
+      status = "终端已关闭 · \(c.exitCode)"
+    case .error(let e):
+      status = e.message
+      if active.isEmpty { openError = status }
+    default: break
+    }
+  }
+}
+struct Console: UIViewRepresentable {
+  let terminal: Terminal
+  func makeUIView(context: Context) -> WKWebView {
+    let config = WKWebViewConfiguration()
+    config.userContentController.add(terminal, name: "bridge")
+    let web = WKWebView(frame: .zero, configuration: config)
+    web.scrollView.isScrollEnabled = false
+    web.isOpaque = false
+    web.backgroundColor = UIColor(Color(hex: 0x14212b))
+    terminal.web = web
+    if let file = Bundle.main.url(
+      forResource: "console", withExtension: "html", subdirectory: "terminal")
+    {
+      web.loadFileURL(file, allowingReadAccessTo: file.deletingLastPathComponent())
+    }
+    return web
+  }
+  func updateUIView(_ view: WKWebView, context: Context) {
+    terminal.script("size(\(terminal.font))")
+  }
+  static func dismantleUIView(_ web: WKWebView, coordinator: ()) {
+    web.configuration.userContentController.removeScriptMessageHandler(forName: "bridge")
+  }
+}
+
+@MainActor @Observable final class Files {
+  weak var owner: Session?
+  var initial = ""
+  var directory = Hbb_FileDirectory()
+  var hidden = false
+  var notice = ""
+  var busy = false
+  var paused = false
+  var activeDownload: Hbb_FileEntry?
+  var pendingCount: Int { downloads.count + uploads.count + (busy ? 1 : 0) }
+  var occupied: Bool { busy || paused }
+  func pauseQueue() {
+    if paused {
+      paused = false
+      next()
+      return
+    }
+    paused = true
+    if busy, !upload, let entry = activeDownload {
+      action(.with { $0.cancel.id = job })
+      downloads.insert(entry, at: 0)
+      stop()
+    }
+  }
+  var overwrite = false
+  var serial: Int32 = 0
+  var job: Int32 = 0
+  var checkpoint: URL?
+  var filename = ""
+  var history: [TransferRecord] = []
+  var resumeKey = ""
+  var matching = false
+  var offset: UInt32 = 0
+  var modified: UInt64 = 0
+  var preparing: Task<Void, Never>?
+  var downloads: [Hbb_FileEntry] = []
+  var uploads: [URL] = []
+  var upload = false
+  var progress: UInt64 = 0
+  var size: UInt64 = 0
+  var saved: URL?
+  var temp: URL?
+  var file: FileHandle?
+  var sending: Task<Void, Never>?
+  var separator: String { owner?.peer.platform.lowercased() == "windows" ? "\\" : "/" }
+  func start(_ session: Session) {
+    owner = session
+    if let raw = UserDefaults.standard.data(forKey: "history." + scope) {
+      history = (try? JSONDecoder().decode([TransferRecord].self, from: raw)) ?? []
+    }
+    list(initial)
+  }
+  func action(_ a: Hbb_FileAction) { owner?.post(.with { $0.fileAction = a }) }
+  func response(_ r: Hbb_FileResponse) { owner?.post(.with { $0.fileResponse = r }) }
+  func list(_ path: String) {
+    action(
+      .with {
+        $0.readDir.path = path
+        $0.readDir.includeHidden = hidden
+      })
+  }
+  func refresh() { list(directory.path) }
+  func child(_ name: String) -> String {
+    let path = directory.path
+    if separator == "\\", path == "/" { return name }
+    return path + (path.hasSuffix(separator) ? "" : separator) + name
+  }
+  func parent() {
+    var path = directory.path
+    if path.hasSuffix(separator) { path.removeLast() }
+    guard let split = path.lastIndex(of: Character(separator)) else { return list("/") }
+    list(String(path[...split]))
+  }
+  func stop() {
+    preparing?.cancel()
+    preparing = nil
+    sending?.cancel()
+    sending = nil
+    try? file?.close()
+    file = nil
+    if let temp {
+      if !upload, let checkpoint, progress > 0 { storePart(temp, checkpoint) }
+      try? FileManager.default.removeItem(at: temp)
+    }
+    checkpoint = nil
+    offset = 0
+    matching = false
+    temp = nil
+    busy = false
+    overwrite = false
+  }
+  func next() {
+    guard !paused, !busy, owner?.ready == true else { return }
+    if !downloads.isEmpty {
+      download(downloads.removeFirst())
+    } else if !uploads.isEmpty {
+      send(uploads.removeFirst())
+    }
+  }
+  func cancel() {
+    paused = false
+    downloads = []
+    uploads = []
+    if busy { action(.with { $0.cancel.id = job }) }
+    stop()
+  }
+  func begin(_ name: String, _ length: UInt64, _ up: Bool) throws {
+    guard !busy, !name.isEmpty, ![".", ".."].contains(name), !name.contains("/"),
+      !name.contains("\\"), !name.contains("\0")
+    else { throw Failure("文件名无效或已有传输") }
+    serial += 1
+    job = serial
+    upload = up
+    size = length
+    progress = 0
+    filename = name
+    notice = name
+    busy = true
+    saved = nil
+  }
+  func download(_ entry: Hbb_FileEntry) {
+    do {
+      try begin(entry.name, entry.size, false)
+      activeDownload = entry
+      let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let url = folder.appending(path: entry.name)
+      temp = url
+      try Data().write(to: url)
+      file = try FileHandle(forWritingTo: url)
+      action(
+        .with {
+          $0.send.id = job
+          $0.send.path = child(entry.name)
+        })
+    } catch {
+      notice = error.localizedDescription
+      stop()
+    }
+  }
+  func send(_ url: URL) {
+    do { try begin(url.lastPathComponent, 0, true) } catch {
+      notice = error.localizedDescription
+      return
+    }
+    let copy = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    let id = job
+    preparing = Task {
+      do {
+        let worker = Task.detached(priority: .utility) { try Self.copySource(url, copy) }
+        let hash = try await withTaskCancellationHandler(
+          operation: { try await worker.value }, onCancel: { worker.cancel() })
+        try Task.checkCancellation()
+        guard id == job, busy else { throw CancellationError() }
+        temp = copy
+        let attrs = try copy.resourceValues(forKeys: [
+          .fileSizeKey, .contentModificationDateKey, .isRegularFileKey,
+        ])
+        guard let length = attrs.fileSize, attrs.isRegularFile == true else {
+          throw Failure("请选择普通文件")
+        }
+        size = UInt64(length)
+        modified = UInt64(max(0, (attrs.contentModificationDate ?? Date()).timeIntervalSince1970))
+        resumeKey = "upload." + Self.digest(scope + "\0" + child(filename))
+        matching = UserDefaults.standard.string(forKey: resumeKey) == hash
+        UserDefaults.standard.set(hash, forKey: resumeKey)
+        file = try FileHandle(forReadingFrom: copy)
+        let entry = Hbb_FileEntry.with {
+          $0.name = filename
+          $0.entryType = .file
+          $0.size = size
+          $0.modifiedTime = modified
+        }
+        action(
+          .with {
+            $0.receive.id = id
+            $0.receive.path = directory.path
+            $0.receive.files = [entry]
+            $0.receive.totalSize = size
+          })
+        response(
+          .with {
+            $0.digest.id = id
+            $0.digest.fileSize = size
+            $0.digest.lastModified = modified
+            $0.digest.isResume = matching
+          })
+      } catch {
+        try? FileManager.default.removeItem(at: copy)
+        if !Task.isCancelled && id == job {
+          notice = error.localizedDescription
+          cancel()
+        }
+      }
+    }
+  }
+  func confirm(_ start: UInt32 = 0) {
+    do { try file?.seek(toOffset: UInt64(start)) } catch {
+      notice = error.localizedDescription
+      cancel()
+      return
+    }
+    progress = UInt64(start)
+    action(
+      .with {
+        $0.sendConfirm.id = job
+        $0.sendConfirm.offsetBlk = start
+      })
+    stream()
+  }
+  func stream() {
+    guard let file, let owner, sending == nil else { return }
+    let id = job
+    let previous = owner.writer
+    sending = Task {
+      await previous?.value
+      do {
+        while !Task.isCancelled {
+          while self.paused { try await Task.sleep(for: .milliseconds(100)) }
+          try Task.checkCancellation()
+          let block = try file.read(upToCount: 65536) ?? Data()
+          try await owner.wire.send(
+            Hbb_Message.with {
+              $0.fileResponse.block.id = id
+              $0.fileResponse.block.data = block
+            })
+          try Task.checkCancellation()
+          progress += UInt64(block.count)
+          if block.isEmpty { break }
+        }
+        try Task.checkCancellation()
+        try await owner.wire.send(
+          Hbb_Message.with {
+            $0.fileResponse.done.id = id
+            $0.fileResponse.done.fileNum = 1
+          })
+      } catch {
+        if !Task.isCancelled {
+          notice = error.localizedDescription
+          cancel()
+        }
+      }
+    }
+  }
+  func handle(_ msg: Hbb_Message) throws {
+    if case .sendConfirm(let c) = msg.fileAction.union, busy, upload, c.id == job {
+      if c.skip {
+        notice = "已跳过"
+        stop()
+      } else {
+        stream()
+      }
+      return
+    }
+    switch msg.fileResponse.union {
+    case .dir(let d) where d.id == 0: directory = d
+    case .error(let e):
+      notice = e.error
+      if e.id == job { stop() }
+    case .digest(let d) where busy && d.id == job:
+      if upload {
+        if matching, d.isIdentical, d.fileNum == 0, d.lastModified == modified, d.fileSize == size,
+          d.transferredSize <= size
+        {
+          offset = UInt32(exactly: d.transferredSize) ?? 0
+        }
+        overwrite = true
+      } else {
+        size = d.fileSize
+        try restore(d)
+        confirmDownload()
+      }
+    case .block(let b) where busy && !upload && b.id == job:
+      let bytes = try unpack(b.data, b.compressed)
+      guard b.fileNum == 0, progress <= size, UInt64(bytes.count) <= size - progress else {
+        throw Failure("文件大小不匹配")
+      }
+      try file?.write(contentsOf: bytes)
+      progress += UInt64(bytes.count)
+    case .done(let d):
+      if busy, d.id == job {
+        if !upload {
+          guard progress == size else { throw Failure("文件接收不完整") }
+          try file?.close()
+          file = nil
+          guard let source = temp else { throw Failure("下载临时文件不可用") }
+          let folder = URL.documentsDirectory.appending(path: "Downloads").appending(
+            path: source.deletingLastPathComponent().lastPathComponent)
+          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+          let final = folder.appending(path: filename)
+          try FileManager.default.moveItem(at: source, to: final)
+          saved = final
+          temp = nil
+        }
+        if upload { UserDefaults.standard.removeObject(forKey: resumeKey) }
+        record()
+        notice = upload ? "已上传" : "下载完成，可分享或存储到文件"
+        stop()
+      }
+      refresh()
+      next()
+    default: break
+    }
+  }
+  func confirmDownload() {
+    action(
+      .with {
+        $0.sendConfirm.id = job
+        $0.sendConfirm.offsetBlk = UInt32(progress)
+      })
+  }
+}
+
+struct TransferRecord: Codable, Identifiable {
+  let id: UUID
+  let name: String
+  let path: String
+  let upload: Bool
+  let size: UInt64
+  let date: Date
+  let folder: String?
+  var url: URL? {
+    guard let folder, UUID(uuidString: folder) != nil, !name.contains("/"), name != ".",
+      name != ".."
+    else { return nil }
+    let final = URL.documentsDirectory.appending(path: "Downloads").appending(path: folder)
+      .appending(path: name)
+    if FileManager.default.fileExists(atPath: final.path) { return final }
+    let path = FileManager.default.temporaryDirectory.appending(path: folder).appending(path: name)
+    return FileManager.default.fileExists(atPath: path.path) ? path : nil
+  }
+}
+extension Files {
+  static func digest(_ value: String) -> String {
+    SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+  }
+  var scope: String {
+    Self.digest(
+      [
+        owner?.account.base.absoluteString ?? "", owner?.account.welcome?.deviceId ?? "",
+        owner?.device.id ?? "",
+      ].joined(separator: "\0"))
+  }
+  func record() {
+    history.insert(
+      TransferRecord(
+        id: UUID(), name: filename, path: directory.path, upload: upload, size: size, date: Date(),
+        folder: saved?.deletingLastPathComponent().lastPathComponent), at: 0)
+    history = Array(history.prefix(100))
+    persist()
+  }
+  func persist() {
+    UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: "history." + scope)
+  }
+  func restore(_ digest: Hbb_FileTransferDigest) throws {
+    guard digest.fileNum == 0, progress == 0, let temp, digest.lastModified > 0 else { return }
+    let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(
+      path: "MeetDeskParts")
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let key = Self.digest(
+      [scope, child(filename), String(size), String(digest.lastModified)].joined(separator: "\0"))
+    let slot = folder.appending(path: key)
+    checkpoint = slot
+    guard
+      let attrs = try? slot.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
+      let count = attrs.fileSize, count > 0, UInt64(count) <= min(size, UInt64(UInt32.max)),
+      let date = attrs.contentModificationDate, date.timeIntervalSinceNow > -172800
+    else { return }
+    try file?.close()
+    try FileManager.default.removeItem(at: temp)
+    try FileManager.default.moveItem(at: slot, to: temp)
+    file = try FileHandle(forWritingTo: temp)
+    progress = try file?.seekToEnd() ?? 0
+  }
+  func storePart(_ temp: URL, _ slot: URL) {
+    let fm = FileManager.default
+    try? fm.removeItem(at: slot)
+    try? fm.moveItem(at: temp, to: slot)
+    try? fm.setAttributes([.modificationDate: Date()], ofItemAtPath: slot.path)
+    let paths =
+      (try? fm.contentsOfDirectory(
+        at: slot.deletingLastPathComponent(),
+        includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+    let dated = paths.map {
+      (
+        $0,
+        (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+          ?? .distantPast
+      )
+    }.sorted { $0.1 > $1.1 }
+    for (i, item) in dated.enumerated() where i >= 8 || item.1.timeIntervalSinceNow < -172800 {
+      try? fm.removeItem(at: item.0)
+    }
+  }
+  nonisolated static func copySource(_ url: URL, _ destination: URL) throws -> String {
+    let scoped = url.startAccessingSecurityScopedResource()
+    defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+    guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+      throw Failure("请选择普通文件")
+    }
+    try FileManager.default.copyItem(at: url, to: destination)
+    let input = try FileHandle(forReadingFrom: destination)
+    defer { try? input.close() }
+    var sha = SHA256()
+    while let bytes = try input.read(upToCount: 1024 * 1024), !bytes.isEmpty {
+      try Task.checkCancellation()
+      sha.update(data: bytes)
+    }
+    return Data(sha.finalize()).base64EncodedString()
+  }
+}

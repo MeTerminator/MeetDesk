@@ -1,0 +1,1905 @@
+import GameController
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct SessionView: View {
+  @State private var session: Session
+  var started: Bool { session.mode != .tunnel }
+  var hide: (() -> Void)?
+  var close: (() -> Void)?
+  func exit() {
+    session.finish()
+    if let close { close() } else { dismiss() }
+  }
+  init(session: Session, hide: (() -> Void)? = nil, close: (() -> Void)? = nil) {
+    self.hide = hide
+    self.close = close
+
+    _session = State(initialValue: session)
+
+  }
+  func retry(toggleRelay: Bool = false) {
+    let old = session
+    if toggleRelay { old.finish() }
+    let next = Session(
+      old.account, old.device, old.mode, toggleRelay ? !old.forceRelay : old.forceRelay)
+    next.hdr = old.hdr
+    next.software = old.software
+    next.chroma444 = old.chroma444
+    next.quality = old.quality
+    next.fps = old.fps
+    next.followDisplay = old.followDisplay
+    next.preferStream = old.preferStream
+    next.muted = old.muted
+    next.budget = old.budget
+    next.tunnel.host = old.tunnel.host
+    next.tunnel.remote = old.tunnel.remote
+    next.tunnel.local = old.tunnel.local
+    next.files.initial = old.files.directory.path
+    session = next
+  }
+  @Environment(\.dismiss) var dismiss
+  @Environment(\.scenePhase) var phase
+  var body: some View {
+    if session.mode == .terminal {
+      TerminalWindow(current: session, hide: hide, exit: exit)
+    } else {
+      regular
+    }
+  }
+  var regular: some View {
+    NavigationStack {
+      Group {
+        if let reason = session.failure {
+          ContentUnavailableView {
+            Label("连接已结束", systemImage: "network.slash")
+          } description: {
+            Text(reason)
+          } actions: {
+            Button("重新连接") { retry() }.buttonStyle(.borderedProminent)
+          }
+        } else if !started && session.mode == .tunnel {
+          TunnelSetup(t: session.tunnel, parent: session, hide: hide, exit: exit)
+        } else if !session.ready {
+          ProgressView(session.status)
+        } else {
+          switch session.mode {
+          case .files: Browser(files: session.files, exit: exit)
+          case .terminal: EmptyView()
+          case .control, .view:
+            Desktop(
+              s: session, exit: exit, toggleRelay: { retry(toggleRelay: true) },
+              switchRole: {
+                let old = session
+                old.finish()
+                let next = Session(
+                  old.account, old.device, old.mode == .view ? .control : .view, old.forceRelay)
+                next.hdr = old.hdr
+                next.chroma444 = old.chroma444
+                next.followDisplay = old.followDisplay
+                next.fps = old.fps
+                next.quality = old.quality
+                next.budget = old.budget
+                next.muted = old.muted
+                next.preferStream = old.preferStream
+                next.software = old.software
+                session = next
+              }
+            ).id(ObjectIdentifier(session))
+          case .tunnel: TunnelSetup(t: session.tunnel, parent: session, hide: hide, exit: exit)
+          }
+        }
+      }.navigationTitle(session.device.name).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+          ToolbarItem(placement: .cancellationAction) {
+            Button("关闭") {
+              exit()
+            }
+          }
+          ToolbarItem(placement: .primaryAction) {
+            Text(session.mode.title).font(.caption).foregroundStyle(.secondary)
+          }
+        }
+        .toolbar(
+          session.failure == nil && (session.ready || !started) ? .hidden : .visible,
+          for: .navigationBar)
+    }.task(id: ObjectIdentifier(session)) { await session.run(group: session.mode == .tunnel) }
+      .onDisappear { session.finish() }
+      .onChange(of: phase) { _, value in
+        if value == .background && !session.inPip { session.finish("应用已进入后台") }
+      }
+  }
+}
+struct TunnelSetup: View {
+  @Bindable var t: Tunnel
+  let parent: Session
+  var hide: (() -> Void)?
+  var exit: () -> Void
+  var mappings: [Session] { parent.mappings }
+  func add() { _ = parent.addMapping() }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ScrollView {
+        VStack(alignment: .leading, spacing: 0) {
+          Text(
+            !parent.ready ? parent.status : mappings.count >= 16 ? "最多可添加 16 个映射" : "选择远端目标后添加映射"
+          ).font(.system(size: 14))
+          TextField("本机监听端口（0 表示自动）", text: $t.local).keyboardType(.numberPad).mdField()
+          TextField("远端目标主机", text: $t.host).textInputAutocapitalization(.never)
+            .autocorrectionDisabled().mdField()
+          TextField("远端目标端口", text: $t.remote, prompt: Text("远端目标端口").foregroundColor(.secondary))
+            .keyboardType(.numberPad).mdField()
+          Button(action: add) {
+            Text("添加映射").mdButton().shadow(color: .black.opacity(0.14), radius: 1, y: 2)
+          }.disabled(!parent.ready || !t.valid || mappings.count >= 16)
+          ForEach(mappings) { s in
+            HStack {
+              VStack(alignment: .leading, spacing: 4) {
+                Text(s.tunnel.host + ":" + s.tunnel.remote)
+                if let failure = s.failure {
+                  Text(failure).foregroundStyle(.red)
+                } else if s.tunnel.bound > 0 {
+                  Text("127.0.0.1:\(String(s.tunnel.bound)) · 活动连接 \(s.tunnel.channels.count)")
+                    .textSelection(.enabled)
+                } else {
+                  Text(s.status)
+                }
+              }
+              Spacer()
+              Button("移除") { parent.removeMapping(s) }.foregroundStyle(Color.accentMD)
+            }.padding(.vertical, 10).font(.system(size: 14))
+            Divider()
+          }
+        }
+      }
+      HStack(spacing: 1) {
+        if let hide { Button(action: hide) { Text("收起").mdButton() } }
+        Button {
+          exit()
+        } label: {
+          Text("断开").mdButton()
+        }
+      }
+    }.padding(12).background(.white).foregroundStyle(Color.ink).buttonStyle(.plain)
+  }
+}
+// Keep the original WKWebView mounted until the replacement process really opens.
+struct TerminalWindow: View {
+  @State var current: Session
+  var hide: (() -> Void)?
+  let exit: () -> Void
+  @State private var pending: Session?
+  @State private var retryError: String?
+  @Environment(\.scenePhase) private var phase
+  func retry() {
+    guard pending == nil else { return }
+    retryError = nil
+    pending = Session(current.account, current.device, .terminal, current.forceRelay)
+  }
+  func cancel(_ reason: String) {
+    pending?.finish()
+    pending = nil
+    retryError = reason
+  }
+  func close() {
+    pending?.finish()
+    current.finish()
+    exit()
+  }
+  var body: some View {
+    ZStack {
+      ForEach([current] + [pending].compactMap { $0 }) { session in
+        ZStack {
+          if session.terminal.owner != nil {
+            ShellView(
+              t: session.terminal, hide: hide, exit: close, reconnect: retry,
+              retryError: retryError)
+          } else {
+            VStack(spacing: 16) {
+              if let reason = session.failure {
+                Text(reason)
+                Button("重新连接") { retry() }
+              } else {
+                ProgressView(session.status)
+              }
+              Button("关闭") { close() }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity).background(.white)
+          }
+        }
+        .opacity(session === current ? 1 : 0)
+        .allowsHitTesting(session === current && pending == nil)
+        .accessibilityHidden(session !== current || pending != nil)
+        .task { await session.run() }
+        .onChange(of: session.terminal.active.contains(session.terminal.selected)) { _, opened in
+          if opened, session === pending {
+            current = session
+            pending = nil
+          }
+        }
+        .onChange(of: session.terminal.openError) { _, failure in
+          if session === pending, let failure { cancel(failure) }
+        }
+        .onChange(of: session.failure) { _, failure in
+          if session === pending, let failure { cancel(failure) }
+        }
+        .onDisappear { session.finish() }
+      }
+      if let pending {
+        VStack(spacing: 12) {
+          ProgressView("正在重新连接终端")
+          Button("取消") { cancel("已取消重连") }
+        }.padding(24).background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+          .task(id: ObjectIdentifier(pending)) {
+            try? await Task.sleep(for: .seconds(30))
+            if !Task.isCancelled && self.pending === pending { cancel("重连超时") }
+          }
+      }
+    }
+    .environment(\.colorScheme, .light)
+    .onChange(of: phase) { _, state in
+      if state == .background {
+        if pending != nil { cancel("已取消重连") }
+        current.finish("应用已进入后台")
+      }
+    }
+  }
+}
+struct ShellView: View {
+  let t: Terminal
+  var hide: (() -> Void)?
+  var exit: () -> Void
+  var reconnect: (() -> Void)?
+  var retryError: String?
+  @State var search = ""
+  @State var line = ""
+  @State var searching = false
+  @State var editing = false
+  @State var title = ""
+  @State var renaming = false
+  @State var collapsed = false
+  @State var previous = ""
+  @State var ending = false
+  @State private var output: OutputSnapshot?
+  @State private var emptyOutput = false
+  @State private var chooseFont = false
+  func submit(_ enter: Bool) {
+    t.paste(line, enter: enter)
+    previous = line
+    editing = false
+  }
+  func copyOutput() {
+    let id = t.selected
+    t.web?.evaluateJavaScript("readableOutput(\(id))") { value, _ in
+      guard t.selected == id else { return }
+      guard let snapshot = value as? [String: Any], let text = snapshot["text"] as? String,
+        !text.isEmpty
+      else {
+        emptyOutput = true
+        return
+      }
+      let suffix = snapshot["truncated"] as? Bool == true ? " · 最近输出" : " · 输出"
+      output = OutputSnapshot(title: t.title(id) + suffix, text: text)
+    }
+  }
+  var controls: some View {
+    HStack(spacing: 1) {
+      Menu {
+        ForEach(t.ids, id: \.self) { id in Button(t.title(id)) { t.select(id) } }
+        Button("新建会话") {
+          if let id = (1...64).first(where: { !t.ids.contains(Int32($0)) }) { t.select(Int32(id)) }
+        }
+        .disabled(t.ids.count >= 8)
+        Button("重命名会话") {
+          title = t.title(t.selected)
+          renaming = true
+        }
+        .disabled(!t.active.contains(t.selected))
+        Button("关闭当前会话", role: .destructive) { ending = true }
+          .disabled(!t.active.contains(t.selected))
+      } label: {
+        Text(t.ids.isEmpty ? "新建会话" : t.title(t.selected)).lineLimit(1).mdButton()
+      }
+      Button {
+        line = ""
+        editing = true
+        searching = false
+      } label: {
+        Text("输入行").mdButton()
+      }
+      .disabled(!t.active.contains(t.selected))
+      Button {
+        copyOutput()
+      } label: {
+        Text("复制输出").mdButton()
+      }
+      Menu {
+        Button("Esc") { t.input("\u{1b}") }
+        Button("Tab") { t.input("\t") }
+        Menu("更多按键") {
+          ForEach(
+            [
+              "Ctrl+A", "Ctrl+D", "Ctrl+E", "Ctrl+L", "Ctrl+R", "Ctrl+U", "Ctrl+W", "Home", "End",
+              "Page Up", "Page Down", "Delete",
+            ], id: \.self
+          ) { key in
+            Button(key) {
+              let codes = [
+                "Home": "\u{1b}[H", "End": "\u{1b}[F", "Page Up": "\u{1b}[5~",
+                "Page Down": "\u{1b}[6~", "Delete": "\u{1b}[3~",
+              ]
+              if let code = codes[key] {
+                t.input(code)
+              } else if let ascii = key.utf8.last {
+                t.input(String(UnicodeScalar(ascii - 64)))
+              }
+            }
+          }
+        }
+        Button("收起终端工具栏") { collapsed = true }
+        Button("搜索输出") {
+          searching.toggle()
+          editing = false
+        }
+        Button("字号") { chooseFont = true }
+        Button("清屏") { t.script("active.clear()") }
+        Button("结束进程", role: .destructive) { ending = true }
+      } label: {
+        Text("更多").mdButton()
+      }
+    }
+  }
+  var body: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Text("远程终端 · " + (t.owner?.device.name ?? "")).font(.system(size: 15, weight: .bold))
+        Spacer()
+        Text(t.owner?.route ?? "").font(.system(size: 14))
+      }.frame(height: 22)
+      if t.frozen {
+        Text("上次输出只读 · " + (retryError ?? t.owner?.failure ?? "连接已结束"))
+          .font(.footnote).lineLimit(3)
+      } else if !t.status.contains("PID") {
+        Text(t.status).font(.footnote)
+      }
+      if searching {
+        HStack {
+          TextField("搜索输出", text: $search).textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+          Button("上一个") { t.find(search, -1) }
+          Button("下一个") { t.find(search, 1) }
+        }.frame(minHeight: 44)
+      }
+      Console(terminal: t).alert("重命名终端", isPresented: $renaming) {
+        TextField("名称", text: $title)
+        Button("确定") { t.rename(title) }
+        Button("取消", role: .cancel) {}
+      }
+      if t.frozen {
+        HStack(spacing: 1) {
+          Menu {
+            ForEach(t.ids, id: \.self) { id in Button(t.title(id)) { t.select(id) } }
+          } label: {
+            Text(t.title(t.selected)).lineLimit(1).mdButton()
+          }
+          Button(action: copyOutput) { Text("复制输出").mdButton() }
+          Button {
+            searching.toggle()
+          } label: {
+            Text("搜索输出").mdButton()
+          }
+          Button {
+            chooseFont = true
+          } label: {
+            Text("字号").mdButton()
+          }
+        }
+      } else if collapsed {
+        Button("展开终端工具栏") { collapsed = false }.frame(height: 44)
+      } else {
+        controls
+        HStack(spacing: 1) {
+          ForEach(["↑", "↓", "→", "←", "Ctrl+C", "Ctrl+V", "Ctrl+Z"], id: \.self) { key in
+            Button {
+              let map = [
+                "↑": "\u{1b}[A", "↓": "\u{1b}[B", "←": "\u{1b}[D", "→": "\u{1b}[C",
+                "Ctrl+C": "\u{3}", "Ctrl+Z": "\u{1a}",
+              ]
+              if let sequence = map[key] {
+                t.input(sequence)
+              } else if let text = UIPasteboard.general.string {
+                t.paste(text, enter: false)
+              }
+            } label: {
+              Text(key).font(.system(size: 13, weight: .medium)).minimumScaleFactor(0.7)
+                .foregroundStyle(Color.accentMD).frame(maxWidth: .infinity, minHeight: 48).tile(10)
+            }
+          }
+        }
+      }
+      HStack(spacing: 1) {
+        if t.frozen {
+          if let reconnect {
+            Button(action: reconnect) { Text(t.resumable ? "重新连接终端" : "新建终端连接").mdButton() }
+          }
+          Button(action: exit) { Text("关闭").mdButton() }
+        } else {
+          if let hide { Button(action: hide) { Text("桌面").mdButton() } }
+          Button(action: exit) { Text(t.resumable ? "保留会话并断开" : "断开").mdButton() }
+        }
+      }
+    }.padding(.horizontal, 12).padding(.vertical, 8).background(.white).foregroundStyle(Color.ink)
+      .buttonStyle(.plain)
+      .onChange(of: t.frozen) {
+        if t.frozen {
+          editing = false
+          ending = false
+          renaming = false
+        }
+      }
+      .onChange(of: t.selected) {
+        editing = false
+        line = ""
+        previous = ""
+      }
+      .sheet(isPresented: $editing) {
+        VStack(spacing: 12) {
+          Text("终端输入 · " + t.title(t.selected)).font(.headline)
+          TextField("输入内容", text: $line, axis: .vertical).lineLimit(2...8)
+            .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(
+              .roundedBorder)
+          if !previous.isEmpty { Button("上一条命令") { line = previous } }
+          if line.utf16.count > 1_048_576 { Text("内容过长").foregroundStyle(.red) }
+          HStack(spacing: 1) {
+            Button {
+              editing = false
+            } label: {
+              Text("取消").mdButton()
+            }
+            Button {
+              submit(false)
+            } label: {
+              Text("仅粘贴").mdButton()
+            }
+            .disabled(line.utf16.count > 1_048_576)
+            Button {
+              submit(true)
+            } label: {
+              Text("发送").mdButton()
+            }
+            .disabled(line.utf16.count > 1_048_576)
+          }.buttonStyle(.plain)
+        }.padding().presentationDetents([.medium, .large]).preferredColorScheme(.light)
+      }
+      .sheet(item: $output) { OutputPreview(snapshot: $0) }
+      .alert("当前会话暂无可复制的输出", isPresented: $emptyOutput) {
+        Button("确定") {}
+      }
+      .confirmationDialog("终端字号", isPresented: $chooseFont, titleVisibility: .visible) {
+        ForEach(Terminal.fontSizes, id: \.self) { size in
+          Button(String(size) + (t.font == size ? " ✓" : "")) { t.font = size }
+        }
+        Button("取消", role: .cancel) {}
+      }
+      .alert("结束当前会话中的终端进程？", isPresented: $ending) {
+        Button("取消", role: .cancel) {}
+        Button("结束", role: .destructive) { t.action(.with { $0.close.terminalID = t.selected }) }
+      }
+  }
+}
+struct Browser: View {
+  @Bindable var files: Files
+  @State var importing = false
+  @State var records = false
+  @State var selected = Set<String>()
+  @State var editing = false
+  @State var deleting = false
+  @State var name = ""
+  @State var query = ""
+  @State var entry: Hbb_FileEntry?
+  func toggle(_ e: Hbb_FileEntry) {
+    if !selected.insert(e.name).inserted { selected.remove(e.name) }
+  }
+  func folder(_ e: Hbb_FileEntry) -> Bool { [.dir, .dirDrive, .dirLink].contains(e.entryType) }
+  @Environment(\.dismiss) var dismiss
+  var exit: (() -> Void)? = nil
+  @State var browsing = false
+  @State var queue = false
+  @State var details = false
+  @State var selectedOnly = false
+  @State var filter = false
+  @State var selecting = false
+  @State var path = ""
+  @State var past = [String]()
+  @State var future = [String]()
+  @State var sort = 0
+  @State var direction: Bool?
+  @State var media = [PhotosPickerItem]()
+  @State var loading = false
+  func go(_ target: String) {
+    if target != files.directory.path {
+      past.append(files.directory.path)
+      future = []
+    }
+    files.list(target)
+  }
+  func download() {
+    files.downloads = files.directory.entries.filter { selected.contains($0.name) && !folder($0) }
+    selected = []
+    selectedOnly = false
+    selecting = false
+    files.next()
+  }
+  func item(_ title: String, _ asset: String) -> some View {
+    VStack(spacing: 8) {
+      icon("file_" + asset, 32).frame(width: 56, height: 56).tile(28)
+      Text(title).font(.system(size: 14))
+    }.frame(maxWidth: .infinity, minHeight: 96).contentShape(Rectangle())
+  }
+  func record(_ title: String, _ action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack {
+        Text(title).lineLimit(1).truncationMode(.middle)
+        Spacer()
+        icon("file_page_next", 16)
+      }.font(.system(size: 15, weight: .medium)).padding(.horizontal, 16).frame(height: 48).tile(12)
+        .shadow(color: .black.opacity(0.1), radius: 1, y: 2)
+    }
+  }
+  var landing: some View {
+    VStack(spacing: 0) {
+      ScrollView {
+        HStack(spacing: 0) {
+          PhotosPicker(
+            selection: $media, maxSelectionCount: 30, matching: .any(of: [.images, .videos])
+          ) { item("发照片或视频", "send_media") }
+          Button {
+            importing = true
+          } label: {
+            item("发送文件", "send_document")
+          }
+          Button {
+            browsing = true
+          } label: {
+            item("从电脑下载", "download_to_phone")
+          }
+        }.disabled(files.occupied || loading)
+        Text("传输记录").font(.system(size: 17)).frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.top, 18)
+        VStack(spacing: 1) {
+          record("传输中 · \((files.busy ? 1:0)+files.uploads.count+files.downloads.count)") {
+            queue = true
+          }
+          record("已接收 · \(files.history.filter{!$0.upload}.count)") {
+            direction = false
+            records = true
+          }
+          record("已发送 · \(files.history.filter{$0.upload}.count)") {
+            direction = true
+            records = true
+          }
+        }
+      }
+      record("电脑接收目录  ·  " + files.directory.path) { browsing = true }
+    }
+  }
+  var indexes: [Int] {
+    let entries = files.directory.entries
+    return entries.indices.filter {
+      (!selectedOnly || selected.contains(entries[$0].name))
+        && (query.isEmpty || entries[$0].name.localizedCaseInsensitiveContains(query))
+    }.sorted {
+      let a = entries[$0]
+      let b = entries[$1]
+      if folder(a) != folder(b) { return folder(a) }
+      if sort == 3 { return a.name.localizedStandardCompare(b.name) == .orderedDescending }
+      if sort == 4 { return a.modifiedTime < b.modifiedTime }
+      if sort == 1 { return a.size > b.size }
+      if sort == 2 { return a.modifiedTime > b.modifiedTime }
+      return a.name.localizedStandardCompare(b.name) == .orderedAscending
+    }
+  }
+  var navigation: some View {
+    VStack(spacing: 1) {
+      TextField("电脑接收目录", text: $path).textInputAutocapitalization(.never).autocorrectionDisabled()
+        .mdField().onSubmit { go(path) }
+      HStack(spacing: 1) {
+        Button {
+          if let old = past.popLast() {
+            future.append(files.directory.path)
+            files.list(old)
+          }
+        } label: {
+          Text("后退").mdButton()
+        }
+        Button {
+          if let next = future.popLast() {
+            past.append(files.directory.path)
+            files.list(next)
+          }
+        } label: {
+          Text("前进").mdButton()
+        }
+        Button {
+          go(path)
+        } label: {
+          Text("前往").mdButton()
+        }
+        Button {
+          past.append(files.directory.path)
+          future = []
+          files.parent()
+        } label: {
+          Text("上级").mdButton()
+        }
+        Button {
+          importing = true
+        } label: {
+          Text("上传").mdButton()
+        }
+      }
+      HStack(spacing: 1) {
+        Button {
+          if selecting && !selected.isEmpty { download() } else { selecting.toggle() }
+        } label: {
+          Text(selecting ? selected.isEmpty ? "取消" : "下载 \(selected.count)" : "多选下载").mdButton()
+        }
+        Button {
+          filter.toggle()
+          query = ""
+        } label: {
+          Text("筛选文件").mdButton()
+        }
+        Menu {
+          Picker("排序", selection: $sort) {
+            Text("名称 A–Z").tag(0)
+            Text("名称 Z–A").tag(3)
+            Text("文件从大到小").tag(1)
+            Text("最新修改").tag(2)
+            Text("最早修改").tag(4)
+          }
+        } label: {
+          Text("排序").mdButton()
+        }
+        Menu {
+          Button("刷新目录") { files.refresh() }
+          Button("复制当前目录路径") { UIPasteboard.general.string = files.directory.path }
+          Button("全选匹配项") {
+            selecting = true
+            selected.formUnion(
+              indexes.map { files.directory.entries[$0] }.filter { !folder($0) }.map(\.name))
+          }
+          Button("取消全选") {
+            selected = []
+            selectedOnly = false
+            selecting = false
+          }
+          Toggle("只看已选", isOn: $selectedOnly)
+          Button("传输记录") {
+            direction = nil
+            records = true
+          }
+          Button("新建目录") {
+            entry = nil
+            name = ""
+            editing = true
+          }
+          Toggle("显示隐藏项目", isOn: $files.hidden)
+        } label: {
+          Text("更多操作").mdButton()
+        }
+      }
+      if filter { TextField("搜索当前目录", text: $query).mdField() }
+    }.disabled(files.occupied).onChange(of: files.hidden) { files.refresh() }
+  }
+  func actions(_ e: Hbb_FileEntry) -> some View {
+    Group {
+      if !folder(e) {
+        Button(selected.contains(e.name) ? "取消选择" : "多选") {
+          selecting = true
+          toggle(e)
+        }
+      }
+      Button("复制路径") { UIPasteboard.general.string = files.child(e.name) }
+      Button(folder(e) ? "文件夹详情" : "文件详情") {
+        entry = e
+        details = true
+      }
+      Button("重命名会话") {
+        entry = e
+        name = e.name
+        editing = true
+      }
+      Button("删除", role: .destructive) {
+        entry = e
+        deleting = true
+      }
+    }
+  }
+  var directory: some View {
+    ScrollView {
+      LazyVStack(spacing: 0) {
+        ForEach(indexes, id: \.self) { i in
+          let e = files.directory.entries[i]
+          HStack {
+            Button {
+              if folder(e) {
+                go(files.child(e.name))
+              } else if selecting {
+                toggle(e)
+              } else {
+                files.download(e)
+              }
+            } label: {
+              HStack(spacing: 12) {
+                Image(
+                  systemName: folder(e)
+                    ? "folder.fill"
+                    : selecting
+                      ? (selected.contains(e.name) ? "checkmark.square.fill" : "square")
+                      : "arrow.down.to.line"
+                ).foregroundStyle(Color.muted)
+                VStack(alignment: .leading, spacing: 3) {
+                  Text(e.name).font(.system(size: 16))
+                  if !folder(e) {
+                    Text(
+                      "\(ByteCountFormatter.string(fromByteCount:Int64(clamping:e.size),countStyle:.file)) · 点按保存到手机下载目录"
+                    ).font(.system(size: 13)).foregroundStyle(Color.muted)
+                  }
+                }
+              }.frame(maxWidth: .infinity, minHeight: 58, alignment: .leading).contentShape(
+                Rectangle())
+            }.contextMenu { actions(e) }
+            Menu {
+              actions(e)
+            } label: {
+              icon("device_tool_more", 24, .muted).frame(width: 44, height: 44)
+            }
+          }.padding(.horizontal, 10)
+        }
+      }
+    }.disabled(files.occupied)
+  }
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Button {
+          if browsing {
+            browsing = false
+            selected = []
+            selecting = false
+          } else if let exit {
+            exit()
+          } else {
+            dismiss()
+          }
+        } label: {
+          Text("‹").font(.system(size: 26)).foregroundStyle(Color.accentMD).frame(
+            width: 48, height: 48
+          ).tile(10)
+        }.accessibilityLabel("返回")
+        Text("文件传输").font(.system(size: 22, weight: .bold))
+        Spacer()
+        Text(files.owner?.device.name ?? "").font(.system(size: 15))
+      }
+      Text(files.owner?.route ?? "").font(.system(size: 14))
+      if loading { ProgressView("正在准备照片或视频") }
+      if !files.notice.isEmpty { Text(files.notice).font(.footnote) }
+      if let url = files.saved { ShareLink("存储到文件或分享", item: url) }
+      if files.occupied {
+        HStack {
+          ProgressView(value: Double(files.progress), total: Double(max(1, files.size)))
+          Text("\(Int(Double(files.progress)/Double(max(1,files.size))*100))%")
+          Button(files.paused ? "已暂停" : "查看传输") { queue = true }
+        }
+      }
+      if browsing {
+        navigation
+        directory
+      } else {
+        landing
+      }
+    }.padding(.horizontal, 16).padding(.vertical, 10).pageStyle()
+      .onChange(of: files.directory.path, initial: true) {
+        selected = []
+        selectedOnly = false
+        path = files.directory.path
+      }
+      .onChange(of: media) { _, items in
+        guard !items.isEmpty else { return }
+        loading = true
+        Task {
+          defer {
+            loading = false
+            media = []
+          }
+          do {
+            var urls = [URL]()
+            for item in items {
+              if let asset = try await item.loadTransferable(type: PickedMedia.self) {
+                urls.append(asset.url)
+              }
+            }
+            files.uploads = urls
+            files.next()
+          } catch { files.notice = error.localizedDescription }
+        }
+      }
+      .sheet(isPresented: $queue) { TransferQueue(files: files) }
+      .alert("详情", isPresented: $details, presenting: entry) { _ in
+        Button("关闭") {}
+      } message: { e in
+        Text(
+          files.child(e.name) + "\n大小 · " + String(e.size) + " 字节\n修改时间 · "
+            + Date(timeIntervalSince1970: Double(e.modifiedTime)).formatted())
+      }
+      .sheet(isPresented: $records) { HistoryView(files: files, upload: direction) }
+      .fileImporter(
+        isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true
+      ) {
+        if let urls = try? $0.get() {
+          files.uploads = urls
+          files.next()
+        }
+      }
+      .alert("覆盖远端同名文件？", isPresented: $files.overwrite) {
+        if files.offset > 0 { Button("从 \(files.offset) 字节继续") { files.confirm(files.offset) } }
+        Button("从头覆盖", role: .destructive) { files.confirm() }
+        Button("取消", role: .cancel) { files.cancel() }
+      }
+      .alert(entry == nil ? "新建目录" : "重命名", isPresented: $editing) {
+        TextField("名称", text: $name)
+        Button("确定") {
+          files.serial += 1
+          if let entry {
+            files.action(
+              .with {
+                $0.rename.id = files.serial
+                $0.rename.path = files.child(entry.name)
+                $0.rename.newName = name
+              })
+          } else {
+            files.action(
+              .with {
+                $0.create.id = files.serial
+                $0.create.path = files.child(name)
+              })
+          }
+        }.disabled(["", ".", ".."].contains(name) || name.contains("/") || name.contains("\\"))
+        Button("取消", role: .cancel) {}
+      }
+      .alert("删除 \(entry?.name ?? "")？", isPresented: $deleting) {
+        Button("删除", role: .destructive) {
+          guard let entry else { return }
+          files.serial += 1
+          if folder(entry) {
+            files.action(
+              .with {
+                $0.removeDir.id = files.serial
+                $0.removeDir.path = files.child(entry.name)
+              })
+          } else {
+            files.action(
+              .with {
+                $0.removeFile.id = files.serial
+                $0.removeFile.path = files.child(entry.name)
+              })
+          }
+        }
+        Button("取消", role: .cancel) {}
+      }
+  }
+}
+struct Desktop: View {
+  let s: Session
+  var exit: () -> Void
+  var toggleRelay: () -> Void = {}
+  var switchRole: () -> Void
+  @State var viewport = Viewport()
+  @State var keyboard = false
+  @AppStorage("trackpad") var trackpad = false
+  @State var multi = false
+  @AppStorage("hardware") var hardware = false
+  @State var extra = false
+  @State var restart = false
+  @State var child: Session?
+  @State var shutdown = false
+  var nativeTouch: Bool { multi && s.streaming && s.moon?.offer.touchscreen == true }
+  func shortcut(_ key: Hbb_ControlKey, _ modifiers: [Hbb_ControlKey]) {
+    s.post(
+      .with {
+        $0.keyEvent.controlKey = key
+        $0.keyEvent.modifiers = modifiers
+        $0.keyEvent.press = true
+      })
+  }
+  func canvas(_ image: CGImage, _ size: CGSize) -> some View {
+    let picture = Viewport.fit(CGSize(width: image.width, height: image.height), in: size)
+    let rect = viewport.frame(picture, in: size)
+    return ZStack {
+      Image(decorative: image, scale: 1).resizable().allowedDynamicRange(
+        s.hostHDR ? .high : .standard
+      )
+      .frame(width: rect.width, height: rect.height)
+      .overlay(alignment: .topLeading) {
+        if let cursor = s.cursor, !s.screen.cursorEmbedded, !s.streaming {
+          Image(systemName: "cursorarrow").foregroundStyle(.white).shadow(radius: 2)
+            .offset(x: rect.width * cursor.x, y: rect.height * cursor.y)
+        }
+      }.position(x: rect.midX, y: rect.midY).allowsHitTesting(false)
+      RemoteInput(
+        session: s, trackpad: trackpad && control, multitouch: nativeTouch && control,
+        forwardKeys: hardware,
+        physicalKeys: !keyboard && !extra && child == nil
+          && visible == nil && !panel && !pickShortcuts && !padOptions && !s.inPip,
+        viewport: $viewport, picture: picture,
+        toolbar: {
+          hiddenBar = false
+          panel = true
+        })
+    }.frame(width: size.width, height: size.height).clipped()
+  }
+  var gestureGuide: String {
+    let text: String
+    if !control {
+      text = "双指张开或捏合可缩放画面。放大后，单指拖动画面即可查看其他区域。点「适应屏幕」恢复全景。\n\n键盘按 + 或 − 缩放，方向键移动视野，0 恢复全景。F6 打开操作。"
+    } else if nativeTouch {
+      text = "每个触点都会传给远端。用一根或多根手指操作，手势效果由远端应用决定。"
+    } else if trackpad {
+      text =
+        "单指滑动移动指针，轻点左击，长按右击。\n\n拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。抬手松开窗口。原地快速点两下是双击。\n\n长距离拖动时，打开「虚拟鼠标」，一指按住「左键」，另一指可在画面上反复滑动。松开左键即可放下窗口。\n\n双指同向滑动可滚动页面。"
+    } else {
+      text = "轻点可在该位置左击，按住并移动可拖拽。\n\n双指张开或捏合可缩放画面，放大后双指同向滑动可移动视野。"
+    }
+    return text + (s.peer.displays.count > 1 ? "\n\n在左侧屏幕编号上向上滑动可切到下一屏，向下滑动可切到上一屏，轻点可选择显示屏。" : "")
+  }
+  func key(_ code: Hbb_ControlKey) {
+    s.post(
+      .with {
+        $0.keyEvent.controlKey = code
+        $0.keyEvent.press = true
+      })
+  }
+  @State var optionRoot = "显示"
+  @State var panel = false
+  @AppStorage("controlMenuGroup") var tab = 0
+  @State var pinEditor = false
+  @State var pins = [String]()
+  @State var hiddenBar = false
+  @State var barReset = 0
+  @AppStorage("hideBar") var autoHide = false
+  @State var shortcuts = false
+  @AppStorage("showVirtualMouse") var virtualMouse = false
+  @AppStorage("virtualMouseLeft") var mouseLeft = false
+  @State var padLayout = false
+  @State var pickShortcuts = false
+  @State var guidance = false
+  @State var terminal: Session?
+  @State var port: Session?
+  @State var visible: Mode?
+  @State var message = ""
+  @State var padOptions = false
+  @State var pip = FloatingVideo()
+  @Environment(\.verticalSizeClass) var vertical
+  var control: Bool { s.acceptsInput }
+  var android: Bool { s.peer.platform.lowercased() == "android" }
+  var mac: Bool { s.peer.platform.lowercased().contains("mac") }
+  var landscape: Bool { vertical == .compact }
+  var pinKey: String { "pins." + s.mode.rawValue }
+  var mainKeys: [String] { ["exit", "rotate", "sound", "watch", "pip"] }
+  var pinChoices: [String] {
+    let common = ["display", "rotate", "pip", "sound", "watch"]
+    if s.mode == .view { return common + ["exit", "auto", "guide"] }
+    return common + [
+      "pointer", "peripherals", "security", "system", "pad", "tools", "exit", "multi", "mouse",
+      "auto", "mic", "files", "terminal", "mapping", "tunnel", "guide", "layout", "direction",
+      "shortcuts", "profiles",
+    ] + (s.peer.meetdeskStartMenuSupported ? ["apps"] : []) + ["keyboard", "refresh"]
+  }
+  var labels: [String: String] {
+    [
+      "exit": s.mode == .control ? "退出远控" : "退出观看", "rotate": "旋转屏幕",
+      "sound": s.muted ? "开启声音" : "静音", "watch": s.mode == .control ? "仅观看" : "进入控制模式",
+      "pip": "小窗模式", "files": "文件传输", "terminal": "远程终端", "tunnel": "端口映射",
+      "mic": s.voiceID == 0 ? "开启麦克风" : "关闭麦克风", "keyboard": "键盘",
+      "mouse": virtualMouse ? "隐藏虚拟鼠标" : "显示虚拟鼠标", "display": "显示", "refresh": "刷新画面",
+      "pointer": trackpad ? "切换到屏幕触控" : "切换到鼠标指针", "peripherals": "外设", "security": "安全",
+      "system": "系统快捷操作", "pad": shortcuts ? "隐藏屏幕按键" : "显示屏幕按键", "tools": "会话工具",
+      "multi": nativeTouch ? "退出平板触控" : "平板多点触控", "auto": autoHide ? "保持工具栏展开" : "自动隐藏工具栏",
+      "mapping": s.mapping.enabled ? "停用手柄键盘映射" : "启用手柄键盘映射", "guide": "手势指南", "layout": "屏幕按键布局",
+      "direction": s.mapping.screen.eight ? "切换为四枚方向键" : "切换为八向方向盘", "shortcuts": "屏幕快捷键",
+      "profiles": "屏幕按键方案", "apps": "启动 Windows 应用",
+    ]
+  }
+  var canTouch: Bool { s.streaming && s.moon?.offer.touchscreen == true && mdTouchSupported() != 0 }
+  func available(_ id: String) -> Bool {
+    if id == "multi" { return control && canTouch }
+    return control
+      || ![
+        "pointer", "system", "pad", "mouse", "mapping", "layout", "direction", "shortcuts",
+        "profiles", "keyboard", "apps",
+      ].contains(id)
+  }
+  @ViewBuilder var systemActions: some View {
+    if android {
+      Button("远端返回") { key(.escape) }
+    } else {
+      if s.peer.platform.lowercased() == "windows" {
+        Button("打开运行窗口 · Win + R") {
+          s.post(
+            .with {
+              $0.keyEvent.chr = 114
+              $0.keyEvent.modifiers = [.meta]
+              $0.keyEvent.press = true
+            })
+        }
+      }
+      Button("显示桌面") {
+        if mac {
+          key(.f11)
+        } else {
+          s.post(
+            .with {
+              $0.keyEvent.chr = 100
+              $0.keyEvent.modifiers = [.meta]
+              $0.keyEvent.press = true
+            })
+        }
+      }
+      Button("展示所有窗口") { shortcut(mac ? .upArrow : .tab, mac ? [.control] : [.meta]) }
+      Button("任务管理器") { shortcut(.escape, [.control, .shift]) }
+      Button("锁定远程桌面") { key(.lockScreen) }
+      Button("发送 Ctrl+Alt+Del") { key(.ctrlAltDel) }
+      Button("重启远程电脑") { restart = true }
+      if s.peer.meetdeskShutdownSupported { Button("关闭远程电脑") { shutdown = true } }
+    }
+  }
+  func openTool(_ mode: Mode) {
+    panel = false
+    let next = Session(s.account, s.device, mode, s.forceRelay)
+    switch mode {
+    case .terminal:
+      if terminal == nil { terminal = next }
+      visible = mode
+    case .tunnel:
+      if port == nil {
+        next.tunnel.remote = ""
+        port = next
+      }
+      visible = mode
+    default: child = next
+    }
+  }
+  func perform(_ action: String) {
+    switch action {
+    case "sound":
+      s.muted.toggle()
+      s.configure()
+      return
+    case "exit": exit()
+    case "watch": switchRole()
+    case "pip": pip.begin(s) { message = $0 }
+    case "rotate":
+      if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
+        .first(where: { $0.activationState == .foregroundActive })
+      {
+        scene.requestGeometryUpdate(
+          .iOS(
+            interfaceOrientations: scene.interfaceOrientation.isLandscape
+              ? .portrait : .landscapeRight)
+        ) { error in message = error.localizedDescription }
+      }
+    case "peripherals", "security", "apps":
+      optionRoot = labels[action]!
+      extra = true
+    case "pointer":
+      multi = false
+      trackpad.toggle()
+    case "pad": shortcuts.toggle()
+    case "multi":
+      trackpad = false
+      multi.toggle()
+    case "auto": autoHide.toggle()
+    case "mapping": s.mapping.set(!s.mapping.enabled)
+    case "guide":
+      guidance = true
+      return
+    case "layout":
+      shortcuts = true
+      padLayout = true
+    case "direction":
+      s.mapping.clearScreen()
+      s.mapping.screen.eight.toggle()
+      s.mapping.saveScreen()
+      shortcuts = true
+    case "shortcuts": pickShortcuts = true
+    case "profiles": padOptions = true
+    case "keyboard": keyboard.toggle()
+    case "mouse": virtualMouse.toggle()
+    case "mic": Task { await s.voice(s.voiceID == 0) }
+    case "display":
+      optionRoot = "显示"
+      extra = true
+    case "refresh": s.refreshPicture()
+    default: if let mode = Mode(rawValue: action) { openTool(mode) }
+    }
+    panel = false
+  }
+  func barItem(_ name: String, _ title: String, _ action: @escaping () -> Void) -> some View {
+    let blue = name == "controls"
+    let mode = name == "touch" || name == "pointer"
+    return Button {
+      barReset += 1
+      action()
+    } label: {
+      VStack(spacing: 4) {
+        icon(
+          "toolbar_" + name, 22, mode ? Color(hex: 0xb8d6ff) : blue ? .white : Color(hex: 0xd6e3f2))
+        Text(title).font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.68).foregroundStyle(
+          .white)
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity).tile(
+        12, Color(hex: blue ? 0x305bb4 : mode ? 0x293e54 : 0x1b2838))
+    }
+  }
+  var bar: some View {
+    let layout =
+      landscape ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+    return layout {
+      if control {
+        barItem(trackpad ? "pointer" : "touch", trackpad ? "鼠标指针" : "屏幕触控") {
+          multi = false
+          trackpad.toggle()
+        }
+        if android {
+          barItem("back", "远端返回") { key(.escape) }
+        } else {
+          barItem("windows", "展示所有窗口") {
+            shortcut(mac ? .upArrow : .tab, mac ? [.control] : [.meta])
+          }
+          barItem("desktop", "显示桌面") {
+            if mac {
+              key(.f11)
+            } else {
+              s.post(
+                .with {
+                  $0.keyEvent.chr = 100
+                  $0.keyEvent.modifiers = [.meta]
+                  $0.keyEvent.press = true
+                })
+            }
+          }
+        }
+        barItem("keyboard", "键盘") { keyboard.toggle() }
+      }
+      if terminal != nil { barItem("terminal", "终端") { visible = .terminal } }
+      if port != nil { barItem("controls", "端口映射") { visible = .tunnel } }
+      barItem("controls", "操作") { panel = true }
+    }.frame(width: landscape ? 78 : nil, height: landscape ? nil : 50).padding(4).background(
+      Color(hex: 0x0d1620)
+    ).buttonStyle(.plain)
+  }
+  @ViewBuilder func shortcutLabel(_ id: String, width: CGFloat) -> some View {
+    let on = id == "sound" && !s.muted
+    let title = id == "sound" ? "声音" : id == "watch" && s.mode == .view ? "控制模式" : labels[id] ?? id
+    VStack(spacing: 6) {
+      if mainKeys.contains(id) {
+        icon(
+          id == "watch" && s.mode == .view
+            ? "toolbar_controls" : "session_" + (id == "sound" && s.muted ? "muted" : id), 22,
+          on ? Color.white : Color.ink)
+      }
+      Text(title).font(.system(size: 12)).lineLimit(1).fixedSize().foregroundStyle(
+        on ? Color.white : Color.ink)
+    }.padding(.horizontal, 4).frame(minWidth: width, minHeight: 60).tile(8, on ? .accentMD : .page)
+  }
+  @ViewBuilder func menuButton(_ id: String, pinnedWidth: CGFloat? = nil) -> some View {
+    Menu {
+      if id == "system" {
+        systemActions
+      } else {
+        ForEach([Mode.files, .terminal, .tunnel]) { mode in
+          Button(mode == .terminal ? "远程终端" : mode.title) { openTool(mode) }
+        }
+      }
+    } label: {
+      if let width = pinnedWidth {
+        shortcutLabel(id, width: width)
+      } else {
+        HStack(spacing: 12) {
+          icon(id == "system" ? "toolbar_keyboard" : "device_tool_more", 21, .muted)
+          Text(labels[id] ?? id)
+          Spacer()
+        }.frame(height: 48)
+      }
+    }.disabled(!available(id))
+  }
+  @ViewBuilder var quick: some View {
+    let shown = (mainKeys + pinChoices.filter { !mainKeys.contains($0) }).filter {
+      pins.contains($0)
+    }
+    if !shown.isEmpty {
+      GeometryReader { box in
+        let width = max(60, (box.size.width + 4) / CGFloat(shown.count) - 4)
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 4) {
+            ForEach(shown, id: \.self) { id in
+              if id == "system" || id == "tools" {
+                menuButton(id, pinnedWidth: width)
+              } else {
+                Button {
+                  perform(id)
+                } label: {
+                  shortcutLabel(id, width: width)
+                }
+                .disabled(!available(id)).accessibilityIdentifier("pin." + id)
+              }
+            }
+          }
+        }
+      }.frame(height: 60)
+    }
+  }
+  func choiceBar(_ items: [String], _ index: Binding<Int>) -> some View {
+    HStack(spacing: 0) {
+      ForEach(items.indices, id: \.self) { i in
+        Button {
+          index.wrappedValue = i
+        } label: {
+          Text(items[i]).font(
+            .system(size: 14, weight: i == index.wrappedValue ? .semibold : .regular)
+          ).foregroundStyle(i == index.wrappedValue ? Color.accentMD : .muted).frame(
+            maxWidth: .infinity, minHeight: 42
+          ).tile(10, i == index.wrappedValue ? .white : .clear)
+        }
+      }
+    }.padding(3).tile(12, Color(hex: 0xedf2f8))
+  }
+  func line(_ name: String, _ asset: String? = nil, _ action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack(spacing: 12) {
+        if let asset { icon(asset, 21, .muted) }
+        Text(name)
+        Spacer()
+      }.frame(minHeight: 48).contentShape(Rectangle())
+    }
+  }
+  @ViewBuilder var method: some View {
+    if !pins.contains("pad") { Toggle("启用屏幕按键映射", isOn: $shortcuts).frame(height: 48) }
+    if shortcuts {
+      if !pins.contains("profiles") {
+        line("切换操控方案 · \(s.mapping.current)") { perform("profiles") }
+      }
+      if !pins.contains("layout") { line("编辑当前方案") { perform("layout") } }
+    }
+    choiceBar(
+      ["屏幕触控", "鼠标指针"],
+      Binding(
+        get: { trackpad ? 1 : 0 },
+        set: {
+          multi = false
+          trackpad = $0 == 1
+        }))
+    HStack {
+      Text(trackpad ? "轻点一下，紧接着按住第二下并滑动，拖动窗口。" : "按住窗口标题栏并滑动，即可拖动窗口。").font(.system(size: 13))
+        .foregroundStyle(Color.muted)
+      Spacer()
+      if !pins.contains("guide") {
+        Button("手势指南") { guidance = true }.foregroundStyle(Color.accentMD)
+      }
+    }.frame(minHeight: 54)
+    if !pins.contains("multi") {
+      Toggle(
+        canTouch ? "平板多点触控" : "平板多点触控（需使用 Moonlight + Sunshine）",
+        isOn: Binding(
+          get: { nativeTouch },
+          set: {
+            if $0 { trackpad = false }
+            multi = $0
+          })
+      ).font(.system(size: 13)).frame(minHeight: 48).disabled(!canTouch)
+    }
+    if !pins.contains("mouse") {
+      Toggle("虚拟鼠标", isOn: $virtualMouse).frame(minHeight: 48).accessibilityIdentifier(
+        "toggle.mouse")
+    }
+    if virtualMouse {
+      Toggle("虚拟鼠标靠左显示", isOn: $mouseLeft).frame(height: 48).accessibilityIdentifier("toggle.dock")
+    }
+    options(["mapping", "direction", "shortcuts"])
+  }
+  @ViewBuilder func options(_ items: [String]) -> some View {
+    ForEach(items.filter { !pins.contains($0) }, id: \.self) { id in
+      line(labels[id] ?? id) { perform(id) }.disabled(!available(id))
+    }
+  }
+  @ViewBuilder var sessionOptions: some View {
+    options(["display", "rotate", "pip", "sound", "watch"])
+    if control {
+      options(["peripherals", "security", "auto", "mic"])
+    } else {
+      options(["exit", "auto", "guide"])
+    }
+  }
+  @ViewBuilder var tools: some View {
+    ForEach([Mode.files, .terminal, .tunnel].filter { !pins.contains($0.rawValue) }) { mode in
+      line(mode == .terminal ? "远程终端" : mode.title, "device_tool_" + mode.rawValue) {
+        openTool(mode)
+      }
+    }
+    if !pins.contains("system") { menuButton("system") }
+    if s.peer.meetdeskStartMenuSupported && !pins.contains("apps") {
+      line("启动 Windows 应用", "toolbar_windows") { perform("apps") }
+    }
+    if !pins.contains("tools") { menuButton("tools") }
+    options(["exit"])
+    Menu {
+      settings
+    } label: {
+      HStack {
+        Text("更多设置")
+        Spacer()
+      }.frame(minHeight: 48)
+    }
+  }
+  var optionsPanel: some View {
+    VStack(spacing: 5) {
+      HStack {
+        Text("操作").font(.system(size: 22, weight: .bold))
+        if s.curtain { Text(s.privacy ? "防窥已开启" : "防窥已关闭").font(.caption) }
+        Spacer()
+        Button("编辑快捷栏") {
+          pinEditor = true
+        }.foregroundStyle(Color.accentMD)
+      }.frame(height: 43).padding(.trailing, 12)
+      quick
+      if control { choiceBar(["操作方式", "会话设置", "工具与连接"], $tab) }
+      ScrollView {
+        VStack(spacing: 0) {
+          if !control {
+            sessionOptions
+            line("适应屏幕") {
+              viewport = Viewport()
+              panel = false
+            }
+          } else if tab == 0 {
+            method
+          } else if tab == (control ? 1 : 0) {
+            sessionOptions
+          } else {
+            tools
+          }
+        }.padding(.horizontal, 12)
+      }
+    }.toggleStyle(AndroidSwitch()).font(.system(size: 15)).foregroundStyle(Color(hex: 0x17283c))
+      .padding(.horizontal, 12).padding(.top, 6).frame(
+        maxWidth: landscape ? 420 : .infinity, maxHeight: landscape ? .infinity : 552
+      ).background(alignment: .bottom) {
+        Color.white.frame(height: 40).ignoresSafeArea(edges: .bottom)
+      }.background(
+        .white,
+        in: UnevenRoundedRectangle(
+          topLeadingRadius: 16, bottomLeadingRadius: landscape ? 16 : 0,
+          topTrailingRadius: landscape ? 0 : 16)
+      ).buttonStyle(.plain).tint(.accentMD)
+  }
+  var overlayButtons: some View {
+    ZStack {
+      if virtualMouse && control && !padLayout {
+        VirtualMouse(session: s).padding(.horizontal, 6).frame(
+          maxWidth: .infinity, alignment: mouseLeft ? .leading : .trailing)
+      }
+      if shortcuts && control {
+        ScreenPad(pad: s.mapping, editing: $padLayout)
+      }
+      if s.peer.displays.count > 1 {
+        HStack {
+          Menu {
+            ForEach(s.peer.displays.indices, id: \.self) { i in
+              Button("显示屏 \(i+1)") { changeDisplay(i) }
+            }
+          } label: {
+            Text("\(s.index+1)").frame(width: 38, height: 58).tile(12, .black.opacity(0.65))
+          }.simultaneousGesture(
+            DragGesture(minimumDistance: 16).onEnded { value in
+              changeDisplay(
+                (s.index + (value.translation.height < 0 ? 1 : s.peer.displays.count - 1))
+                  % s.peer.displays.count)
+            })
+          Spacer()
+        }
+      }
+    }
+  }
+  func changeDisplay(_ index: Int) {
+    s.post(.with { $0.misc.switchDisplay.display = Int32(index) })
+    s.post(.with { $0.misc.captureDisplays.set = [Int32(index)] })
+  }
+  var screen: some View {
+    GeometryReader { geo in
+      if let image = s.image {
+        canvas(image, geo.size)
+      } else {
+        ProgressView("等待画面").frame(maxWidth: .infinity, maxHeight: .infinity)
+      }
+    }.background(.black).overlay(alignment: .top) {
+      Text(
+        s.route + " · "
+          + (s.stats.isEmpty
+            ? "\(s.screen.width) × \(s.screen.height) · " + (s.streaming ? "Sunshine" : "RustDesk")
+            : s.stats)
+      ).font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(.white)
+        .padding(6).background(.black.opacity(0.32)).allowsHitTesting(false)
+    }.overlay(alignment: .bottomLeading) {
+      if viewport.zoom > 1 && !s.inPip {
+        Button("\(Int((viewport.zoom*100).rounded()))% · 适应屏幕") { viewport = Viewport() }
+          .font(.system(size: 14)).foregroundStyle(.white).padding(.horizontal, 16).frame(
+            height: 48
+          ).tile(24, Color(hex: 0x34414f).opacity(0.9)).padding(8)
+          .accessibilityIdentifier("remote.fit")
+      }
+    }.overlay { overlayButtons }
+      .overlay(alignment: .bottom) {
+        if hiddenBar && !s.inPip {
+          Button {
+            hiddenBar = false
+            barReset += 1
+          } label: {
+            Image(systemName: "chevron.up").frame(width: 64, height: 36).tile(
+              18, .black.opacity(0.65))
+          }
+        }
+      }
+  }
+  var display: some View {
+    let layout =
+      landscape ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+    return layout {
+      screen
+      if !hiddenBar && !s.inPip { bar }
+    }
+  }
+  var floating: some View {
+    GeometryReader { geometry in
+      let insets = geometry.safeAreaInsets
+      let fullHeight = geometry.size.height + insets.top + insets.bottom
+      let height = min(geometry.size.height, (fullHeight * 0.8).rounded())
+      ZStack {
+        if visible != nil {
+          Color.black.opacity(0.32).ignoresSafeArea().onTapGesture { visible = nil }
+            .accessibilityHidden(true)
+        }
+        if let terminal {
+          SessionView(
+            session: terminal, hide: { visible = nil },
+            close: {
+              self.terminal = nil
+              visible = nil
+            }
+          ).frame(height: height).clipShape(RoundedRectangle(cornerRadius: 10))
+            .opacity(visible == .terminal ? 1 : 0).allowsHitTesting(visible == .terminal)
+            .accessibilityHidden(visible != .terminal)
+        }
+        if let port {
+          SessionView(
+            session: port, hide: { visible = nil },
+            close: {
+              self.port = nil
+              visible = nil
+            }
+          ).frame(height: max(1, height - 32)).padding(.horizontal, 16)
+            .opacity(visible == .tunnel ? 1 : 0).allowsHitTesting(visible == .tunnel)
+            .accessibilityHidden(visible != .tunnel)
+        }
+      }.frame(width: geometry.size.width, height: geometry.size.height)
+    }.allowsHitTesting(visible != nil)
+  }
+  var body: some View {
+    VStack(spacing: 0) {
+      display
+      if s.mode == .control && !s.inputAllowed { Text("仅观看 · 对方已关闭远程输入").font(.caption) }
+    }.allowsHitTesting(visible == nil)
+      .accessibilityHidden(panel || visible != nil || keyboard || extra || pickShortcuts)
+      .background(
+        Color.black.ignoresSafeArea()
+      )
+      .preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(.hidden)
+      .overlay { if keyboard && control { ScreenKeyboard(session: s) { keyboard = false } } }
+      .background(VideoAnchor(pip: pip).allowsHitTesting(false))
+      .overlay {
+        if panel {
+          ZStack(alignment: landscape ? .trailing : .bottom) {
+            Color.black.opacity(0.55).ignoresSafeArea().onTapGesture { panel = false }
+            optionsPanel.environment(\.colorScheme, .light)
+          }
+        }
+      }
+      .overlay { floating.environment(\.colorScheme, .light) }
+      .onAppear { pins = UserDefaults.standard.stringArray(forKey: pinKey) ?? mainKeys }
+      .onDisappear {
+        pip.end()
+        terminal?.finish()
+        port?.finish()
+      }
+      .onChange(of: control) {
+        if !control {
+          keyboard = false
+          panel = false
+        }
+      }
+      .background {
+        if panel && !pinEditor {
+          Button("返回远控画面") { panel = false }.keyboardShortcut(.cancelAction).opacity(0)
+            .accessibilityHidden(true)
+        }
+      }
+      .onChange(of: panel) {
+        barReset += 1
+        if panel { s.mapping.clearScreen() }
+      }
+      .task(id: barReset) {
+        guard autoHide && !panel else { return }
+        try? await Task.sleep(for: .seconds(5))
+        if !Task.isCancelled { hiddenBar = true }
+      }
+      .accessibilityHidden(pinEditor)
+      .overlay {
+        if pinEditor {
+          ChoiceDialog(
+            title: "编辑快捷栏", items: pinChoices, labels: labels, initial: Set(pins),
+            save: { selected in
+              pins = pinChoices.filter { selected.contains($0) }
+              UserDefaults.standard.set(pins, forKey: pinKey)
+            }, dismiss: { pinEditor = false })
+        }
+      }
+      .overlay {
+        if pickShortcuts {
+          ChoiceDialog(
+            title: "屏幕快捷键", items: PadProfile.shortcuts, initial: s.mapping.screen.selected,
+            save: { selected in
+              s.mapping.clearScreen()
+              s.mapping.screen.selected = selected
+              s.mapping.saveScreen()
+              shortcuts = true
+            }, dismiss: { pickShortcuts = false })
+        }
+      }
+      .sheet(isPresented: $padOptions) {
+        NavigationStack {
+          GamepadSettings(pad: s.mapping).toolbar { Button("完成") { padOptions = false } }
+        }.preferredColorScheme(.light)
+      }
+      .alert("手势指南", isPresented: $guidance) {
+        Button("关闭") {}
+      } message: {
+        Text(gestureGuide)
+      }
+      .alert(
+        "会话提示", isPresented: Binding(get: { !message.isEmpty }, set: { if !$0 { message = "" } })
+      ) {
+        Button("关闭") { message = "" }
+      } message: {
+        Text(message)
+      }
+      .onChange(of: s.index) { viewport = Viewport() }
+      .onChange(of: trackpad) {
+        viewport = Viewport()
+      }
+      .onChange(of: multi) {
+        viewport = Viewport()
+      }
+      .onReceive(
+        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+      ) { _ in
+        s.mapping.release()
+        s.moon?.detachControllers()
+      }
+      .onReceive(
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+      ) { _ in
+        if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
+        if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in
+        if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
+      }
+      .overlay {
+        if extra {
+          DesktopOptions(s: s, root: optionRoot, toggleRelay: toggleRelay, close: { extra = false })
+        }
+      }
+      .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+        s.pasteChanged()
+      }
+      .onChange(of: visible) { _, mode in
+        if mode == nil {
+          UIApplication.shared.sendAction(
+            #selector(UIResponder.resignFirstResponder),
+            to: nil, from: nil, for: nil)
+        }
+      }
+      .onChange(of: visible == .terminal || child?.mode == .files) { _, covered in
+        s.coverVideo(covered)
+      }
+      .sheet(item: $child) { tool in SessionView(session: tool) }
+      .alert("确认重新启动远端设备？", isPresented: $restart) {
+        Button("重启", role: .destructive) { s.post(.with { $0.misc.restartRemoteDevice = true }) }
+        Button("取消", role: .cancel) {}
+      }
+      .alert("确认关闭远端设备？", isPresented: $shutdown) {
+        Button("关机", role: .destructive) { s.post(.with { $0.misc.meetdeskShutdown = true }) }
+        Button("取消", role: .cancel) {}
+      }
+  }
+  @ViewBuilder var settings: some View {
+    Button("会话设置与网络状态") {
+      panel = false
+      optionRoot = "显示"
+      extra = true
+    }
+    Menu("会话工具") {
+      ForEach([Mode.files, .terminal, .tunnel]) { mode in
+        Button(mode.title) { openTool(mode) }
+      }
+    }
+    Button("适应窗口") {
+      viewport = Viewport()
+    }
+    Button("刷新画面") { s.refreshPicture() }
+    Menu("远控与观看画质") {
+      ForEach(Preset.all) { p in
+        Button(p.title) {
+          p.apply(s)
+          if s.followDisplay && s.screen.meetdeskRefreshRate > 0 {
+            s.fps = Int32(min(240, s.screen.meetdeskRefreshRate))
+          }
+          s.configure()
+        }
+      }
+    }
+    Menu("显示器") {
+      ForEach(s.peer.displays.indices, id: \.self) { i in
+        Button("显示器 \(i+1)") {
+          s.post(.with { $0.misc.switchDisplay.display = Int32(i) })
+          s.post(.with { $0.misc.captureDisplays.set = [Int32(i)] })
+        }
+      }
+    }
+    if s.mode == .control {
+      Menu("输入方式") {
+        Toggle("触控板", isOn: $trackpad).disabled(nativeTouch)
+        Toggle("映射外接键盘", isOn: $hardware)
+        if s.streaming, s.moon?.offer.touchscreen == true, mdTouchSupported() != 0 {
+          Toggle("原生多点触控", isOn: $multi)
+        }
+      }
+      Menu("系统快捷操作") { systemActions }
+      Button(s.clipboard ? "停止接收剪贴板" : "接收远端剪贴板") {
+        s.lastPaste = UIPasteboard.general.changeCount
+        s.clipboard.toggle()
+        s.configure()
+      }
+      Button("发送剪贴板文字") {
+        if let str = UIPasteboard.general.string {
+          s.post(
+            .with {
+              $0.clipboard.content = Data(str.utf8)
+              $0.clipboard.format = .text
+            })
+        }
+      }
+      Button(s.hostMuted ? "恢复主机声音" : "主机静音") {
+        s.hostMuted.toggle()
+        s.post(.with { $0.misc.meetdeskHostMute = s.hostMuted })
+      }
+      Button(s.voiceID == 0 ? "开启麦克风映射" : "关闭麦克风映射") { Task { await s.voice(s.voiceID == 0) } }
+
+    }
+  }
+}
+
+struct HistoryView: View {
+  let files: Files
+  var upload: Bool? = nil
+  var history: [TransferRecord] { files.history.filter { upload == nil || $0.upload == upload } }
+  @Environment(\.dismiss) var dismiss
+  var body: some View {
+    NavigationStack {
+      List(history) { item in
+        VStack(alignment: .leading, spacing: 6) {
+          Label(item.name, systemImage: item.upload ? "arrow.up.doc" : "arrow.down.doc").font(
+            .headline)
+          Text(item.path).lineLimit(1).truncationMode(.middle)
+          Text(
+            item.date.formatted() + " · "
+              + ByteCountFormatter.string(
+                fromByteCount: Int64(clamping: item.size), countStyle: .file)
+          ).font(.caption).foregroundStyle(.secondary)
+          if let url = item.url { ShareLink(item: url) }
+        }
+      }.overlay {
+        if history.isEmpty { ContentUnavailableView("暂无记录", systemImage: "clock") }
+      }
+      .navigationTitle("传输记录").toolbar { Button("完成") { dismiss() } }
+    }
+  }
+}
+
+struct PickedMedia: Transferable {
+  let url: URL
+  static var transferRepresentation: some TransferRepresentation {
+    FileRepresentation(importedContentType: .data) { file in
+      let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+      let url = folder.appending(path: file.file.lastPathComponent)
+      try FileManager.default.copyItem(at: file.file, to: url)
+      return PickedMedia(url: url)
+    }
+  }
+}
+
+struct TransferQueue: View {
+  let files: Files
+  @Environment(\.dismiss) var dismiss
+  @State var cancel = false
+  var body: some View {
+    NavigationStack {
+      VStack {
+        List {
+          if files.busy {
+            VStack(alignment: .leading) {
+              Text(files.filename)
+              Text(files.paused ? "已暂停" : files.upload ? "正在发送" : "正在接收")
+              ProgressView(value: Double(files.progress), total: Double(max(1, files.size)))
+            }
+          }
+          ForEach(files.downloads.indices, id: \.self) { i in Text(files.downloads[i].name) }
+          ForEach(files.uploads.indices, id: \.self) { i in Text(files.uploads[i].lastPathComponent)
+          }
+        }.overlay { if files.pendingCount == 0 { Text("暂无进行中的传输") } }
+        if files.pendingCount > 0 {
+          HStack {
+            Button {
+              files.pauseQueue()
+            } label: {
+              Text(files.paused ? "全部继续" : "全部暂停").mdButton()
+            }
+            Button {
+              cancel = true
+            } label: {
+              Text("全部取消").mdButton()
+            }
+          }.padding(12)
+        }
+      }.navigationTitle("传输队列").navigationBarTitleDisplayMode(.inline).toolbar {
+        Button("收起") { dismiss() }
+      }
+      .alert("取消当前文件及队列中所有待传文件？", isPresented: $cancel) {
+        Button("全部取消", role: .destructive) { files.cancel() }
+        Button("返回", role: .cancel) {}
+      }
+    }
+  }
+}
+
+struct AndroidSwitch: ToggleStyle {
+  @Environment(\.isEnabled) var enabled
+  func makeBody(configuration: Configuration) -> some View {
+    Button {
+      configuration.isOn.toggle()
+    } label: {
+      HStack {
+        configuration.label
+        Spacer()
+        Capsule().fill(
+          configuration.isOn ? Color.accentMD.opacity(0.42) : Color.black.opacity(0.25)
+        ).frame(width: 34, height: 14).overlay(alignment: configuration.isOn ? .trailing : .leading)
+        {
+          Circle().fill(configuration.isOn ? Color.accentMD : Color(hex: 0xeeeeee)).frame(
+            width: 20, height: 20
+          ).shadow(color: .black.opacity(0.14), radius: 1, y: 1)
+        }
+      }.padding(.trailing, 10).contentShape(Rectangle())
+    }.buttonStyle(.plain).opacity(enabled ? 1 : 0.4).accessibilityValue(
+      configuration.isOn ? "已开启" : "未开启")
+  }
+}
+
+struct OutputSnapshot: Identifiable {
+  let id = UUID()
+  let title: String
+  let text: String
+
+  func ranges(_ query: String) -> [NSRange] {
+    guard !query.isEmpty else { return [] }
+    let value = text as NSString
+    var start = 0
+    var found = [NSRange]()
+    while start < value.length {
+      let match = value.range(
+        of: query, options: [.caseInsensitive, .literal],
+        range: NSRange(location: start, length: value.length - start))
+      guard match.location != NSNotFound, match.length > 0 else { break }
+      found.append(match)
+      start = NSMaxRange(match)
+    }
+    return found
+  }
+}
+
+struct SelectableOutput: UIViewRepresentable {
+  let text: String
+  let match: NSRange?
+  func makeUIView(context: Context) -> UITextView {
+    let view = UITextView()
+    view.isEditable = false
+    view.isSelectable = true
+    view.alwaysBounceVertical = true
+    view.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
+    view.text = text
+    view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    return view
+  }
+  func updateUIView(_ view: UITextView, context: Context) {
+    let storage = view.textStorage
+    storage.removeAttribute(.backgroundColor, range: NSRange(location: 0, length: storage.length))
+    if let match {
+      storage.addAttribute(.backgroundColor, value: UIColor.systemYellow, range: match)
+    }
+    DispatchQueue.main.async {
+      view.scrollRangeToVisible(match ?? NSRange(location: max(0, storage.length - 1), length: 1))
+    }
+  }
+}
+
+struct OutputPreview: View {
+  let snapshot: OutputSnapshot
+  @Environment(\.dismiss) var dismiss
+  @State private var query = ""
+  @State private var matches = [NSRange]()
+  @State private var index = 0
+  func move(_ amount: Int) {
+    if !matches.isEmpty { index = (index + amount + matches.count) % matches.count }
+  }
+  var body: some View {
+    VStack(spacing: 8) {
+      Text(snapshot.title).font(.headline).lineLimit(1)
+      HStack(spacing: 4) {
+        TextField("查找终端输出", text: $query)
+          .textInputAutocapitalization(.never).autocorrectionDisabled()
+          .submitLabel(.search).onSubmit { move(1) }
+          .onChange(of: query) { _, value in
+            matches = snapshot.ranges(value)
+            index = 0
+          }
+        if !query.isEmpty {
+          Text(matches.isEmpty ? "无匹配" : "\(index + 1)/\(matches.count)").font(.footnote)
+        }
+        if matches.count > 1 {
+          Button("↑") { move(-1) }.frame(width: 44, height: 44).accessibilityLabel("上一处匹配")
+          Button("↓") { move(1) }.frame(width: 44, height: 44).accessibilityLabel("下一处匹配")
+        }
+      }.frame(minHeight: 44)
+      SelectableOutput(
+        text: snapshot.text, match: matches.indices.contains(index) ? matches[index] : nil
+      )
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      HStack(spacing: 1) {
+        Button {
+          dismiss()
+        } label: {
+          Text("关闭").mdButton()
+        }
+        Button {
+          UIPasteboard.general.string = snapshot.text
+          dismiss()
+        } label: {
+          Text("复制全部").mdButton()
+        }
+      }.buttonStyle(.plain)
+    }.padding(16).preferredColorScheme(.light)
+  }
+}

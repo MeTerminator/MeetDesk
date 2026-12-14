@@ -1,0 +1,439 @@
+import CryptoKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+@main struct MeetDeskApp: App {
+  var body: some Scene { WindowGroup { Home().preferredColorScheme(.light) } }
+}
+struct Login: Codable {
+  var server = "", user = "", password = ""
+  var ca: Data?
+}
+extension Color {
+  init(hex n: Int) {
+    self.init(
+      red: Double(n >> 16) / 255, green: Double((n >> 8) & 255) / 255, blue: Double(n & 255) / 255)
+  }
+  static let page = Color(hex: 0xf2f5f8), ink = Color(hex: 0x1b1f25), muted = Color(hex: 0x536273),
+    accentMD = Color(hex: 0x275edf), pill = Color(hex: 0xe5ebf3)
+}
+func icon(_ name: String, _ size: CGFloat, _ tint: Color? = nil) -> some View {
+  Image(name).renderingMode(tint == nil ? .original : .template).resizable().scaledToFit().frame(
+    width: size, height: size
+  ).foregroundStyle(tint ?? .ink)
+}
+extension View {
+  func tile(_ radius: CGFloat = 16, _ color: Color = .white) -> some View {
+    background(color, in: RoundedRectangle(cornerRadius: radius, style: .circular))
+  }
+  func mdButton(_ primary: Bool = false) -> some View {
+    font(.system(size: 15, weight: .medium)).foregroundStyle(primary ? .white : Color.accentMD)
+      .frame(maxWidth: .infinity, minHeight: 48).tile(10, primary ? .accentMD : .white)
+  }
+  func mdField() -> some View {
+    font(.system(size: 18)).frame(height: 52).overlay(alignment: .bottom) {
+      Color.gray.frame(height: 1).padding(.bottom, 8)
+    }.padding(.horizontal, 4)
+  }
+  func pageStyle() -> some View {
+    frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).background(
+      Color.page.ignoresSafeArea()
+    ).foregroundStyle(Color.ink).buttonStyle(.plain).tint(.accentMD).toolbar(
+      .hidden, for: .navigationBar)
+  }
+}
+struct Back: View {
+  @Environment(\.dismiss) var dismiss
+  var body: some View {
+    Button {
+      dismiss()
+    } label: {
+      Text("‹").font(.system(size: 28)).foregroundStyle(Color.accentMD).frame(width: 48, height: 48)
+        .tile(24)
+    }.accessibilityLabel("返回")
+  }
+}
+struct Preset: Identifiable {
+  let id: Int, quality: Int32, name: String
+  var title: String { id == 0 ? name : "\(name) · \(id) FPS" + (id <= 15 ? " · 500 kbps" : "") }
+  static let all: [Preset] = [
+    (10, 40, "弱网文字"), (15, 10, "极弱网"), (20, 15, "弱网"), (30, 0, "均衡"), (60, 135, "高清"),
+    (90, 220, "高刷新率"), (120, 250, "高刷新率"), (144, 250, "高刷新率"), (165, 250, "高刷新率"),
+    (180, 250, "高刷新率"), (240, 250, "高刷新率"), (0, 250, "跟随目标显示器"),
+  ].map { Preset(id: $0.0, quality: Int32($0.1), name: $0.2) }
+  static func get(_ n: Int) -> Preset { all.first { $0.id == n } ?? all[4] }
+  @MainActor func apply(_ s: Session) {
+    s.followDisplay = id == 0
+    s.fps = Int32(id == 0 ? 60 : id)
+    s.quality = quality
+    s.budget = id == 20 ? 1000 : (id == 10 || id == 15 ? 500 : 0)
+  }
+}
+struct Home: View {
+  @State var login = Login()
+  @State var account: Account?
+  @State var busy = false
+  @State var remember = false
+  @State var pick = false
+  @State var profile = false
+  @AppStorage("onlyOnline") var onlyOnline = false
+  @State var error = ""
+  @State var query = ""
+  @State var devices = [Device]()
+  @State var session: Session?
+  @State var folded = Set<Bool>()
+  @AppStorage("initialFPS") var fps = 60
+  @AppStorage("software") var software = false
+  @AppStorage("hardware") var hardware = false
+  @AppStorage("sunshine") var sunshine = true
+  @AppStorage("relay") var relay = false
+  @Environment(\.scenePhase) var phase
+  @State var choice = ""
+  var restore = true
+  var body: some View {
+    NavigationStack {
+      Group { if let account { dashboard(account) } else { signIn } }.pageStyle()
+        .accessibilityHidden(session != nil)
+    }.task {
+      guard restore, let data = Vault.get("login"),
+        let saved = try? JSONDecoder().decode(Login.self, from: data)
+      else { return }
+      login = saved
+      if !saved.password.isEmpty {
+        remember = true
+        await connect()
+        login.password = ""
+      }
+    }.fullScreenCover(item: $session) { s in SessionView(session: s) }
+  }
+  var signIn: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 0) {
+        Text("MeetDesk").font(.system(size: 26, weight: .bold)).frame(height: 36)
+        Text("登录自托管账号服务").font(.system(size: 14)).frame(height: 22).padding(.top, 4).padding(
+          .bottom, 8)
+        TextField(
+          "账号服务地址",
+          text: Binding(
+            get: { login.server },
+            set: {
+              if login.server != $0 { login.ca = nil }
+              login.server = $0
+            }), prompt: Text("账号服务地址").foregroundColor(.secondary)
+        ).keyboardType(.URL).mdField()
+        TextField("账号", text: $login.user, prompt: Text("账号").foregroundColor(.secondary))
+          .textContentType(.username).mdField()
+        SecureField("密码", text: $login.password, prompt: Text("密码").foregroundColor(.secondary))
+          .textContentType(.password).submitLabel(.go).onSubmit { Task { await connect() } }
+          .mdField()
+        Button {
+          remember.toggle()
+        } label: {
+          HStack(spacing: 7) {
+            Image(systemName: remember ? "checkmark.square.fill" : "square").font(.system(size: 20))
+              .foregroundStyle(remember ? Color.accentMD : .secondary)
+            Text("保存密码，下次自动登录").font(.system(size: 14))
+          }.padding(.leading, 6).frame(height: 32)
+        }
+        if !error.isEmpty {
+          Text(error).foregroundStyle(.red).font(.footnote).padding(.vertical, 8)
+        }
+        Button {
+          Task { await connect() }
+        } label: {
+          Text(busy ? "正在登录…" : "登录").mdButton(true)
+        }
+        Button {
+          if login.ca == nil { pick = true } else { login.ca = nil }
+        } label: {
+          Text(login.ca == nil ? "选用私有 CA" : "移除私有 CA").mdButton().shadow(
+            color: .black.opacity(0.16), radius: 1, y: 2)
+        }
+      }.disabled(busy).padding(.horizontal, 16).padding(.top, 18).autocorrectionDisabled()
+        .textInputAutocapitalization(.never)
+    }.scrollDismissesKeyboard(.interactively)
+      .fileImporter(isPresented: $pick, allowedContentTypes: [.data]) { result in
+        do {
+          let url = try result.get()
+          let access = url.startAccessingSecurityScopedResource()
+          defer { if access { url.stopAccessingSecurityScopedResource() } }
+          guard (try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0) < 65536 else {
+            throw Failure("证书文件过大")
+          }
+          let data = try Data(contentsOf: url)
+          _ = try Trust(data)
+          login.ca = data
+          error = ""
+        } catch { self.error = error.localizedDescription }
+      }
+  }
+  func connect() async {
+    guard !busy else { return }
+    guard !login.user.isEmpty, !login.password.isEmpty else {
+      error = "请填写账号和密码"
+      return
+    }
+    busy = true
+    error = ""
+    defer { busy = false }
+    do {
+      let next = try Account(login.server, ca: login.ca)
+      try await next.login(login.user, login.password, UIDevice.current.model)
+      var saved = login
+      if !remember { saved.password = "" }
+      try Vault.save("login", JSONEncoder().encode(saved))
+      login.password = ""
+      account = next
+    } catch { self.error = error.localizedDescription }
+  }
+  func refresh(_ account: Account) async {
+    do {
+      try await account.pulse()
+      let list = try JSONDecoder().decode([Device].self, from: await account.call("GET", "devices"))
+      guard self.account === account else { return }
+      devices = list.filter { $0.id != account.welcome?.deviceId }
+      error = ""
+    } catch {
+      if !Task.isCancelled, self.account === account { self.error = error.localizedDescription }
+    }
+  }
+  func dashboard(_ a: Account) -> some View {
+    VStack(spacing: 0) {
+      if profile { mine(a) } else { list(a) }
+      HStack(spacing: 0) {
+        ForEach([false, true], id: \.self) { me in
+          Button {
+            profile = me
+          } label: {
+            let tint: Color = profile == me ? .accentMD : .muted
+            VStack(spacing: 2) {
+              icon(me ? "navigation_profile" : "desktop_device", 21, tint)
+              Text(me ? "我的" : "我的设备").font(.system(size: 13)).foregroundStyle(tint)
+            }.frame(maxWidth: .infinity, minHeight: 48).tile(
+              20, profile == me ? Color(hex: 0xeaf0ff) : .clear)
+          }
+        }
+      }.padding(.horizontal, 5).padding(.vertical, 4).tile(24).padding(.bottom, 10).padding(.top, 6)
+    }.padding(.horizontal, 16).padding(.top, 18)
+      .navigationDestination(for: String.self) { id in
+        if let d = devices.first(where: { $0.id == id }) {
+          DeviceDetails(
+            account: a, d: d, others: devices, user: login.user, refresh: { await refresh(a) }
+          ) { mode, launch in
+            let s = Session(a, d, mode, relay)
+            if mode == .tunnel { s.tunnel.remote = "" }
+            s.preferStream = sunshine
+            s.software = software
+            s.hdr = UserDefaults.standard.bool(forKey: "sunshineHdr")
+            s.chroma444 = UserDefaults.standard.bool(forKey: "sunshineTrueColor")
+            Preset.get(fps).apply(s)
+            s.launchID = launch
+            session = s
+          }.pageStyle()
+        } else {
+          VStack {
+            Back()
+            Text("设备已移除")
+          }.pageStyle()
+        }
+      }
+      .task(id: phase) {
+        while restore && phase == .active && !Task.isCancelled {
+          if session == nil { await refresh(a) }
+          try? await Task.sleep(for: .seconds(4))
+        }
+      }
+  }
+  func list(_ a: Account) -> some View {
+    let results = devices.filter {
+      query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
+        || $0.id.localizedCaseInsensitiveContains(query)
+    }
+    return VStack(spacing: 0) {
+      HStack(spacing: 6) {
+        Text("可控设备").font(.system(size: 26, weight: .bold))
+        Spacer()
+        Button {
+          onlyOnline.toggle()
+        } label: {
+          Text(onlyOnline ? "在线设备" : "全部设备").font(.system(size: 14)).foregroundStyle(Color.muted)
+            .frame(width: 88, height: 48).tile(24, .pill)
+        }
+        Button {
+          Task { await refresh(a) }
+        } label: {
+          icon("device_refresh", 22).frame(width: 48, height: 48).tile(24)
+        }.accessibilityLabel("刷新")
+      }
+      HStack(spacing: 14) {
+        Image(systemName: "magnifyingglass").font(.system(size: 18, weight: .medium))
+          .foregroundStyle(.secondary)
+        TextField(
+          "查找设备名称或 ID", text: $query, prompt: Text("查找设备名称或 ID").foregroundColor(.secondary)
+        ).font(.system(size: 18)).autocorrectionDisabled().textInputAutocapitalization(.never)
+        if !query.isEmpty {
+          Button {
+            query = ""
+          } label: {
+            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+          }
+        }
+      }.padding(.horizontal, 22).frame(height: 48).tile().padding(.top, 8)
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 0) {
+          if !error.isEmpty { Text(error).foregroundStyle(.red) }
+          ForEach(onlyOnline ? [true] : [true, false], id: \.self) { online in
+            let group = results.filter { $0.online == online }
+            if !group.isEmpty {
+              Button {
+                if !folded.insert(online).inserted { folded.remove(online) }
+              } label: {
+                HStack(spacing: 6) {
+                  Text("\(online ? "在线设备":"离线设备") · \(group.count)").font(.system(size: 14))
+                  Text(folded.contains(online) ? "▸" : "▾").font(.system(size: 10))
+                }.foregroundStyle(Color.muted).padding(.leading, 2).frame(
+                  maxWidth: .infinity, minHeight: 48, alignment: .leading
+                ).contentShape(Rectangle())
+              }
+              if !folded.contains(online) || !query.isEmpty {
+                ForEach(group) { d in
+                  NavigationLink(value: d.id) {
+                    Card(a: a, d: d, duplicate: devices.filter { $0.name == d.name }.count > 1)
+                  }.disabled(online && !d.sharing).padding(.bottom, 8)
+                }
+              }
+            }
+          }
+          if results.filter({ !onlyOnline || $0.online }).isEmpty {
+            if onlyOnline && !results.isEmpty {
+              Text(query.isEmpty ? "当前设备均已离线" : "匹配的设备均已离线").padding(.vertical, 10)
+              Button {
+                onlyOnline = false
+                folded.remove(false)
+              } label: {
+                Text("显示离线设备（\(results.count)）").mdButton()
+              }
+            } else if !query.isEmpty {
+              VStack(alignment: .leading, spacing: 8) {
+                Text("没有匹配的设备").font(.system(size: 18, weight: .bold))
+                Text("可以输入部分设备名称或 ID。").font(.system(size: 14)).foregroundStyle(Color.muted)
+                Button {
+                  query = ""
+                } label: {
+                  Text("清除搜索").font(.system(size: 15)).foregroundStyle(Color.accentMD).frame(
+                    maxWidth: .infinity, minHeight: 48
+                  ).tile(12, Color(hex: 0xedf2ff))
+                }
+              }.padding(16).tile(16).padding(.top, 10)
+            } else {
+              Text(onlyOnline ? "暂无在线设备" : "在另一台设备登录同一账号后，设备会显示在这里。").font(.system(size: 14))
+                .padding(.top, 10)
+            }
+          }
+        }
+      }.refreshable { await refresh(a) }.scrollDismissesKeyboard(.interactively)
+    }
+  }
+  func mine(_ a: Account) -> some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 0) {
+        Text("我的").font(.system(size: 26, weight: .bold)).frame(height: 40).padding(.bottom, 14)
+        HStack(spacing: 12) {
+          icon("navigation_profile", 28, .white).frame(width: 46, height: 46).tile(
+            23, Color(hex: 0x405d7e))
+          VStack(alignment: .leading, spacing: 5) {
+            Text(login.user).font(.system(size: 20, weight: .bold))
+            Text(login.server).font(.system(size: 13)).opacity(0.82)
+          }
+        }.foregroundStyle(.white).padding(.horizontal, 18).frame(
+          maxWidth: .infinity, minHeight: 92, alignment: .leading
+        ).background(
+          LinearGradient(
+            colors: [Color(hex: 0x182942), Color(hex: 0x304d70)], startPoint: .leading,
+            endPoint: .trailing), in: RoundedRectangle(cornerRadius: 18))
+        Text("远控设置").font(.system(size: 16, weight: .bold)).padding(.top, 24).padding(.bottom, 10)
+        VStack(spacing: 0) {
+          row("画质", Preset.get(fps).title)
+          Divider().padding(.leading, 16)
+          row("解码方式", software ? "软件解码" : "自动选择")
+          Divider().padding(.leading, 16)
+          row("键盘外设", hardware ? "已开启" : "未开启")
+        }.tile()
+        Button {
+          login.password = ""
+          try? Vault.save("login", JSONEncoder().encode(login))
+          remember = false
+          profile = false
+          account = nil
+          devices = []
+          query = ""
+          error = ""
+          Task { try? await a.call("POST", "logout") }
+        } label: {
+          Text("退出登录").font(.system(size: 15)).foregroundStyle(Color(hex: 0x93514f)).frame(
+            maxWidth: .infinity, minHeight: 48)
+        }.padding(.top, 16)
+      }
+    }.overlay {
+      if !choice.isEmpty {
+        let values =
+          choice == "画质"
+          ? Preset.all.map(\.title) : choice == "解码方式" ? ["自动选择", "软件解码"] : ["未开启", "已开启"]
+        let current =
+          choice == "画质"
+          ? Preset.get(fps).title : values[(choice == "解码方式" ? software : hardware) ? 1 : 0]
+        Choices(title: choice == "画质" ? "远控与观看画质" : choice, values: values, current: current) { i in
+          if let i {
+            switch choice {
+            case "画质": fps = Preset.all[i].id
+            case "解码方式": software = i == 1
+            default: hardware = i == 1
+            }
+          }
+          choice = ""
+        }
+      }
+    }
+  }
+  func row(_ title: String, _ value: String) -> some View {
+    Button {
+      choice = title
+    } label: {
+      HStack {
+        Text(title).font(.system(size: 16))
+        Spacer()
+        Text(value).font(.system(size: 14)).foregroundStyle(Color.muted)
+        icon("file_page_next", 14)
+      }.padding(.horizontal, 16).frame(minHeight: 56).contentShape(Rectangle())
+    }
+  }
+}
+struct Choices: View {
+  let title: String, values: [String], current: String, select: (Int?) -> Void
+  var body: some View {
+    ZStack {
+      Color.black.opacity(0.36).ignoresSafeArea().onTapGesture { select(nil) }
+      VStack(alignment: .leading, spacing: 0) {
+        Text(title).font(.system(size: 20, weight: .medium)).padding(20)
+        ScrollView {
+          VStack(spacing: 0) {
+            ForEach(values.indices, id: \.self) { i in
+              Button {
+                select(i)
+              } label: {
+                HStack(spacing: 16) {
+                  Image(systemName: values[i] == current ? "largecircle.fill.circle" : "circle")
+                    .foregroundStyle(values[i] == current ? Color.accentMD : .muted)
+                  Text(values[i]).font(.system(size: 16))
+                  Spacer()
+                }.padding(.horizontal, 20).frame(minHeight: 48).contentShape(Rectangle())
+              }
+            }
+          }
+        }.frame(maxHeight: CGFloat(values.count) * 48)
+        Button("取消") { select(nil) }.foregroundStyle(Color.accentMD).padding(16).frame(
+          maxWidth: .infinity, alignment: .trailing)
+      }.tile(6).frame(maxWidth: 430).padding(12)
+    }
+  }
+}

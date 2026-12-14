@@ -1,0 +1,181 @@
+import AVKit
+import GameController
+import SwiftUI
+import XCTest
+
+@testable import MeetDesk
+
+final class Playback: XCTestCase {
+  @MainActor func testControllerSnapshot() throws {
+    let device = GCController.withExtendedGamepad()
+    let profile = try XCTUnwrap(device.extendedGamepad)
+    profile.buttonA.setValue(1)
+    profile.buttonY.setValue(1)
+    profile.dpad.setValueForXAxis(-1, yAxis: 1)
+    profile.leftTrigger.setValue(0.5)
+    profile.rightTrigger.setValue(1)
+    profile.leftThumbstick.setValueForXAxis(0.5, yAxis: 0)
+    profile.rightThumbstick.setValueForXAxis(0, yAxis: -1)
+    let state = PadState(profile)
+    XCTAssertEqual(state.buttons, 0x9005)
+    XCTAssertEqual(state.lt, 127)
+    XCTAssertEqual(state.rt, 255)
+    XCTAssertEqual(state.lx, 16383)
+    XCTAssertEqual(state.ry, -32767)
+    profile.buttonA.setValue(0)
+    XCTAssertEqual(PadState(profile).buttons, 0x8005)
+  }
+  func testControllerSlotReuse() {
+    var slots = ControllerSlots<String>()
+    XCTAssertEqual(slots.reconcile(["a", "b", "c", "d", "e"]).added, [0, 1, 2, 3])
+    XCTAssertEqual(slots.mask, 15)
+    XCTAssertNil(slots.players["e"])
+    let changed = slots.reconcile(["d", "e", "c", "b"])
+    XCTAssertEqual(changed.removed, [0])
+    XCTAssertEqual(changed.added, [0])
+    XCTAssertEqual(slots.players, ["d": 3, "e": 0, "c": 2, "b": 1])
+    XCTAssertEqual(slots.reconcile(["c", "e"]).removed, [1, 3])
+    XCTAssertEqual(slots.mask, 5)
+    XCTAssertEqual(slots.reconcile([]).removed, [0, 2])
+    XCTAssertEqual(slots.mask, 0)
+    XCTAssertEqual(PadState.axis(-1.5), -32767)
+    XCTAssertEqual(PadState.axis(.nan), 0)
+    XCTAssertEqual(PadState.trigger(1.5), 255)
+    XCTAssertEqual(PadState.trigger(-0.05), 0)
+  }
+  func testHostNegotiation() {
+    XCTAssertEqual(
+      StreamColor.select(hdr: true, chroma: true, modes: 0x40200) { _ in true }.color, .main10)
+    XCTAssertEqual(
+      StreamColor.select(hdr: true, chroma: true, modes: 0x40000) { _ in true }.color, .high444)
+    XCTAssertEqual(
+      StreamColor.select(hdr: true, chroma: true, modes: 0x40200) { $0 == .high444 }.color, .high444
+    )
+    XCTAssertEqual(
+      StreamColor.select(hdr: false, chroma: false, modes: 0x40200) { _ in true }.color, .standard)
+    for mode in [StreamColor.high444, .main10] {
+      let advertised: Int32 = mode == .main10 ? 0x200 : 0x40000
+      XCTAssertEqual(mode.negotiate(modes: advertised, decoder: true).color, mode)
+      XCTAssertEqual(mode.negotiate(modes: advertised, decoder: false).color, .standard)
+      XCTAssertEqual(mode.negotiate(modes: 0x101, decoder: true).color, .standard)
+    }
+    XCTAssertEqual(
+      StreamColor.main10.description(hevc: true, hostHDR: false), "HEVC Main10 · 主机 SDR")
+    XCTAssertEqual(
+      StreamColor.main10.description(hevc: true, hostHDR: true), "HEVC Main10 · 主机 HDR")
+  }
+  func testProfileFrames() async throws {
+    let video = Video()
+    for color in [StreamColor.main10, .high444] {
+      let url = try XCTUnwrap(Bundle.main.url(forResource: color.resource, withExtension: "bin"))
+      let packet = try Data(contentsOf: url)
+      XCTAssertFalse(packet.isEmpty)
+      let negotiation = await video.negotiate(color, modes: 0x40201)
+      print("PROFILE", color.resource, negotiation.color, negotiation.note)
+      if negotiation.color == .standard {
+        XCTAssertFalse(negotiation.note.isEmpty)
+        XCTAssertThrowsError(try color.probe())
+        continue
+      }
+      let frame = try color.probe()
+      XCTAssertEqual(CVPixelBufferGetPixelFormatType(frame), color.pixel)
+      await video.setColor(color)
+      let group = Hbb_EncodedVideoFrames.with {
+        $0.frames = [
+          .with {
+            $0.data = packet
+            $0.key = true
+          }
+        ]
+      }
+      let cg = try await video.h26x(group, color == .main10)
+      let decoded = try XCTUnwrap(cg)
+      XCTAssertEqual(decoded.width, 128)
+      XCTAssertEqual(decoded.height, 96)
+      if color == .main10 {
+        XCTAssertEqual(decoded.bitsPerComponent, 16)
+        XCTAssertTrue(decoded.bitmapInfo.contains(.floatComponents))
+        let transfer = CVBufferCopyAttachment(frame, kCVImageBufferTransferFunctionKey, nil)
+        XCTAssertEqual(
+          transfer as? String, kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+      } else {
+        XCTAssertEqual(CVPixelBufferGetWidthOfPlane(frame, 1), 128)
+        XCTAssertEqual(CVPixelBufferGetHeightOfPlane(frame, 1), 96)
+      }
+    }
+  }
+  @MainActor func testPicturePlayback() async throws {
+    let account = try Account("https://127.0.0.1", ca: nil)
+    let device = Device(
+      id: "test", name: "fixture", platform: "android", arch: "arm64", online: true, sharing: true)
+    let s = Session(account, device, .control, false)
+    s.ready = true
+    let picture = FloatingVideo()
+    let window = UIWindow(
+      windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+    window.rootViewController = UIHostingController(rootView: VideoAnchor(pip: picture))
+    window.makeKeyAndVisible()
+    defer {
+      picture.end()
+      s.finish()
+      window.isHidden = true
+    }
+    let image = try XCTUnwrap(
+      UIGraphicsImageRenderer(size: CGSize(width: 160, height: 90)).image { ctx in
+        UIColor.blue.setFill()
+        ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 90))
+      }.cgImage)
+    s.image = image
+    for _ in 0..<15 {
+      picture.enqueue(image)
+      try await Task.sleep(for: .milliseconds(40))
+      if picture.layer.sampleBufferRenderer.status == .rendering { break }
+    }
+    XCTAssertTrue(
+      picture.layer.sampleBufferRenderer.status == .rendering,
+      picture.layer.sampleBufferRenderer.error?.localizedDescription ?? "未输出画面")
+    var error: String?
+    picture.begin(s) { error = $0 }
+    print("PIP SYSTEM SUPPORT", AVPictureInPictureController.isPictureInPictureSupported())
+    if !AVPictureInPictureController.isPictureInPictureSupported() {
+      XCTAssertEqual(error, "当前设备或画面不支持小窗模式")
+      XCTAssertFalse(s.inPip)
+      return
+    }
+    for tick in 0..<210 {
+      if tick % 15 == 0 {
+        print("PIP CHECK", UIApplication.shared.applicationState.rawValue,
+          window.windowScene?.activationState.rawValue ?? -1, picture.frameReady,
+          picture.controller?.isPictureInPicturePossible == true, s.inPip, error ?? "")
+      }
+      if error != nil || picture.controller?.isPictureInPictureActive == true { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertTrue(picture.controller?.isPictureInPictureActive == true, error ?? "未进入小窗")
+    XCTAssertFalse(s.acceptsInput)
+    picture.end()
+    XCTAssertTrue(s.acceptsInput)
+  }
+}
+
+extension Playback {
+  func testTimingWindowAndStreamSwitch() {
+    var stats = VideoMetrics()
+    stats.record("VP8", stream: false, bytes: 300, start: 0.99, now: 1, delivered: true)
+    stats.record("VP8", stream: false, bytes: 700, start: 1.48, now: 1.5, delivered: false)
+    let rates = stats.rates(at: 1.51)
+    XCTAssertEqual(rates.input, 2)
+    XCTAssertEqual(rates.output, 1)
+    XCTAssertEqual(rates.kbps, 8, accuracy: 0.0001)
+    XCTAssertEqual(stats.average, 10, accuracy: 0.001)
+    XCTAssertEqual(stats.rates(at: 2.51).input, 0)
+    for index in 0..<200 {
+      stats.record(
+        "HEVC", stream: true, bytes: 700, start: Double(index), now: Double(index) + 0.003,
+        delivered: true)
+    }
+    XCTAssertEqual(stats.recent.count, 120)
+    XCTAssertEqual(stats.average, 3, accuracy: 0.001)
+    XCTAssertEqual(stats.path, "Sunshine")
+  }
+}

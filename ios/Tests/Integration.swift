@@ -1,0 +1,245 @@
+import Network
+import SwiftUI
+import WebKit
+import XCTest
+
+@testable import MeetDesk
+
+final class Integration: XCTestCase {
+  @MainActor func testSessions() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let ca = try? Data(contentsOf: path) else { throw XCTSkip("未启动本地测试环境") }
+    let account = try Account("https://127.0.0.1:43781", ca: ca)
+    try await account.login("fixture", "fixture-test", "iPhone")
+    try await account.pulse()
+    let list = try JSONDecoder().decode([Device].self, from: await account.call("GET", "devices"))
+    XCTAssertFalse(try XCTUnwrap(list.first { $0.id == account.welcome?.deviceId }).sharing)
+    let host = try XCTUnwrap(list.first { $0.name == "Fixture" })
+    for mode in Mode.allCases {
+      let s = Session(account, host, mode, false)
+      let task = Task { await s.run(group: mode == .tunnel) }
+      defer {
+        s.finish()
+        task.cancel()
+      }
+      func wait(_ test: () -> Bool) async throws {
+        for _ in 0..<160 {
+          if test() { return }
+          if let failure = s.failure { throw Failure(mode.rawValue + " " + failure) }
+          try await Task.sleep(for: .milliseconds(50))
+        }
+        throw Failure(mode.rawValue + " timeout " + s.status)
+      }
+      try await wait { s.ready }
+      switch mode {
+      case .control, .view:
+        try await wait { s.image != nil }
+        XCTAssertEqual(s.image?.width, 128)
+        s.post(
+          .with {
+            $0.keyEvent.seq = "远程输入测试\nMeetDesk"
+            $0.keyEvent.press = true
+          })
+        let surface = RemoteInput.Surface()
+        surface.s = s
+        s.surface = surface
+        surface.watch = mode == .view
+        surface.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+        surface.picture = surface.frame.size
+        surface.transform(CGPoint(x: 200, y: 150), CGPoint(x: 200, y: 150), 2)
+        if mode == .control { try await wait { s.cursor != nil } }
+        surface.begin(CGPoint(x: 100, y: 150))
+        surface.stroke(CGPoint(x: 300, y: 150))
+        surface.finishStroke(CGPoint(x: 300, y: 150))
+        if mode == .control {
+          try await wait { s.cursor?.x == 79.0 / 128.0 }
+          XCTAssertFalse(surface.buttonHeld)
+        } else {
+          XCTAssertNil(s.writer)
+        }
+      case .files:
+        try await wait { !s.files.directory.entries.isEmpty }
+        s.files.download(s.files.directory.entries[0])
+        try await wait { s.files.saved != nil }
+        XCTAssertEqual(try Data(contentsOf: XCTUnwrap(s.files.saved)), Data("abc".utf8))
+        let url = try XCTUnwrap(s.files.saved)
+        s.files.send(url)
+        try await wait { !s.files.busy }
+        XCTAssertEqual(s.files.notice, "已上传")
+      case .terminal:
+        let ui = UIHostingController(rootView: Console(terminal: s.terminal))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = ui
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await wait { s.terminal.status.contains("42") }
+        let web = try XCTUnwrap(s.terminal.web)
+        try s.terminal.handle(
+          .with {
+            $0.data.terminalID = 1
+            $0.data.data = Data("hello".utf8)
+          })
+        try await Task.sleep(for: .milliseconds(200))
+        let line = try await web.evaluateJavaScript(
+          "active.buffer.active.getLine(1).translateToString(true)")
+        XCTAssertEqual(line as? String, "hello")
+        XCTAssertTrue(s.terminal.resumable)
+        try s.terminal.handle(
+          .with {
+            $0.data.terminalID = 1
+            $0.data.data = Data("\u{1b}[?2004h".utf8)
+          })
+        s.terminal.paste("测试\n粘贴", enter: false)
+        s.terminal.paste("发送", enter: true)
+        for _ in 0..<60 {
+          let result = try await web.evaluateJavaScript("readableOutput(1).text")
+          if (result as? String)?.hasSuffix("PASTE OK") == true { break }
+          try await Task.sleep(for: .milliseconds(50))
+        }
+        s.finish("测试断开")
+        XCTAssertTrue(s.terminal.frozen)
+        try s.terminal.handle(
+          .with {
+            $0.data.terminalID = 1
+            $0.data.data = Data("ignored".utf8)
+          })
+        let frozen = try await web.evaluateJavaScript(
+          "active.options.disableStdin && active.buffer.active.getLine(1).translateToString(true)")
+        XCTAssertEqual(frozen as? String, "hello")
+        let text = try await web.evaluateJavaScript("readableOutput(1).text")
+        XCTAssertEqual(text as? String, "Fixture terminal ready\nhello\nPASTE OK")
+      case .tunnel:
+        let first = try XCTUnwrap(s.addMapping())
+        let second = try XCTUnwrap(s.addMapping())
+        try await wait { first.tunnel.bound > 0 && second.tunnel.bound > 0 }
+        XCTAssertNotEqual(first.tunnel.bound, second.tunnel.bound)
+        s.removeMapping(first)
+        XCTAssertTrue(first.closed)
+        XCTAssertEqual(s.mappings.count, 1)
+        XCTAssertTrue(second.ready)
+        let socket = NWConnection(
+          host: "127.0.0.1", port: NWEndpoint.Port(rawValue: second.tunnel.bound)!, using: .tcp)
+        socket.start(queue: .global())
+        defer { socket.cancel() }
+        let done = expectation(description: "echo")
+        socket.send(content: Data([42]), completion: .idempotent)
+        socket.receive(minimumIncompleteLength: 1, maximumLength: 1) { data, _, _, _ in
+          XCTAssertEqual(data, Data([42]))
+          done.fulfill()
+        }
+        await fulfillment(of: [done], timeout: 4)
+      }
+      if mode == .view {
+        try await account.call("DELETE", XCTUnwrap(s.path))
+        try await wait { s.closed }
+        XCTAssertTrue(s.failure?.contains("授权") == true)
+      }
+      s.finish()
+      await task.value
+    }
+    try await account.call("POST", "logout")
+  }
+}
+
+extension Integration {
+  func testVideo() async throws {
+    let base = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios")
+    let video = Video()
+    for ext in ["h264", "hevc", "vp9"] {
+      guard let bytes = try? Data(contentsOf: base.appending(path: "test." + ext)) else {
+        throw XCTSkip("未生成测试视频")
+      }
+      var f = Hbb_VideoFrame()
+      var packet = Hbb_EncodedVideoFrame()
+      packet.data = ext == "vp9" ? Data(bytes.dropFirst(44)) : bytes
+      packet.key = true
+      if ext == "h264" {
+        f.h264S.frames = [packet]
+      } else if ext == "hevc" {
+        f.h265S.frames = [packet]
+      } else {
+        f.vp9S.frames = [packet]
+      }
+      let image = try await video.decode(f)
+      XCTAssertEqual(image?.width, 128, ext)
+    }
+  }
+}
+extension Integration {
+  @MainActor func testSecureWebSocket() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let ca = try? Data(contentsOf: path) else { throw XCTSkip("未启动本地测试环境") }
+    let account = try Account("https://127.0.0.1:43781", ca: ca)
+    let wire = Wire()
+    defer { wire.close() }
+    try wire.connect("wss://127.0.0.1:43784/ws", 0, account.http)
+    let packet = Hbb_Message.with { $0.misc.refreshVideo = true }
+    try await wire.send(packet)
+    let returned = try await wire.message()
+    XCTAssertEqual(returned, packet)
+  }
+}
+
+extension Integration {
+  @MainActor func testCoveredProfilesAndTerminalIdentity() throws {
+    let account = try Account("https://127.0.0.1", ca: nil)
+    let device = Device(
+      id: UUID().uuidString, name: "fixture", platform: "android",
+      arch: "arm64", online: true, sharing: true)
+    let s = Session(account, device, .control, false)
+    s.fps = 165
+    s.screen.width = 1920
+    s.screen.height = 1080
+    s.budget = 16000
+    let normal = s.options()
+    XCTAssertEqual(normal.customFps, 144)
+    s.coverVideo(true)
+    XCTAssertEqual(s.options().customFps, 5)
+    XCTAssertEqual(s.options().customImageQuality, 12 << 8)
+    XCTAssertEqual(s.liveProfile.fps, 165)
+    s.peer.meetdeskLiveDisplay = true
+    XCTAssertEqual(s.liveProfile.fps, 5)
+    XCTAssertEqual(s.liveProfile.bitrateKbps, 1000)
+    s.minLiveRate = 500
+    XCTAssertEqual(s.liveProfile.bitrateKbps, 500)
+    s.coverVideo(false)
+    XCTAssertEqual(s.options(), normal)
+    XCTAssertEqual(s.liveProfile.bitrateKbps, 16000)
+    XCTAssertEqual(s.liveProfile.fps, 165)
+    s.tunnel.host = "  "
+    XCTAssertFalse(s.tunnel.valid)
+    func open(_ pid: UInt32) throws -> Terminal {
+      let t = Terminal()
+      t.start(s)
+      try t.handle(
+        .with {
+          $0.opened.terminalID = 1
+          $0.opened.pid = pid
+          $0.opened.success = true
+          $0.opened.serviceID = "mdterm1-test"
+          $0.opened.persistentSessions = [-1, 0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9, Int32.max]
+        })
+      return t
+    }
+    let output = OutputSnapshot(title: "Fixture", text: "📱A.b | a.B | abc")
+    XCTAssertEqual(
+      output.ranges("a.b"), [NSRange(location: 2, length: 3), NSRange(location: 8, length: 3)])
+    XCTAssertTrue(output.ranges("").isEmpty)
+    let original = try open(42)
+    defer { UserDefaults.standard.removeObject(forKey: original.selectedKey) }
+    XCTAssertEqual(original.ids, Array(1...8))
+    original.rename("开发")
+    let resumed = try open(42)
+    XCTAssertEqual(resumed.title(1), "开发")
+    resumed.freeze()
+    resumed.select(2)
+    XCTAssertEqual(resumed.selected, 2)
+    resumed.select(9)
+    XCTAssertEqual(resumed.selected, 2)
+    XCTAssertEqual(try open(43).title(1), "会话 1")
+  }
+}

@@ -1,0 +1,579 @@
+import CryptoKit
+import SwiftProtobuf
+import SwiftUI
+
+enum Mode: String, CaseIterable, Identifiable {
+  case control, view, files, tunnel, terminal
+  var id: String { rawValue }
+  var title: String {
+    switch self {
+    case .control: "进入桌面"
+    case .view: "观看模式"
+    case .files: "文件传输"
+    case .tunnel: "端口映射"
+    case .terminal: "终端"
+    }
+  }
+  var symbol: String {
+    switch self {
+    case .control: "cursorarrow.click.2"
+    case .view: "eye"
+    case .files: "folder"
+    case .tunnel: "arrow.left.arrow.right"
+    case .terminal: "terminal"
+    }
+  }
+  var type: Hbb_ConnType {
+    switch self {
+    case .files: .fileTransfer
+    case .tunnel: .portForward
+    case .terminal: .terminal
+    default: .defaultConn
+    }
+  }
+  var desktop: Bool { self == .view || self == .control }
+}
+@Observable @MainActor final class Session: Identifiable {
+  let account: Account, device: Device, mode: Mode
+  var wire = Wire()
+  var status = "正在申请会话授权"
+  var route = ""
+  var failure: String?
+  var ready = false
+  var stalledFrames = 0
+  var inputAllowed = true
+  var watchdog: Task<Void, Never>?
+  var closed = false
+  var peer = Hbb_PeerInfo()
+  var index = 0
+  var screen = Hbb_DisplayInfo()
+  var image: CGImage?
+  var cursor: CGPoint?
+  let video = Video(), audio = AudioPlayer()
+  var muted = false
+  var clipboard = false
+  var autoLock = false
+  var blocked = false
+  var lastPaste = 0
+  var canUnlock: Bool {
+    let parts = peer.version.split(whereSeparator: { $0 == "." || $0 == "-" }).prefix(3).compactMap
+    { Int($0) }
+    return mode == .control && peer.platform.lowercased() == "windows" && parts.count == 3
+      && !parts.lexicographicallyPrecedes([1, 5, 1])
+  }
+  var unlockKey: String {
+    "windows."
+      + Files.digest(
+        [account.base.absoluteString, account.welcome?.deviceId ?? "", device.id].joined(
+          separator: "|"))
+  }
+  func pasteChanged() {
+    let board = UIPasteboard.general
+    guard mode == .control, clipboard, board.changeCount != lastPaste else { return }
+    lastPaste = board.changeCount
+    guard let string = board.string, string.utf8.count <= 1_048_576 else { return }
+    post(
+      .with {
+        $0.clipboard.content = Data(string.utf8)
+        $0.clipboard.format = .text
+      })
+  }
+  var hostMuted = false
+  var quality: Int32 = 70
+  var fps: Int32 = 60
+  private(set) var covered = false
+  var minLiveRate: Int32 = 1000
+  func coverVideo(_ value: Bool) {
+    guard mode.desktop, !closed, covered != value else { return }
+    covered = value
+    if ready { configure() }
+  }
+  var followDisplay = false
+  var budget: Int32 = 0
+  @ObservationIgnored var metrics = VideoMetrics()
+  var stats = ""
+  let mapping = PadMapping()
+  var streamPreparation: Task<Void, Never>?
+  var requestedHDR = false
+  var activeColor = StreamColor.standard
+  var streamColor = ""
+  var streamNote = ""
+  var hostHDR = false
+  var hdr = false
+  var chroma444 = false
+  var software = false
+  var preferStream = true
+  var streaming = false
+  var secure = false
+  var round: UInt32 = 0
+  var moon: Moonlight?
+  @ObservationIgnored weak var surface: RemoteInput.Surface?
+  var inPip = false
+  var acceptsInput: Bool { mode == .control && inputAllowed && !inPip && !closed }
+  func setPictureMode(_ active: Bool) {
+    guard active != inPip else { return }
+    if active {
+      surface?.releaseAll()
+      mapping.release()
+      moon?.detachControllers()
+    }
+    inPip = active
+    if !active && acceptsInput {
+      if mapping.enabled { mapping.attach() } else { moon?.attachController() }
+    }
+  }
+  var commandOnly = false
+  var launchID: String?
+  var wake: Data?
+  var voiceID: Int64 = 0
+  var mic: Microphone?
+  var virtual = false
+  var curtain = false
+  var privacy = false
+  var owned: [String: Int32] = [:]
+  var apps: [WindowsApp] = []
+  var appNotice = ""
+  @ObservationIgnored var frameCount = 0
+  @ObservationIgnored var frameBytes = 0
+  @ObservationIgnored var sampleTime = ProcessInfo.processInfo.systemUptime
+  var delay: UInt32 = 0
+  var files = Files()
+  var terminal = Terminal()
+  var tunnel = Tunnel()
+  var mappingGrant: Grant?
+  var mappings = [Session]()
+  func removeMapping(_ child: Session) {
+    child.finish()
+    mappings.removeAll { $0 === child }
+  }
+  func addMapping() -> Session? {
+    guard mode == .tunnel, ready, !closed, mappings.count < 16, tunnel.valid, let mappingGrant
+    else { return nil }
+    let child = Session(account, device, .tunnel, forceRelay)
+    child.tunnel.host = tunnel.host.trimmingCharacters(in: .whitespacesAndNewlines)
+    child.tunnel.remote = tunnel.remote
+    child.tunnel.local = tunnel.local
+    mappings.append(child)
+    Task { await child.run(shared: mappingGrant) }
+    return child
+  }
+  var lease: Task<Void, Never>?
+  var writer: Task<Void, Never>?
+  var path: String?
+  let forceRelay: Bool
+  init(_ account: Account, _ device: Device, _ mode: Mode, _ forceRelay: Bool) {
+    self.account = account
+    self.device = device
+    self.mode = mode
+    self.forceRelay = forceRelay
+  }
+  func finish(_ reason: String? = nil) {
+    guard !closed else { return }
+    mapping.release()
+    closed = true
+    ready = false
+    failure = reason
+    if mode == .terminal { terminal.freeze() }
+    watchdog?.cancel()
+    lease?.cancel()
+    writer?.cancel()
+    stopStream()
+    wire.close()
+    mic?.stop()
+    mic = nil
+    voiceID = 0
+    audio.stop()
+    mappingGrant = nil
+    for child in mappings { child.finish() }
+    mappings = []
+    tunnel.stop()
+    files.stop()
+    releaseGrant()
+  }
+  func releaseGrant() {
+    if let path {
+      self.path = nil
+      Task { [account] in _ = try? await account.call("DELETE", path) }
+    }
+  }
+  func check() throws { if closed || Task.isCancelled { throw CancellationError() } }
+  func run(group: Bool = false, shared: Grant? = nil) async {
+    guard let welcome = account.welcome else { return finish("请重新登录") }
+    do {
+      try await account.pulse()
+      try check()
+      let grant: Grant
+      if let shared, mode == .tunnel {
+        grant = shared
+      } else {
+        let raw = try await account.call(
+          "POST", "sessions", ["target": device.id, "mode": mode.rawValue])
+        grant = try JSONDecoder().decode(Grant.self, from: raw)
+      }
+      guard grant.target == "m" + device.id.prefix(23),
+        grant.controller == "m" + welcome.deviceId.prefix(23), !grant.id.isEmpty,
+        grant.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
+      else { throw Failure("会话授权无效") }
+      let active = "sessions/" + grant.id
+      if shared == nil { path = active }
+      defer { releaseGrant() }
+      try check()
+      if shared == nil {
+        lease = Task {
+          do {
+            while !Task.isCancelled {
+              try await Task.sleep(for: .seconds(3))
+              try await account.pulse()
+              try await account.call("GET", active)
+            }
+          } catch { if !Task.isCancelled { finish("会话授权中断 · " + error.localizedDescription) } }
+        }
+      }
+      if group && mode == .tunnel {
+        mappingGrant = grant
+        ready = true
+        while !closed { try await Task.sleep(for: .milliseconds(250)) }
+        return
+      }
+      let network = welcome.transport
+      if !forceRelay, network.forceRelay != true {
+        status = "正在尝试局域网直连"
+        if let raw = try? await account.call("GET", active + "/direct"),
+          let offer = try? JSONDecoder().decode(Offer.self, from: raw),
+          let key = Data(base64Encoded: offer.key)
+        {
+          for addr in offer.lan.prefix(4) {
+            try check()
+            wire = Wire()
+            do {
+              try wire.connect(addr, 0, account.http, seconds: 2, lan: true)
+              try await wire.handshake(grant.target, key)
+              route = "局域网直连"
+              break
+            } catch { wire.close() }
+          }
+        }
+      }
+      try check()
+      if route.isEmpty {
+        status = "正在连接加密中继"
+        wire = Wire()
+        try await wire.relay(grant.target, network, mode.type, account.http)
+        route = "加密中继"
+      }
+      try check()
+      status = "正在验证主机"
+      guard case .hash(let hash) = try await wire.message().union else { throw Failure("登录质询无效") }
+      let first = SHA256.hash(data: Data((grant.secret + hash.salt).utf8))
+      let password = Data(SHA256.hash(data: Data(first) + Data(hash.challenge.utf8)))
+      var login = Hbb_LoginRequest()
+      login.username = grant.target
+      login.myID = grant.controller
+      login.myName = UIDevice.current.model
+      login.myPlatform = "iOS"
+      login.version = "1.4.7"
+      login.password = password
+      login.option = options()
+      switch mode {
+      case .files: login.fileTransfer = .init()
+      case .terminal: login.terminal = .with { $0.meetdeskResume = true }
+      case .tunnel: login.portForward = tunnel.destination
+      default: break
+      }
+      try await wire.send(Hbb_Message.with { $0.loginRequest = login })
+      wire.connected()
+      status = "等待主机响应"
+      watchdog = Task {
+        try? await Task.sleep(for: .seconds(mode.desktop ? 120 : 20))
+        if !Task.isCancelled && !ready { finish("等待主机响应超时") }
+      }
+      while !closed {
+        let msg = try await wire.message()
+        try check()
+        try await handle(msg)
+      }
+    } catch { finish(error.localizedDescription) }
+  }
+  func options() -> Hbb_OptionMessage {
+    .with {
+      $0.disableClipboard = mode == .control && clipboard ? .no : .yes
+      $0.disableAudio = muted || !mode.desktop ? .yes : .no
+      $0.showRemoteCursor = .yes
+      $0.customFps = covered ? 5 : min(144, fps)
+      let pixels = max(400000, Double(screen.width) * Double(screen.height))
+      let kbps = covered ? 500 : budget > 0 ? budget : fps == 20 ? 1000 : 0
+      let q =
+        kbps > 0 && screen.width > 0
+        ? Int32(max(10, min(2000, (Double(kbps) * 50000 / pixels).rounded()))) : quality
+      $0.customImageQuality = q << 8
+      if q == 0 { $0.imageQuality = .balanced }
+      $0.supportedDecoding = .with {
+        $0.abilityVp8 = 1
+        $0.abilityVp9 = 1
+        $0.abilityH264 = software ? 0 : 1
+        $0.abilityH265 = software ? 0 : 1
+        $0.prefer = software ? .vp9 : .h264
+      }
+    }
+  }
+  func configure() {
+    profile()
+    let option = options()
+    post(.with { $0.misc.option = option })
+  }
+  func post(_ msg: Hbb_Message) {
+    guard ready, !closed else { return }
+    if !inputAllowed || inPip {
+      switch msg.union {
+      case .keyEvent, .mouseEvent, .pointerDeviceEvent: return
+      default: break
+      }
+    }
+    if mode == .view {
+      switch msg.union {
+      case .misc(let misc):
+        switch misc.union {
+        case .option, .refreshVideo, .switchDisplay, .captureDisplays, .meetdeskEmbeddedRequest,
+          .meetdeskEmbeddedActive, .meetdeskMoonlightRelay, .meetdeskStreamProfile:
+          break
+        default: return
+        }
+      default: return
+      }
+    }
+    let previous = writer
+    writer = Task {
+      await previous?.value
+      guard !closed else { return }
+      do { try await wire.send(msg) } catch { finish(error.localizedDescription) }
+    }
+  }
+  func handle(_ msg: Hbb_Message) async throws {
+    if case .testDelay(let t) = msg.union, !t.fromClient {
+      delay = t.lastDelay
+      try await wire.send(msg)
+      return
+    }
+    if case .closeReason(let reason) = msg.misc.union {
+      throw Failure(reason.isEmpty ? "远端已断开" : reason)
+    }
+    if !ready {
+      guard case .loginResponse(let reply) = msg.union else { return }
+      guard case .peerInfo(let info) = reply.union else {
+        throw Failure(reply.error.isEmpty ? "主机拒绝连接" : reply.error)
+      }
+      watchdog?.cancel()
+      peer = info
+      if let extra = try? JSONSerialization.jsonObject(with: Data(info.platformAdditions.utf8))
+        as? [String: Any]
+      {
+        virtual = extra["meetdesk_native_displays"] as? Bool ?? false
+        curtain = extra["meetdesk_privacy_curtain"] as? Bool ?? false
+        privacy = extra["meetdesk_super_active"] as? Bool ?? false
+        hostMuted = extra["meetdesk_host_mute"] as? Bool ?? false
+        owned = extra["meetdesk_owned_displays"] as? [String: Int32] ?? [:]
+      }
+      index = Int(info.currentDisplay)
+      ready = true
+      status = "已连接"
+      if commandOnly {
+        if info.meetdeskStartMenuSupported && appNotice == "正在读取…" {
+          post(.with { $0.misc.meetdeskStartMenuRequest = "list" })
+        } else if !info.meetdeskStartMenuSupported {
+          appNotice = "此主机版本未提供应用目录"
+        }
+        return
+      }
+      if let wake {
+        guard info.meetdeskWakeSupported else { throw Failure("该设备不支持代发唤醒包") }
+        post(.with { $0.misc.meetdeskWakeMac = wake })
+        return
+      }
+      switch mode {
+      case .view, .control:
+        guard peer.displays.indices.contains(index) else { throw Failure("主机没有可用显示器") }
+        screen = peer.displays[index]
+        if mode == .control {
+          mapping.start(self)
+          if canUnlock, let data = Vault.get(unlockKey),
+            let secret = String(data: data, encoding: .utf8), !secret.isEmpty
+          {
+            post(.with { $0.osLogin.password = secret })
+          }
+          if let id = launchID, info.platform.lowercased() == "windows" {
+            launchID = nil
+            if id == "#task" {
+              post(
+                .with {
+                  $0.keyEvent.controlKey = .escape
+                  $0.keyEvent.modifiers = [.control, .shift]
+                  $0.keyEvent.press = true
+                })
+            } else if id == "#e" || id == "#i" {
+              post(
+                .with {
+                  $0.keyEvent.chr = id == "#e" ? 101 : 105
+                  $0.keyEvent.modifiers = [.meta]
+                  $0.keyEvent.press = true
+                })
+            } else if info.meetdeskStartMenuSupported {
+              post(.with { $0.misc.meetdeskStartMenuRequest = id })
+            }
+          }
+        }
+        if followDisplay {
+          fps = Int32(
+            max(15, min(240, screen.meetdeskRefreshRate == 0 ? 60 : screen.meetdeskRefreshRate)))
+        }
+        if followDisplay || budget > 0 || fps == 20 { configure() }
+        requestStream()
+      case .files: files.start(self)
+      case .terminal: terminal.start(self)
+      case .tunnel: try tunnel.start(self)
+      }
+      return
+    }
+    if wake != nil {
+      if case .meetdeskWakeSent(let ok) = msg.misc.union {
+        status = ok ? "已代发唤醒包，请等待设备上线" : "代发失败"
+        finish()
+      }
+      return
+    }
+    switch mode {
+    case .files: try files.handle(msg)
+    case .terminal: try terminal.handle(msg.terminalResponse)
+    case .tunnel: try await tunnel.handle(msg.portForwardChannel)
+    default:
+      switch msg.union {
+      case .videoFrame(let frame) where frame.display == index && !streaming:
+        let start = ProcessInfo.processInfo.systemUptime
+        let decoded: CGImage?
+        do { decoded = try await video.decode(frame) } catch {
+          guard !software else { throw error }
+          software = true
+          status = "已切换软件解码"
+          configure()
+          post(.with { $0.misc.refreshVideo = true })
+          return
+        }
+        guard !streaming, !closed else { return }
+        let codec: String
+        switch frame.union {
+        case .vp8S: codec = "VP8"
+        case .vp9S: codec = "VP9"
+        case .h264S: codec = "H.264"
+        default: codec = "HEVC"
+        }
+        let bytes =
+          (frame.vp8S.frames + frame.vp9S.frames + frame.h264S.frames + frame.h265S.frames).reduce(
+            0
+          ) { $0 + $1.data.count }
+        metrics.record(
+          codec, stream: false, bytes: bytes, start: start,
+          now: ProcessInfo.processInfo.systemUptime, delivered: decoded != nil)
+        if let next = decoded {
+          stalledFrames = 0
+          display(next, bytes, codec)
+        }
+        if decoded == nil {
+          stalledFrames += 1
+          if stalledFrames == 10 { post(.with { $0.misc.refreshVideo = true }) }
+          if stalledFrames >= 60 {
+            guard !software else { throw Failure("无法解码主机画面") }
+            stalledFrames = 0
+            software = true
+            configure()
+            post(.with { $0.misc.refreshVideo = true })
+          }
+        }
+      case .audioFrame(let f) where !muted: audio.play(f.data)
+      case .voiceCallResponse(let response): await accepted(response)
+      case .voiceCallRequest(let request) where !request.isConnect && voiceID != 0:
+        await voice(false)
+      case .messageBox(let box):
+        switch box.msgtype {
+        case "meetdesk-super-on": privacy = true
+        case "meetdesk-super-off": privacy = false
+        case "meetdesk-display-updated":
+          owned =
+            (try? JSONDecoder().decode([String: Int32].self, from: Data(box.title.utf8))) ?? [:]
+        case "meetdesk-displays-removed": owned = [:]
+        case "meetdesk-mute-updated", "meetdesk-mute-error": hostMuted = box.title == "true"
+        default: status = box.text
+        }
+      case .cursorPosition(let pos):
+        cursor = CGPoint(
+          x: (Double(pos.x) - Double(screen.x)) / Double(max(1, screen.width)),
+          y: (Double(pos.y) - Double(screen.y)) / Double(max(1, screen.height)))
+      case .misc(let m):
+        switch m.union {
+        case .meetdeskStreamOffer(let offer): launch(offer)
+        case .meetdeskMoonlightRelay(let payload): moon?.receive(payload)
+        case .meetdeskSecureDesktop(let active):
+          secure = active
+          requestStream()
+        case .meetdeskStartMenuReply(let json):
+          if let reply = try? JSONDecoder().decode(AppList.self, from: Data(json.utf8)) {
+            if let entries = reply.apps { apps = entries }
+            appNotice = reply.error ?? (reply.launched == true ? "已启动" : "")
+          }
+        case .permissionInfo(let info)
+        where info.permission == .keyboard && peer.platform.lowercased() == "android":
+          if !info.enabled {
+            surface?.releaseAll()
+            mapping.release()
+            moon?.detachControllers()
+          }
+          inputAllowed = info.enabled
+          if acceptsInput {
+            if mapping.enabled { mapping.attach() } else { moon?.attachController() }
+          }
+          status = info.enabled ? "远端已允许输入" : "远端已关闭输入"
+        case .backNotification(let note):
+          switch note.blockInputState {
+          case .blkOnSucceeded: blocked = true
+          case .blkOffSucceeded: blocked = false
+          case .blkOnFailed, .blkOffFailed: status = "远端未能更改本地输入状态"
+          default: break
+          }
+        case .audioFormat(let f): audio.configure(f)
+        case .switchDisplay(let d):
+          index = Int(d.display)
+          screen.x = d.x
+          screen.y = d.y
+          if d.hasResolutions { peer.resolutions = d.resolutions }
+          if peer.displays.indices.contains(index) {
+            screen = peer.displays[index]
+            screen.x = d.x
+            screen.y = d.y
+          }
+          if followDisplay {
+            fps = Int32(
+              max(15, min(240, screen.meetdeskRefreshRate == 0 ? 60 : screen.meetdeskRefreshRate)))
+            configure()
+          }
+          screen.width = d.width
+          screen.height = d.height
+          cursor = nil
+          requestStream()
+        default: break
+        }
+      case .peerInfo(let info):
+        peer.displays = info.displays
+        if info.displays.indices.contains(index) { screen = info.displays[index] }
+      case .clipboard(let c): try receive(c)
+      case .multiClipboards(let clips):
+        if let c = clips.clipboards.first(where: { $0.format == .text }) { try receive(c) }
+      default: break
+      }
+    }
+  }
+  func receive(_ clip: Hbb_Clipboard) throws {
+    if mode == .control, clipboard, clip.format == .text {
+      UIPasteboard.general.string = String(
+        data: try unpack(clip.content, clip.compress), encoding: .utf8)
+      lastPaste = UIPasteboard.general.changeCount
+    }
+  }
+}

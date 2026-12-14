@@ -1,0 +1,127 @@
+#include "Bridge.h"
+#include <sodium.h>
+#include <stdlib.h>
+#include <string.h>
+#include <vpx/vp8dx.h>
+#include <vpx/vpx_decoder.h>
+
+int establish(const uint8_t *remote, uint32_t version, uint8_t *pk,
+              uint8_t *box, uint8_t *tx, uint8_t *rx) {
+  if (sodium_init() < 0)
+    return -1;
+  uint8_t sk[32], master[32], nonce[24] = {0}, transcript[81] = "rdkx-spl";
+  crypto_box_keypair(pk, sk);
+  randombytes_buf(master, 32);
+  int result = crypto_box_easy(box, master, 32, nonce, remote, sk);
+  sodium_memzero(sk, 32);
+  // iOS arm64 is little endian, as are the version words and frame counters.
+  memcpy(transcript + 9, &version, 4);
+  transcript[13] = 1;
+  memcpy(transcript + 17, pk, 32);
+  memcpy(transcript + 49, remote, 32);
+  for (int i = 1; i <= 2; i++) {
+    transcript[8] = i;
+    crypto_generichash(i == 1 ? tx : rx, 32, transcript, 81, master, 32);
+  }
+  sodium_memzero(master, 32);
+  return result;
+}
+int cryptFrame(int encrypt, const uint8_t *key, uint64_t counter,
+               const uint8_t *src, size_t size, uint8_t *dst) {
+  uint8_t nonce[24] = {0};
+  memcpy(nonce, &counter, 8);
+  return encrypt ? crypto_secretbox_easy(dst, src, size, nonce, key)
+                 : crypto_secretbox_open_easy(dst, src, size, nonce, key);
+}
+void *vpCreate(int vp9) {
+  vpx_codec_ctx_t *ctx = calloc(1, sizeof(*ctx));
+  vpx_codec_dec_cfg_t config = {.threads = 4};
+  if (!ctx ||
+      vpx_codec_dec_init(ctx, vp9 ? vpx_codec_vp9_dx() : vpx_codec_vp8_dx(),
+                         &config, 0)) {
+    free(ctx);
+    return NULL;
+  }
+  return ctx;
+}
+void vpFree(void *ctx) {
+  if (ctx) {
+    vpx_codec_destroy(ctx);
+    free(ctx);
+  }
+}
+CVPixelBufferRef vpDecode(void *ctx, const uint8_t *data, size_t len) {
+  if (!ctx || !len || vpx_codec_decode(ctx, data, (unsigned)len, NULL, 0))
+    return NULL;
+  vpx_codec_iter_t iter = NULL;
+  vpx_image_t *img = vpx_codec_get_frame(ctx, &iter);
+  if (!img || img->fmt != VPX_IMG_FMT_I420 || img->d_w > 8192 ||
+      img->d_h > 8192)
+    return NULL;
+  CVPixelBufferRef buf = NULL;
+  if (CVPixelBufferCreate(NULL, img->d_w, img->d_h,
+                          kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, NULL,
+                          &buf))
+    return NULL;
+  if (CVPixelBufferLockBaseAddress(buf, 0)) {
+    CVPixelBufferRelease(buf);
+    return NULL;
+  }
+  uint8_t *luma = CVPixelBufferGetBaseAddressOfPlane(buf, 0);
+  for (size_t y = 0; y < img->d_h; y++)
+    memcpy(luma + y * CVPixelBufferGetBytesPerRowOfPlane(buf, 0),
+           img->planes[0] + y * img->stride[0], img->d_w);
+  uint8_t *chroma = CVPixelBufferGetBaseAddressOfPlane(buf, 1);
+  for (size_t y = 0; y < (img->d_h + 1) / 2; y++) {
+    uint8_t *uv = chroma + y * CVPixelBufferGetBytesPerRowOfPlane(buf, 1);
+    for (size_t x = 0; x < (img->d_w + 1) / 2; x++) {
+      uv[2 * x] = img->planes[1][y * img->stride[1] + x];
+      uv[2 * x + 1] = img->planes[2][y * img->stride[2] + x];
+    }
+  }
+  CVPixelBufferUnlockBaseAddress(buf, 0);
+  return buf;
+}
+
+CMVideoFormatDescriptionRef annexFormat(const uint8_t *sets, size_t vps,
+                                        size_t sps, size_t pps) {
+  const uint8_t *parts[] = {sets, sets + vps, sets + vps + sps};
+  size_t lengths[] = {vps, sps, pps};
+  CMVideoFormatDescriptionRef format = NULL;
+  if (vps)
+    CMVideoFormatDescriptionCreateFromHEVCParameterSets(NULL, 3, parts, lengths,
+                                                        4, NULL, &format);
+  else
+    CMVideoFormatDescriptionCreateFromH264ParameterSets(
+        NULL, 2, parts + 1, lengths + 1, 4, &format);
+  return format;
+}
+CVPixelBufferRef annexDecode(VTDecompressionSessionRef session,
+                             CMVideoFormatDescriptionRef format,
+                             const uint8_t *bytes, size_t size) {
+  CMBlockBufferRef block = NULL;
+  CMSampleBufferRef sample = NULL;
+  __block CVPixelBufferRef output = NULL;
+  if (CMBlockBufferCreateWithMemoryBlock(NULL, NULL, size, NULL, NULL, 0, size,
+                                         0, &block))
+    return NULL;
+  if (!CMBlockBufferReplaceDataBytes(bytes, block, 0, size) &&
+      !CMSampleBufferCreateReady(NULL, block, format, 1, 0, NULL, 1, &size,
+                                 &sample)) {
+    // Synchronous decode. Neither asynchronous decompression nor temporal
+    // reordering is enabled.
+    VTDecompressionSessionDecodeFrameWithOutputHandler(
+        session, sample, 0, NULL,
+        ^(OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image,
+          CMTime pts, CMTime duration) {
+          if (status == noErr && image) {
+            if (output)
+              CVPixelBufferRelease(output);
+            output = CVPixelBufferRetain(image);
+          }
+        });
+    CFRelease(sample);
+  }
+  CFRelease(block);
+  return output;
+}

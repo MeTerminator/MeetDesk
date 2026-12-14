@@ -1,0 +1,147 @@
+import CryptoKit
+import Foundation
+import Security
+
+struct Failure: LocalizedError {
+  let errorDescription: String?
+  init(_ reason: String) { errorDescription = reason }
+}
+struct Device: Codable, Identifiable, Hashable {
+  let id, name, platform, arch: String
+  let online, sharing: Bool
+  var wallpaperVersion: String?
+}
+struct NetworkConfig: Decodable {
+  let rendezvous, relay, key: String
+  let forceRelay: Bool?
+}
+struct Welcome: Decodable {
+  let token, deviceId: String
+  let transport: NetworkConfig
+}
+struct Grant: Decodable { let id, target, controller, secret: String }
+struct Offer: Decodable {
+  let lan: [String]
+  let key: String
+}
+
+enum Vault {
+  static func query(_ key: String) -> [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: "com.meetdesk.mobile", kSecAttrAccount as String: key,
+    ]
+  }
+  static func get(_ key: String) -> Data? {
+    var q = query(key)
+    var item: CFTypeRef?
+    q[kSecReturnData as String] = true
+    guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess else { return nil }
+    return item as? Data
+  }
+  static func save(_ key: String, _ value: Data?) throws {
+    var q = query(key)
+    guard let value else {
+      SecItemDelete(q as CFDictionary)
+      return
+    }
+    let fields =
+      [
+        kSecValueData as String: value,
+        kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly,
+      ] as [String: Any]
+    let status = SecItemUpdate(q as CFDictionary, fields as CFDictionary)
+    if status == errSecSuccess { return }
+    q.merge(fields) { _, b in b }
+    guard status == errSecItemNotFound, SecItemAdd(q as CFDictionary, nil) == errSecSuccess else {
+      throw Failure("无法写入钥匙串")
+    }
+  }
+}
+final class Trust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  let root: SecCertificate?
+  init(_ ca: Data?) throws {
+    if let ca {
+      let lines = String(decoding: ca, as: UTF8.self).components(separatedBy: .newlines)
+      let bytes =
+        lines.contains("-----BEGIN CERTIFICATE-----")
+        ? Data(base64Encoded: lines.filter { !$0.hasPrefix("---") }.joined()) : ca
+      guard let bytes, let cert = SecCertificateCreateWithData(nil, bytes as CFData) else {
+        throw Failure("CA 证书格式无效")
+      }
+      root = cert
+    } else {
+      root = nil
+    }
+  }
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) { completionHandler(nil) }
+  func urlSession(
+    _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    guard let root, let trust = challenge.protectionSpace.serverTrust else {
+      return completionHandler(.performDefaultHandling, nil)
+    }
+    guard SecTrustSetAnchorCertificates(trust, [root] as CFArray) == errSecSuccess,
+      SecTrustSetAnchorCertificatesOnly(trust, true) == errSecSuccess,
+      SecTrustEvaluateWithError(trust, nil)
+    else { return completionHandler(.cancelAuthenticationChallenge, nil) }
+    completionHandler(.useCredential, URLCredential(trust: trust))
+  }
+}
+final class Account {
+  let base: URL, http: URLSession
+  private(set) var welcome: Welcome?
+  init(_ address: String, ca: Data?) throws {
+    guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
+      url.scheme == "https", url.host != nil, url.user == nil, url.password == nil,
+      url.query == nil, url.fragment == nil
+    else { throw Failure("请输入 HTTPS 账号服务地址") }
+    base = url.appending(path: "v1")
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 6
+    config.urlCache = nil
+    config.httpShouldSetCookies = false
+    http = URLSession(configuration: config, delegate: try Trust(ca), delegateQueue: nil)
+  }
+  deinit { http.invalidateAndCancel() }
+  @discardableResult func call(_ method: String, _ path: String, _ body: [String: Any]? = nil)
+    async throws -> Data
+  {
+    var request = URLRequest(url: base.appending(path: path))
+    request.httpMethod = method
+    if let welcome {
+      request.setValue("Bearer " + welcome.token, forHTTPHeaderField: "Authorization")
+    }
+    if let body {
+      request.httpBody = try JSONSerialization.data(withJSONObject: body)
+      request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    }
+    let (data, response) = try await http.data(for: request)
+    let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+    switch code {
+    case 200..<300:
+      guard data.count <= 1_048_576 else { throw Failure("响应过大") }
+      return data
+    case 401: throw Failure(path == "login" ? "账号或密码无效" : "登录已失效，请重新登录")
+    case 409: throw Failure("设备状态冲突，请检查共享状态及已有会话")
+    default: throw Failure("账号服务返回 \(code)")
+    }
+  }
+  func login(_ user: String, _ password: String, _ model: String) async throws {
+    let install = Vault.get("install") ?? SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+    try Vault.save("install", install)
+    let data = try await call(
+      "POST", "login",
+      [
+        "username": user, "password": password, "platform": "ios", "name": model, "arch": "arm64",
+        "installKey": install.map { String(format: "%02x", $0) }.joined(),
+      ])
+    welcome = try JSONDecoder().decode(Welcome.self, from: data)
+  }
+  func pulse() async throws { try await call("POST", "pulse", ["signaling_online": true]) }
+}

@@ -1,0 +1,76 @@
+name: MeetDesk
+packages:
+  SwiftProtobuf:
+    path: ../.build/ios/swift-protobuf-1.30.0
+targets:
+  MeetDesk:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - App
+      - ../assets/desktop-cover.jpg
+      - ../.build/ios/proto
+      - path: ../.build/ios/Notices
+        type: folder
+      - path: ../.build/ios/terminal
+        type: folder
+    dependencies:
+      - package: SwiftProtobuf
+    settings:
+      PRODUCT_BUNDLE_IDENTIFIER: com.meetdesk.mobile
+      GENERATE_INFOPLIST_FILE: YES
+      INFOPLIST_KEY_NSLocalNetworkUsageDescription: 连接同账号下已授权的局域网设备
+      INFOPLIST_KEY_NSMicrophoneUsageDescription: 在你主动开启麦克风映射且远端接受后发送声音
+      INFOPLIST_FILE: Background.plist
+      INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+      INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown
+      MARKETING_VERSION: 0.4.0
+      CURRENT_PROJECT_VERSION: 7
+      ARCHS: arm64
+      SWIFT_VERSION: "5.0"
+      SWIFT_OBJC_BRIDGING_HEADER: App/Bridge.h
+      HEADER_SEARCH_PATHS: "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include"
+      LIBRARY_SEARCH_PATHS: "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/lib"
+      OTHER_LDFLAGS: "-lsodium -lopus -lvpx -lzstd -lmoon -lcrypto"
+      ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  MeetDeskTests:
+    type: bundle.unit-test
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [Tests]
+    dependencies:
+      - target: MeetDesk
+    settings:
+      ARCHS: arm64
+      GENERATE_INFOPLIST_FILE: YES
+      PRODUCT_BUNDLE_IDENTIFIER: com.meetdesk.mobile.tests
+      HEADER_SEARCH_PATHS: "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include"
+  NavigationTests:
+    type: bundle.ui-testing
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources: [UITests]
+    dependencies:
+      - target: MeetDesk
+    settings:
+      ARCHS: arm64
+      GENERATE_INFOPLIST_FILE: YES
+      PRODUCT_BUNDLE_IDENTIFIER: com.meetdesk.mobile.uitests
+      TEST_TARGET_NAME: MeetDesk
+schemes:
+  MeetDeskNavigation:
+    build:
+      targets:
+        MeetDesk: all
+        NavigationTests: [test]
+    test:
+      targets: [NavigationTests]
+  MeetDesk:
+    build:
+      targets:
+        MeetDesk: all
+        MeetDeskTests: [test]
+    test:
+      targets: [MeetDeskTests]

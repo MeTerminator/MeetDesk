@@ -1,0 +1,200 @@
+import CryptoKit
+import Foundation
+import Network
+import SwiftProtobuf
+
+@MainActor final class Wire {
+  private var tcp: NWConnection?
+  private var ws: URLSessionWebSocketTask?
+  private var tx = [UInt8](), rx = [UInt8]()
+  private var sent: UInt64 = 0, received: UInt64 = 0
+  private var stopped = false
+  private var timeout: Task<Void, Never>?
+  func close() {
+    stopped = true
+    timeout?.cancel()
+    tcp?.cancel()
+    ws?.cancel(with: .goingAway, reason: nil)
+  }
+  func connected() { timeout?.cancel() }
+  static func local(_ ip: IPv4Address) -> Bool {
+    let b = [UInt8](ip.rawValue)
+    return b[0] == 10 || (b[0] == 172 && (16...31).contains(b[1])) || (b[0] == 192 && b[1] == 168)
+  }
+  func connect(
+    _ addr: String, _ port: UInt16, _ http: URLSession, seconds: Double = 8, lan: Bool = false
+  ) throws {
+    guard !stopped else { throw CancellationError() }
+    timeout = Task { [weak self] in
+      try? await Task.sleep(for: .seconds(seconds))
+      if !Task.isCancelled { self?.close() }
+    }
+    if !lan, addr.hasPrefix("wss://"), let url = URL(string: addr) {
+      let socket = http.webSocketTask(with: url)
+      socket.maximumMessageSize = 1 << 24
+      ws = socket
+      socket.resume()
+      return
+    }
+    guard let url = URL(string: "tcp://" + addr), let host = url.host,
+      let n = UInt16(exactly: url.port ?? Int(port)), n > 0, let p = NWEndpoint.Port(rawValue: n)
+    else { throw Failure("传输地址无效") }
+    let options = NWProtocolTCP.Options()
+    options.noDelay = true
+    let config = NWParameters(tls: nil, tcp: options)
+    if lan {
+      guard let ip = IPv4Address(host) else { throw Failure("不支持的局域网地址") }
+      guard Self.local(ip)
+      else { throw Failure("非局域网地址") }
+      config.prohibitedInterfaceTypes = [.cellular]
+    }
+    let c = NWConnection(
+      host: NWEndpoint.Host(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))), port: p,
+      using: config)
+    tcp = c
+    c.start(queue: .global(qos: .userInitiated))
+  }
+  static func frame(_ data: Data) -> Data {
+    let n = data.count
+    let extra = n < 64 ? 0 : n < 16384 ? 1 : n < 4_194_304 ? 2 : 3
+    var word = UInt32((n << 2) | extra).littleEndian
+    return withUnsafeBytes(of: &word) { Data($0.prefix(extra + 1)) } + data
+  }
+  func send<M: SwiftProtobuf.Message>(_ m: M) async throws {
+    guard !stopped else { throw CancellationError() }
+    var data = try m.serializedData()
+    if !tx.isEmpty {
+      sent += 1
+      var dst = [UInt8](repeating: 0, count: data.count + 16)
+      guard cryptFrame(1, tx, sent, [UInt8](data), data.count, &dst) == 0 else {
+        throw Failure("加密失败")
+      }
+      data = Data(dst)
+    }
+    if let ws {
+      try await ws.send(.data(data))
+      return
+    }
+    guard let tcp else { throw Failure("连接未就绪") }
+    try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+      tcp.send(
+        content: Self.frame(data),
+        completion: .contentProcessed { error in
+          if let error { c.resume(throwing: error) } else { c.resume() }
+        })
+    }
+  }
+  private func take(_ n: Int) async throws -> Data {
+    guard let tcp, !stopped else { throw Failure("连接已结束") }
+    var result = Data()
+    while result.count < n {
+      let count = n - result.count
+      let part: Data = try await withCheckedThrowingContinuation { c in
+        tcp.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
+          if let data, !data.isEmpty {
+            c.resume(returning: data)
+          } else {
+            c.resume(throwing: error as Error? ?? Failure("远端已断开"))
+          }
+        }
+      }
+      result.append(part)
+    }
+    return result
+  }
+  func read() async throws -> Data {
+    while !stopped {
+      let data: Data
+      if let ws {
+        guard case .data(let bytes) = try await ws.receive() else { throw Failure("无效的中继帧") }
+        data = bytes
+      } else {
+        var word = Int(try await take(1)[0])
+        let extra = word & 3
+        for i in 0..<extra { word |= Int(try await take(1)[0]) << (8 * (i + 1)) }
+        guard word >> 2 <= 1 << 24 else { throw Failure("数据帧过大") }
+        data = try await take(word >> 2)
+      }
+      if data.isEmpty { continue }
+      if rx.isEmpty { return data }
+      received += 1
+      guard data.count >= 16 else { throw Failure("数据帧不完整") }
+      var dst = [UInt8](repeating: 0, count: data.count)
+      guard cryptFrame(0, rx, received, [UInt8](data), data.count, &dst) == 0 else {
+        throw Failure("会话数据校验失败")
+      }
+      return Data(dst.prefix(data.count - 16))
+    }
+    throw Failure("连接超时或已关闭")
+  }
+  func message() async throws -> Hbb_Message { try Hbb_Message(serializedBytes: await read()) }
+  static func identity(_ target: String, _ key: Data, _ signed: Data) throws -> Hbb_IdPk {
+    let sign = try Curve25519.Signing.PublicKey(rawRepresentation: key)
+    let payload = Data(signed.dropFirst(64))
+    guard signed.count > 64, sign.isValidSignature(signed.prefix(64), for: payload) else {
+      throw Failure("设备签名不匹配")
+    }
+    let peer = try Hbb_IdPk(serializedBytes: payload)
+    guard peer.id == target, peer.pk.count == 32 else { throw Failure("设备身份不匹配") }
+    return peer
+  }
+  func handshake(_ target: String, _ key: Data) async throws {
+    let peer = try Self.identity(target, key, await message().signedID.id)
+    var pk = [UInt8](repeating: 0, count: 32)
+    var box = [UInt8](repeating: 0, count: 48)
+    var up = pk
+    var down = pk
+    guard peer.kxVersion >= 1,
+      establish([UInt8](peer.pk), peer.kxVersion, &pk, &box, &up, &down) == 0
+    else { throw Failure("握手失败，请检查主机版本") }
+    try await send(
+      Hbb_Message.with {
+        $0.publicKey = .with {
+          $0.asymmetricValue = Data(pk)
+          $0.symmetricValue = Data(box)
+          $0.kxVersion = 1
+        }
+      })
+    tx = up
+    rx = down
+  }
+  func relay(_ peer: String, _ network: NetworkConfig, _ type: Hbb_ConnType, _ http: URLSession)
+    async throws
+  {
+    let signal = Wire()
+    defer { signal.close() }
+    try signal.connect(network.rendezvous, 21116, http)
+    try await signal.send(
+      Hbb_RendezvousMessage.with {
+        $0.punchHoleRequest = .with {
+          $0.id = peer
+          $0.licenceKey = network.key
+          $0.connType = type
+          $0.version = "1.4.7"
+          $0.forceRelay = true
+          $0.natType = .symmetric
+          $0.meetdeskPath = 2
+        }
+      })
+    for _ in 0..<4 {
+      let response = try Hbb_RendezvousMessage(serializedBytes: await signal.read())
+      if case .keyExchange = response.union { continue }
+      let reply = response.relayResponse
+      guard !reply.uuid.isEmpty, let key = Data(base64Encoded: network.key) else { break }
+      let host = try Self.identity(peer, key, reply.pk)
+      try connect(network.relay, 21117, http)
+      try await send(
+        Hbb_RendezvousMessage.with {
+          $0.requestRelay = .with {
+            $0.id = peer
+            $0.uuid = reply.uuid
+            $0.licenceKey = network.key
+            $0.connType = type
+          }
+        })
+      try await handshake(peer, host.pk)
+      return
+    }
+    throw Failure("中继未能连接设备")
+  }
+}

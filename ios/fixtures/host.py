@@ -1,0 +1,312 @@
+"""Loopback test peer. All data is synthetic. Never starts a shell or shares the file system."""
+
+import signal
+import sys
+import threading, socket, json, ssl, time, hashlib, subprocess, urllib.request, base64, traceback, atexit
+import message_pb2 as m, rendezvous_pb2 as r
+from nacl.signing import SigningKey
+from nacl.public import PrivateKey, PublicKey, Box
+from nacl.secret import SecretBox
+from websockets.sync.server import serve as ws_serve
+
+sign, host = SigningKey.generate(), SigningKey.generate()
+addr = "127.0.0.1"
+cfg = dict(
+    listen=addr + ":43781",
+    tlsCert="host.pem",
+    tlsKey="host.key",
+    devicesFile="dev-fixture.json",
+    accounts={"fixture": "fixture-test"},
+    transport=dict(
+        rendezvous=addr + ":43782",
+        relay=addr + ":43783",
+        key=base64.b64encode(bytes(sign.verify_key)).decode(),
+        forceRelay=True,
+    ),
+)
+json.dump(cfg, open("test.json", "w"))
+p = subprocess.Popen(["../../target/debug/meetdesk-server", "test.json"])
+atexit.register(p.terminate)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+ctx = ssl.create_default_context(cafile="ca.pem")
+for _ in range(100):
+    if p.poll() is not None:
+        raise RuntimeError("account server exited")
+    try:
+        with socket.create_connection((addr, 43781), timeout=0.2):
+            break
+    except OSError:
+        time.sleep(0.1)
+else:
+    raise TimeoutError("account server unavailable")
+token = ""
+
+
+def call(path, data, method="POST"):
+    req = urllib.request.Request(
+        "https://127.0.0.1:43781/v1/" + path,
+        json.dumps(data).encode(),
+        {"Content-Type": "application/json", "Authorization": "Bearer " + token},
+        method=method,
+    )
+    raw = urllib.request.urlopen(req, context=ctx).read()
+    return json.loads(raw) if raw else None
+
+
+login = call(
+    "login",
+    dict(
+        username="fixture",
+        password="fixture-test",
+        name="Fixture",
+        installKey="ab" * 32,
+        arch="arm64",
+        platform="android",
+    ),
+)
+token = login["token"]
+target = "m" + login["deviceId"][:23]
+
+
+def pulse():
+    return call("pulse", {"signaling_online": True})["grants"]
+
+
+pulse()
+call("sharing", {"enabled": True}, "PUT")
+
+
+def beat():
+    while True:
+        time.sleep(2)
+        pulse()
+
+
+threading.Thread(target=beat, daemon=True).start()
+
+
+def serve(port, handler):
+    with socket.create_server((addr, port)) as server:
+        while True:
+            s, _ = server.accept()
+            threading.Thread(target=run, args=(s, handler), daemon=True).start()
+
+
+def run(s, handler):
+    try:
+        with s, s.makefile("rb") as f:
+
+            def read():
+                b = f.read(1)
+                if not b:
+                    raise EOFError()
+                n = int.from_bytes(b + f.read(b[0] & 3), "little") >> 2
+                return f.read(n)
+
+            def send(b):
+                e = sum(len(b) >= i for i in (64, 16384, 4194304))
+                s.sendall(((len(b) << 2) + e).to_bytes(e + 1, "little") + b)
+
+            handler(read, send)
+    except (EOFError, ConnectionResetError):
+        pass
+    except:
+        traceback.print_exc()
+
+
+def identity(key, pk):
+    return bytes(
+        key.sign(r.IdPk(id=target, pk=bytes(pk), kx_version=1).SerializeToString())
+    )
+
+
+def rendezvous(read, send):
+    q = r.RendezvousMessage.FromString(read()).punch_hole_request
+    assert q.id == target
+    send(
+        r.RendezvousMessage(
+            relay_response=r.RelayResponse(
+                uuid="fixture", pk=identity(sign, host.verify_key)
+            )
+        ).SerializeToString()
+    )
+
+
+reject_reconnect = set()
+
+def relay(read, send):
+    q = r.RendezvousMessage.FromString(read()).request_relay
+    assert q.id == target
+    key = PrivateKey.generate()
+    send(
+        m.Message(
+            signed_id=m.SignedId(id=identity(host, key.public_key))
+        ).SerializeToString()
+    )
+    client = m.Message.FromString(read()).public_key
+    master = Box(key, PublicKey(client.asymmetric_value)).decrypt(
+        client.symmetric_value, bytes(24)
+    )
+
+    def sub(d):
+        return SecretBox(
+            hashlib.blake2b(
+                b"rdkx-spl"
+                + bytes([d])
+                + (1).to_bytes(4, "little") * 2
+                + client.asymmetric_value
+                + bytes(key.public_key),
+                key=master,
+                digest_size=32,
+            ).digest()
+        )
+
+    tx, rx = sub(2), sub(1)
+    a = b = 0
+
+    def put(msg):
+        nonlocal a
+        a += 1
+        send(tx.encrypt(msg.SerializeToString(), a.to_bytes(24, "little")).ciphertext)
+
+    def get():
+        nonlocal b
+        b += 1
+        return m.Message.FromString(rx.decrypt(read(), b.to_bytes(24, "little")))
+
+    put(m.Message(hash=m.Hash(salt="salt", challenge="test")))
+    req = get().login_request
+    sha = lambda x: hashlib.sha256(x).digest()
+    grant = next(
+        g
+        for g in pulse()
+        if sha(sha(g["secret"].encode() + b"salt") + b"test") == req.password
+    )
+    mode = grant["mode"]
+    print("LOGIN", mode, flush=True)
+    put(
+        m.Message(
+            login_response=m.LoginResponse(
+                peer_info=m.PeerInfo(
+                    platform="Android", displays=[m.DisplayInfo(width=128, height=96)]
+                )
+            )
+        )
+    )
+    if mode in ["control", "view"]:
+        frame = m.VideoFrame()
+        frame.vp8s.frames.add(data=open("test.ivf", "rb").read()[44:], key=True)
+        put(m.Message(video_frame=frame))
+    upload = bytearray()
+    pasted = []
+    while True:
+        msg = get()
+        print(mode, msg.WhichOneof("union"), flush=True)
+        if mode == "view":
+            assert not msg.HasField("key_event")
+            assert not msg.HasField("mouse_event")
+            assert not msg.HasField("pointer_device_event")
+        if msg.HasField("mouse_event"):
+            event = msg.mouse_event
+            print("MOUSE",event.mask,event.x,event.y,flush=True)
+            if event.mask == 10:
+                put(m.Message(cursor_position=m.CursorPosition(x=event.x,y=event.y)))
+        if msg.HasField("key_event"):
+            event = msg.key_event
+            if event.seq and event.seq != "MeetDesk":
+                assert event.seq == "远程输入测试\nMeetDesk"
+            put(m.Message(cursor_position=m.CursorPosition(x=64, y=48)))
+        if msg.file_action.HasField("read_dir"):
+            put(
+                m.Message(
+                    file_response=m.FileResponse(
+                        dir=m.FileDirectory(
+                            path="/test",
+                            entries=[
+                                m.FileEntry(name="test.txt", size=3, entry_type=4)
+                            ],
+                        )
+                    )
+                )
+            )
+        if msg.file_action.HasField("send"):
+            i = msg.file_action.send.id
+            put(
+                m.Message(
+                    file_response=m.FileResponse(
+                        block=m.FileTransferBlock(id=i, data=b"abc")
+                    )
+                )
+            )
+            put(m.Message(file_response=m.FileResponse(done=m.FileTransferDone(id=i))))
+        if msg.file_response.HasField("digest"):
+            put(
+                m.Message(
+                    file_action=m.FileAction(
+                        send_confirm=m.FileTransferSendConfirmRequest(
+                            id=msg.file_response.digest.id, offset_blk=0
+                        )
+                    )
+                )
+            )
+        if msg.file_response.HasField("block"):
+            upload.extend(msg.file_response.block.data)
+        if msg.file_response.HasField("done"):
+            assert upload == b"abc"
+            put(msg)
+        if msg.terminal_action.HasField("data") and msg.terminal_action.data.data == b"\x03":
+            reject_reconnect.add(grant["controller"])
+            put(m.Message(misc=m.Misc(close_reason="测试连接中断")))
+            return
+        if msg.terminal_action.HasField("data"):
+            pasted.append(msg.terminal_action.data.data.decode())
+            if len(pasted) == 3:
+                assert pasted == ["\x1b[200~测试\r粘贴\x1b[201~", "\x1b[200~发送\x1b[201~", "\r"], repr(pasted)
+                put(m.Message(terminal_response=m.TerminalResponse(data=m.TerminalData(
+                    terminal_id=1, data=b"\r\nPASTE OK"))))
+        if msg.terminal_action.HasField("open"):
+            if grant["controller"] in reject_reconnect:
+                reject_reconnect.remove(grant["controller"])
+                put(m.Message(misc=m.Misc(close_reason="测试重连失败")))
+                return
+            tid = msg.terminal_action.open.terminal_id
+            put(
+                m.Message(
+                    terminal_response=m.TerminalResponse(
+                        opened=m.TerminalOpened(terminal_id=tid, pid=42, success=True, service_id="mdterm1-fixture")
+                    )
+                )
+            )
+            put(m.Message(terminal_response=m.TerminalResponse(data=m.TerminalData(
+                terminal_id=tid, data=b"Fixture terminal ready\r\n"))))
+        if msg.port_forward_channel.HasField("open"):
+            put(
+                m.Message(
+                    port_forward_channel=m.PortForwardChannel(
+                        opened=m.PortForwardOpened(
+                            channel_id=msg.port_forward_channel.open.channel_id,
+                            success=True,
+                            window=262144,
+                        )
+                    )
+                )
+            )
+        if msg.port_forward_channel.HasField("data"):
+            put(m.Message(port_forward_channel=msg.port_forward_channel))
+
+
+threading.Thread(target=serve, args=(43782, rendezvous), daemon=True).start()
+
+
+def echo(ws):
+    for packet in ws:
+        assert isinstance(packet, bytes)
+        ws.send(packet)
+
+
+wsctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+wsctx.load_cert_chain("host.pem", "host.key")
+wsserver = ws_serve(echo, addr, 43784, ssl=wsctx)
+threading.Thread(target=wsserver.serve_forever, daemon=True).start()
+print("READY", flush=True)
+serve(43783, relay)

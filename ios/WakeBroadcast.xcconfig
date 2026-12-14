@@ -1,0 +1,3 @@
+// Use only for a signing profile with the multicast entitlement.
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) MEETDESK_MULTICAST
+CODE_SIGN_ENTITLEMENTS = WakeBroadcast.entitlements

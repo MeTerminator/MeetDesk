@@ -1,0 +1,332 @@
+import CryptoKit
+import Foundation
+import GameController
+import Network
+import os
+
+private final class SunshineTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+  let peer: SecCertificate
+  init(_ peer: SecCertificate) { self.peer = peer }
+  func urlSession(
+    _ session: URLSession, task: URLSessionTask,
+    willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+    completionHandler: @escaping (URLRequest?) -> Void
+  ) { completionHandler(nil) }
+  func urlSession(
+    _ session: URLSession, didReceive challenge: URLAuthenticationChallenge,
+    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+  ) {
+    // The authenticated session pins Sunshine's leaf. The loopback relay has no DNS identity.
+    guard challenge.protectionSpace.host == "127.0.0.1",
+      let trust = challenge.protectionSpace.serverTrust,
+      let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate], let leaf = chain.first,
+      CFEqual(leaf, peer)
+    else { return completionHandler(.cancelAuthenticationChallenge, nil) }
+    completionHandler(.useCredential, URLCredential(trust: trust))
+  }
+}
+private final class ResponseXML: NSObject, XMLParserDelegate {
+  var current = "", fields = [String: String](), success = false
+  func parser(
+    _ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
+    qualifiedName: String?, attributes attributeDict: [String: String]
+  ) {
+    current = elementName
+    fields[current] = ""
+    if current == "root" { success = attributeDict["status_code"] == "200" }
+  }
+  func parser(_ parser: XMLParser, foundCharacters string: String) {
+    fields[current, default: ""] += string
+  }
+  func parser(
+    _ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
+    qualifiedName: String?
+  ) { current = "" }
+}
+
+@MainActor final class Moonlight {
+  static let worker = DispatchQueue(label: "com.meetdesk.moonlight")
+  let offer: Hbb_MeetdeskStreamOffer
+  let http: URLSession
+  weak var owner: Session?
+  var listeners = [NWListener](), sockets = [Int: NWConnection](), serial = 0
+  var stopped = false, native = false
+  var task: Task<Void, Never>?, receiver: Task<Void, Never>?
+  let stopSignal = DispatchSemaphore(value: 0)
+  let video = Video()
+  var slots = ControllerSlots<ObjectIdentifier>()
+  var pads = [Int: GCExtendedGamepad]()
+  var feedback = [Int: PadFeedback]()
+  init(_ s: Session, _ offer: Hbb_MeetdeskStreamOffer) throws {
+    guard (35000..<55000).contains(offer.port), offer.token.count == 64,
+      offer.token.allSatisfy({ $0.isHexDigit }), offer.certificate.utf8.count <= 4096,
+      let cert = try Trust(Data(offer.certificate.utf8)).root
+    else { throw Failure("串流授权无效") }
+    owner = s
+    self.offer = offer
+    let config = URLSessionConfiguration.ephemeral
+    config.httpShouldSetCookies = false
+    config.urlCache = nil
+    config.connectionProxyDictionary = [:]
+    http = URLSession(configuration: config, delegate: SunshineTrust(cert), delegateQueue: nil)
+  }
+  func stop() {
+    guard !stopped else { return }
+    stopped = true
+    if owner?.mapping.enabled != true { detachControllers() }
+    task?.cancel()
+    receiver?.cancel()
+    http.invalidateAndCancel()
+    for server in listeners { server.cancel() }
+    for socket in sockets.values { socket.cancel() }
+    sockets.removeAll()
+    listeners.removeAll()
+    if native {
+      mdInterrupt()
+      stopSignal.signal()
+    }
+  }
+  func fail(_ reason: String) {
+    guard !stopped else { return }
+    owner?.stopStream()
+    owner?.status = "已切回 RustDesk · " + reason
+  }
+  func start() {
+    task = Task {
+      do {
+        for offset in [-5, 21, 9, 10, 11] {
+          try Task.checkCancellation()
+          try await listen(offset)
+        }
+        try await launch()
+      } catch { fail(error.localizedDescription) }
+    }
+  }
+  func listen(_ offset: Int) async throws {
+    let parameters = offset < 0 || offset == 21 ? NWParameters.tcp : NWParameters.udp
+    parameters.requiredLocalEndpoint = .hostPort(
+      host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(Int(offer.port) + offset))!)
+    let server = try NWListener(using: parameters)
+    listeners.append(server)
+    server.newConnectionHandler = { [weak self] c in
+      Task { @MainActor in
+        guard let self, !self.stopped, self.sockets.count < 20 else {
+          c.cancel()
+          return
+        }
+        let udp = (9...11).contains(offset)
+        self.serial += 1
+        let id = udp ? -offset : self.serial
+        self.sockets[id]?.cancel()
+        self.sockets[id] = c
+        c.start(queue: .global(qos: .userInitiated))
+        if !udp { self.send(0, id, offset) }
+        self.read(id)
+      }
+    }
+    try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+      let waiting = OSAllocatedUnfairLock(initialState: true)
+      server.stateUpdateHandler = { state in
+        guard waiting.withLock({ $0 }) else { return }
+        switch state {
+        case .ready:
+          waiting.withLock { $0 = false }
+          cont.resume()
+        case .failed(let e):
+          waiting.withLock { $0 = false }
+          cont.resume(throwing: e)
+        case .cancelled:
+          waiting.withLock { $0 = false }
+          cont.resume(throwing: CancellationError())
+        default: break
+        }
+      }
+      server.start(queue: DispatchQueue(label: "stream.listener.\(offset)"))
+    }
+  }
+  func read(_ id: Int) {
+    guard let c = sockets[id] else { return }
+    c.receive(minimumIncompleteLength: 1, maximumLength: 16384) {
+      [weak self, weak c] data, _, done, error in
+      Task { @MainActor in
+        guard let self, let c, self.sockets[id] === c else { return }
+        if let data, !data.isEmpty { self.send(id < 0 ? 4 : 1, max(0, id), max(0, -id), data) }
+        if (done && id > 0) || error != nil {
+          if id > 0 { self.send(error == nil ? 2 : 3, id, 0) }
+          self.sockets.removeValue(forKey: id)?.cancel()
+        } else {
+          self.read(id)
+        }
+      }
+    }
+  }
+  func send(_ kind: UInt8, _ id: Int, _ offset: Int, _ data: Data = Data()) {
+    var packet = Data()
+    func append<T: FixedWidthInteger>(_ n: T) {
+      var b = n.bigEndian
+      withUnsafeBytes(of: &b) { packet.append(contentsOf: $0) }
+    }
+    append(offer.id)
+    append(kind)
+    append(Int32(id))
+    append(Int16(offset))
+    packet.append(data)
+    owner?.post(.with { $0.misc.meetdeskMoonlightRelay = packet })
+  }
+  func receive(_ data: Data) {
+    guard !stopped, data.count >= 11 else { return }
+    func number(_ i: Int, _ len: Int) -> Int {
+      data[i..<(i + len)].reduce(0) { $0 * 256 + Int($1) }
+    }
+    guard number(0, 4) == offer.id else { return }
+    let kind = data[4]
+    let id = number(5, 4)
+    let offset = number(9, 2)
+    if kind == 4 || kind == 5 {
+      guard id == 0, let c = sockets[-offset], (9...11).contains(offset), kind == 4 || offset == 9
+      else { return }
+      var pos = 11
+      for _ in 0..<8 where pos < data.count {
+        if kind == 5 && pos + 2 > data.count { return }
+        let n = kind == 4 ? data.count - pos : number(pos, 2)
+        if kind == 5 { pos += 2 }
+        guard n <= 16384, pos + n <= data.count else { return }
+        c.send(content: data.subdata(in: pos..<(pos + n)), completion: .idempotent)
+        pos += n
+      }
+    } else if offset == 0, id > 0, let c = sockets[id], data.count <= 16395 {
+      if kind == 1 { c.send(content: Data(data.dropFirst(11)), completion: .idempotent) }
+      if kind == 2 { c.send(content: nil, contentContext: .finalMessage, completion: .idempotent) }
+      if kind == 3 { sockets.removeValue(forKey: id)?.cancel() }
+    }
+  }
+  func request(_ path: String) async throws -> [String: String] {
+    let query = path.contains("?") ? "&" : "?"
+    let address =
+      "https://127.0.0.1:\(offer.port-5)/" + path + query + "uniqueid=0123456789ABCDEF&uuid="
+      + UUID().uuidString
+    guard let url = URL(string: address) else { throw Failure("串流地址无效") }
+    var req = URLRequest(url: url, timeoutInterval: path.contains("?") ? 120 : 12)
+    req.setValue(offer.token, forHTTPHeaderField: "X-MeetDesk-Session")
+    req.setValue("close", forHTTPHeaderField: "Connection")
+    let (raw, response) = try await http.data(for: req)
+    guard raw.count < 262144, (response as? HTTPURLResponse)?.statusCode == 200 else {
+      throw Failure("串流请求失败")
+    }
+    let xml = ResponseXML()
+    let parser = XMLParser(data: raw)
+    parser.delegate = xml
+    parser.shouldResolveExternalEntities = false
+    guard parser.parse(), xml.success else { throw Failure("串流主机拒绝请求") }
+    return xml.fields
+  }
+  func launch() async throws {
+    let info = try await request("serverinfo")
+    guard let version = info["appversion"], let s = owner else { throw Failure("无串流版本") }
+    s.minLiveRate = info["meetdeskMinLiveKbps"] == "500" ? 500 : 1000
+    var app = Int(info["meetdeskDesktopAppId"] ?? "") ?? 0
+    if app <= 0 {
+      let apps = try await request("applist")
+      guard apps["AppTitle"] == "Desktop", let parsed = Int(apps["ID"] ?? ""), parsed > 0 else {
+        throw Failure("缺少桌面入口")
+      }
+      app = parsed
+    }
+    let running = Int(info["currentgame"] ?? "") ?? 0
+    guard running == 0 || running == app else { throw Failure("主机串流忙") }
+    let (w, h) = s.streamSize
+    let fps = s.fps
+    let rate = s.streamRate
+    let key = SymmetricKey(size: .bits128).withUnsafeBytes { Array($0) }
+    let kid = Int32.random(in: Int32.min...Int32.max)
+    var be = kid.bigEndian
+    let iv = withUnsafeBytes(of: &be) { Array($0) } + [UInt8](repeating: 0, count: 12)
+    let hex = key.map { String(format: "%02x", $0) }.joined()
+    let action = running == 0 ? "launch" : "resume"
+    let modes = Int32(info["ServerCodecModeSupport"] ?? "") ?? 1
+    let negotiated = await video.choose(hdr: s.requestedHDR, chroma: s.chroma444, modes: modes)
+    try Task.checkCancellation()
+    if !negotiated.note.isEmpty {
+      s.streamNote = [s.streamNote, negotiated.note].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+    let profile = negotiated.color.rawValue
+    let args =
+      "?appid=\(app)&mode=\(w)x\(h)x\(fps)&additionalStates=1&sops=0&rikey=\(hex)&rikeyid=\(kid)&localAudioPlayMode=1&surroundAudioInfo=196610&remoteControllersBitmap=0&gcmap=0&gcpersist=0&corever=1"
+    let result = try await request(action + args + (profile == 1 ? "&hdrMode=1" : ""))
+    guard let url = URL(string: result["sessionUrl0"] ?? ""), let scheme = url.scheme,
+      ["rtsp", "rtspenc"].contains(scheme), url.port == Int(offer.port) + 21
+    else { throw Failure("串流协商地址无效") }
+    try Task.checkCancellation()
+    let endpoint = scheme + "://127.0.0.1:\(offer.port+21)"
+    let signal = stopSignal
+    let (frames, producer) = AsyncStream<(Data, Bool, StreamColor, Bool)>.makeStream(
+      bufferingPolicy: .bufferingOldest(8))
+    receiver = Task { [weak self] in
+      var misses = 0
+      for await (data, hevc, color, hdr) in frames {
+        guard let self, !self.stopped else { return }
+        do {
+          let start = ProcessInfo.processInfo.systemUptime
+          await self.video.setColor(color)
+          var f = Hbb_VideoFrame()
+          let part = Hbb_EncodedVideoFrame.with { $0.data = data }
+          if hevc { f.h265S.frames = [part] } else { f.h264S.frames = [part] }
+          let decoded = try await self.video.decode(f)
+          guard !self.stopped else { return }
+          let detail = color.description(hevc: hevc, hostHDR: hdr)
+          s.metrics.record(
+            detail, stream: true, bytes: data.count, start: start,
+            now: ProcessInfo.processInfo.systemUptime, delivered: decoded != nil)
+          if let picture = decoded {
+            let firstFrame = !s.streaming
+            if firstFrame {
+              s.streaming = true
+              s.status = "Sunshine"
+              s.post(.with { $0.misc.meetdeskEmbeddedActive = self.offer.id })
+              self.attachController()
+            }
+            misses = 0
+            if s.streamColor != detail { s.streamColor = detail }
+            if s.activeColor != color { s.activeColor = color }
+            if s.hostHDR != (color == .main10 && hdr) { s.hostHDR = color == .main10 && hdr }
+            if firstFrame && s.covered { s.profile() }
+            s.display(picture, data.count, detail)
+          } else if !self.stopped {
+            misses += 1
+            if misses == 5 { mdRequestIDR() }
+            if misses >= 30 { throw Failure("连续多帧无法解码") }
+          }
+        } catch {
+          self.fail(error.localizedDescription)
+          return
+        }
+      }
+    }
+    native = true
+    Self.worker.async { [weak self] in
+      if signal.wait(timeout: .now()) == .success { return }
+      let code = mdStart(
+        version, info["GfeVersion"] ?? "", endpoint,
+        modes, w, h, fps, rate, profile, key, iv,
+        { ptr, n, hevc, ten, full, hdr in
+          guard let ptr else { return 0 }
+          let color: StreamColor = ten != 0 ? .main10 : full != 0 ? .high444 : .standard
+          if case .enqueued = producer.yield(
+            (Data(bytes: ptr, count: Int(n)), hevc != 0, color, hdr != 0))
+          {
+            return 1
+          }
+          return 0
+        },
+        { [weak self] player, low, high in
+          Task { @MainActor in self?.rumble(Int(player), low, high) }
+        }, { signal.signal() })
+      if code == 0 { signal.wait() }
+      mdStop(code == 0 ? 1 : 0)
+      producer.finish()
+      Task { @MainActor in self?.fail("串流连接结束") }
+    }
+    try await Task.sleep(for: .seconds(18))
+    if !s.streaming { fail("等待画面超时") }
+  }
+}

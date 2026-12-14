@@ -1,0 +1,717 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		01A84CA117554AA7341A8F52 /* terminal in Resources */ = {isa = PBXBuildFile; fileRef = AF14C60AF3D20FC946505B93 /* terminal */; };
+		091DAB5656F761717B47B091 /* ScreenPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = 916D51C0B335011AEC46AB40 /* ScreenPad.swift */; };
+		09D8A2B525194BCFA9B734B3 /* Layout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03134B5D4BD356272CDBE5E3 /* Layout.swift */; };
+		14AF269E499D3EBC4F6D53DA /* ClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CF9F53CA8FD2D68B12F009B /* ClientTests.swift */; };
+		1B52C40B2B8E6585D576F9EE /* SwiftProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = 359CE3367CD05FADD95BC82C /* SwiftProtobuf */; };
+		1DAB3F78DEB6421AA16ECAE7 /* Integration.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAFEEE3C08B00604743C642D /* Integration.swift */; };
+		1DEBB57B535C5A1EE6B6C75E /* WakePacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = C61EC7FDA99A35C92547B3C2 /* WakePacket.swift */; };
+		300F1F493441F4521D0F5346 /* message.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDA0C3528D137699C0AF43C5 /* message.pb.swift */; };
+		37AB030A0C01462B53D4962E /* VideoMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C403E5647B9AF118118D61C /* VideoMetrics.swift */; };
+		3DEDA4D7E39FF160FADB782B /* Devices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AABD6E86BC83F64F5DE3BBF /* Devices.swift */; };
+		3EDF6B26AAEC38D8D21243BB /* Media.swift in Sources */ = {isa = PBXBuildFile; fileRef = D35F9ACB52695F9C2B9069E4 /* Media.swift */; };
+		408B33B9D8D31782FC66D901 /* Stream.c in Sources */ = {isa = PBXBuildFile; fileRef = ADAB61B1EA2B34961DA4AC88 /* Stream.c */; };
+		5912D23AF8CF0C02FAC16143 /* ScreenKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = B8451CD82F5564496F617D7A /* ScreenKeyboard.swift */; };
+		593880520F316120375388D9 /* Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4E8E992E69E07BA7679ADC42 /* Session.swift */; };
+		59B259EA0896ED969E6CEAEF /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D8B5A08840EBD2ABFB153808 /* Assets.xcassets */; };
+		5C5CD13EB3BB5454E7C916B0 /* Moonlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = D352700E5F3AF6E0E563D0BE /* Moonlight.swift */; };
+		5E8193452BAB7D76CA57BA0B /* desktop-cover.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 8DF48E8ACDF725090EFD63AF /* desktop-cover.jpg */; };
+		64282F2C478E3E58054DD9B3 /* MeetDesk.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B241120E4FB54D1CD480FE /* MeetDesk.swift */; };
+		6614DE5E5C5E74579A5A06EC /* StreamColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D53CA805C27C6B32846180FB /* StreamColor.swift */; };
+		6A6478463869279465086B0D /* Picture.swift in Sources */ = {isa = PBXBuildFile; fileRef = E14CF43AFA64A1EA7EE92917 /* Picture.swift */; };
+		6ACE5FFCF208BD16104C682F /* Extras.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1354187E83A3BB78A6722904 /* Extras.swift */; };
+		6D7CB15762F279570FFEF7DC /* ControllerSlots.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD9ED0DBF15A529086FB6A95 /* ControllerSlots.swift */; };
+		6EE237AAA4F4444441C456D6 /* Tools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 393EB54C56AE50214CBAAB0A /* Tools.swift */; };
+		708277B9A76CA2376F174803 /* Viewport.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD2D5876CFE41CB7C64E0D4A /* Viewport.swift */; };
+		87D43B90816D6B240F381CFE /* High444.bin in Resources */ = {isa = PBXBuildFile; fileRef = 83E552E2CBAF887D6D69DA62 /* High444.bin */; };
+		8BBEAC9849C32BF2F9E15703 /* Notices in Resources */ = {isa = PBXBuildFile; fileRef = 7B73B4DEFE9E9BC48B1B3E0C /* Notices */; };
+		9BAF1CCE1574CA3394C70CEC /* Bridge.c in Sources */ = {isa = PBXBuildFile; fileRef = B552FB4366282A6AC5501674 /* Bridge.c */; };
+		B512F17415741024F2FD03D6 /* Remote.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29FF5276E2AD625BBC86491 /* Remote.swift */; };
+		BAC5962B3AA2C6015116AFF0 /* Playback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8338AA35C6452ED2356ACD5C /* Playback.swift */; };
+		CDAEFEFEBE829F81BF62E434 /* Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = F260EF0A3DDB09AA99C5ADE9 /* Account.swift */; };
+		D5A7B6F6C5027ED024115A61 /* Main10.bin in Resources */ = {isa = PBXBuildFile; fileRef = ACAC7708BCFD4F1C3B2033C0 /* Main10.bin */; };
+		E831A9368BA0FDDD0B1731C9 /* rendezvous.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC0B7AE5C863E1AAE4DAF03C /* rendezvous.pb.swift */; };
+		F1DFAAAC4699170DBFF2BDF3 /* Navigation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0898F7EBAF18394C61ECA0E4 /* Navigation.swift */; };
+		F4DE4657B0452382F4A71E40 /* Input.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45F2E2FA998B1ACDD0B0494 /* Input.swift */; };
+		F5C7CE5C0F46891A54927B8E /* Tunnel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C8E2964D0890C2C47AF57D /* Tunnel.swift */; };
+		F95FB378A661D138ABC4D492 /* Wire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81DF3E58BAB84B3411E86134 /* Wire.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		559DD4FB7E5B719F44BC264D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 4E582B0B9BC2778D0DF42F98 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 990E38866E973E72E0FEE27B;
+			remoteInfo = MeetDesk;
+		};
+		A21B6E881C6DBDCAC4EAA77D /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 4E582B0B9BC2778D0DF42F98 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 990E38866E973E72E0FEE27B;
+			remoteInfo = MeetDesk;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXFileReference section */
+		03134B5D4BD356272CDBE5E3 /* Layout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Layout.swift; sourceTree = "<group>"; };
+		0898F7EBAF18394C61ECA0E4 /* Navigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Navigation.swift; sourceTree = "<group>"; };
+		1354187E83A3BB78A6722904 /* Extras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Extras.swift; sourceTree = "<group>"; };
+		1AABD6E86BC83F64F5DE3BBF /* Devices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Devices.swift; sourceTree = "<group>"; };
+		2C403E5647B9AF118118D61C /* VideoMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoMetrics.swift; sourceTree = "<group>"; };
+		393EB54C56AE50214CBAAB0A /* Tools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools.swift; sourceTree = "<group>"; };
+		3CF9F53CA8FD2D68B12F009B /* ClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientTests.swift; sourceTree = "<group>"; };
+		4E8E992E69E07BA7679ADC42 /* Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Session.swift; sourceTree = "<group>"; };
+		66C8E2964D0890C2C47AF57D /* Tunnel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tunnel.swift; sourceTree = "<group>"; };
+		7B73B4DEFE9E9BC48B1B3E0C /* Notices */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Notices; path = ../.build/ios/Notices; sourceTree = SOURCE_ROOT; };
+		81B111F3C804F42CD2DEEB61 /* MeetDeskTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = MeetDeskTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		81DF3E58BAB84B3411E86134 /* Wire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Wire.swift; sourceTree = "<group>"; };
+		8338AA35C6452ED2356ACD5C /* Playback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playback.swift; sourceTree = "<group>"; };
+		83E552E2CBAF887D6D69DA62 /* High444.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = High444.bin; sourceTree = "<group>"; };
+		8DF48E8ACDF725090EFD63AF /* desktop-cover.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = "desktop-cover.jpg"; sourceTree = "<group>"; };
+		916D51C0B335011AEC46AB40 /* ScreenPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenPad.swift; sourceTree = "<group>"; };
+		ACAC7708BCFD4F1C3B2033C0 /* Main10.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = Main10.bin; sourceTree = "<group>"; };
+		ADAB61B1EA2B34961DA4AC88 /* Stream.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Stream.c; sourceTree = "<group>"; };
+		AF14C60AF3D20FC946505B93 /* terminal */ = {isa = PBXFileReference; lastKnownFileType = folder; name = terminal; path = ../.build/ios/terminal; sourceTree = SOURCE_ROOT; };
+		B552FB4366282A6AC5501674 /* Bridge.c */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.c; path = Bridge.c; sourceTree = "<group>"; };
+		B8451CD82F5564496F617D7A /* ScreenKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenKeyboard.swift; sourceTree = "<group>"; };
+		BDA0C3528D137699C0AF43C5 /* message.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = message.pb.swift; sourceTree = "<group>"; };
+		C3B241120E4FB54D1CD480FE /* MeetDesk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetDesk.swift; sourceTree = "<group>"; };
+		C45F2E2FA998B1ACDD0B0494 /* Input.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Input.swift; sourceTree = "<group>"; };
+		C61EC7FDA99A35C92547B3C2 /* WakePacket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakePacket.swift; sourceTree = "<group>"; };
+		CD2D5876CFE41CB7C64E0D4A /* Viewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Viewport.swift; sourceTree = "<group>"; };
+		D352700E5F3AF6E0E563D0BE /* Moonlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Moonlight.swift; sourceTree = "<group>"; };
+		D35F9ACB52695F9C2B9069E4 /* Media.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Media.swift; sourceTree = "<group>"; };
+		D53CA805C27C6B32846180FB /* StreamColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamColor.swift; sourceTree = "<group>"; };
+		D8B5A08840EBD2ABFB153808 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		E091917D8A98101C9E82FA77 /* swift-protobuf-1.30.0 */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "swift-protobuf-1.30.0"; path = "../.build/ios/swift-protobuf-1.30.0"; sourceTree = SOURCE_ROOT; };
+		E14CF43AFA64A1EA7EE92917 /* Picture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Picture.swift; sourceTree = "<group>"; };
+		E81523D43EAF943F1EC46BCE /* MeetDesk.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MeetDesk.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		EAFEEE3C08B00604743C642D /* Integration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Integration.swift; sourceTree = "<group>"; };
+		EC0B7AE5C863E1AAE4DAF03C /* rendezvous.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rendezvous.pb.swift; sourceTree = "<group>"; };
+		F01D6290EB420CEE94AB341D /* NavigationTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = NavigationTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		F260EF0A3DDB09AA99C5ADE9 /* Account.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Account.swift; sourceTree = "<group>"; };
+		F29FF5276E2AD625BBC86491 /* Remote.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Remote.swift; sourceTree = "<group>"; };
+		F9EF4E0489506B7C5702EE5E /* Bridge.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = Bridge.h; sourceTree = "<group>"; };
+		FD9ED0DBF15A529086FB6A95 /* ControllerSlots.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControllerSlots.swift; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		DC8C0D5DBB444E24F1BE7BB2 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				1B52C40B2B8E6585D576F9EE /* SwiftProtobuf in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0A009AEE9F25A22256F36BCB = {
+			isa = PBXGroup;
+			children = (
+				7B73B4DEFE9E9BC48B1B3E0C /* Notices */,
+				AF14C60AF3D20FC946505B93 /* terminal */,
+				4E54E3F7F3F4FBF9B4660833 /* App */,
+				867F1792A58A2824FFE2D70B /* assets */,
+				DD7315135EEE3F3D1C1386A6 /* Packages */,
+				3E59D7E1A98E4F5EEE2F4CD4 /* proto */,
+				59AA8108D9DB2733C1276289 /* Tests */,
+				268A190A25F95718EF508784 /* UITests */,
+				7CF1852B09970EE3FF5DB3F9 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		268A190A25F95718EF508784 /* UITests */ = {
+			isa = PBXGroup;
+			children = (
+				0898F7EBAF18394C61ECA0E4 /* Navigation.swift */,
+			);
+			path = UITests;
+			sourceTree = "<group>";
+		};
+		3E59D7E1A98E4F5EEE2F4CD4 /* proto */ = {
+			isa = PBXGroup;
+			children = (
+				BDA0C3528D137699C0AF43C5 /* message.pb.swift */,
+				EC0B7AE5C863E1AAE4DAF03C /* rendezvous.pb.swift */,
+			);
+			name = proto;
+			path = ../.build/ios/proto;
+			sourceTree = "<group>";
+		};
+		4E54E3F7F3F4FBF9B4660833 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				F260EF0A3DDB09AA99C5ADE9 /* Account.swift */,
+				D8B5A08840EBD2ABFB153808 /* Assets.xcassets */,
+				B552FB4366282A6AC5501674 /* Bridge.c */,
+				F9EF4E0489506B7C5702EE5E /* Bridge.h */,
+				FD9ED0DBF15A529086FB6A95 /* ControllerSlots.swift */,
+				1AABD6E86BC83F64F5DE3BBF /* Devices.swift */,
+				1354187E83A3BB78A6722904 /* Extras.swift */,
+				83E552E2CBAF887D6D69DA62 /* High444.bin */,
+				C45F2E2FA998B1ACDD0B0494 /* Input.swift */,
+				ACAC7708BCFD4F1C3B2033C0 /* Main10.bin */,
+				D35F9ACB52695F9C2B9069E4 /* Media.swift */,
+				C3B241120E4FB54D1CD480FE /* MeetDesk.swift */,
+				D352700E5F3AF6E0E563D0BE /* Moonlight.swift */,
+				E14CF43AFA64A1EA7EE92917 /* Picture.swift */,
+				F29FF5276E2AD625BBC86491 /* Remote.swift */,
+				B8451CD82F5564496F617D7A /* ScreenKeyboard.swift */,
+				916D51C0B335011AEC46AB40 /* ScreenPad.swift */,
+				4E8E992E69E07BA7679ADC42 /* Session.swift */,
+				ADAB61B1EA2B34961DA4AC88 /* Stream.c */,
+				D53CA805C27C6B32846180FB /* StreamColor.swift */,
+				393EB54C56AE50214CBAAB0A /* Tools.swift */,
+				66C8E2964D0890C2C47AF57D /* Tunnel.swift */,
+				2C403E5647B9AF118118D61C /* VideoMetrics.swift */,
+				CD2D5876CFE41CB7C64E0D4A /* Viewport.swift */,
+				C61EC7FDA99A35C92547B3C2 /* WakePacket.swift */,
+				81DF3E58BAB84B3411E86134 /* Wire.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		59AA8108D9DB2733C1276289 /* Tests */ = {
+			isa = PBXGroup;
+			children = (
+				3CF9F53CA8FD2D68B12F009B /* ClientTests.swift */,
+				EAFEEE3C08B00604743C642D /* Integration.swift */,
+				03134B5D4BD356272CDBE5E3 /* Layout.swift */,
+				8338AA35C6452ED2356ACD5C /* Playback.swift */,
+			);
+			path = Tests;
+			sourceTree = "<group>";
+		};
+		7CF1852B09970EE3FF5DB3F9 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				E81523D43EAF943F1EC46BCE /* MeetDesk.app */,
+				81B111F3C804F42CD2DEEB61 /* MeetDeskTests.xctest */,
+				F01D6290EB420CEE94AB341D /* NavigationTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		867F1792A58A2824FFE2D70B /* assets */ = {
+			isa = PBXGroup;
+			children = (
+				8DF48E8ACDF725090EFD63AF /* desktop-cover.jpg */,
+			);
+			name = assets;
+			path = ../assets;
+			sourceTree = "<group>";
+		};
+		DD7315135EEE3F3D1C1386A6 /* Packages */ = {
+			isa = PBXGroup;
+			children = (
+				E091917D8A98101C9E82FA77 /* swift-protobuf-1.30.0 */,
+			);
+			name = Packages;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		150C8DAA4BA8EF8D1DA67360 /* NavigationTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 73F61FD85FBDF7DE00F3A859 /* Build configuration list for PBXNativeTarget "NavigationTests" */;
+			buildPhases = (
+				FB06AD20AA7B1AF6CE4A343D /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				18CCBA3250E2E22320A19876 /* PBXTargetDependency */,
+			);
+			name = NavigationTests;
+			packageProductDependencies = (
+			);
+			productName = NavigationTests;
+			productReference = F01D6290EB420CEE94AB341D /* NavigationTests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
+		990E38866E973E72E0FEE27B /* MeetDesk */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 35D5E4D96D7C93BDFEBCD43B /* Build configuration list for PBXNativeTarget "MeetDesk" */;
+			buildPhases = (
+				2326DFEC62257FBF3A165062 /* Sources */,
+				0DEE04282D3F931CCEBA1FE5 /* Resources */,
+				DC8C0D5DBB444E24F1BE7BB2 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = MeetDesk;
+			packageProductDependencies = (
+				359CE3367CD05FADD95BC82C /* SwiftProtobuf */,
+			);
+			productName = MeetDesk;
+			productReference = E81523D43EAF943F1EC46BCE /* MeetDesk.app */;
+			productType = "com.apple.product-type.application";
+		};
+		E3A6EEE8250F1BF407460CBB /* MeetDeskTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 96B867F7C07BFF86939EF6AC /* Build configuration list for PBXNativeTarget "MeetDeskTests" */;
+			buildPhases = (
+				759413407702392BD43F5838 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				561D43AE81582919C38A1EC4 /* PBXTargetDependency */,
+			);
+			name = MeetDeskTests;
+			packageProductDependencies = (
+			);
+			productName = MeetDeskTests;
+			productReference = 81B111F3C804F42CD2DEEB61 /* MeetDeskTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		4E582B0B9BC2778D0DF42F98 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					150C8DAA4BA8EF8D1DA67360 = {
+						TestTargetID = 990E38866E973E72E0FEE27B;
+					};
+				};
+			};
+			buildConfigurationList = 1B981F4D433C0CF0F0916EA7 /* Build configuration list for PBXProject "MeetDesk" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = 0A009AEE9F25A22256F36BCB;
+			minimizedProjectReferenceProxies = 1;
+			packageReferences = (
+				04D7344723B326E0652EDC55 /* XCLocalSwiftPackageReference "../.build/ios/swift-protobuf-1.30.0" */,
+			);
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 7CF1852B09970EE3FF5DB3F9 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				990E38866E973E72E0FEE27B /* MeetDesk */,
+				E3A6EEE8250F1BF407460CBB /* MeetDeskTests */,
+				150C8DAA4BA8EF8D1DA67360 /* NavigationTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		0DEE04282D3F931CCEBA1FE5 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				59B259EA0896ED969E6CEAEF /* Assets.xcassets in Resources */,
+				87D43B90816D6B240F381CFE /* High444.bin in Resources */,
+				D5A7B6F6C5027ED024115A61 /* Main10.bin in Resources */,
+				8BBEAC9849C32BF2F9E15703 /* Notices in Resources */,
+				5E8193452BAB7D76CA57BA0B /* desktop-cover.jpg in Resources */,
+				01A84CA117554AA7341A8F52 /* terminal in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		2326DFEC62257FBF3A165062 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CDAEFEFEBE829F81BF62E434 /* Account.swift in Sources */,
+				9BAF1CCE1574CA3394C70CEC /* Bridge.c in Sources */,
+				6D7CB15762F279570FFEF7DC /* ControllerSlots.swift in Sources */,
+				3DEDA4D7E39FF160FADB782B /* Devices.swift in Sources */,
+				6ACE5FFCF208BD16104C682F /* Extras.swift in Sources */,
+				F4DE4657B0452382F4A71E40 /* Input.swift in Sources */,
+				3EDF6B26AAEC38D8D21243BB /* Media.swift in Sources */,
+				64282F2C478E3E58054DD9B3 /* MeetDesk.swift in Sources */,
+				5C5CD13EB3BB5454E7C916B0 /* Moonlight.swift in Sources */,
+				6A6478463869279465086B0D /* Picture.swift in Sources */,
+				B512F17415741024F2FD03D6 /* Remote.swift in Sources */,
+				5912D23AF8CF0C02FAC16143 /* ScreenKeyboard.swift in Sources */,
+				091DAB5656F761717B47B091 /* ScreenPad.swift in Sources */,
+				593880520F316120375388D9 /* Session.swift in Sources */,
+				408B33B9D8D31782FC66D901 /* Stream.c in Sources */,
+				6614DE5E5C5E74579A5A06EC /* StreamColor.swift in Sources */,
+				6EE237AAA4F4444441C456D6 /* Tools.swift in Sources */,
+				F5C7CE5C0F46891A54927B8E /* Tunnel.swift in Sources */,
+				37AB030A0C01462B53D4962E /* VideoMetrics.swift in Sources */,
+				708277B9A76CA2376F174803 /* Viewport.swift in Sources */,
+				1DEBB57B535C5A1EE6B6C75E /* WakePacket.swift in Sources */,
+				F95FB378A661D138ABC4D492 /* Wire.swift in Sources */,
+				300F1F493441F4521D0F5346 /* message.pb.swift in Sources */,
+				E831A9368BA0FDDD0B1731C9 /* rendezvous.pb.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		759413407702392BD43F5838 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				14AF269E499D3EBC4F6D53DA /* ClientTests.swift in Sources */,
+				1DAB3F78DEB6421AA16ECAE7 /* Integration.swift in Sources */,
+				09D8A2B525194BCFA9B734B3 /* Layout.swift in Sources */,
+				BAC5962B3AA2C6015116AFF0 /* Playback.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FB06AD20AA7B1AF6CE4A343D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F1DFAAAC4699170DBFF2BDF3 /* Navigation.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		18CCBA3250E2E22320A19876 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 990E38866E973E72E0FEE27B /* MeetDesk */;
+			targetProxy = A21B6E881C6DBDCAC4EAA77D /* PBXContainerItemProxy */;
+		};
+		561D43AE81582919C38A1EC4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 990E38866E973E72E0FEE27B /* MeetDesk */;
+			targetProxy = 559DD4FB7E5B719F44BC264D /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		07128643E858A3EA31CA5A3D /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		19B62D89D1D1A79EECFDDA2A /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.meetdesk.mobile.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = MeetDesk;
+			};
+			name = Release;
+		};
+		4EA3A234F4091F290383C579 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.meetdesk.mobile.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MeetDesk.app/MeetDesk";
+			};
+			name = Release;
+		};
+		8756B751F4BC82C17D08EA39 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 7;
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
+				INFOPLIST_FILE = Background.plist;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接同账号下已授权的局域网设备";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在你主动开启麦克风映射且远端接受后发送声音";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/lib";
+				MARKETING_VERSION = 0.4.0;
+				OTHER_LDFLAGS = "-lsodium -lopus -lvpx -lzstd -lmoon -lcrypto";
+				PRODUCT_BUNDLE_IDENTIFIER = com.meetdesk.mobile;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = App/Bridge.h;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		9909572CB10969EBEB1A0B74 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.meetdesk.mobile.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/MeetDesk.app/MeetDesk";
+			};
+			name = Debug;
+		};
+		AB509EE1982D28950686D5A4 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		C0DF9B7FE24740083F4187C6 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				CURRENT_PROJECT_VERSION = 7;
+				GENERATE_INFOPLIST_FILE = YES;
+				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
+				INFOPLIST_FILE = Background.plist;
+				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接同账号下已授权的局域网设备";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在你主动开启麦克风映射且远端接受后发送声音";
+				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				LIBRARY_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/lib";
+				MARKETING_VERSION = 0.4.0;
+				OTHER_LDFLAGS = "-lsodium -lopus -lvpx -lzstd -lmoon -lcrypto";
+				PRODUCT_BUNDLE_IDENTIFIER = com.meetdesk.mobile;
+				SDKROOT = iphoneos;
+				SWIFT_OBJC_BRIDGING_HEADER = App/Bridge.h;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		CF6ADB5EC80EE812F11E51D7 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ARCHS = arm64;
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.meetdesk.mobile.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = MeetDesk;
+			};
+			name = Debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		1B981F4D433C0CF0F0916EA7 /* Build configuration list for PBXProject "MeetDesk" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AB509EE1982D28950686D5A4 /* Debug */,
+				07128643E858A3EA31CA5A3D /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		35D5E4D96D7C93BDFEBCD43B /* Build configuration list for PBXNativeTarget "MeetDesk" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				8756B751F4BC82C17D08EA39 /* Debug */,
+				C0DF9B7FE24740083F4187C6 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		73F61FD85FBDF7DE00F3A859 /* Build configuration list for PBXNativeTarget "NavigationTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CF6ADB5EC80EE812F11E51D7 /* Debug */,
+				19B62D89D1D1A79EECFDDA2A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		96B867F7C07BFF86939EF6AC /* Build configuration list for PBXNativeTarget "MeetDeskTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				9909572CB10969EBEB1A0B74 /* Debug */,
+				4EA3A234F4091F290383C579 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+/* End XCConfigurationList section */
+
+/* Begin XCLocalSwiftPackageReference section */
+		04D7344723B326E0652EDC55 /* XCLocalSwiftPackageReference "../.build/ios/swift-protobuf-1.30.0" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = "../.build/ios/swift-protobuf-1.30.0";
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		359CE3367CD05FADD95BC82C /* SwiftProtobuf */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SwiftProtobuf;
+		};
+/* End XCSwiftPackageProductDependency section */
+	};
+	rootObject = 4E582B0B9BC2778D0DF42F98 /* Project object */;
+}

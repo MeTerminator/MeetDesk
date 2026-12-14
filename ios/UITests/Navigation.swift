@@ -1,0 +1,285 @@
+import XCTest
+
+final class Navigation: XCTestCase {
+  @MainActor func testControllerFlow() throws {
+    #if targetEnvironment(simulator)
+      guard ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] == "MDParityUITests" else {
+        throw XCTSkip("仅在装有本地测试 CA 的临时 MDParityUITests 模拟器运行")
+      }
+      continueAfterFailure = false
+      let app = XCUIApplication()
+      app.launch()
+      func tap(
+        _ label: String, _ timeout: Double = 8, file: StaticString = #filePath, line: UInt = #line
+      ) {
+        let exact = app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch
+        let button =
+          exact.exists
+          ? exact : app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+        XCTAssertTrue(
+          button.exists || button.waitForExistence(timeout: timeout),
+          "找不到 " + label + " " + String(app.debugDescription.prefix(2400)), file: file, line: line)
+        button.tap()
+      }
+      func snap(_ name: String) {
+        let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+          path: "../../.build/ios/live-" + name + ".png")
+        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: path)
+      }
+      func select(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
+        let item = app.descendants(matching: .any).matching(identifier: id).firstMatch
+        XCTAssertTrue(
+          item.waitForExistence(timeout: 5), id + " " + String(app.debugDescription.suffix(2700)),
+          file: file, line: line)
+        item.tap()
+      }
+      let host = app.textFields.firstMatch
+      XCTAssertTrue(host.waitForExistence(timeout: 8))
+      if app.buttons["登录"].exists {
+        host.tap()
+        if (host.value as? String)?.hasPrefix("https") != true {
+          host.typeText("https://127.0.0.1:43781")
+        }
+        let user = app.textFields.element(boundBy: 1)
+        user.tap()
+        if user.value as? String != "fixture" { user.typeText("fixture") }
+        let pass = app.secureTextFields.firstMatch
+        pass.tap()
+        pass.typeText("fixture-test")
+        tap("登录")
+      }
+      tap("Fixture", 14)
+      snap("detail")
+      tap("更多")
+      tap("调整顺序")
+      snap("order")
+      tap("保存")
+      tap("返回")
+      tap("文件传输")
+      tap("从电脑下载", 15)
+      snap("browse")
+      tap("返回")
+      tap("返回")
+      tap("观看模式")
+      let canvas = app.descendants(matching: .any)["remote.canvas"]
+      XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+      canvas.pinch(withScale: 2, velocity: 1.8)
+      let fit = app.buttons["remote.fit"]
+      XCTAssertTrue(fit.waitForExistence(timeout: 4))
+      canvas.swipeLeft()
+      snap("watch-zoom")
+      fit.tap()
+      XCTAssertTrue(fit.waitForNonExistence(timeout: 3))
+      tap("操作", 15)
+      XCTAssertFalse(app.buttons["键盘"].exists)
+      snap("watch")
+      tap("编辑快捷栏")
+      snap("watch-pins")
+      select("choice.exit")
+      tap("保存")
+      XCTAssertFalse(app.buttons["pin.exit"].exists)
+      XCTAssertTrue(app.buttons["退出观看"].exists)
+      tap("编辑快捷栏")
+      select("choice.exit")
+      tap("保存")
+      XCTAssertTrue(app.buttons["pin.exit"].waitForExistence(timeout: 4))
+      tap("退出观看")
+      tap("更多")
+      tap("端口映射")
+      let remote = app.textFields["远端目标端口"]
+      XCTAssertTrue(remote.waitForExistence(timeout: 5))
+      remote.tap()
+      remote.typeText("80")
+      tap("添加映射")
+      let bound = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH '127.0.0.1:'"))
+      XCTAssertTrue(bound.firstMatch.waitForExistence(timeout: 15))
+      tap("添加映射")
+      XCTAssertTrue(bound.element(boundBy: 1).waitForExistence(timeout: 15))
+      snap("tunnels")
+      tap("断开")
+      if app.buttons["调整顺序"].exists { tap("返回") }
+      tap("进入桌面")
+      XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+      canvas.pinch(withScale: 2.4, velocity: 2)
+      XCTAssertTrue(fit.waitForExistence(timeout: 4))
+      canvas.swipeRight()
+      snap("control-zoom")
+      fit.tap()
+      tap("操作")
+      snap("mouse-menu")
+      select("toggle.mouse")
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+      let left = app.descendants(matching: .any).matching(identifier: "mouse.left").firstMatch
+      XCTAssertTrue(left.waitForExistence(timeout: 4))
+      snap("mouse")
+      left.press(forDuration: 0.4)
+      tap("操作")
+      select("toggle.dock")
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+      XCTAssertLessThan(left.frame.midX, app.frame.midX)
+      snap("mouse-left")
+      tap("操作")
+      snap("mouse-menu")
+      select("toggle.mouse")
+      app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
+      tap("键盘", 15)
+      snap("keyboard")
+      tap("Shift")
+      tap("A")
+      tap("Fn")
+      snap("functions")
+      tap("F12")
+      tap("数字区")
+      snap("numpad")
+      tap("7")
+      tap("符号")
+      snap("symbols")
+      tap("{")
+      tap("ABC")
+      tap("输入法")
+      let editor =
+        app.textViews.firstMatch.waitForExistence(timeout: 2)
+        ? app.textViews.firstMatch : app.textFields.firstMatch
+      XCTAssertTrue(editor.waitForExistence(timeout: 5))
+      editor.typeText("MeetDesk")
+      tap("发送")
+      tap("操作", 15)
+      snap("ops")
+      tap("编辑快捷栏")
+      snap("pins")
+      select("choice.display")
+      tap("保存")
+      XCTAssertTrue(app.buttons["pin.display"].waitForExistence(timeout: 5))
+      snap("pins-six")
+      tap("编辑快捷栏")
+      select("choice.display")
+      tap("保存")
+      tap("切换为八向方向盘")
+      let stick = app.buttons["pad.八向方向盘"]
+      XCTAssertTrue(stick.waitForExistence(timeout: 5))
+      snap("pad")
+      stick.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(
+        forDuration: 0.15,
+        thenDragTo: stick.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.2)))
+      tap("操作")
+      snap("pad-ops")
+      tap("编辑当前方案")
+      let a = app.buttons["pad.A"]
+      XCTAssertTrue(app.buttons["重置"].waitForExistence(timeout: 5))
+      let origin = a.frame
+      let center = a.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+      center.press(forDuration: 0.2, thenDragTo: center.withOffset(CGVector(dx: -100, dy: -160)))
+      XCTAssertLessThan(a.frame.midX, origin.midX - 60)
+      a.tap()
+      tap("150%")
+      tap("保存")
+      XCTAssertEqual(a.frame.width, 60, accuracy: 1)
+      let changed = a.frame
+      snap("pad-edited")
+      tap("操作")
+      tap("屏幕快捷键")
+      snap("pad-list")
+      tap("Ctrl")
+      tap("保存")
+      XCTAssertTrue(app.buttons["pad.Ctrl"].waitForExistence(timeout: 5))
+      snap("pad-shortcuts")
+      tap("操作")
+      tap("会话设置")
+      snap("settings")
+      tap("外设")
+      XCTAssertTrue(app.buttons["键盘外设设置"].waitForExistence(timeout: 4))
+      snap("peripherals")
+      tap("键盘外设设置")
+      snap("external-keyboard")
+      tap("返回")
+      tap("返回")
+      tap("操作")
+      tap("显示")
+      snap("display")
+      let needStream = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'HDR'"))
+        .firstMatch
+      XCTAssertTrue(needStream.exists)
+      XCTAssertFalse(needStream.isEnabled)
+      tap("网络状态")
+      snap("network-status")
+      tap("返回")
+      tap("画质与帧率")
+      tap("均衡")
+      tap("返回")
+      XCUIDevice.shared.orientation = .landscapeLeft
+      XCTAssertTrue(app.buttons["操作"].waitForExistence(timeout: 6))
+      XCTAssertEqual(a.frame.width, 40, accuracy: 1)
+      snap("pad-wide")
+      tap("键盘")
+      XCTAssertTrue(app.buttons["remote.key.F12"].waitForExistence(timeout: 4))
+      snap("keyboard-wide")
+      tap("收起")
+      XCUIDevice.shared.orientation = .portrait
+      let restored = XCTNSPredicateExpectation(
+        predicate: NSPredicate { _, _ in
+          abs(a.frame.midX - changed.midX) < 2 && abs(a.frame.width - 60) < 1
+        }, object: a)
+      XCTAssertEqual(XCTWaiter.wait(for: [restored], timeout: 5), .completed)
+      XCTAssertEqual(a.frame.midX, changed.midX, accuracy: 2)
+      XCTAssertEqual(a.frame.midY, changed.midY, accuracy: 2)
+      XCTAssertEqual(a.frame.width, 60, accuracy: 1)
+      tap("操作")
+      tap("工具与连接")
+      tap("端口映射")
+      XCTAssertTrue(remote.waitForExistence(timeout: 10))
+      XCTAssertTrue(app.staticTexts["选择远端目标后添加映射"].waitForExistence(timeout: 10))
+      snap("desktop-tunnel")
+      remote.tap()
+      remote.typeText("80")
+      tap("添加映射")
+      XCTAssertTrue(bound.firstMatch.waitForExistence(timeout: 15))
+      let firstMapping = bound.firstMatch.label
+      tap("收起")
+      tap("端口映射")
+      XCTAssertTrue(bound.firstMatch.waitForExistence(timeout: 5))
+      XCTAssertEqual(firstMapping, bound.firstMatch.label)
+      tap("断开")
+      tap("操作")
+      tap("工具与连接")
+      tap("远程终端")
+      XCTAssertTrue(app.buttons["桌面"].waitForExistence(timeout: 15))
+      XCTAssertTrue(app.buttons["保留会话并断开"].waitForExistence(timeout: 10))
+      snap("terminal")
+      tap("桌面", 15)
+      tap("终端")
+      XCTAssertTrue(app.buttons["保留会话并断开"].waitForExistence(timeout: 10))
+      tap("Ctrl+C")
+      XCTAssertTrue(app.staticTexts["上次输出只读 · 测试连接中断"].waitForExistence(timeout: 8))
+      XCTAssertFalse(app.buttons["输入行"].exists)
+      snap("transcript")
+      tap("重新连接终端")
+      XCTAssertTrue(app.staticTexts["上次输出只读 · 测试重连失败"].waitForExistence(timeout: 12))
+      XCTAssertTrue(app.buttons["复制输出"].exists)
+      snap("retry-failed")
+      tap("复制输出")
+      let findOutput = app.textFields["查找终端输出"]
+      XCTAssertTrue(findOutput.waitForExistence(timeout: 4))
+      findOutput.tap()
+      findOutput.typeText("e")
+      XCTAssertTrue(app.staticTexts["1/3"].waitForExistence(timeout: 5))
+      tap("上一处匹配")
+      XCTAssertTrue(app.staticTexts["3/3"].exists)
+      tap("下一处匹配")
+      XCTAssertTrue(app.staticTexts["1/3"].exists)
+      snap("terminal-output")
+      tap("关闭")
+      tap("重新连接终端")
+      tap("保留会话并断开", 15)
+      tap("操作")
+      tap("退出远控")
+      tap("返回")
+      tap("我的")
+      tap("画质")
+      tap("高清")
+      tap("退出登录")
+      XCTAssertTrue(app.buttons["登录"].waitForExistence(timeout: 6))
+    #else
+      throw XCTSkip("仅在模拟器运行")
+    #endif
+  }
+}

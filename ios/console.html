@@ -1,0 +1,80 @@
+<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
+<link rel="stylesheet" href="xterm.css"><style>body{margin:4px;background:#14212b}</style>
+<script src="xterm.js"></script><body><script>
+const terms=new Map(),send=x=>webkit.messageHandlers.bridge.postMessage(x)
+let active, font=14, frozen=false
+function freezeSessions(){
+ frozen=true
+ terms.forEach(t=>{t.options.disableStdin=true;t.blur()})
+}
+function get(id){
+ if(!terms.has(id)){
+  const el=document.createElement('div');document.body.append(el)
+  const term=new Terminal({disableStdin:frozen,fontSize:font,scrollback:5000,theme:{background:"#14212b"}})
+  term.open(el);term.onData(input=>{if(!frozen&&active===term)send({id,input})})
+  terms.set(id,term);el.hidden=true
+ }
+ return terms.get(id)
+}
+function fit(ready=false){
+ if(!active)return
+ const m=active._core._renderService.dimensions.css.cell
+ if(!m.width||!m.height)return
+ const cols=Math.max(10,Math.floor((innerWidth-10)/m.width)),rows=Math.max(2,Math.floor((innerHeight-10)/m.height))
+ active.resize(cols,rows);send(ready?{ready,cols,rows}:{cols,rows})
+}
+function show(id){if(active)active.element.parentElement.hidden=true;active=get(id);active.element.parentElement.hidden=false;fit();if(!frozen)active.focus()}
+function out(id,s){get(id).write(Uint8Array.from(atob(s),c=>c.charCodeAt(0)))}
+function size(n){if(font===n)return;font=n;terms.forEach(t=>t.options.fontSize=n);fit()}
+function dispose(id){
+ const t=terms.get(id)
+ if(!t)return
+ if(active===t)active=null
+ const parent=t.element.parentElement
+ t.dispose();parent.remove();terms.delete(id)
+}
+function pasteText(id,text,enter){
+ const term=terms.get(id)
+ if(frozen||!term||term!==active)return
+ term.write('',()=>{
+   if(frozen||term!==active||term.options.disableStdin)return
+   if(text)term.paste(text)
+   if(enter)send({id,input:'\r'})
+ })
+}
+function readableOutput(id) {
+    if (!active || terms.get(id) !== active) return null;
+    const buffer = active.buffer.active;
+    const parts = [];
+    let size = 0, wrapped = false;
+    for (let i = buffer.length - 1; i >= 0; i--) {
+        const line = buffer.getLine(i);
+        // Drop empty cells (including padding before a wrapped wide glyph).
+        // xterm retains spaces that the terminal actually printed.
+        const text = line.translateToString(true);
+        if (!parts.length && !text && !line.isWrapped) continue;
+        const part = text + (parts.length && !wrapped ? '\n' : '');
+        if (size + part.length > 65536) return {text: parts.reverse().join(''), truncated: true};
+        parts.push(part);
+        size += part.length;
+        wrapped = line.isWrapped;
+    }
+    return {text: parts.reverse().join(''), truncated: false};
+}
+
+let previous="",position=-1
+function searchBuffer(query,direction){
+ if(!active)return
+ const buf=active.buffer.active
+ if(previous!==query){position=direction>0?-1:buf.length;previous=query}
+ for(let i=0;i<buf.length;i++){
+  position=(position+direction+buf.length)%buf.length
+  const line=buf.getLine(position).translateToString(true)
+  const start=line.toLowerCase().indexOf(query.toLowerCase())
+  if(start>=0){active.scrollToLine(position);active.select(start,position,query.length);return}
+ }
+ active.clearSelection()
+}
+onresize=()=>fit();show(1);requestAnimationFrame(()=>fit(true))
+</script>

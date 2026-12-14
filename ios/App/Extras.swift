@@ -1,0 +1,679 @@
+import AVFoundation
+import GameController
+import Network
+import SwiftUI
+
+struct WindowsApp: Decodable, Identifiable { let id, name: String }
+struct AppList: Decodable {
+  let apps: [WindowsApp]?
+  let error: String?
+  let launched: Bool?
+}
+extension Session {
+  var streamSize: (Int32, Int32) {
+    let w = Double(max(2, screen.width))
+    let h = Double(max(2, screen.height))
+    let scale = min(
+      1, (fps == 20 ? 960 : fps == 15 ? 640 : fps == 10 ? 1920 : 3840) / max(w, h),
+      sqrt(8_294_400 / (w * h)))
+    return (max(2, Int32(w * scale) & ~1), max(2, Int32(h * scale) & ~1))
+  }
+  var streamRate: Int32 {
+    budget > 0
+      ? budget
+      : fps == 20
+        ? 1000
+        : max(
+          4000, min(80000, Int32(Double(streamSize.0) * Double(streamSize.1) * Double(fps) / 9000)))
+  }
+  func display(_ picture: CGImage, _ size: Int, _ codec: String) {
+    image = picture
+    frameCount += 1
+    frameBytes += size
+    let now = ProcessInfo.processInfo.systemUptime
+    let elapsed = now - sampleTime
+    if elapsed >= 1 {
+      stats = String(
+        format: "%@ · %d × %d · %.0f FPS · %.2f Mbps", codec, picture.width, picture.height,
+        Double(frameCount) / elapsed, Double(frameBytes) * 8 / elapsed / 1e6)
+      sampleTime = now
+      frameCount = 0
+      frameBytes = 0
+    }
+  }
+  func refreshPicture() {
+    if streaming { mdRequestIDR() } else { post(.with { $0.misc.refreshVideo = true }) }
+  }
+  func requestStream() {
+    stopStream()
+    guard preferStream, !software, mode.desktop, peer.meetdeskEmbeddedStream, !secure, ready,
+      index >= 0
+    else {
+      return
+    }
+    round &+= 1
+    status = "正在协商 Sunshine"
+    let id = round
+    let screen =
+      surface?.window?.screen
+      ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first(where: {
+        $0.activationState == .foregroundActive
+      })?.screen
+    let displayHDR = (screen?.potentialEDRHeadroom ?? 1) > 1
+    let check = hdr && displayHDR
+    streamPreparation = Task { [weak self] in
+      let supported = check ? await Task.detached { StreamColor.main10.supported }.value : false
+      guard !Task.isCancelled, let self, self.ready, !self.closed, self.round == id else { return }
+      self.requestedHDR = supported
+      if self.hdr && !supported { self.streamNote = displayHDR ? "本机解码器不支持 HDR10" : "当前显示屏不支持 HDR" }
+      self.sendStreamRequest()
+    }
+  }
+  private func sendStreamRequest() {
+    let request = Hbb_MeetdeskStreamRequest.with {
+      $0.id = round
+      $0.display = UInt32(index)
+      $0.batchVideo = true
+      $0.hdr = requestedHDR
+      $0.gamepad = mode == .control
+      $0.touchscreen = mode == .control
+    }
+    post(.with { $0.misc.meetdeskEmbeddedRequest = request })
+  }
+  func stopStream() {
+    streamPreparation?.cancel()
+    streamPreparation = nil
+    requestedHDR = false
+    activeColor = .standard
+    moon?.stop()
+    moon = nil
+    streamColor = ""
+    hostHDR = false
+    streamNote = ""
+    if streaming {
+      streaming = false
+      post(.with { $0.misc.meetdeskEmbeddedActive = 0 })
+      post(.with { $0.misc.refreshVideo = true })
+    }
+  }
+  func launch(_ offer: Hbb_MeetdeskStreamOffer) {
+    guard offer.id == round, round != 0, preferStream, !software, ready, !closed, !secure,
+      moon == nil
+    else { return }
+    do {
+      moon = try Moonlight(self, offer)
+      moon?.start()
+    } catch { status = error.localizedDescription }
+  }
+  var liveProfile: Hbb_MeetdeskStreamProfile {
+    let reduce = covered && peer.meetdeskLiveDisplay && streamRate >= minLiveRate
+    return .with {
+      $0.id = round
+      $0.hdr = activeColor == .main10
+      $0.trueColor = activeColor == .high444
+      $0.fps = reduce ? 5 : UInt32(fps)
+      $0.bitrateKbps = UInt32(reduce ? minLiveRate : streamRate)
+      $0.selectedDisplay = UInt32(clamping: index)
+      $0.width = UInt32(streamSize.0)
+      $0.height = UInt32(streamSize.1)
+    }
+  }
+  func profile() {
+    guard streaming else { return }
+    let p = liveProfile
+    post(.with { $0.misc.meetdeskStreamProfile = p })
+  }
+}
+
+struct DesktopOptions: View {
+  let s: Session
+  var root = "显示"
+  var toggleRelay: () -> Void
+  var close: () -> Void
+  @State var selected = ""
+  @State var password = ""
+  @State var notice = ""
+  @State var query = ""
+  @State var rate = ""
+  @State private var showMapping = false
+  @AppStorage("hardware") var hardware = false
+  var page: String { selected.isEmpty ? root : selected }
+  var displays: [String] {
+    ["画质与帧率", "显示屏", "串流内核", "自定义码率", "网络状态", "解码方式", "Sunshine 色彩采样", "HDR"]
+      + (s.mode == .control ? ["分辨率", "虚拟显示屏"] : [])
+  }
+  func row(_ title: String, _ active: Bool? = nil, _ action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      HStack(spacing: 14) {
+        if let active {
+          Image(systemName: active ? "largecircle.fill.circle" : "circle").foregroundStyle(
+            active ? Color.accentMD : Color.muted)
+        }
+        Text(title).multilineTextAlignment(.leading)
+        Spacer()
+      }.frame(minHeight: 48).contentShape(Rectangle())
+    }
+  }
+  func back() {
+    if selected.isEmpty {
+      close()
+    } else {
+      selected = ""
+      notice = ""
+      password = ""
+    }
+  }
+  func virtual(_ index: Int32, _ on: Bool) {
+    s.post(
+      .with {
+        $0.misc.toggleVirtualDisplay.display = index
+        $0.misc.toggleVirtualDisplay.on = on
+      })
+  }
+  func applyBudget(_ value: Int32) {
+    s.budget = value
+    s.configure()
+    back()
+  }
+  @ViewBuilder var contents: some View {
+    switch page {
+    case "显示":
+      ForEach(displays, id: \.self) { item in
+        let unavailable = !s.streaming && (item == "HDR" || item == "Sunshine 色彩采样")
+        row(unavailable ? item + "（需使用 Moonlight + Sunshine）" : item) { selected = item }
+          .disabled(unavailable).opacity(unavailable ? 0.35 : 1)
+      }
+    case "画质与帧率":
+      ForEach(Preset.all) { p in
+        row(p.title, p.id == (s.followDisplay ? 0 : Int(s.fps))) {
+          p.apply(s)
+          if s.followDisplay, s.screen.meetdeskRefreshRate > 0 {
+            s.fps = Int32(min(240, s.screen.meetdeskRefreshRate))
+          }
+          s.configure()
+          back()
+        }
+      }
+    case "显示屏":
+      ForEach(s.peer.displays.indices, id: \.self) { i in
+        let d = s.peer.displays[i]
+        row("\(i+1) · \(d.name) · \(d.width) × \(d.height)", s.index == i) {
+          s.post(.with { $0.misc.switchDisplay.display = Int32(i) })
+          s.post(.with { $0.misc.captureDisplays.set = [Int32(i)] })
+          back()
+        }
+      }
+    case "串流内核":
+      row("使用 RustDesk", !s.streaming) {
+        s.preferStream = false
+        s.requestStream()
+        back()
+      }
+      row(s.peer.meetdeskEmbeddedStream ? "连接 Sunshine" : "连接 Sunshine · 主机未提供", s.streaming) {
+        s.preferStream = true
+        s.requestStream()
+        back()
+      }.disabled(!s.peer.meetdeskEmbeddedStream || s.software)
+    case "自定义码率":
+      ForEach([0, 8000, 14000, 30000, 80000], id: \.self) { n in
+        row(
+          n == 0
+            ? "自动 · 跟随画质与分辨率"
+            : "\([8000:"高清",14000:"超清",30000:"原画",80000:"高细节"][n] ?? "") · \(n/1000) Mbps",
+          Int(s.budget) == n
+        ) { applyBudget(Int32(n)) }
+      }
+      TextField("输入自定义码率（0.5–500 Mbps）", text: $rate).keyboardType(.decimalPad).mdField()
+      if let v = Double(rate), v >= 0.5, v <= 500 {
+        row(String(format: "应用 · 预计 %.2f GB / 小时", v * 0.45)) { applyBudget(Int32(v * 1000)) }
+      }
+    case "网络状态":
+      TimelineView(.periodic(from: .now, by: 1)) { _ in
+        Text(s.diagnostics(at: ProcessInfo.processInfo.systemUptime)).font(.system(size: 16))
+          .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+      }
+    case "解码方式":
+      ForEach([false, true], id: \.self) { software in
+        row(software ? "软件解码" : "自动选择", s.software == software) {
+          s.software = software
+          s.requestStream()
+          s.configure()
+          s.post(.with { $0.misc.refreshVideo = true })
+          back()
+        }
+      }
+    case "HDR", "Sunshine 色彩采样":
+      let hdr = page == "HDR"
+      colorStatus
+      if !s.peer.meetdeskEmbeddedStream { Text("主机未提供 Sunshine").foregroundStyle(Color.muted) }
+      ForEach([false, true], id: \.self) { enabled in
+        row(
+          hdr
+            ? (enabled ? "优先 HDR10（设备和主机支持时）" : "标准（SDR）")
+            : (enabled ? "优先真彩（双方支持时使用 4:4:4）" : "标准（4:2:0）"),
+          (hdr ? s.hdr : s.chroma444) == enabled
+        ) {
+          if hdr {
+            s.hdr = enabled
+          } else {
+            s.chroma444 = enabled
+          }
+          UserDefaults.standard.set(s.hdr, forKey: "sunshineHdr")
+          UserDefaults.standard.set(s.chroma444, forKey: "sunshineTrueColor")
+          s.requestStream()
+          back()
+        }.disabled(!s.peer.meetdeskEmbeddedStream)
+      }
+    case "分辨率":
+      if s.peer.resolutions.resolutions.isEmpty { Text("主机没有报告可切换的分辨率") }
+      ForEach(s.peer.resolutions.resolutions.indices, id: \.self) { i in
+        let r = s.peer.resolutions.resolutions[i]
+        row("\(r.width) × \(r.height)", r.width == s.screen.width && r.height == s.screen.height) {
+          s.stopStream()
+          s.post(
+            .with {
+              $0.misc.changeDisplayResolution.display = Int32(s.index)
+              $0.misc.changeDisplayResolution.resolution = r
+            })
+          back()
+        }
+      }
+    case "虚拟显示屏":
+      if s.virtual {
+        row("添加虚拟显示屏") { virtual(0, true) }
+        if let id = s.owned[s.screen.name], id > 0, id < Int32.max - 2 {
+          row("移除当前虚拟屏") { virtual(-3 - id, false) }
+        }
+        row("移除本会话的全部虚拟屏") { virtual(0, false) }
+      } else {
+        Text("被控端未提供虚拟显示屏")
+      }
+    case "安全": security
+    case "自动解锁":
+      SecureField("Windows 登录密码", text: $password).mdField()
+      row("保存并启用") {
+        do {
+          try Vault.save(s.unlockKey, Data(password.utf8))
+          password = ""
+          notice = "已启用，下次连接控制桌面时生效"
+        } catch { notice = error.localizedDescription }
+      }.disabled(password.isEmpty)
+      if Vault.get(s.unlockKey) != nil {
+        row("关闭并清除") {
+          try? Vault.save(s.unlockKey, nil)
+          notice = "已关闭自动解锁"
+        }
+      }
+    case "外设":
+      PeripheralList(s: s)
+      peripheralAction("键盘外设设置") { selected = "键盘外设设置" }
+      peripheralAction("手柄键盘映射") { showMapping = true }
+      peripheralAction("麦克风") { selected = "麦克风" }
+      Text("Ctrl + Shift + F6 进入工具栏，Esc 返回远控画面。").font(.system(size: 14)).foregroundStyle(
+        Color.muted
+      ).padding(.vertical, 6)
+      Text(
+        s.mapping.enabled
+          ? "手柄输入将按当前映射发送为键盘按键"
+          : s.moon?.canForward == true ? "原生手柄透传已就绪 · 最多 4 位玩家" : "当前主机或串流内核未提供原生手柄透传"
+      ).font(.system(size: 14)).foregroundStyle(Color.muted)
+    case "键盘外设设置":
+      Toggle("外接键盘映射", isOn: $hardware).frame(minHeight: 48)
+      Text("开启后，外接键盘输入会发送到当前控制会话。系统保留的快捷键仍由 iOS 处理。").font(.footnote).foregroundStyle(Color.muted)
+    case "麦克风":
+      row(s.voiceID == 0 ? "开启麦克风" : "关闭麦克风") { Task { await s.voice(s.voiceID == 0) } }
+      Text(s.status).font(.footnote).foregroundStyle(Color.muted)
+    case "启动 Windows 应用":
+      TextField("搜索应用", text: $query).mdField()
+      Text(s.appNotice)
+      ForEach(s.apps.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) {
+        app in row(app.name) { s.post(.with { $0.misc.meetdeskStartMenuRequest = app.id }) }
+      }
+    default: EmptyView()
+    }
+  }
+  @ViewBuilder var colorStatus: some View {
+    if !s.streamColor.isEmpty { Text("当前串流 · " + s.streamColor).padding(.vertical, 6) }
+    if !s.streamNote.isEmpty {
+      Text(s.streamNote).foregroundStyle(Color.muted).padding(.vertical, 6)
+    }
+  }
+  @ViewBuilder var security: some View {
+    row(s.clipboard ? "关闭文字剪贴板同步" : "同步文字剪贴板") {
+      s.lastPaste = UIPasteboard.general.changeCount
+      s.clipboard.toggle()
+      s.configure()
+    }
+    row(s.autoLock ? "关闭断开后锁屏" : "断开后锁屏") {
+      s.autoLock.toggle()
+      s.post(.with { $0.misc.option.lockAfterSessionEnd = s.autoLock ? .yes : .no })
+    }
+    row(s.blocked ? "恢复被控端本地输入" : "阻止被控端本地输入") {
+      s.post(.with { $0.misc.option.blockInput = s.blocked ? .no : .yes })
+    }
+    row(s.hostMuted ? "恢复被控端声音" : "被控端静音") {
+      s.hostMuted.toggle()
+      s.post(.with { $0.misc.meetdeskHostMute = s.hostMuted })
+    }
+    if s.curtain { row(s.privacy ? "关闭防窥模式" : "开启防窥模式") { virtual(-2, !s.privacy) } }
+    if s.canUnlock { row("自动解锁") { selected = "自动解锁" } }
+  }
+  func peripheralAction(_ title: String, _ action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(title).font(.system(size: 14)).foregroundStyle(Color.accentMD).frame(
+        maxWidth: .infinity, minHeight: 48
+      ).tile(8).shadow(color: .black.opacity(0.13), radius: 1, y: 2)
+    }
+  }
+  @ViewBuilder var footer: some View {
+    HStack(spacing: 18) {
+      if page == "网络状态" && s.account.welcome?.transport.forceRelay != true {
+        Button(s.forceRelay ? "恢复自动连接" : "本次仅使用中继") { toggleRelay() }
+      }
+      Spacer()
+      Button("返回") { back() }
+      if page == "网络状态" {
+        if s.peer.meetdeskEmbeddedStream && !s.streaming && s.moon == nil && s.preferStream
+          && !s.software && !s.secure
+        {
+          Button("重试 Sunshine") { s.requestStream() }
+        } else {
+          Button("关闭") { close() }
+        }
+      }
+    }.font(.system(size: 14, weight: .medium)).foregroundStyle(Color(hex: 0x008577)).frame(
+      height: 52)
+  }
+  var body: some View {
+    GeometryReader { geo in
+      let wide = geo.size.width > geo.size.height
+      let width =
+        wide ? min(geo.size.width * 0.5, max(300, min(420, geo.size.width * 0.36))) : geo.size.width
+      ZStack(alignment: wide ? .trailing : .bottom) {
+        Color.black.opacity(page == "网络状态" ? 0.001 : 0.54).ignoresSafeArea().onTapGesture {
+          close()
+        }
+        VStack(alignment: .leading, spacing: 0) {
+          Text(page == "HDR" ? "Sunshine 动态范围" : page).font(.system(size: 20, weight: .medium))
+            .frame(height: 56)
+          ScrollView {
+            VStack(alignment: .leading, spacing: page == "外设" ? 4 : 0) {
+              contents
+              if !notice.isEmpty { Text(notice).font(.footnote) }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+          }.frame(maxHeight: .infinity)
+          footer
+        }.padding(.horizontal, 22).tile(4).padding(16)
+          .frame(width: width, height: wide ? geo.size.height : geo.size.height * 0.67)
+      }
+    }.buttonStyle(.plain).foregroundStyle(Color.ink).font(.system(size: 16)).environment(
+      \.colorScheme, .light
+    ).sheet(isPresented: $showMapping) {
+      NavigationStack {
+        GamepadSettings(pad: s.mapping).toolbar { Button("完成") { showMapping = false } }
+      }.preferredColorScheme(.light)
+    }.onAppear {
+      if root == "启动 Windows 应用" {
+        s.appNotice = "正在读取…"
+        s.post(.with { $0.misc.meetdeskStartMenuRequest = "list" })
+      }
+    }
+  }
+}
+private struct PeripheralList: View {
+  let s: Session
+  @State var keyboard = ""
+  @State var mice = ""
+  @State var pads = ""
+  func refresh() {
+    keyboard = GCKeyboard.coalesced.map { $0.vendorName ?? "已连接" } ?? ""
+    mice = GCMouse.mice().map { $0.vendorName ?? "已连接" }.joined(separator: "、")
+    pads = GCController.controllers().map { controller in
+      let name = controller.vendorName ?? "已连接"
+      if let profile = controller.extendedGamepad,
+        let slot = s.moon?.slots.players[ObjectIdentifier(profile)]
+      {
+        return "P" + String(slot + 1) + " · " + name
+      }
+      return name
+    }.joined(separator: "、")
+  }
+  func device(_ label: String, _ value: String) -> some View {
+    HStack {
+      Text(label).font(.system(size: 15))
+      Spacer(minLength: 12)
+      Text(value.isEmpty ? "未连接" : value).font(.system(size: 14)).foregroundStyle(
+        value.isEmpty ? Color.muted : Color(hex: 0x17684c)
+      ).multilineTextAlignment(.trailing)
+    }.frame(minHeight: 40)
+  }
+  var body: some View {
+    VStack(spacing: 0) {
+      device("键盘", keyboard)
+      device("鼠标 / 触控板", mice)
+      device("手柄", pads)
+    }.padding(.horizontal, 14).padding(.vertical, 4).tile(12, Color(hex: 0xf1f5fa))
+      .onAppear { refresh() }
+      .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
+        refresh()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in
+        refresh()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .GCMouseDidConnect)) { _ in refresh() }
+      .onReceive(NotificationCenter.default.publisher(for: .GCMouseDidDisconnect)) { _ in refresh()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in refresh()
+      }
+      .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
+        refresh()
+      }
+  }
+}
+final class Microphone {
+  private let engine = AVAudioEngine()
+  private var installed = false
+  private let encoder = opus_encoder_create(48000, 1, OPUS_APPLICATION_VOIP, nil)
+  deinit { if let encoder { opus_encoder_destroy(encoder) } }
+  func start(_ deliver: @escaping (Data) -> Void) throws {
+    let audio = AVAudioSession.sharedInstance()
+    try audio.setCategory(
+      .playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
+    try audio.setActive(true)
+    let node = engine.inputNode
+    let source = node.outputFormat(forBus: 0)
+    guard source.sampleRate > 0, source.channelCount > 0, let encoder,
+      let target = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1),
+      let converter = AVAudioConverter(from: source, to: target)
+    else { throw Failure("麦克风不可用") }
+    var samples = [Float]()
+    node.installTap(onBus: 0, bufferSize: 1024, format: source) { [weak self] input, _ in
+      guard let self,
+        let pcm = AVAudioPCMBuffer(
+          pcmFormat: target,
+          frameCapacity: AVAudioFrameCount(
+            ceil(Double(input.frameLength) * 48000 / source.sampleRate)) + 32)
+      else { return }
+      var consumed = false
+      var error: NSError?
+      converter.convert(to: pcm, error: &error) { _, state in
+        if consumed {
+          state.pointee = .noDataNow
+          return nil
+        }
+        consumed = true
+        state.pointee = .haveData
+        return input
+      }
+      guard error == nil, let data = pcm.floatChannelData else { return }
+      samples.append(contentsOf: UnsafeBufferPointer(start: data[0], count: Int(pcm.frameLength)))
+      while samples.count >= 960 {
+        var bytes = [UInt8](repeating: 0, count: 1500)
+        let count = opus_encode_float(encoder, samples, 960, &bytes, 1500)
+        samples.removeFirst(960)
+        if count > 0 { deliver(Data(bytes.prefix(Int(count)))) }
+      }
+      withExtendedLifetime(self) {}
+    }
+    installed = true
+    try engine.start()
+  }
+  func stop() {
+    if installed {
+      engine.inputNode.removeTap(onBus: 0)
+      installed = false
+    }
+    engine.stop()
+    try? AVAudioSession.sharedInstance().setCategory(.playback)
+  }
+}
+extension Session {
+  func voice(_ on: Bool) async {
+    guard mode == .control, ready else { return }
+    if on {
+      guard await AVAudioApplication.requestRecordPermission() else {
+        status = "未允许使用麦克风"
+        return
+      }
+      guard ready, !closed else { return }
+    } else {
+      mic?.stop()
+      mic = nil
+    }
+    let time = Int64(Date().timeIntervalSince1970 * 1000)
+    voiceID = on ? time : 0
+    status = on ? "正在等待远端接受麦克风请求" : "麦克风已关闭"
+    post(
+      .with {
+        $0.voiceCallRequest.reqTimestamp = time
+        $0.voiceCallRequest.isConnect = on
+      })
+  }
+  func accepted(_ reply: Hbb_VoiceCallResponse) async {
+    guard mode == .control, voiceID != 0, voiceID == reply.reqTimestamp, mic == nil else { return }
+    guard reply.accepted else {
+      voiceID = 0
+      status = "远端拒绝了麦克风请求"
+      return
+    }
+    let id = voiceID
+    do {
+      let microphone = Microphone()
+      mic = microphone
+      post(
+        .with {
+          $0.misc.audioFormat.channels = 1
+          $0.misc.audioFormat.sampleRate = 48000
+        })
+      try microphone.start { [weak self] bytes in
+        Task { @MainActor in
+          guard let self, self.voiceID == id else { return }
+          self.post(.with { $0.audioFrame.data = bytes })
+        }
+      }
+      status = "正在发送麦克风声音"
+    } catch {
+      await voice(false)
+      status = error.localizedDescription
+    }
+  }
+}
+struct WakeView: View {
+  let account: Account, target: Device, others: [Device]
+  @State var mac = ""
+  @State var sender = ""
+  @State var result = ""
+  @State var pending: Session?
+  @State var address = ""
+  var close: () -> Void
+  var key: String {
+    "wake."
+      + Files.digest(
+        [account.base.absoluteString, account.welcome?.deviceId ?? "", target.id].joined(
+          separator: "|"))
+  }
+  var body: some View {
+    ZStack {
+      Color.black.opacity(0.46).ignoresSafeArea().onTapGesture { close() }
+      VStack(alignment: .leading, spacing: 8) {
+        Text("远程开机 · " + target.name).font(.system(size: 20, weight: .medium))
+        Text("目标电脑需启用网络唤醒。请选择与它处于同一局域网的发送设备。").font(.system(size: 15)).fixedSize(
+          horizontal: false, vertical: true)
+        TextField("00:11:22:33:44:55", text: $mac).autocorrectionDisabled()
+          .textInputAutocapitalization(.characters).mdField()
+        Text("从哪台设备发送").font(.system(size: 14, weight: .bold))
+        Picker("从哪台设备发送", selection: $sender) {
+          Text("本手机").tag("")
+          ForEach(others.filter { $0.id != target.id && $0.sharing && $0.online }) { d in
+            Text(d.name + " · " + d.id.suffix(6)).tag(d.id)
+          }
+        }.pickerStyle(.menu)
+        if sender.isEmpty && !WakePacket.broadcastEnabled {
+          TextField("目标局域网 IPv4 地址", text: $address).keyboardType(.decimalPad).mdField()
+        }
+        if !result.isEmpty { Text(result).font(.footnote) }
+        HStack(spacing: 22) {
+          Spacer()
+          Button("关闭", action: close)
+          Button("发送唤醒包") { Task { await send() } }.disabled(pending != nil)
+        }.frame(height: 40).foregroundStyle(Color.accentMD)
+      }.padding(22).tile(5).frame(maxWidth: 480).padding(18)
+    }.onAppear {
+      mac = UserDefaults.standard.string(forKey: key) ?? ""
+      address = UserDefaults.standard.string(forKey: key + ".ip") ?? ""
+    }.onDisappear { pending?.finish() }
+  }
+  static func parse(_ value: String) throws -> Data {
+    let hex = value.trimmingCharacters(in: .whitespacesAndNewlines).filter {
+      $0 != ":" && $0 != "-"
+    }
+    guard hex.count == 12, hex.allSatisfy({ $0.isHexDigit }) else { throw Failure("MAC 地址无效") }
+    let data = Data(
+      stride(from: 0, to: 12, by: 2).compactMap { UInt8(hex.dropFirst($0).prefix(2), radix: 16) })
+    guard data.count == 6, data[0] & 1 == 0, data.contains(where: { $0 != 0 }) else {
+      throw Failure("MAC 地址无效")
+    }
+    return data
+  }
+  func send() async {
+    do {
+      let bytes = try Self.parse(mac)
+      UserDefaults.standard.set(mac, forKey: key)
+      if let peer = others.first(where: { $0.id == sender }) {
+        let s = Session(account, peer, .control, false)
+        pending = s
+        s.wake = bytes
+        defer { pending = nil }
+        result = "正在连接代发设备"
+        let timeout = Task {
+          try await Task.sleep(for: .seconds(25))
+          s.finish("代发设备未响应")
+        }
+        defer { timeout.cancel() }
+        await s.run()
+        result = s.failure ?? s.status
+      } else if WakePacket.broadcastEnabled {
+        try WakePacket.broadcast(bytes)
+        result = "已发出唤醒包，请等待设备上线"
+      } else {
+        guard let ip = IPv4Address(address), Wire.local(ip) else {
+          throw Failure("请填写目标局域网 IPv4 地址，也可选择在线设备代发")
+        }
+        UserDefaults.standard.set(address, forKey: key + ".ip")
+        let packet = try WakePacket.magic(bytes)
+        let c = NWConnection(host: .ipv4(ip), port: 9, using: .udp)
+        c.start(queue: .global())
+        defer { c.cancel() }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { c.cancel() }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
+          c.send(
+            content: packet,
+            completion: .contentProcessed { err in
+              if let err { cont.resume(throwing: err) } else { cont.resume() }
+            })
+        }
+        result = "已发出唤醒包，请等待设备上线"
+      }
+    } catch { result = error.localizedDescription }
+  }
+}
