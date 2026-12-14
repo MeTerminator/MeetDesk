@@ -761,7 +761,7 @@ extension ClientTests {
     let f = Files()
     f.directory.path = "/inbox"
     f.hidden = true
-    f.past = ["/"]
+    f.browser.past = [.init(path: "/")]
     let urls = ["first", "second"].map { URL.temporaryDirectory.appending(path: $0) }
     f.uploads = [urls[1]]
     f.send(urls[0])
@@ -770,7 +770,7 @@ extension ClientTests {
     let retry = Files()
     retry.reconnect(from: f, choice: .uploads)
     XCTAssertTrue(retry.hidden)
-    XCTAssertEqual(retry.past, ["/"])
+    XCTAssertEqual(retry.browser.past.map(\.path), ["/"])
     XCTAssertThrowsError(try retry.receiveDirectory(.with { $0.path = "/other" }))
     XCTAssertFalse(retry.busy)
     retry.interrupt()
@@ -823,6 +823,96 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testDirectoryHistoryCommitsOnlyAfterSuccess() throws {
+    let f = Files()
+    f.directory.path = "/old"
+    f.browser.current = .init(
+      path: "/old", query: "notes", filterOpen: true, hidden: true,
+      order: .recent)
+    f.browser.current.position.top = "notes5"
+    f.browser.current.position.index = 5
+    f.navigate("/new")
+    f.navigate("/ignored")
+    XCTAssertEqual(f.browser.pending?.target, "/new")
+    XCTAssertTrue(f.browser.past.isEmpty)
+    try f.receiveDirectory(.with { $0.path = "/new" })
+    XCTAssertEqual(f.browser.past.map(\.path), ["/old"])
+    XCTAssertTrue(f.browser.current.query.isEmpty)
+    XCTAssertFalse(f.browser.current.filterOpen)
+    f.browser.current.query = "work"
+    f.browser.current.order = .largest
+    f.hidden = false
+    f.revisit(backward: true)
+    XCTAssertEqual(f.browser.pending?.hidden, true)
+    try f.handle(.with { $0.fileResponse.error.error = "unavailable" })
+    XCTAssertFalse(f.loadingDirectory)
+    XCTAssertEqual(f.browser.past.count, 1)
+    XCTAssertEqual(f.browser.current.query, "work")
+    f.revisit(backward: true)
+    try f.receiveDirectory(.with { $0.path = "/old" })
+    XCTAssertTrue(f.browser.current.filterOpen)
+    XCTAssertTrue(f.hidden)
+    XCTAssertEqual(f.browser.current.query, "notes")
+    XCTAssertEqual(f.browser.current.order, .recent)
+    XCTAssertEqual(f.browser.current.position.top, "notes5")
+    let reconnect = Files()
+    reconnect.reconnect(from: f, choice: .browse)
+    try reconnect.receiveDirectory(.with { $0.path = "/old" })
+    XCTAssertEqual(reconnect.browser.current.position.top, "notes5")
+    reconnect.revisit(backward: false)
+    try reconnect.receiveDirectory(.with { $0.path = "/new" })
+    XCTAssertEqual(reconnect.browser.current.query, "work")
+    XCTAssertFalse(reconnect.hidden)
+    XCTAssertEqual(reconnect.browser.current.order, .largest)
+    for i in 0..<72 {
+      f.navigate("/dir-\(i)")
+      try f.receiveDirectory(.with { $0.path = "/dir-\(i)" })
+    }
+    XCTAssertTrue(f.browser.future.isEmpty)
+    XCTAssertEqual(f.browser.past.count, 64)
+    XCTAssertEqual(f.browser.past.first?.path, "/dir-7")
+  }
+
+  @MainActor func testAddressSelectionChecksParentAndHiddenStatus() throws {
+    let owner = try padSession(.files)
+    owner.peer.platform = "Windows"
+    let f = owner.files
+    f.owner = owner
+    f.directory.path = "C:\\home"
+    f.browser.current.query = "prior"
+    let error = Hbb_Message.with { $0.fileResponse.error.error = "not a directory" }
+    f.navigate("C:/work/Readme.txt", address: true)
+    try f.handle(error)
+    XCTAssertTrue(f.loadingDirectory)
+    try f.receiveDirectory(.with { $0.path = "C:\\wrong" })
+    XCTAssertEqual(f.directory.path, "C:\\home")
+    XCTAssertTrue(f.browser.past.isEmpty)
+    XCTAssertEqual(f.notice, "not a directory")
+    f.navigate("C:/work/Readme.txt", address: true)
+    try f.handle(error)
+    try f.receiveDirectory(
+      .with {
+        $0.path = "C:\\work"
+        $0.entries = [
+          .with {
+            $0.name = "README.TXT"; $0.entryType = .file; $0.isHidden = true
+          }
+        ]
+      })
+    XCTAssertTrue(f.hidden)
+    XCTAssertEqual(f.highlighted, "README.TXT")
+    XCTAssertFalse(f.busy)
+    XCTAssertTrue(f.browser.current.query.isEmpty)
+    XCTAssertEqual(f.browser.past.first?.query, "prior")
+    XCTAssertEqual(f.browser.past.first?.hidden, false)
+    f.navigate("C:/work/absent", address: true)
+    try f.handle(error)
+    try f.receiveDirectory(.with { $0.path = "C:\\work" })
+    XCTAssertFalse(f.loadingDirectory)
+    XCTAssertEqual(f.directory.entries.first?.name, "README.TXT")
+    XCTAssertEqual(f.notice, "not a directory")
+  }
+
   @MainActor func testExplorerPathNavigation() async {
     XCTAssertEqual(Files.enteredDirectory("  \"C:\\My Docs\"  ", windows: true), "C:\\My Docs")
     XCTAssertEqual(Files.enteredDirectory("\"/tmp\"", windows: false), "\"/tmp\"")
@@ -989,7 +1079,7 @@ extension ClientTests {
       id: UUID(), name: ".hidden", path: "/after", upload: true, size: 1, date: Date(), folder: nil)
     f.locate(item)
     XCTAssertTrue(f.browsing)
-    XCTAssertEqual(f.past, ["/before"])
+    XCTAssertTrue(f.browser.past.isEmpty)
     var d = Hbb_FileDirectory.with {
       $0.path = "/other"
       $0.entries = [.with { $0.name = item.name }]

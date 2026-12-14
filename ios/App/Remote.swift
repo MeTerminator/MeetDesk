@@ -722,7 +722,14 @@ struct Browser: View {
   @State var editing = false
   @State var deleting = false
   @State var name = ""
-  @State var query = ""
+  var query: String {
+    get { files.browser.current.query }
+    nonmutating set {
+      files.browser.current.query = newValue
+      files.browser.current.position.top = nil
+      files.browser.current.position.index = 0
+    }
+  }
   @State var entry: Hbb_FileEntry?
   @State var saveAs: Hbb_FileEntry?
   @State var showQueueAfterSelection = false
@@ -736,9 +743,13 @@ struct Browser: View {
   @State var queue = false
   @State var details = false
   @State var selectedOnly = false
-  @State var filter = false
+  var filter: Bool {
+    get { files.browser.current.filterOpen }
+    nonmutating set { files.browser.current.filterOpen = newValue }
+  }
   @State var path = ""
-  @AppStorage(FileOrder.key) var sort: FileOrder = .ascending
+  var editingPath: Bool { !files.loadingDirectory && path != files.directory.path }
+  var confirmed: Bool { !editingPath && !files.loadingDirectory && !files.directory.path.isEmpty }
   @FocusState private var searchFocused: Bool
   @FocusState private var pathFocused: Bool
   @Environment(\.verticalSizeClass) private var verticalSize
@@ -752,15 +763,11 @@ struct Browser: View {
   func leave() { if let exit { exit() } else { dismiss() } }
   func enterPath() {
     let target = Files.enteredDirectory(path, windows: files.separator == "\\")
-    path = target
-    go(target)
+    pathFocused = false
+    go(target, address: choosing == nil)
   }
-  func go(_ target: String) {
-    if target != files.directory.path {
-      files.past.append(files.directory.path)
-      files.future = []
-    }
-    files.list(target)
+  func go(_ target: String, address: Bool = false) {
+    files.navigate(target, address: address)
   }
   func item(_ title: String, _ asset: String) -> some View {
     VStack(spacing: 8) {
@@ -833,22 +840,12 @@ struct Browser: View {
       TextField("电脑接收目录", text: $path).textInputAutocapitalization(.never).autocorrectionDisabled()
         .mdField().focused($pathFocused).submitLabel(.go).onSubmit { enterPath() }
       HStack(spacing: 1) {
-        Button {
-          if let old = files.past.popLast() {
-            files.future.append(files.directory.path)
-            files.list(old)
-          }
-        } label: {
+        Button { files.revisit(backward: true) } label: {
           Text("后退").mdButton()
-        }
-        Button {
-          if let next = files.future.popLast() {
-            files.past.append(files.directory.path)
-            files.list(next)
-          }
-        } label: {
+        }.disabled(files.browser.past.isEmpty).opacity(files.browser.past.isEmpty ? 0.45 : 1)
+        Button { files.revisit(backward: false) } label: {
           Text("前进").mdButton()
-        }
+        }.disabled(files.browser.future.isEmpty).opacity(files.browser.future.isEmpty ? 0.45 : 1)
         Button {
           enterPath()
         } label: {
@@ -865,7 +862,7 @@ struct Browser: View {
             importing = true
           } label: {
             Text("上传").mdButton()
-          }.disabled(!files.canReceiveHere)
+          }.disabled(!confirmed || !files.canReceiveHere)
         }
       }
       if !compactPath {
@@ -885,7 +882,10 @@ struct Browser: View {
               .mdButton()
           }
           Menu {
-            Picker("排序", selection: $sort) {
+            Picker("排序", selection: Binding(get: { files.browser.current.order }, set: { order in
+              files.browser.current.order = order
+              UserDefaults.standard.set(order.rawValue, forKey: FileOrder.key)
+            })) {
               ForEach(FileOrder.allCases, id: \.self) { order in Text(order.label).tag(order) }
             }
           } label: {
@@ -916,18 +916,20 @@ struct Browser: View {
               name = ""
               editing = true
             }
-            .disabled(!files.canReceiveHere)
-            Toggle("显示隐藏项目", isOn: $files.hidden)
+            .disabled(!confirmed || !files.canReceiveHere)
+            Toggle("显示隐藏项目", isOn: Binding(get: { files.hidden }, set: { value in
+              files.navigate(files.directory.path, hidden: value)
+            }))
           } label: {
             Text("更多操作").mdButton()
           }
-        }
+        }.disabled(!confirmed).opacity(confirmed ? 1 : 0.45)
       }
-    }.disabled(files.occupied).onChange(of: files.hidden) { files.refresh() }
+    }.disabled(files.occupied || files.loadingDirectory)
   }
   var searchBar: some View {
     HStack {
-      TextField("筛选当前目录", text: $query).mdField().focused($searchFocused)
+      TextField("筛选当前目录", text: Binding(get: { query }, set: { query = $0 })).mdField().focused($searchFocused)
         .autocorrectionDisabled().textInputAutocapitalization(.never)
       Button("清除") { query = "" }
       Button("收起") {
@@ -1002,7 +1004,10 @@ struct Browser: View {
     }
   }
   var directory: some View {
-    let rows = sort.sorted(matches)
+    let rows = files.browser.current.order.sorted(matches)
+    let folderPath = files.directory.path
+    let stored = files.browser.current.position
+    let (top, index) = (stored.top, stored.index)
     return ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(spacing: 0) {
@@ -1044,17 +1049,37 @@ struct Browser: View {
             }.padding(.horizontal, 10)
               .background(files.highlighted == e.name ? Color.accentMD.opacity(0.14) : Color.clear)
               .id(e.name)
+              .onGeometryChange(for: Bool.self) { geometry in
+                let frame = geometry.frame(in: .scrollView)
+                return frame.minY <= 0.5 && frame.maxY > 0.5
+              } action: { first in
+                guard first, folderPath == files.directory.path, !files.loadingDirectory,
+                  let index = rows.firstIndex(where: { $0.name == e.name }) else { return }
+                files.browser.current.position.top = e.name
+                files.browser.current.position.index = index
+              }
           }
         }
-      }.disabled(files.occupied || files.loadingDirectory)
+      }.id(folderPath)
+        .onChange(of: folderPath, initial: true) {
+          guard files.highlighted == nil, let name = top, !rows.isEmpty else { return }
+          let target = rows.contains(where: { $0.name == name }) ? name : rows[min(index, rows.count - 1)].name
+          proxy.scrollTo(target, anchor: .top)
+        }
+        .disabled(files.occupied || !confirmed)
+        .opacity(confirmed ? 1 : 0)
         .overlay {
           if files.loadingDirectory {
             ProgressView("正在读取目录")
+          } else if editingPath {
+            Text("点「前往」打开此路径").foregroundStyle(Color.muted)
+          } else if files.directory.path.isEmpty {
+            Text("目录读取失败，请输入路径重试").foregroundStyle(Color.muted)
           } else if rows.isEmpty {
             Text(
               choosing != nil
                 ? (needle.isEmpty ? "没有子文件夹" : "没有匹配的子文件夹")
-                : (needle.isEmpty ? "目录为空" : "没有匹配的文件或文件夹")
+                : (needle.isEmpty ? "目录为空" : "没有匹配「\(needle)」的文件或文件夹")
             ).foregroundStyle(Color.muted)
           }
         }
@@ -1122,8 +1147,8 @@ struct Browser: View {
             useFolder()
           } label: {
             Text(choosing == .directory ? "使用此接收目录" : "发送到此目录").mdButton()
-          }.disabled(!files.canReceiveHere || files.occupied).opacity(
-            files.canReceiveHere ? 1 : 0.45)
+          }.disabled(!confirmed || !files.canReceiveHere || files.occupied).opacity(
+            confirmed && files.canReceiveHere ? 1 : 0.45)
         }
       } else {
         landing
@@ -1145,6 +1170,13 @@ struct Browser: View {
       .onChange(of: files.directory.path, initial: true) {
         selectedOnly = false
         path = files.directory.path
+      }
+      .onChange(of: files.loadingDirectory) {
+        path = files.browser.pending?.target ?? files.directory.path
+        if files.loadingDirectory {
+          pathFocused = false
+          searchFocused = false
+        }
       }
       .onChange(of: files.reveal?.id) {
         if files.reveal != nil {
@@ -2207,7 +2239,7 @@ private struct FileRecordPage<Content: View>: View {
 }
 
 struct DownloadReview: View {
-  @AppStorage(FileOrder.key) private var sort: FileOrder = .ascending
+  var sort: FileOrder { files.browser.current.order }
   @Bindable var files: Files
   var single: Hbb_FileEntry?
   @State var query = ""

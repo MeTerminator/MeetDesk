@@ -454,7 +454,11 @@ struct DownloadTarget: Sendable {
   weak var owner: Session?
   var initial = ""
   var directory = Hbb_FileDirectory()
-  var hidden = false
+  var browser = DirectoryNavigation()
+  var hidden: Bool {
+    get { browser.current.hidden }
+    set { browser.current.hidden = newValue }
+  }
   var notice = ""
   var busy = false
   var paused = false
@@ -542,16 +546,13 @@ struct DownloadTarget: Sendable {
   var highlighted: String?
   func locate(_ record: TransferRecord) {
     guard record.upload, !occupied, pendingCount == 0 else { return }
-    if directory.path != record.path {
-      past.append(directory.path)
-      future = []
-    }
+    guard !loadingDirectory else { return }
     browsing = true
     selecting = false
     selected = []
     highlighted = nil
     reveal = record
-    list(record.path, includeHidden: hidden || record.name.hasPrefix("."))
+    navigate(record.path, hidden: hidden || record.name.hasPrefix("."))
   }
   var browsing = false
   var receiveDirectoryPath: String?
@@ -568,8 +569,6 @@ struct DownloadTarget: Sendable {
     uploads = sources
     next()
   }
-  var past = [String]()
-  var future = [String]()
   var selected = Set<String>()
   var selecting = false
   enum Retry { case browse, downloads, uploads }
@@ -642,9 +641,14 @@ struct DownloadTarget: Sendable {
   func reconnect(from previous: Files, choice: Retry, path: String? = nil) {
     initial = previous.transferPath.isEmpty ? previous.initial : previous.transferPath
     receiveDirectoryPath = previous.receiveDirectoryPath
-    hidden = previous.hidden
-    past = previous.past
-    future = previous.future
+    browser = previous.browser
+    browser.pending = nil
+    defer {
+      let path = previous.directory.path.isEmpty ? previous.initial : previous.directory.path
+      if !initial.utf8.elementsEqual(path.utf8) {
+        browser.current = .init(path: initial, hidden: previous.hidden, order: previous.browser.current.order)
+      }
+    }
     browsing = previous.browsing || choice == .downloads
     retry = choice
     guard choice != .browse else { return }
@@ -681,7 +685,8 @@ struct DownloadTarget: Sendable {
     if choice != .downloads || !same { previous.downloads.forEach { keep(.download($0)) } }
   }
 
-  func receiveDirectory(_ d: Hbb_FileDirectory) throws {
+  func receiveDirectory(_ reply: Hbb_FileDirectory) throws {
+    var d = reply
     // Some hosts send their home directory before the reply to our explicit ReadDir.
     if awaitingInitialDirectory {
       guard initial.utf8.elementsEqual(d.path.utf8) else { return }
@@ -694,6 +699,8 @@ struct DownloadTarget: Sendable {
     loadingDirectory = false
     if busy || paused { return }
     recoveryTimeout?.cancel()
+    highlighted = nil
+    guard confirmVisit(&d) else { return }
     if directory.path != d.path {
       selected = []
     } else if !selected.isEmpty {
@@ -702,8 +709,9 @@ struct DownloadTarget: Sendable {
     let first = directory.path.isEmpty
     directory = d
     if first && receiveDirectoryPath == nil && canReceiveHere { receiveDirectoryPath = d.path }
-    highlighted = nil
     if let reveal {
+      browser.current.query = ""
+      browser.current.filterOpen = false
       if d.path == reveal.path && d.entries.contains(where: { $0.name == reveal.name }) {
         highlighted = reveal.name
         notice = "已定位 · " + reveal.name
@@ -1076,11 +1084,8 @@ struct DownloadTarget: Sendable {
     case .dir(let d) where d.id == 0: try receiveDirectory(d)
     case .error(let e):
       notice = e.error
-      if e.id == 0 {
-        reveal = nil
-        loadingDirectory = false
-      }
       if recovering || awaitingInitialDirectory { throw Failure(e.error) }
+      if e.id == 0 { directoryError(e.error) }
       if busy, e.id == job { failed(e.error) }
     case .digest(let d) where busy && d.id == job:
       if upload {

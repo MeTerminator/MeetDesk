@@ -214,7 +214,11 @@ final class Layout: XCTestCase {
         $0.entryType = .dir
       })
     try await capture("file-receive", Browser(files: session.files, choosing: .directory))
-    try await capture("file-filter", Browser(files: session.files, query: " test ", filter: true))
+    session.files.browser.current.query = " test "
+    session.files.browser.current.filterOpen = true
+    try await capture("file-filter", Browser(files: session.files))
+    session.files.browser.current.query = ""
+    session.files.browser.current.filterOpen = false
     try await capture(
       "file-details",
       Browser(files: session.files, entry: session.files.directory.entries[0], details: true))
@@ -298,6 +302,46 @@ final class Layout: XCTestCase {
   @Observable final class Panel {
     var size = CGSize(width: 350, height: 540)
   }
+  @MainActor func testBrowserRestoresVisibleRowAfterBack() async throws {
+    let f = Files()
+    f.browsing = true
+    f.browser.current.order = .ascending
+    let original = Hbb_FileDirectory.with {
+      $0.path = "/docs"
+      $0.entries = (0..<100).map { index in
+        .with {
+          $0.entryType = .file; $0.name = String(format: "file-%03d", index)
+        }
+      }
+    }
+    try f.receiveDirectory(original)
+    let window = UIWindow(
+      windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+    window.rootViewController = UIHostingController(rootView: Browser(files: f))
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true }
+    func list(_ view: UIView) -> UIScrollView? {
+      if let scroll = view as? UIScrollView, scroll.contentSize.height > 2000 { return scroll }
+      for child in view.subviews { if let scroll = list(child) { return scroll } }
+      return nil
+    }
+    try await Task.sleep(for: .milliseconds(400))
+    let scroll = try XCTUnwrap(list(window))
+    scroll.setContentOffset(CGPoint(x: 0, y: 1740), animated: false)
+    try await Task.sleep(for: .milliseconds(400))
+    let row = try XCTUnwrap(f.browser.current.position.top)
+    XCTAssertGreaterThan(f.browser.current.position.index, 20)
+    f.navigate("/other")
+    try f.receiveDirectory(.with { $0.path = "/other" })
+    try await Task.sleep(for: .milliseconds(300))
+    f.revisit(backward: true)
+    try f.receiveDirectory(original)
+    try await Task.sleep(for: .milliseconds(450))
+    XCTAssertEqual(f.browser.current.position.top, row)
+    let restored = try XCTUnwrap(list(window))
+    XCTAssertEqual(restored.contentOffset.y, 1740, accuracy: 60)
+  }
+
   @MainActor func testTerminalSidebarKeepsWebViewAndOutput() async throws {
     struct Host: View {
       let panel: Panel
@@ -334,7 +378,10 @@ final class Layout: XCTestCase {
       })
     let normal = t.cols
     panel.size = CGSize(width: 780, height: 190)
-    try await Task.sleep(for: .milliseconds(450))
+    for _ in 0..<40 {
+      if web.bounds.width >= 578 && t.cols > normal { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
     XCTAssertTrue(t.web === web)
     XCTAssertEqual(web.bounds.width, 580, accuracy: 2)
     XCTAssertGreaterThan(t.cols, normal)
