@@ -2271,6 +2271,67 @@ extension ClientTests {
     XCTAssertEqual(try Data(contentsOf: file), contents)
   }
 
+  @MainActor func testExportDoesNotBlockNavigationAndRemoteChangesRefresh() async throws {
+    let owner = try padSession(.files)
+    owner.ready = true
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    owner.writer = gate
+    let f = owner.files
+    f.owner = owner
+    defer { gate.cancel(); f.cancel(); owner.finish() }
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    f.directory.path = "/source"
+    let entries = ["one", "two"].map { name in
+      Hbb_FileEntry.with { $0.name = name; $0.entryType = .file }
+    }
+    f.enqueueDownloads(entries, to: DownloadTarget(folder: folder))
+    for entry in entries {
+      XCTAssertEqual(f.activeDownload?.name, entry.name)
+      try f.handle(.with { $0.fileResponse.done.id = f.job })
+      for _ in 0..<100 where f.saving { try await Task.sleep(for: .milliseconds(10)) }
+      XCTAssertFalse(f.loadingDirectory)
+    }
+    XCTAssertEqual(f.batchSaved, 2)
+    f.navigate("/target")
+    XCTAssertEqual(f.browser.pending?.target, "/target")
+    try f.receiveDirectory(.with { $0.path = "/target"; $0.entries = entries })
+    f.removeEntry(entries[0], at: "/target")
+    try f.handle(.with { $0.fileResponse.done.id = f.serial })
+    XCTAssertTrue(f.loadingDirectory)
+    try f.receiveDirectory(.with { $0.path = "/target" })
+    XCTAssertFalse(f.loadingDirectory)
+    try f.begin("upload.txt", 0, true)
+    try f.handle(.with { $0.fileResponse.done.id = f.job })
+    XCTAssertTrue(f.loadingDirectory)
+  }
+
+  @MainActor func testUploadRefreshWaitsForLastItemEvenOnCancelOrFailure() throws {
+    for outcome in ["cancel", "failure", "success"] {
+      let f = Files()
+      f.directory.path = "/remote"
+      f.uploads = [URL(fileURLWithPath: "/tmp/next")]
+      try f.begin("first", 0, true)
+      try f.handle(.with { $0.fileResponse.done.id = f.job })
+      XCTAssertFalse(f.loadingDirectory)
+      f.uploads.removeAll()
+      try f.begin("next", 0, true)
+      switch outcome {
+      case "cancel": f.cancel()
+      case "failure":
+        try f.handle(.with {
+          $0.fileResponse.error.id = f.job
+          $0.fileResponse.error.error = "failed"
+        })
+      default: try f.handle(.with { $0.fileResponse.done.id = f.job })
+      }
+      XCTAssertTrue(f.loadingDirectory)
+      try f.receiveDirectory(.with { $0.path = "/remote" })
+      XCTAssertFalse(f.loadingDirectory)
+    }
+  }
+
   @MainActor func testSingleDownloadAfterBatchKeepsIndependentProgress() throws {
     let owner = try padSession(.files)
     owner.ready = true
@@ -2283,7 +2344,7 @@ extension ClientTests {
       try f.handle(.with { $0.fileResponse.done.id = f.job })
       let saved = try XCTUnwrap(f.saved)
       try FileManager.default.removeItem(at: saved.deletingLastPathComponent())
-      try f.receiveDirectory(.with { $0.path = "/test" })
+      XCTAssertFalse(f.loadingDirectory)
     }
     XCTAssertNil(f.directoryTransferTitle)
     f.enqueueDownloads([entry])

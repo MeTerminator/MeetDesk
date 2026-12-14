@@ -240,6 +240,7 @@ def relay(read, send):
                 assert event.seq == "远程输入测试\nMeetDesk"
             put(m.Message(cursor_position=m.CursorPosition(x=64, y=48)))
         if msg.file_action.HasField("read_dir"):
+            print("READ_DIR", repr(msg.file_action.read_dir.path), flush=True)
             distinct_names = msg.file_action.read_dir.path == "/unicode"
             put(
                 m.Message(

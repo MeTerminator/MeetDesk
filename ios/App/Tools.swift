@@ -1092,7 +1092,9 @@ struct UploadVersion {
       restoreHistoryDirectory()
       return
     }
-    guard refreshAfterLoad, !loadingDirectory else { return }
+    // Directory replies are discarded during transfers. Keep remote changes
+    // pending until the queue finishes, including cancellation or a failed last item.
+    guard refreshAfterLoad, !loadingDirectory, pendingCount == 0 else { return }
     refreshAfterLoad = false
     if !directory.path.isEmpty { list(directory.path) }
   }
@@ -1183,7 +1185,7 @@ struct UploadVersion {
     busy = false
     if pendingCount == 0 {
       paused = false
-      restoreHistoryDirectory()
+      drainRefresh()
     }
     overwrite = false
   }
@@ -1494,9 +1496,10 @@ struct UploadVersion {
           }
         }
         completed()
+        next()
+      } else {
+        refresh()
       }
-      refresh()
-      next()
     default: break
     }
   }
@@ -1516,10 +1519,7 @@ struct UploadVersion {
           operation: { try await copy.value }, onCancel: { copy.cancel() })
         guard !Task.isCancelled, job == id else { return }
         completed(output)
-        if owner?.ready == true {
-          refresh()
-          next()
-        }
+        if owner?.ready == true { next() }
       } catch {
         guard !Task.isCancelled, job == id else { return }
         if needsSaveLocation {
@@ -1536,6 +1536,7 @@ struct UploadVersion {
     record(output)
     if upload {
       sentCount += 1
+      refreshAfterLoad = true
     } else {
       receivedCount += 1
       if let batch, retryBatch == batch { batchSaved += 1 }
