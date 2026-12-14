@@ -362,6 +362,13 @@ final class Layout: XCTestCase {
     transfers.selected = ["设计草图.png"]
     try await capture("file-select", DownloadReview(files: transfers, started: {}))
     try await capture(
+      "file-select-compact",
+      DownloadReview(files: transfers, query: "txt", started: {})
+        .environment(\.verticalSizeClass, .compact)
+        .frame(width: 720, height: 160).scaleEffect(0.5)
+        .frame(width: 360, height: 80).frame(maxHeight: .infinity, alignment: .top),
+      focusSearch: true)
+    try await capture(
       "file-save",
       DownloadReview(
         files: transfers, single: transfers.directory.entries[0], localName: "test.txt", started: {}
@@ -468,6 +475,42 @@ final class Layout: XCTestCase {
     f.browser.current.query = "file-0"
     try await Task.sleep(for: .milliseconds(350))
     XCTAssertEqual(restored.contentOffset.y, 0, accuracy: 1)
+  }
+
+  @MainActor func testDownloadReviewRestoresFilteredScroll() async throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    let files = Files()
+    files.directory.entries = (1...90).map { n in
+      .with { $0.name = "demo-\(n).txt"; $0.entryType = .file }
+    }
+    files.directory.entries.append(.with { $0.name = "photo.png"; $0.entryType = .file })
+    files.selected = ["photo.png", "demo-1.txt"]
+    let review = DownloadReview.Review()
+    window.rootViewController = UIHostingController(rootView: DownloadReview(
+      files: files, query: "demo", review: review, started: {}))
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true }
+    func lists(_ view: UIView) -> [UIScrollView] {
+      if let scroll = view as? UIScrollView, scroll.contentSize.height > 90 { return [scroll] }
+      return view.subviews.flatMap { lists($0) }
+    }
+    try await Task.sleep(for: .milliseconds(420))
+    let original = try XCTUnwrap(lists(window).first)
+    XCTAssertGreaterThan(original.contentSize.height, 4000)
+    for offset in [CGFloat(1783), original.contentSize.height - original.bounds.height - 5] {
+      original.setContentOffset(CGPoint(x: 0, y: offset), animated: false)
+      try await Task.sleep(for: .milliseconds(250))
+      review.selectedOnly = true
+      try await Task.sleep(for: .milliseconds(250))
+      let selected = try XCTUnwrap(lists(window).first { $0 !== original })
+      XCTAssertEqual(selected.contentSize.height, 109, accuracy: 2)
+      XCTAssertEqual(selected.contentOffset.y, 0, accuracy: 1)
+      review.selectedOnly = false
+      try await Task.sleep(for: .milliseconds(250))
+      XCTAssertTrue(lists(window).first === original)
+      XCTAssertEqual(original.contentOffset.y, offset, accuracy: 2)
+    }
   }
 
   @MainActor func testSentHistoryRestoresScrollAfterLocate() async throws {

@@ -1792,6 +1792,83 @@ extension ClientTests {
     files.cancel()
     XCTAssertEqual(files.transferPath, "/elsewhere")
   }
+  @MainActor func testMediaFailureDoesNotDiscardOtherSelections() async throws {
+    let owner = try padSession(.files)
+    owner.ready = true
+    // Keep writes queued until teardown. This fixture has no connected transport.
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    owner.writer = gate
+    defer { gate.cancel() }
+    let f = owner.files
+    f.owner = owner
+    f.directory.path = "/other"
+    let original = URL.temporaryDirectory.appending(path: UUID().uuidString + ".png")
+    try Data([1, 2, 3]).write(to: original)
+    defer { f.cancel(); owner.finish(); try? FileManager.default.removeItem(at: original) }
+    var attempts = 0
+    let bad = Files.MediaSelection(name: "missing") {
+      attempts += 1
+      if attempts == 1 { throw Failure("unavailable") }
+      return try PickedMedia(copying: original)
+    }
+    let good = Files.MediaSelection(name: "photo") { try PickedMedia(copying: original) }
+    f.enqueueMedia([bad, good], to: "/target")
+    XCTAssertEqual(f.pendingCount, 2)
+    XCTAssertTrue(f.loadingMedia)
+    for _ in 0..<100 where f.activeUpload == nil { try await Task.sleep(for: .milliseconds(10)) }
+    let failed = try XCTUnwrap(f.failures.first)
+    XCTAssertEqual(failed.source.name, "missing")
+    XCTAssertEqual(failed.path, "/target")
+    let copy = try XCTUnwrap(f.activeUpload)
+    XCTAssertEqual(try Data(contentsOf: copy), Data([1, 2, 3]))
+    XCTAssertEqual(f.transferPath, "/target")
+    XCTAssertEqual(f.pendingCount, 1)
+    f.skipUpload(job: f.job)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+    f.retryFailed(failed)
+    for _ in 0..<100 where f.activeUpload == nil { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertEqual(attempts, 2)
+    XCTAssertTrue(f.failures.isEmpty)
+    XCTAssertEqual(f.transferPath, "/target")
+    let retry = try XCTUnwrap(f.activeUpload)
+    f.interrupt()
+    XCTAssertFalse(FileManager.default.fileExists(atPath: retry.path))
+    let next = Files()
+    next.reconnect(from: f, choice: .uploads, path: "/target")
+    XCTAssertEqual(next.initial, "/target")
+    XCTAssertEqual(next.mediaQueue.first?.id, bad.id)
+    XCTAssertTrue(next.recovering)
+    XCTAssertEqual(try Data(contentsOf: original), Data([1, 2, 3]))
+  }
+
+  @MainActor func testMediaCancellationIgnoresLateProviderReply() async throws {
+    let owner = try padSession(.files)
+    owner.ready = true
+    let f = owner.files
+    f.owner = owner
+    defer { f.cancel(); owner.finish() }
+    var replies = [CheckedContinuation<Void, Never>]()
+    let slow = Files.MediaSelection(name: "slow") {
+      await withCheckedContinuation { replies.append($0) }
+      throw Failure("late")
+    }
+    f.enqueueMedia([slow], to: "/target")
+    for _ in 0..<50 where replies.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+    f.pauseQueue()
+    XCTAssertTrue(f.paused)
+    XCTAssertFalse(f.loadingMedia)
+    XCTAssertEqual(f.pendingCount, 1)
+    f.pauseQueue()
+    for _ in 0..<50 where replies.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertEqual(replies.count, 2)
+    f.cancel()
+    for reply in replies { reply.resume() }
+    try await Task.sleep(for: .milliseconds(50))
+    XCTAssertTrue(f.failures.isEmpty)
+    XCTAssertEqual(f.pendingCount, 0)
+    XCTAssertFalse(f.occupied)
+  }
+
   @MainActor func testInvalidUploadKeepsRemainingFiles() async throws {
     let files = Files()
     let remaining = URL.temporaryDirectory.appending(path: "remaining")
@@ -1834,7 +1911,7 @@ extension ClientTests {
       changed.withLock { $0 = true }
     }
     first.files.filename = "first.txt"
-    first.files.directory.path = "C:\reports"
+    first.files.directory.path = "C:\\reports"
     first.files.upload = true
     first.files.record()
     XCTAssertTrue(changed.withLock { $0 })

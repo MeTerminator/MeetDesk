@@ -544,18 +544,65 @@ struct UploadVersion {
   var paused = false
   var activeDownload: Hbb_FileEntry?
   var activeUpload: URL?
+  struct MediaSelection: Identifiable {
+    let id = UUID()
+    var name: String
+    let load: @MainActor () async throws -> PickedMedia
+  }
+  private(set) var mediaQueue = [MediaSelection]()
+  private var readingMedia: Task<Void, Never>?
+  private var activeMedia: (source: MediaSelection, file: PickedMedia)?
+  var loadingMedia: Bool { readingMedia != nil }
+  private var noUploads: Bool { uploads.isEmpty && mediaQueue.isEmpty }
+
+  func enqueueMedia(_ items: [MediaSelection], to path: String) {
+    guard !occupied, pendingCount == 0, !items.isEmpty, !path.isEmpty,
+      !(separator == "\\" && path == "/") else { return }
+    uploadFolder = path
+    mediaQueue = items
+    next()
+  }
+
+  // Keep the item queued until its provider finishes. Interruptions can then
+  // retry from the original picker item without keeping a whole batch on disk.
+  private func readMedia(_ item: MediaSelection) {
+    readingMedia = Task { [weak self] in
+      do {
+        let file = try await item.load()
+        guard !Task.isCancelled, let self else { return }
+        readingMedia = nil
+        var source = mediaQueue.removeFirst()
+        source.name = file.url.lastPathComponent
+        activeMedia = (source, file)
+        send(file.url)
+      } catch {
+        guard !Task.isCancelled, let self else { return }
+        readingMedia = nil
+        mediaQueue.removeFirst()
+        failed(error.localizedDescription, source: .media(item))
+      }
+    }
+  }
+
+  private func stopReadingMedia() {
+    readingMedia?.cancel()
+    readingMedia = nil
+  }
+
   enum Source {
+    case media(MediaSelection)
     case upload(URL)
     case download(Hbb_FileEntry)
     var name: String {
       switch self {
+      case .media(let item): item.name
       case .upload(let url): url.lastPathComponent
       case .download(let entry): entry.name
       }
     }
     var retryTitle: String {
       switch self {
-      case .upload: "重试发送"
+      case .media, .upload: "重试发送"
       case .download: "重试下载"
       }
     }
@@ -622,10 +669,15 @@ struct UploadVersion {
     switch item.source {
     case .download(let entry): download(entry)
     case .upload(let url): send(url)
+    case .media(let selection):
+      uploadFolder = item.path
+      mediaQueue = [selection]
+      next()
     }
   }
   private func failed(_ reason: String, source: Source? = nil, cancelRemote: Bool = false) {
-    let current = source ?? activeUpload.map(Source.upload) ?? activeDownload.map(Source.download)
+    let current = activeMedia.map { Source.media($0.source) } ?? source
+      ?? activeUpload.map(Source.upload) ?? activeDownload.map(Source.download)
     if let current {
       failures.append(
         FailedItem(
@@ -638,7 +690,7 @@ struct UploadVersion {
     retryBatch = nil
     retryPath = nil
     if downloads.isEmpty { destination = nil }
-    if uploads.isEmpty { uploadFolder = nil }
+    if noUploads { uploadFolder = nil }
     if pendingCount > 0 {
       // Do not recurse through a batch of invalid filenames.
       Task { [weak self] in self?.next() }
@@ -735,6 +787,7 @@ struct UploadVersion {
   var recovering: Bool { retry != .browse }
 
   private(set) var interruptedName: String?
+  private var interruptedMedia = false
   private var pausedPart: (url: URL, inode: NSNumber)?
   private func inode(_ url: URL) -> NSNumber? {
     (try? FileManager.default.attributesOfItem(atPath: url.path))?[.systemFileNumber] as? NSNumber
@@ -742,6 +795,8 @@ struct UploadVersion {
   struct RecoveryGroup {
     let path: String
     var uploads = [URL]()
+    var media = [MediaSelection]()
+    var uploadCount: Int { uploads.count + media.count }
     var downloads = [Hbb_FileEntry]()
   }
   var recoveryGroups: [RecoveryGroup] {
@@ -757,6 +812,8 @@ struct UploadVersion {
         result.append(RecoveryGroup(path: path))
       }
       switch source {
+      case .media(let item):
+        result[index].media.append(item)
       case .upload(let url):
         if seenUploads.insert([key, Data(url.absoluteString.utf8)]).inserted {
           result[index].uploads.append(url)
@@ -768,6 +825,7 @@ struct UploadVersion {
       }
     }
     let path = transferPath.isEmpty ? initial : transferPath
+    for item in mediaQueue { add(.media(item), path: path) }
     for url in uploads { add(.upload(url), path: path) }
     for item in downloads { add(.download(item), path: path) }
     for failure in failures { add(failure.source, path: failure.path) }
@@ -777,7 +835,11 @@ struct UploadVersion {
   var interruptedSummary: [String] {
     var lines = ["本次已确认发送 \(sentCount) 项 · 已保存到手机 \(receivedCount) 项"]
     if let interruptedName { lines.append("未确认完成 · " + interruptedName) }
-    for url in uploads.dropFirst(interruptedName != nil && upload ? 1 : 0) {
+    let skip = interruptedName != nil && upload
+    for item in mediaQueue.dropFirst(skip && interruptedMedia ? 1 : 0) {
+      lines.append("等待发送 · " + item.name)
+    }
+    for url in uploads.dropFirst(skip && !interruptedMedia ? 1 : 0) {
       lines.append("等待发送 · " + url.lastPathComponent)
     }
     for item in downloads.dropFirst(interruptedName != nil && !upload ? 1 : 0) {
@@ -789,8 +851,10 @@ struct UploadVersion {
   }
 
   func interrupt() {
+    interruptedMedia = activeMedia != nil
     interruptedName = activeUpload?.lastPathComponent ?? activeDownload?.name
-    if let activeUpload { uploads.insert(activeUpload, at: 0) }
+    if let activeMedia { mediaQueue.insert(activeMedia.source, at: 0) }
+    else if let activeUpload { uploads.insert(activeUpload, at: 0) }
     if let activeDownload { downloads.insert(activeDownload, at: 0) }
     stop()
   }
@@ -813,12 +877,13 @@ struct UploadVersion {
     guard
       let group = groups.first(where: { group in
         if let path, !group.path.utf8.elementsEqual(path.utf8) { return false }
-        return choice == .uploads ? !group.uploads.isEmpty : !group.downloads.isEmpty
+        return choice == .uploads ? group.uploadCount > 0 : !group.downloads.isEmpty
       })
     else { retry = .browse; return }
     initial = group.path
     if choice == .uploads {
       uploads = group.uploads
+      mediaQueue = group.media
       uploadFolder = group.path
     } else {
       downloads = group.downloads
@@ -826,7 +891,7 @@ struct UploadVersion {
     failures = previous.failures.filter { item in
       guard item.path.utf8.elementsEqual(initial.utf8) else { return true }
       switch item.source {
-      case .upload: return choice != .uploads
+      case .media, .upload: return choice != .uploads
       case .download: return choice != .downloads
       }
     }
@@ -838,7 +903,10 @@ struct UploadVersion {
           destination: previous.destination))
     }
     let same = initial.utf8.elementsEqual(prior.utf8)
-    if choice != .uploads || !same { previous.uploads.forEach { keep(.upload($0)) } }
+    if choice != .uploads || !same {
+      previous.uploads.forEach { keep(.upload($0)) }
+      previous.mediaQueue.forEach { keep(.media($0)) }
+    }
     if choice != .downloads || !same { previous.downloads.forEach { keep(.download($0)) } }
   }
 
@@ -896,8 +964,8 @@ struct UploadVersion {
     case .browse: break
     }
   }
-  var pendingCount: Int { downloads.count + uploads.count + (busy ? 1 : 0) }
-  var occupied: Bool { busy || paused || recovering }
+  var pendingCount: Int { downloads.count + uploads.count + mediaQueue.count + (busy ? 1 : 0) }
+  var occupied: Bool { busy || paused || recovering || loadingMedia }
   func pauseQueue() {
     guard !saving, pendingCount > 0 else { return }
     if paused {
@@ -906,6 +974,7 @@ struct UploadVersion {
       return
     }
     paused = true
+    stopReadingMedia()
     if busy, !upload, let entry = activeDownload {
       action(.with { $0.cancel.id = job })
       queuedBatch = retryBatch
@@ -1045,6 +1114,8 @@ struct UploadVersion {
     exporting = nil
     recoveryTimeout?.cancel()
     awaitingInitialDirectory = false
+    stopReadingMedia()
+    activeMedia = nil
     activeUpload = nil
     activeDownload = nil
     preparing?.cancel()
@@ -1083,6 +1154,9 @@ struct UploadVersion {
     } else if !uploads.isEmpty {
       retryPath = uploadFolder
       send(uploads.removeFirst())
+    } else if let item = mediaQueue.first {
+      retryPath = uploadFolder
+      readMedia(item)
     }
   }
   private func forgetUpload() {
@@ -1105,7 +1179,7 @@ struct UploadVersion {
     forgetUpload()
     retryBatch = nil
     retryPath = nil
-    if uploads.isEmpty { uploadFolder = nil; paused = false }
+    if noUploads { uploadFolder = nil; paused = false }
     stop()
     notice = "已跳过"
     next()
@@ -1127,6 +1201,7 @@ struct UploadVersion {
     paused = false
     downloads = []
     uploads = []
+    mediaQueue = []
     if busy { action(.with { $0.cancel.id = job }) }
     stop()
   }
@@ -1402,7 +1477,7 @@ struct UploadVersion {
     retryBatch = nil
     retryPath = nil
     if downloads.isEmpty { destination = nil }
-    if uploads.isEmpty { uploadFolder = nil }
+    if noUploads { uploadFolder = nil }
     notice =
       output.map { "已保存 · " + $0.url.lastPathComponent } ?? (upload ? "已上传" : "下载完成，可分享或存储到文件")
     stop()
