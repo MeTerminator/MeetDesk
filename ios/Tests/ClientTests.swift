@@ -813,6 +813,118 @@ extension ClientTests {
     f.localKey(46)
     XCTAssertEqual(f.viewport.zoom, 1)
   }
+  @MainActor func testMouseWheelTargetsPointerInNativeMultitouchMode() throws {
+    let session = try padSession()
+    defer { session.finish() }
+    let surface = RemoteInput.Surface()
+    surface.s = session
+    surface.multitouch = true
+    surface.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+    surface.hardwareScroll(CGPoint(x: 0, y: 24), discrete: true, focus: CGPoint(x: 100, y: 240))
+    XCTAssertEqual(session.cursor, CGPoint(x: 0.25, y: 0.8))
+    surface.hardwareScroll(CGPoint(x: 0, y: -24), discrete: true, focus: CGPoint(x: -1, y: 0))
+    XCTAssertEqual(session.cursor, CGPoint(x: 0.25, y: 0.8))
+  }
+
+  func testCapturedMouseAccumulatesFractionalMotionPerDevice() {
+    var first = MouseDelta(), second = MouseDelta()
+    XCTAssertNil(first.consume(0.75, -0.75))
+    XCTAssertNil(first.consume(.nan, 100))
+    XCTAssertNil(second.consume(0.5, -0.5))
+    let step = first.consume(0.5, -0.5)
+    XCTAssertEqual(step?.0, 1)
+    XCTAssertEqual(step?.1, 1)
+    let reverse = first.consume(-2.5, 3.5)
+    XCTAssertEqual(reverse?.0, -2)
+    XCTAssertEqual(reverse?.1, -3)
+    XCTAssertEqual(second.consume(1, 0)?.0, 1)
+  }
+
+  @MainActor func testCaptureTimeoutRestoresCanvasWithoutMouse() async throws {
+    guard GCMouse.mice().isEmpty else { throw XCTSkip("Requires a device without an attached mouse") }
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let previous = scene.keyWindow
+    let window = UIWindow(windowScene: scene)
+    let host = UIViewController()
+    window.rootViewController = host
+    window.makeKeyAndVisible()
+    defer {
+      window.isHidden = true
+      previous?.makeKeyAndVisible()
+    }
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    s.peer.platform = "Windows"
+    s.peer.version = "1.5.1"
+    let surface = RemoteInput.Surface()
+    surface.s = s
+    s.surface = surface
+    host.view.addSubview(surface)
+    surface.startCapture()
+    XCTAssertNil(surface.capture)
+    // Simulate losing the device between the menu action and UIKit presentation.
+    let controller = MouseCapture()
+    controller.surface = surface
+    surface.capture = controller
+    controller.modalPresentationStyle = .overFullScreen
+    host.present(controller, animated: false)
+    try await Task.sleep(for: .milliseconds(150))
+    XCTAssertTrue(host.presentedViewController === controller)
+    XCTAssertFalse(s.mouseCaptured)
+    XCTAssertTrue(controller.view.subviews.contains { ($0 as? UIButton)?.currentTitle == "释放鼠标 · Esc" })
+    try await Task.sleep(for: .milliseconds(1650))
+    XCTAssertNil(host.presentedViewController)
+    XCTAssertNil(surface.capture)
+    XCTAssertFalse(s.hostControls.notice.isEmpty)
+  }
+
+  @MainActor func testMouseCaptureEligibilityAndRelease() throws {
+    for mode in [Mode.view, .control] {
+      let s = try padSession(mode)
+      defer { s.finish() }
+      s.peer.platform = "Windows"
+      s.peer.version = "1.4.5"
+      XCTAssertFalse(s.canCaptureMouse)
+      s.ready = true
+      for platform in ["Windows", "Mac OS", "macOS", "Linux", "Android"] {
+        s.peer.platform = platform
+        for version in ["1.4.4", "1.4.5-beta", "1.5.0", "1.4"] {
+          s.peer.version = version
+          XCTAssertEqual(s.canCaptureMouse, mode == .control
+            && ["Windows", "Mac OS", "macOS"].contains(platform)
+            && ["1.4.5-beta", "1.5.0"].contains(version))
+        }
+      }
+      s.peer.platform = "Windows"
+      s.peer.version = "1.5.1"
+      let surface = RemoteInput.Surface()
+      surface.s = s
+      s.surface = surface
+      let controller = MouseCapture()
+      controller.surface = surface
+      surface.capture = controller
+      XCTAssertTrue(controller.prefersPointerLocked)
+      s.cursor = CGPoint(x: 0.5, y: 0.5)
+      s.mouseCaptured = true
+      XCTAssertNil(s.visibleCursor)
+      s.ready = false
+      surface.updateButtons("capture-0-0", mask: 1)
+      XCTAssertEqual(surface.buttonHeld, mode == .control)
+      s.ready = true
+      s.setPictureMode(true)
+      XCTAssertFalse(s.canCaptureMouse)
+      XCTAssertFalse(surface.buttonHeld)
+      XCTAssertNil(surface.capture)
+      XCTAssertFalse(controller.prefersPointerLocked)
+      XCTAssertEqual(s.visibleCursor, s.cursor)
+      controller.stop()
+      s.setPictureMode(false)
+      s.inputAllowed = false
+      XCTAssertFalse(s.canCaptureMouse)
+    }
+  }
+
   func testWheelFractions() {
     var wheel = WheelSteps()
     XCTAssertNil(wheel.consume(CGPoint(x: 0, y: 15), windows: false))

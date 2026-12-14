@@ -643,6 +643,16 @@ struct DesktopOptions: View {
     case "外设":
       PeripheralList(s: s)
       peripheralAction("键盘外设设置") { selected = "键盘外设设置" }
+      if s.canCaptureMouse {
+        peripheralAction("捕获鼠标 · Esc 释放") {
+          guard let surface = s.surface, !GCMouse.mice().isEmpty else {
+            notice = "请先连接支持鼠标捕获的外接鼠标。"
+            return
+          }
+          close()
+          DispatchQueue.main.async { surface.startCapture() }
+        }
+      }
       peripheralAction("手柄键盘映射") { showMapping = true }
       peripheralAction("麦克风") { selected = "麦克风" }
       Text("Ctrl + Shift + F6 进入工具栏，Esc 返回远控画面。").font(.system(size: 14)).foregroundStyle(

@@ -36,9 +36,9 @@ struct RemoteInput: UIViewRepresentable {
     v.accessibilityValue = "\(Int((viewport.zoom*100).rounded()))%"
     v.accessibilityTraits = watch ? [.adjustable, .image] : [.image]
     // Changing focus during updateUIView can re-enter SwiftUI's focused text field.
-    if v.isFirstResponder != physicalKeys {
+    if v.capture == nil && v.isFirstResponder != physicalKeys {
       DispatchQueue.main.async { [weak v] in
-        guard let v, v.window != nil, v.wantsKeyboard != v.isFirstResponder else { return }
+        guard let v, v.capture == nil, v.window != nil, v.wantsKeyboard != v.isFirstResponder else { return }
         if v.wantsKeyboard { v.becomeFirstResponder() } else { _ = v.resignFirstResponder() }
       }
     }
@@ -132,7 +132,7 @@ struct RemoteInput: UIViewRepresentable {
         })
     }
     var buttonHeld: Bool { buttons.held }
-    private func updateButtons(_ source: String, mask: Int, modifiers: [Hbb_ControlKey]? = nil) {
+    func updateButtons(_ source: String, mask: Int, modifiers: [Hbb_ControlKey]? = nil) {
       guard mask == 0 || (s?.acceptsInput == true && !watch) else { return }
       for event in buttons.update(source, mask: mask) {
         pointer(event, last, modifiers: modifiers)
@@ -199,7 +199,7 @@ struct RemoteInput: UIViewRepresentable {
       pointerFlags = g.modifierFlags.remoteKeys
       defer { pointerFlags = [] }
       hoverPoint = g.state == .ended ? nil : g.location(in: self)
-      if !watch && !small && !multitouch, let point = hoverPoint, rect.contains(point) {
+      if !watch && !small, let point = hoverPoint, rect.contains(point) {
         pointer(0, normalize(point))
       }
     }
@@ -212,7 +212,6 @@ struct RemoteInput: UIViewRepresentable {
     }
     func hardwareScroll(_ delta: CGPoint, discrete: Bool, focus: CGPoint,
       modifiers: UIKeyModifierFlags = []) {
-      guard !multitouch else { return }
       if watch {
         if discrete {
           transform(focus, focus, pow(1.25, delta.y / 24))
@@ -221,6 +220,7 @@ struct RemoteInput: UIViewRepresentable {
         }
       } else {
         main.pointerFlags = modifiers.remoteKeys
+        if !small && rect.contains(focus) { pointer(0, normalize(focus)) }
         main.scroll(delta, source: .hardware)
         main.pointerFlags = []
       }
@@ -351,6 +351,13 @@ struct RemoteInput: UIViewRepresentable {
       previous = center
       distance = span
     }
+    // Native multitouch applies to the screen. Keep UIKit mouse events on the pointer channel.
+    func gestureTouches(_ touches: Set<UITouch>, kind: UInt8) -> Set<UITouch> {
+      guard multitouch && !watch else { return touches }
+      let pointers = touches.filter { $0.type == .indirectPointer }
+      touch(touches.subtracting(pointers), kind)
+      return pointers
+    }
     func touch(_ set: Set<UITouch>, _ kind: UInt8) {
       guard multitouch, s?.acceptsInput == true, s?.streaming == true else { return }
       for t in set {
@@ -370,10 +377,8 @@ struct RemoteInput: UIViewRepresentable {
       main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
       defer { main.pointerFlags = [] }
       interaction?()
-      if multitouch && !watch {
-        touch(touches, 1)
-        return
-      }
+      let touches = gestureTouches(touches, kind: 1)
+      guard !touches.isEmpty else { return }
       let fresh = fingers.isEmpty
       for t in touches { fingers[t] = t.location(in: self) }
       if fingers.count == 1, fresh, let t = touches.first {
@@ -391,10 +396,8 @@ struct RemoteInput: UIViewRepresentable {
       main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
       defer { main.pointerFlags = [] }
       ongoingInteraction()
-      if multitouch && !watch {
-        touch(touches, 3)
-        return
-      }
+      let touches = gestureTouches(touches, kind: 3)
+      guard !touches.isEmpty else { return }
       for t in touches where fingers[t] != nil { fingers[t] = t.location(in: self) }
       if fingers.count == 1, let p = fingers.values.first {
         stroke(p)
@@ -408,10 +411,8 @@ struct RemoteInput: UIViewRepresentable {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
       main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
       defer { main.pointerFlags = [] }
-      if multitouch && !watch {
-        touch(touches, 2)
-        return
-      }
+      let touches = gestureTouches(touches, kind: 2)
+      guard !touches.isEmpty else { return }
       if fingers.count == 1, let t = touches.first, fingers[t] != nil {
         finishStroke(t.location(in: self), timestamp: t.timestamp)
       }
@@ -424,14 +425,42 @@ struct RemoteInput: UIViewRepresentable {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
       main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
       defer { main.pointerFlags = [] }
-      if multitouch && !watch {
-        touch(touches, 4)
-        return
-      }
+      let touches = gestureTouches(touches, kind: 4)
+      guard !touches.isEmpty else { return }
       fingers.removeAll()
       cancelStroke()
     }
+    weak var capture: MouseCapture?
+    func startCapture() {
+      guard let s, s.canCaptureMouse, capture == nil, let window, window.isKeyWindow,
+        var presenter = window.rootViewController else { return }
+      while let top = presenter.presentedViewController { presenter = top }
+      guard isDescendant(of: presenter.view), !presenter.isBeingDismissed,
+        window.windowScene?.pointerLockState != nil, !GCMouse.mice().isEmpty else {
+        s.hostControls.notice = "当前设备或窗口无法捕获鼠标"
+        return
+      }
+      releaseAll()
+      if isFirstResponder { _ = resignFirstResponder() }
+      let controller = MouseCapture()
+      controller.surface = self
+      controller.modalPresentationStyle = .overFullScreen
+      capture = controller
+      presenter.present(controller, animated: false)
+    }
+    func stopCapture() { capture?.stop() }
+    func relativeMouse(_ x: Int32, _ y: Int32) {
+      guard let s, s.canCaptureMouse, !watch else { return }
+      let modifiers = mouseModifiers
+      s.post(.with {
+        $0.mouseEvent.mask = 5
+        $0.mouseEvent.x = x
+        $0.mouseEvent.y = y
+        $0.mouseEvent.modifiers = modifiers
+      })
+    }
     @objc func releaseAll() {
+      stopCapture()
       cancelStroke()
       tapTask?.cancel()
       tapTask = nil

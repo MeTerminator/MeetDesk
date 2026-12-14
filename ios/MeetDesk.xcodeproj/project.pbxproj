@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		08C68DF329D9671F2AD8A37F /* MouseCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FE3968162126DAF504F9AC9 /* MouseCapture.swift */; };
 		091DAB5656F761717B47B091 /* ScreenPad.swift in Sources */ = {isa = PBXBuildFile; fileRef = 916D51C0B335011AEC46AB40 /* ScreenPad.swift */; };
 		09D8A2B525194BCFA9B734B3 /* Layout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 03134B5D4BD356272CDBE5E3 /* Layout.swift */; };
 		0D274FD256DB2FE3ABA55FF1 /* Voice.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89BD56626F5F0FAC9B7EEA6D /* Voice.swift */; };
@@ -118,6 +119,7 @@
 		898CAC169A1BDF071B415A61 /* DevicePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePresentation.swift; sourceTree = "<group>"; };
 		89BD56626F5F0FAC9B7EEA6D /* Voice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Voice.swift; sourceTree = "<group>"; };
 		8DF48E8ACDF725090EFD63AF /* desktop-cover.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = "desktop-cover.jpg"; sourceTree = "<group>"; };
+		8FE3968162126DAF504F9AC9 /* MouseCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseCapture.swift; sourceTree = "<group>"; };
 		916D51C0B335011AEC46AB40 /* ScreenPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenPad.swift; sourceTree = "<group>"; };
 		9DD34A6A122C766AA1F1ACB2 /* xterm.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = xterm.js; sourceTree = "<group>"; };
 		A9191358001C8A000C7FA705 /* DirectoryNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectoryNavigation.swift; sourceTree = "<group>"; };
@@ -228,6 +230,7 @@
 				D35F9ACB52695F9C2B9069E4 /* Media.swift */,
 				C3B241120E4FB54D1CD480FE /* MeetDesk.swift */,
 				D352700E5F3AF6E0E563D0BE /* Moonlight.swift */,
+				8FE3968162126DAF504F9AC9 /* MouseCapture.swift */,
 				E14CF43AFA64A1EA7EE92917 /* Picture.swift */,
 				F29FF5276E2AD625BBC86491 /* Remote.swift */,
 				B8451CD82F5564496F617D7A /* ScreenKeyboard.swift */,
@@ -421,6 +424,7 @@
 				3EDF6B26AAEC38D8D21243BB /* Media.swift in Sources */,
 				64282F2C478E3E58054DD9B3 /* MeetDesk.swift in Sources */,
 				5C5CD13EB3BB5454E7C916B0 /* Moonlight.swift in Sources */,
+				08C68DF329D9671F2AD8A37F /* MouseCapture.swift in Sources */,
 				6A6478463869279465086B0D /* Picture.swift in Sources */,
 				B512F17415741024F2FD03D6 /* Remote.swift in Sources */,
 				5912D23AF8CF0C02FAC16143 /* ScreenKeyboard.swift in Sources */,
@@ -579,7 +583,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 43;
+				CURRENT_PROJECT_VERSION = 44;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;
@@ -692,7 +696,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 43;
+				CURRENT_PROJECT_VERSION = 44;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;

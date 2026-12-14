@@ -183,9 +183,10 @@ struct WindowsText: Sequence, IteratorProtocol {
   var screen = Hbb_DisplayInfo()
   var image: CGImage?
   var cursor: CGPoint?
+  var mouseCaptured = false
   // Managed Sunshine leaves cursor composition to the control channel.
   var visibleCursor: CGPoint? {
-    guard streaming || !screen.cursorEmbedded, let cursor,
+    guard !mouseCaptured, streaming || !screen.cursorEmbedded, let cursor,
       (0...1).contains(cursor.x), (0...1).contains(cursor.y)
     else { return nil }
     return cursor
@@ -209,11 +210,17 @@ struct WindowsText: Sequence, IteratorProtocol {
       if clipboard && oldValue != clipboardForeground { clipSync.reset(active: canSyncClipboard) }
     }
   }
-  var canUnlock: Bool {
+  private func peerAtLeast(_ minimum: [Int]) -> Bool {
     let parts = peer.version.split(whereSeparator: { $0 == "." || $0 == "-" }).prefix(3).compactMap
     { Int($0) }
-    return mode == .control && peer.platform.lowercased() == "windows" && parts.count == 3
-      && !parts.lexicographicallyPrecedes([1, 5, 1])
+    return parts.count == 3 && !parts.lexicographicallyPrecedes(minimum)
+  }
+  var canUnlock: Bool {
+    mode == .control && peer.platform.lowercased() == "windows" && peerAtLeast([1, 5, 1])
+  }
+  var canCaptureMouse: Bool {
+    ready && acceptsInput && ["windows", "mac os", "macos"].contains(peer.platform.lowercased())
+      && peerAtLeast([1, 4, 5])
   }
   var unlockKey: String {
     "windows."
@@ -368,6 +375,7 @@ struct WindowsText: Sequence, IteratorProtocol {
     clipboard = false
     clipSync.reset(active: false)
     clearDisplayRequest()
+    surface?.stopCapture()
     mapping.release()
     cancelText()
     closed = true
