@@ -33,6 +33,32 @@ enum Mode: String, CaseIterable, Identifiable {
   }
   var desktop: Bool { self == .view || self == .control }
 }
+// Windows rich text controls require Shift+Return for a line break and one
+// Unicode scalar per event. Keep iteration lazy so large pastes can be stopped.
+struct WindowsText: Sequence, IteratorProtocol {
+  private var scalars: String.UnicodeScalarView.Iterator
+  private var previousCR = false
+  init(_ text: String) { scalars = text.unicodeScalars.makeIterator() }
+
+  mutating func next() -> Hbb_KeyEvent? {
+    while let scalar = scalars.next() {
+      let skip = previousCR && scalar.value == 10
+      previousCR = scalar.value == 13
+      if skip { continue }
+      var event = Hbb_KeyEvent()
+      event.press = true
+      if previousCR || scalar.value == 10 {
+        event.controlKey = .return
+        event.modifiers = [.shift]
+      } else {
+        event.unicode = scalar.value
+      }
+      return event
+    }
+    return nil
+  }
+}
+
 @Observable @MainActor final class Session: Identifiable {
   let account: Account, device: Device, mode: Mode
   var wire = Wire()
@@ -41,7 +67,51 @@ enum Mode: String, CaseIterable, Identifiable {
   var failure: String?
   var ready = false
   var stalledFrames = 0
-  var inputAllowed = true
+  var inputAllowed = true {
+    didSet { if !inputAllowed { cancelText() } }
+  }
+  var viewport = Viewport()
+  private var pendingText = 0
+  private var textGeneration = 0
+  var sendingText: Bool { pendingText > 0 }
+
+  func cancelText() {
+    guard sendingText else { return }
+    textGeneration &+= 1
+    pendingText = 0
+  }
+
+  func sendText(_ text: String) {
+    guard acceptsInput, ready, !text.isEmpty else { return }
+    guard peer.platform.lowercased() == "windows", text.utf8.contains(10) || text.utf8.contains(13)
+    else {
+      post(
+        .with {
+          $0.keyEvent.seq = text
+          $0.keyEvent.press = true
+        })
+      return
+    }
+    let generation = textGeneration
+    let previous = writer
+    pendingText += 1
+    writer = Task {
+      defer { if generation == textGeneration { pendingText -= 1 } }
+      await previous?.value
+      do {
+        var first = true
+        for key in WindowsText(text) {
+          guard acceptsInput, generation == textGeneration else { return }
+          if !first { try await Task.sleep(for: .milliseconds(12)) }
+          first = false
+          guard acceptsInput, generation == textGeneration, !Task.isCancelled else { return }
+          try await wire.send(Hbb_Message.with { $0.keyEvent = key })
+        }
+      } catch {
+        if !Task.isCancelled { finish(error.localizedDescription) }
+      }
+    }
+  }
   var watchdog: Task<Void, Never>?
   var closed = false
   var peer = Hbb_PeerInfo()
@@ -113,6 +183,7 @@ enum Mode: String, CaseIterable, Identifiable {
   func setPictureMode(_ active: Bool) {
     guard active != inPip else { return }
     if active {
+      cancelText()
       surface?.releaseAll()
       mapping.release()
       moon?.detachControllers()
@@ -169,6 +240,7 @@ enum Mode: String, CaseIterable, Identifiable {
   func finish(_ reason: String? = nil) {
     guard !closed else { return }
     mapping.release()
+    cancelText()
     closed = true
     ready = false
     failure = reason
@@ -322,6 +394,15 @@ enum Mode: String, CaseIterable, Identifiable {
   }
   func post(_ msg: Hbb_Message) {
     guard ready, !closed else { return }
+    if sendingText {
+      switch msg.union {
+      case .mouseEvent(let event) where event.mask & 7 == 1: cancelText()
+      case .keyEvent(let key) where key.controlKey == .escape:
+        cancelText()
+        return
+      default: break
+      }
+    }
     if !inputAllowed || inPip {
       switch msg.union {
       case .keyEvent, .mouseEvent, .pointerDeviceEvent: return

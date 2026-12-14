@@ -95,10 +95,10 @@ struct DeviceGroups {
     }
   }
   func duplicate(_ device: Device) -> Bool { names[device.name, default: 0] > 1 }
-  static func unavailable(_ id: String, in devices: [Device]) -> String? {
+  static func unavailable(_ id: String, in devices: [Device], retry: Bool = false) -> String? {
     guard let device = devices.first(where: { $0.id == id }) else { return "设备已从列表中移除" }
-    if !device.online { return device.name + " 已离线" }
-    if !device.sharing { return device.name + " 已停止共享" }
+    if !device.online { return retry ? "设备当前离线" : device.name + " 已离线" }
+    if !device.sharing { return retry ? "设备当前未开启共享" : device.name + " 已停止共享" }
     return nil
   }
 }
@@ -150,7 +150,14 @@ struct Home: View {
         try? await Task.sleep(for: .seconds(4))
       }
     }
-    .fullScreenCover(item: $session) { s in SessionView(session: s) }
+    .fullScreenCover(item: $session) { s in
+      SessionView(
+        session: s,
+        returnToList: {
+          path.removeAll()
+          session = nil
+        })
+    }
   }
   var signIn: some View {
     ScrollView {

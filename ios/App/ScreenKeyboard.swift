@@ -152,11 +152,7 @@ struct ScreenKeyboard: View {
   var platform: String { session.peer.platform }
   func send() {
     guard !text.isEmpty, session.inputAllowed, session.mode == .control else { return }
-    session.post(
-      .with {
-        $0.keyEvent.seq = text
-        $0.keyEvent.press = true
-      })
+    session.sendText(text)
     active = false
     text = ""
     close()

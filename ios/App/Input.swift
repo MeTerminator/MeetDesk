@@ -35,8 +35,7 @@ struct RemoteInput: UIViewRepresentable {
     if v.isFirstResponder != physicalKeys {
       DispatchQueue.main.async { [weak v] in
         guard let v, v.window != nil, v.wantsKeyboard != v.isFirstResponder else { return }
-        if v.wantsKeyboard { v.becomeFirstResponder() }
-        else { _ = v.resignFirstResponder() }
+        if v.wantsKeyboard { v.becomeFirstResponder() } else { _ = v.resignFirstResponder() }
       }
     }
   }
@@ -417,6 +416,10 @@ struct RemoteInput: UIViewRepresentable {
       for press in presses {
         guard let k = press.key else { continue }
         let n = k.keyCode.rawValue
+        if n == 41, s?.sendingText == true {
+          s?.cancelText()
+          continue
+        }
         if n == 63 && k.modifierFlags.contains([.control, .shift]) {
           releaseAll()
           toolbar?()

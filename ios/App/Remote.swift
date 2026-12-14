@@ -3,16 +3,36 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 
+@MainActor @Observable final class DesktopTools {
+  var terminal: Session?
+  var port: Session?
+  var visible: Mode?
+  func finish() {
+    terminal?.finish()
+    port?.finish()
+    terminal = nil
+    port = nil
+    visible = nil
+  }
+}
+
 struct SessionView: View {
+  @State private var tools = DesktopTools()
   @State private var session: Session
   var started: Bool { session.mode != .tunnel }
   var hide: (() -> Void)?
   var close: (() -> Void)?
+  var returnToList: (() -> Void)?
   func exit() {
+    tools.finish()
     session.finish()
     if let close { close() } else { dismiss() }
   }
-  init(session: Session, hide: (() -> Void)? = nil, close: (() -> Void)? = nil) {
+  init(
+    session: Session, hide: (() -> Void)? = nil, close: (() -> Void)? = nil,
+    returnToList: (() -> Void)? = nil
+  ) {
+    self.returnToList = returnToList
     self.hide = hide
     self.close = close
 
@@ -24,6 +44,7 @@ struct SessionView: View {
     if toggleRelay { old.finish() }
     let next = Session(
       old.account, old.device, old.mode, toggleRelay ? !old.forceRelay : old.forceRelay)
+    next.viewport = old.viewport
     next.hdr = old.hdr
     next.software = old.software
     next.chroma444 = old.chroma444
@@ -51,7 +72,14 @@ struct SessionView: View {
   var regular: some View {
     NavigationStack {
       Group {
-        if let reason = session.failure {
+        if let reason = session.failure, session.mode.desktop {
+          RetryDesktop(
+            session: session, reason: reason, tools: tools, retry: { retry() },
+            leave: {
+              if let returnToList { returnToList() } else { exit() }
+            }
+          ).id(ObjectIdentifier(session))
+        } else if let reason = session.failure {
           ContentUnavailableView {
             Label("连接已结束", systemImage: "network.slash")
           } description: {
@@ -69,8 +97,9 @@ struct SessionView: View {
           case .terminal: EmptyView()
           case .control, .view:
             Desktop(
-              s: session, exit: exit, toggleRelay: { retry(toggleRelay: true) },
+              s: session, tools: tools, exit: exit, toggleRelay: { retry(toggleRelay: true) },
               switchRole: {
+                tools.finish()
                 let old = session
                 old.finish()
                 let next = Session(
@@ -102,15 +131,76 @@ struct SessionView: View {
           }
         }
         .toolbar(
-          session.failure == nil && (session.ready || !started) ? .hidden : .visible,
+          (session.mode.desktop && session.failure != nil)
+            || (session.failure == nil && (session.ready || !started)) ? .hidden : .visible,
           for: .navigationBar)
-    }.task(id: ObjectIdentifier(session)) { await session.run(group: session.mode == .tunnel) }
-      .onDisappear { session.finish() }
-      .onChange(of: phase) { _, value in
-        if value == .background && !session.inPip { session.finish("应用已进入后台") }
+    }
+    .allowsHitTesting(tools.visible == nil)
+    .accessibilityHidden(tools.visible != nil)
+    .overlay {
+      if session.mode.desktop {
+        FloatingTools(tools: tools).environment(\.colorScheme, .light)
+      }
+    }
+    .task(id: ObjectIdentifier(session)) { await session.run(group: session.mode == .tunnel) }
+    .onDisappear {
+      tools.finish()
+      session.finish()
+    }
+    .onChange(of: phase) { _, value in
+      if value == .background && !session.inPip { session.finish("应用已进入后台") }
+    }
+  }
+}
+struct RetryDesktop: View {
+  let session: Session
+  let reason: String
+  let tools: DesktopTools
+  let retry: () -> Void
+  let leave: () -> Void
+  @Environment(\.scenePhase) private var phase
+  @State private var unavailable: String?
+  var body: some View {
+    VStack(alignment: .leading, spacing: 18) {
+      Text(session.device.name + (session.image == nil ? " · 未能连接" : " · 连接已断开"))
+        .font(.system(size: 20, weight: .medium))
+      let details = VStack(alignment: .leading, spacing: 16) {
+        Text(reason == "MeetDesk session authorization expired" ? "会话授权已过期" : reason)
+        if let unavailable { Text(unavailable).foregroundStyle(Color.muted) }
+      }.frame(maxWidth: .infinity, alignment: .leading)
+      ViewThatFits(in: .vertical) {
+        details.fixedSize(horizontal: false, vertical: true)
+        ScrollView { details }.frame(maxHeight: 180)
+      }
+      HStack(spacing: 18) {
+        Spacer(minLength: 0)
+        if tools.terminal != nil { Button("返回终端") { tools.visible = .terminal } }
+        Button("返回设备列表", action: leave)
+        Button(session.mode == .control ? "重新控制" : "重新观看", action: retry)
+          .disabled(unavailable != nil)
+      }.font(.system(size: 15, weight: .medium)).frame(minHeight: 44)
+    }.padding(22).tile(8).foregroundStyle(Color.ink).tint(Color.accentMD)
+      .frame(maxWidth: 460).padding(24)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background(Color.black.opacity(0.4).ignoresSafeArea())
+      .preferredColorScheme(.light)
+      .task(id: phase) {
+        while phase == .active && !Task.isCancelled {
+          do {
+            try await session.account.pulse()
+            let data = try await session.account.call("GET", "devices")
+            let list = try JSONDecoder().decode([Device].self, from: data)
+            guard !Task.isCancelled else { return }
+            unavailable = DeviceGroups.unavailable(session.device.id, in: list, retry: true)
+          } catch {
+            if !Task.isCancelled { unavailable = nil }
+          }
+          try? await Task.sleep(for: .seconds(4))
+        }
       }
   }
 }
+
 struct TunnelSetup: View {
   @Bindable var t: Tunnel
   let parent: Session
@@ -890,12 +980,58 @@ struct Browser: View {
       }
   }
 }
+struct FloatingTools: View {
+  let tools: DesktopTools
+  var body: some View {
+    GeometryReader { geometry in
+      let insets = geometry.safeAreaInsets
+      let fullHeight = geometry.size.height + insets.top + insets.bottom
+      let height = min(geometry.size.height, (fullHeight * 0.8).rounded())
+      ZStack {
+        if tools.visible != nil {
+          Color.black.opacity(0.32).ignoresSafeArea().onTapGesture { tools.visible = nil }
+            .accessibilityHidden(true)
+        }
+        if let terminal = tools.terminal {
+          SessionView(
+            session: terminal, hide: { tools.visible = nil },
+            close: {
+              tools.terminal = nil
+              tools.visible = nil
+            }
+          ).frame(height: height).clipShape(RoundedRectangle(cornerRadius: 10))
+            .opacity(tools.visible == .terminal ? 1 : 0).allowsHitTesting(
+              tools.visible == .terminal
+            )
+            .accessibilityHidden(tools.visible != .terminal)
+        }
+        if let port = tools.port {
+          SessionView(
+            session: port, hide: { tools.visible = nil },
+            close: {
+              tools.port = nil
+              tools.visible = nil
+            }
+          ).frame(height: max(1, height - 32)).padding(.horizontal, 16)
+            .opacity(tools.visible == .tunnel ? 1 : 0).allowsHitTesting(tools.visible == .tunnel)
+            .accessibilityHidden(tools.visible != .tunnel)
+        }
+      }.frame(width: geometry.size.width, height: geometry.size.height)
+    }.allowsHitTesting(tools.visible != nil)
+  }
+}
+
 struct Desktop: View {
   let s: Session
+  var tools = DesktopTools()
   var exit: () -> Void
   var toggleRelay: () -> Void = {}
   var switchRole: () -> Void
-  @State var viewport = Viewport()
+  var viewport: Viewport {
+    get { s.viewport }
+    nonmutating set { s.viewport = newValue }
+  }
+  @State var showCancelText = false
   @State var keyboard = false
   @AppStorage("trackpad") var trackpad = false
   @State var multi = false
@@ -932,7 +1068,7 @@ struct Desktop: View {
         forwardKeys: hardware,
         physicalKeys: !keyboard && !extra && child == nil
           && visible == nil && !panel && !pickShortcuts && !padOptions && !s.inPip,
-        viewport: $viewport, picture: picture,
+        viewport: Binding(get: { s.viewport }, set: { s.viewport = $0 }), picture: picture,
         toolbar: {
           hiddenBar = false
           panel = true
@@ -974,9 +1110,10 @@ struct Desktop: View {
   @State var padLayout = false
   @State var pickShortcuts = false
   @State var guidance = false
-  @State var terminal: Session?
-  @State var port: Session?
-  @State var visible: Mode?
+  var visible: Mode? {
+    get { tools.visible }
+    nonmutating set { tools.visible = newValue }
+  }
   @State var message = ""
   @State var padOptions = false
   @State var pip = FloatingVideo()
@@ -1059,12 +1196,12 @@ struct Desktop: View {
     let next = Session(s.account, s.device, mode, s.forceRelay)
     switch mode {
     case .terminal:
-      if terminal == nil { terminal = next }
+      if tools.terminal == nil { tools.terminal = next }
       visible = mode
     case .tunnel:
-      if port == nil {
+      if tools.port == nil {
         next.tunnel.remote = ""
-        port = next
+        tools.port = next
       }
       visible = mode
     default: child = next
@@ -1172,8 +1309,8 @@ struct Desktop: View {
         }
         barItem("keyboard", "键盘") { keyboard.toggle() }
       }
-      if terminal != nil { barItem("terminal", "终端") { visible = .terminal } }
-      if port != nil { barItem("controls", "端口映射") { visible = .tunnel } }
+      if tools.terminal != nil { barItem("terminal", "终端") { visible = .terminal } }
+      if tools.port != nil { barItem("controls", "端口映射") { visible = .tunnel } }
       barItem("controls", "操作") { panel = true }
     }.frame(width: landscape ? 78 : nil, height: landscape ? nil : 50).padding(4).background(
       Color(hex: 0x0d1620)
@@ -1321,7 +1458,7 @@ struct Desktop: View {
       options(["exit", "auto", "guide"])
     }
   }
-  @ViewBuilder var tools: some View {
+  @ViewBuilder var toolsMenu: some View {
     ForEach([Mode.files, .terminal, .tunnel].filter { !pins.contains($0.rawValue) }) { mode in
       line(mode == .terminal ? "远程终端" : mode.title, "device_tool_" + mode.rawValue) {
         openTool(mode)
@@ -1367,7 +1504,7 @@ struct Desktop: View {
           } else if tab == (control ? 1 : 0) {
             sessionOptions
           } else {
-            tools
+            toolsMenu
           }
         }.padding(.horizontal, 12)
       }
@@ -1439,6 +1576,21 @@ struct Desktop: View {
           .accessibilityIdentifier("remote.fit")
       }
     }.overlay { overlayButtons }
+      .overlay(alignment: .bottomTrailing) {
+        if showCancelText && s.sendingText {
+          Button("停止发送文字") { s.cancelText() }.font(.system(size: 14, weight: .medium))
+            .foregroundStyle(.white).padding(.horizontal, 16).frame(height: 48)
+            .tile(24, Color(hex: 0x34414f).opacity(0.92)).padding(8)
+            .accessibilityHint("按 Esc 或点击远端画面也可停止发送")
+        }
+      }
+      .task(id: s.sendingText) {
+        showCancelText = false
+        if s.sendingText {
+          try? await Task.sleep(for: .milliseconds(250))
+          if !Task.isCancelled { showCancelText = true }
+        }
+      }
       .overlay(alignment: .bottom) {
         if hiddenBar && !s.inPip {
           Button {
@@ -1458,41 +1610,6 @@ struct Desktop: View {
       screen
       if !hiddenBar && !s.inPip { bar }
     }
-  }
-  var floating: some View {
-    GeometryReader { geometry in
-      let insets = geometry.safeAreaInsets
-      let fullHeight = geometry.size.height + insets.top + insets.bottom
-      let height = min(geometry.size.height, (fullHeight * 0.8).rounded())
-      ZStack {
-        if visible != nil {
-          Color.black.opacity(0.32).ignoresSafeArea().onTapGesture { visible = nil }
-            .accessibilityHidden(true)
-        }
-        if let terminal {
-          SessionView(
-            session: terminal, hide: { visible = nil },
-            close: {
-              self.terminal = nil
-              visible = nil
-            }
-          ).frame(height: height).clipShape(RoundedRectangle(cornerRadius: 10))
-            .opacity(visible == .terminal ? 1 : 0).allowsHitTesting(visible == .terminal)
-            .accessibilityHidden(visible != .terminal)
-        }
-        if let port {
-          SessionView(
-            session: port, hide: { visible = nil },
-            close: {
-              self.port = nil
-              visible = nil
-            }
-          ).frame(height: max(1, height - 32)).padding(.horizontal, 16)
-            .opacity(visible == .tunnel ? 1 : 0).allowsHitTesting(visible == .tunnel)
-            .accessibilityHidden(visible != .tunnel)
-        }
-      }.frame(width: geometry.size.width, height: geometry.size.height)
-    }.allowsHitTesting(visible != nil)
   }
   var body: some View {
     VStack(spacing: 0) {
@@ -1514,13 +1631,8 @@ struct Desktop: View {
           }
         }
       }
-      .overlay { floating.environment(\.colorScheme, .light) }
       .onAppear { pins = UserDefaults.standard.stringArray(forKey: pinKey) ?? mainKeys }
-      .onDisappear {
-        pip.end()
-        terminal?.finish()
-        port?.finish()
-      }
+      .onDisappear { pip.end() }
       .onChange(of: control) {
         if !control {
           keyboard = false
@@ -1592,6 +1704,7 @@ struct Desktop: View {
       .onReceive(
         NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
       ) { _ in
+        s.cancelText()
         s.mapping.release()
         s.moon?.detachControllers()
       }

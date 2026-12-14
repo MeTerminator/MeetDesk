@@ -363,5 +363,81 @@ extension ClientTests {
     XCTAssertEqual(DeviceGroups.unavailable(b.id, in: [a, b, c]), "Desk 已离线")
     XCTAssertEqual(DeviceGroups.unavailable(c.id, in: [a, b, c]), "Desk 已停止共享")
     XCTAssertEqual(DeviceGroups.unavailable(a.id, in: [b, c]), "设备已从列表中移除")
+    XCTAssertEqual(DeviceGroups.unavailable(b.id, in: [b], retry: true), "设备当前离线")
+    XCTAssertEqual(DeviceGroups.unavailable(c.id, in: [c], retry: true), "设备当前未开启共享")
+    XCTAssertNil(DeviceGroups.unavailable(a.id, in: [a], retry: true))
+  }
+}
+
+extension ClientTests {
+  func testWindowsTextScalars() {
+    let keys = Array(WindowsText("甲\r\n😊\n\r乙"))
+    XCTAssertEqual(keys.count, 6)
+    guard keys.count == 6 else { return }
+    XCTAssertTrue(keys.allSatisfy(\.press))
+    XCTAssertEqual(keys[0].unicode, 0x7532)
+    XCTAssertEqual(keys[2].unicode, 0x1F60A)
+    XCTAssertEqual(keys[5].unicode, 0x4E59)
+    for i in [1, 3, 4] {
+      XCTAssertEqual(keys[i].controlKey, .return)
+      XCTAssertEqual(keys[i].modifiers, [.shift])
+    }
+    XCTAssertTrue(Array(WindowsText("")).isEmpty)
+  }
+
+  @MainActor func testWindowsTextCancellation() async throws {
+    let device = Device(
+      id: "host", name: "example", platform: "windows", arch: "x64",
+      online: true, sharing: true)
+    let account = try Account("https://127.0.0.1", ca: nil)
+    let s = Session(account, device, .control, false)
+    s.ready = true
+    s.peer.platform = "Windows"
+    s.sendText("a\nb")
+    s.sendText("c\rd")
+    XCTAssertTrue(s.sendingText)
+    s.post(.with { $0.keyEvent.controlKey = .escape })
+    XCTAssertFalse(s.sendingText)
+    s.sendText("e\nf")
+    s.setPictureMode(true)
+    XCTAssertFalse(s.sendingText)
+    s.setPictureMode(false)
+    s.sendText("g\nh")
+    s.inputAllowed = false
+    XCTAssertFalse(s.sendingText)
+    await s.writer?.value
+    XCTAssertFalse(s.closed)
+    s.finish()
+    let view = Session(account, device, .view, false)
+    view.ready = true
+    view.peer.platform = "Windows"
+    view.sendText("a\nb")
+    XCTAssertNil(view.writer)
+    view.finish()
+  }
+}
+
+extension ClientTests {
+  @MainActor func testDesktopToolsStayUntilDismissed() throws {
+    let account = try Account("https://127.0.0.1", ca: nil)
+    let device = Device(
+      id: "test", name: "Fixture", platform: "windows", arch: "x64", online: true, sharing: true)
+    let desktop = Session(account, device, .control, false)
+    let terminal = Session(account, device, .terminal, false)
+    let port = Session(account, device, .tunnel, false)
+    let tools = DesktopTools()
+    tools.terminal = terminal
+    tools.port = port
+    desktop.finish("断开")
+    tools.visible = .terminal
+    XCTAssertTrue(tools.terminal === terminal)
+    XCTAssertFalse(terminal.closed)
+    XCTAssertFalse(port.closed)
+    tools.finish()
+    XCTAssertNil(tools.visible)
+    XCTAssertNil(tools.terminal)
+    XCTAssertNil(tools.port)
+    XCTAssertTrue(terminal.closed)
+    XCTAssertTrue(port.closed)
   }
 }
