@@ -52,11 +52,11 @@ extension UIPasteboard: TextPasteboard {}
 
 extension Session {
   var canSyncClipboard: Bool {
-    clipboard && clipboardForeground && ready && acceptsInput
+    clipboard && ready && acceptsInput
   }
 
   func toggleClipboard() {
-    guard ready, acceptsInput, clipboardForeground else { return }
+    guard ready, acceptsInput else { return }
     clipboard.toggle()
     clipSync.reset(active: canSyncClipboard)
     post(.with { $0.misc.option.disableClipboard = clipboard ? .no : .yes })

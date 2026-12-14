@@ -191,7 +191,7 @@ struct SessionView: View {
       // TerminalWindow owns the live shell and any pending reconnect. The
       // containing view may initially report background before it is mounted.
       guard session.mode != .terminal else { return }
-      session.clipboardForeground = value == .active
+      session.setForeground(value == .active)
       if value == .background && !session.inPip { session.finish("应用已进入后台") }
     }
   }
@@ -1596,7 +1596,7 @@ struct Desktop: View {
   @Environment(\.verticalSizeClass) var vertical
   // The session role controls the menu. Live permission controls input actions.
   var controlSession: Bool { s.mode == .control }
-  var control: Bool { s.acceptsInput }
+  var control: Bool { s.controlEnabled }
   var inputRestricted: Bool { controlSession && !s.inputAllowed }
   var android: Bool { s.peer.platform.lowercased() == "android" }
   var mac: Bool { s.peer.platform.lowercased().contains("mac") }
@@ -2305,18 +2305,6 @@ struct Desktop: View {
     }
     .onChange(of: multi) {
       viewport = Viewport()
-    }
-    .onReceive(
-      NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
-    ) { _ in
-      s.cancelText()
-      s.mapping.release()
-      s.moon?.detachControllers()
-    }
-    .onReceive(
-      NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
-    ) { _ in
-      s.refreshControllers()
     }
     .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
       s.refreshControllers()

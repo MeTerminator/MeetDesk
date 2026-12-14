@@ -102,7 +102,7 @@ import os
     for flag in 0..<3 {
       func pause(_ value: Bool) {
         switch flag {
-        case 0: s.clipboardForeground = !value
+        case 0: s.setForeground(!value)
         case 1: s.setPictureMode(value)
         default: s.inputAllowed = !value
         }
@@ -129,10 +129,9 @@ import os
     }
   }
 
-  func testClipboardWireAndQueuedCancellation() async throws {
-    let board = TestBoard()
-    board.string = "private"
-    let s = try makeSession(board)
+  private func withLoopback(
+    _ s: Session, test: (NWConnection, (Hbb_Message) async throws -> Void) async throws -> Void
+  ) async throws {
     let params = NWParameters.tcp
     params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     let listener = try NWListener(using: params)
@@ -159,7 +158,7 @@ import os
     let connection = try XCTUnwrap(peer.withLock { $0 })
     func receive(_ expected: Hbb_Message) async throws {
       let bytes = Wire.frame(try expected.serializedData())
-      let done = expectation(description: "matching clipboard packet")
+      let done = expectation(description: "matching wire packet")
       connection.receive(minimumIncompleteLength: bytes.count, maximumLength: bytes.count) {
         data, _, _, _ in
         XCTAssertEqual(data, bytes)
@@ -167,26 +166,128 @@ import os
       }
       await fulfillment(of: [done], timeout: 2)
     }
-    s.toggleClipboard()
-    try await receive(.with { $0.misc.option.disableClipboard = .no })
-    s.pasteChanged()
-    board.string = "测试🧪"
-    s.pasteChanged()
-    try await receive(.with { $0.clipboard.content = Data("测试🧪".utf8) })
-    let reply = Hbb_Message.with { $0.clipboard.content = Data("host".utf8) }
-    connection.send(content: Wire.frame(try reply.serializedData()), completion: .idempotent)
-    try await s.handle(s.wire.message())
-    XCTAssertEqual(board.string, "host")
-    s.pasteChanged()
-    board.string = "canceled"
-    s.pasteChanged()
-    s.toggleClipboard()
-    try await receive(.with { $0.misc.option.disableClipboard = .yes })
-    s.toggleClipboard()
-    try await receive(.with { $0.misc.option.disableClipboard = .no })
-    board.string = "next"
-    s.pasteChanged()
-    try await receive(.with { $0.clipboard.content = Data("next".utf8) })
-    XCTAssertFalse(s.closed)
+    try await test(connection, receive)
+  }
+
+  func testClipboardWireAndQueuedCancellation() async throws {
+    let board = TestBoard()
+    board.string = "private"
+    let s = try makeSession(board)
+    try await withLoopback(s) { connection, receive in
+      s.toggleClipboard()
+      try await receive(.with { $0.misc.option.disableClipboard = .no })
+      s.pasteChanged()
+      board.string = "测试🧪"
+      s.pasteChanged()
+      try await receive(.with { $0.clipboard.content = Data("测试🧪".utf8) })
+      let reply = Hbb_Message.with { $0.clipboard.content = Data("host".utf8) }
+      connection.send(content: Wire.frame(try reply.serializedData()), completion: .idempotent)
+      try await s.handle(s.wire.message())
+      XCTAssertEqual(board.string, "host")
+      s.pasteChanged()
+      board.string = "canceled"
+      s.pasteChanged()
+      s.toggleClipboard()
+      try await receive(.with { $0.misc.option.disableClipboard = .yes })
+      s.toggleClipboard()
+      try await receive(.with { $0.misc.option.disableClipboard = .no })
+      board.string = "next"
+      s.pasteChanged()
+      try await receive(.with { $0.clipboard.content = Data("next".utf8) })
+      XCTAssertFalse(s.closed)
+    }
+  }
+
+  func testRevokedInputDoesNotReplayOnReenable() async throws {
+    let s = try makeSession(TestBoard())
+    s.peer.platform = "Android"
+    try await withLoopback(s) { _, receive in
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      s.sendText("old")
+      s.post(.with { $0.mouseEvent.mask = 9 })
+      s.post(.with { $0.mouseEvent.mask = 10 })
+      s.post(.with { $0.mouseEvent.mask = 5; $0.mouseEvent.x = 30 })
+      s.post(.with { $0.pointerDeviceEvent = .init() })
+      var change = Hbb_Message.with { $0.misc.permissionInfo.permission = .keyboard }
+      try await s.handle(change)
+      XCTAssertFalse(s.acceptsInput)
+      s.sendText("denied")
+      let refresh = Hbb_Message.with { $0.misc.refreshVideo = true }
+      s.post(refresh)
+      change.misc.permissionInfo.enabled = true
+      try await s.handle(change)
+      XCTAssertTrue(s.acceptsInput)
+      s.sendText("new")
+      gate.cancel()
+      try await receive(refresh)
+      try await receive(.with { $0.keyEvent.seq = "new"; $0.keyEvent.press = true })
+    }
+  }
+
+  func testPictureModeReleasesOnlyPreviouslySentInputs() async throws {
+    let s = try makeSession(TestBoard())
+    s.mapping.session = s
+    let surface = RemoteInput.Surface()
+    surface.s = s
+    s.surface = surface
+    try await withLoopback(s) { _, receive in
+      s.mapping.press("held", ["Ctrl"])
+      surface.button(false, down: true, source: "held")
+      try await receive(.with { $0.keyEvent.controlKey = .control; $0.keyEvent.down = true })
+      try await receive(.with { $0.mouseEvent.mask = 9; $0.mouseEvent.modifiers = [.control] })
+      await s.writer?.value
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      s.mapping.press("queued", ["A"])
+      surface.button(true, down: true, source: "queued")
+      s.sendText("old")
+      s.setPictureMode(true)
+      s.sendText("denied")
+      s.setPictureMode(false)
+      let refresh = Hbb_Message.with { $0.misc.refreshVideo = true }
+      s.post(refresh)
+      gate.cancel()
+      try await receive(.with { $0.mouseEvent.mask = 10; $0.mouseEvent.modifiers = [.control] })
+      try await receive(.with { $0.keyEvent.controlKey = .control })
+      try await receive(refresh)
+    }
+  }
+
+  func testCoveredAndInactiveDesktopWaitsForBothToResume() async throws {
+    let board = TestBoard()
+    let s = try makeSession(board)
+    s.clipboard = true
+    s.mapping.session = s
+    try await withLoopback(s) { _, receive in
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      s.mapping.press("held", ["A"])
+      s.sendText("before")
+      s.coverVideo(true)
+      XCTAssertTrue(s.mapping.pressed.isEmpty)
+      XCTAssertFalse(s.acceptsInput)
+      let reduced = s.options()
+      s.setForeground(false)
+      board.string = "terminal"
+      s.pasteChanged()
+      s.coverVideo(false)
+      XCTAssertFalse(s.acceptsInput)
+      XCTAssertFalse(s.canSyncClipboard)
+      let normal = s.options()
+      s.sendText("inactive")
+      s.setForeground(true)
+      XCTAssertTrue(s.acceptsInput)
+      XCTAssertTrue(s.canSyncClipboard)
+      s.pasteChanged()
+      s.sendText("after")
+      gate.cancel()
+      try await receive(.with { $0.misc.option = reduced })
+      try await receive(.with { $0.misc.option = normal })
+      try await receive(.with { $0.keyEvent.seq = "after"; $0.keyEvent.press = true })
+    }
   }
 }

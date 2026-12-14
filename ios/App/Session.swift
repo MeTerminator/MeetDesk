@@ -84,6 +84,53 @@ struct WindowsText: Sequence, IteratorProtocol {
   }
 }
 
+// The writer can be waiting on network backpressure when the user leaves control.
+// Remember only downs that actually reached the writer, never queued intent.
+private struct DesktopInputWrites {
+  private(set) var generation: UInt64 = 0
+  private var keys = Set<Hbb_KeyEvent>()
+  private var buttons: Int32 = 0
+
+  mutating func invalidate(revoked: Bool) {
+    generation &+= 1
+    if revoked {
+      keys.removeAll()
+      buttons = 0
+    }
+  }
+
+  mutating func shouldWrite(_ message: Hbb_Message, queued: UInt64) -> Bool {
+    let current = generation == queued
+    switch message.union {
+    case .keyEvent(var key):
+      if key.press { return current }
+      let down = key.down
+      key.down = false
+      key.modifiers = []
+      if down {
+        if current { keys.insert(key) }
+        return current
+      }
+      // Picture-in-picture must still release keys held on the remote desktop.
+      let held = keys.remove(key) != nil
+      return current || held
+    case .mouseEvent(let mouse):
+      let button = mouse.mask >> 3
+      switch mouse.mask & 7 {
+      case 1:
+        if current { buttons |= button }
+      case 2:
+        let held = buttons & button != 0
+        buttons &= ~button
+        return current || held
+      default: break
+      }
+    default: break
+    }
+    return current
+  }
+}
+
 @Observable @MainActor final class Session: Identifiable {
   let account: Account, device: Device, mode: Mode
   var wire = Wire()
@@ -93,9 +140,13 @@ struct WindowsText: Sequence, IteratorProtocol {
   var ready = false
   var stalledFrames = 0
   private(set) var decoderNotice = ""
+  @ObservationIgnored private var inputWrites = DesktopInputWrites()
   var inputAllowed = true {
     didSet {
-      if !inputAllowed { cancelText() }
+      if oldValue && !inputAllowed {
+        inputWrites.invalidate(revoked: true)
+        cancelText()
+      }
       if clipboard && oldValue != inputAllowed { clipSync.reset(active: canSyncClipboard) }
     }
   }
@@ -213,10 +264,12 @@ struct WindowsText: Sequence, IteratorProtocol {
   var autoLock = false
   var blocked = false
   @ObservationIgnored var clipSync = ClipboardSync()
-  var clipboardForeground = true {
-    didSet {
-      if clipboard && oldValue != clipboardForeground { clipSync.reset(active: canSyncClipboard) }
-    }
+  private var foreground = true
+  func setForeground(_ active: Bool) {
+    guard !closed, foreground != active else { return }
+    if !active { suspendDesktopInput() }
+    foreground = active
+    resumeDesktopInputIfAvailable()
   }
   private func peerAtLeast(_ minimum: [Int]) -> Bool {
     let parts = peer.version.split(whereSeparator: { $0 == "." || $0 == "-" }).prefix(3).compactMap
@@ -272,8 +325,12 @@ struct WindowsText: Sequence, IteratorProtocol {
   var minLiveRate: Int32 = 1000
   func coverVideo(_ value: Bool) {
     guard mode.desktop, !closed, covered != value else { return }
+    if value {
+      surface?.refresh.stop()
+      suspendDesktopInput()
+    }
     covered = value
-    if value { surface?.refresh.stop() }
+    resumeDesktopInputIfAvailable()
     if ready { configure() }
   }
   @ObservationIgnored var metrics = VideoMetrics()
@@ -304,22 +361,33 @@ struct WindowsText: Sequence, IteratorProtocol {
   var controllerConnected = false
   var requestedGamepad = false
   @ObservationIgnored weak var surface: RemoteInput.Surface?
-  var inPip = false
-  var acceptsInput: Bool { mode == .control && !commandOnly && inputAllowed && !inPip && !closed }
+  private(set) var inPip = false
+  var controlEnabled: Bool { mode == .control && !commandOnly && inputAllowed && !inPip && !closed }
+  var acceptsInput: Bool { controlEnabled && foreground && !covered }
+
+  private func suspendDesktopInput() {
+    // Local capture and watch gestures also need cleanup in a view-only session.
+    guard mode.desktop else { return }
+    cancelText()
+    surface?.releaseAll()
+    mapping.release()
+    moon?.detachControllers()
+    inputWrites.invalidate(revoked: false)
+  }
+
+  private func resumeDesktopInputIfAvailable() {
+    if clipboard { clipSync.reset(active: canSyncClipboard) }
+    if ready && acceptsInput { refreshControllers() }
+  }
+
   func setPictureMode(_ active: Bool) {
     guard active != inPip else { return }
     if active {
       surface?.refresh.stop()
-      cancelText()
-      surface?.releaseAll()
-      mapping.release()
-      moon?.detachControllers()
+      suspendDesktopInput()
     }
     inPip = active
-    if clipboard { clipSync.reset(active: canSyncClipboard) }
-    if !active && acceptsInput {
-      refreshControllers()
-    }
+    resumeDesktopInputIfAvailable()
   }
   enum DeviceCommand { case power, catalog }
   var deviceCommand: DeviceCommand?
@@ -642,11 +710,12 @@ struct WindowsText: Sequence, IteratorProtocol {
       default: break
       }
     }
-    if !inputAllowed || inPip {
-      switch msg.union {
-      case .keyEvent, .mouseEvent, .pointerDeviceEvent: return
-      default: break
-      }
+    let inputGeneration: UInt64?
+    switch msg.union {
+    case .keyEvent, .mouseEvent, .pointerDeviceEvent:
+      guard acceptsInput else { return }
+      inputGeneration = inputWrites.generation
+    default: inputGeneration = nil
     }
     if mode == .view {
       switch msg.union {
@@ -671,6 +740,9 @@ struct WindowsText: Sequence, IteratorProtocol {
     writer = Task {
       await previous?.value
       guard !closed else { return }
+      if let inputGeneration {
+        guard inputAllowed, inputWrites.shouldWrite(msg, queued: inputGeneration) else { return }
+      }
       if let clipGeneration, !canSyncClipboard || clipSync.generation != clipGeneration { return }
       if let voiceRequest, voiceRequest != voiceID { return }
       do {

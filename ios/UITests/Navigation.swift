@@ -53,10 +53,14 @@ final class Navigation: XCTestCase {
         NSPredicate(format: "label IN %@", ["Not Now", "暂不", "以后再说"])
       ).firstMatch
       if dismiss.waitForExistence(timeout: 4) {
-        dismiss.tap()
-        let gone = XCTNSPredicateExpectation(
-          predicate: NSPredicate { _, _ in !dismiss.exists }, object: dismiss)
-        XCTAssertEqual(XCTWaiter.wait(for: [gone], timeout: 5), .completed)
+        // The system button can appear in the accessibility tree mid-animation.
+        for _ in 0..<3 {
+          if dismiss.exists && dismiss.isHittable { dismiss.tap() }
+          let gone = XCTNSPredicateExpectation(
+            predicate: NSPredicate { _, _ in !dismiss.exists }, object: dismiss)
+          if XCTWaiter.wait(for: [gone], timeout: 2) == .completed { break }
+        }
+        XCTAssertFalse(dismiss.exists)
       }
       tap("Fixture", 14)
       snap("detail")
@@ -270,6 +274,12 @@ final class Navigation: XCTestCase {
       XCTAssertTrue(app.buttons["保留会话并断开"].waitForExistence(timeout: 10))
       snap("terminal")
       tap("桌面", 15)
+      XCTAssertTrue(canvas.waitForExistence(timeout: 5))
+      XCTAssertEqual(canvas.label, "远控画面")
+      tap("键盘")
+      select("remote.key.a")
+      tap("收起")
+      canvas.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
       tap("终端")
       XCTAssertTrue(app.buttons["保留会话并断开"].waitForExistence(timeout: 10))
       tap("Ctrl+C")
