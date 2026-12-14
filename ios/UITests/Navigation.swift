@@ -48,11 +48,13 @@ final class Navigation: XCTestCase {
         pass.typeText("fixture-test")
         tap("登录")
       }
+      let search = app.textFields["查找设备名称或 ID"]
+      XCTAssertTrue(search.waitForExistence(timeout: 14))
       // A fresh simulator can offer to save the synthetic login after navigation.
       let dismiss = app.buttons.matching(
         NSPredicate(format: "label IN %@", ["Not Now", "暂不", "以后再说"])
       ).firstMatch
-      if dismiss.waitForExistence(timeout: 4) {
+      if dismiss.waitForExistence(timeout: 7) {
         // The system button can appear in the accessibility tree mid-animation.
         for _ in 0..<3 {
           if dismiss.exists && dismiss.isHittable { dismiss.tap() }
@@ -62,8 +64,9 @@ final class Navigation: XCTestCase {
         }
         XCTAssertFalse(dismiss.exists)
       }
-      let search = app.textFields["查找设备名称或 ID"]
-      XCTAssertTrue(search.waitForExistence(timeout: 14))
+      let canSearch = XCTNSPredicateExpectation(
+        predicate: NSPredicate { _, _ in search.isHittable }, object: search)
+      XCTAssertEqual(XCTWaiter.wait(for: [canSearch], timeout: 6), .completed)
       search.tap()
       search.typeText("nomatchzzz")
       tap("清除搜索")
@@ -147,6 +150,25 @@ final class Navigation: XCTestCase {
       XCTAssertTrue(fit.waitForExistence(timeout: 4))
       canvas.swipeLeft()
       snap("watch-zoom")
+      let zoomLabel = fit.label
+      let remoteKeyboard = app.buttons["desktop.toolbar.keyboard"]
+      XCTAssertFalse(remoteKeyboard.exists)
+      tap("操作")
+      select("pin.sound")
+      let mutedLabel = "声音已关闭，点按开启"
+      XCTAssertEqual(app.buttons["pin.sound"].label, mutedLabel)
+      select("pin.watch")
+      XCTAssertTrue(remoteKeyboard.waitForExistence(timeout: 15))
+      XCTAssertTrue(fit.waitForExistence(timeout: 6))
+      XCTAssertEqual(fit.label, zoomLabel)
+      tap("操作")
+      XCTAssertEqual(app.buttons["pin.sound"].label, mutedLabel)
+      select("pin.watch")
+      XCTAssertTrue(remoteKeyboard.waitForNonExistence(timeout: 6))
+      XCTAssertTrue(canvas.waitForExistence(timeout: 15))
+      XCTAssertTrue(fit.waitForExistence(timeout: 6))
+      XCTAssertEqual(fit.label, zoomLabel)
+      XCTAssertFalse(remoteKeyboard.exists)
       fit.tap()
       XCTAssertTrue(fit.waitForNonExistence(timeout: 3))
       tap("操作", 15)

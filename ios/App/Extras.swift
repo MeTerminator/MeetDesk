@@ -249,6 +249,7 @@ extension Session {
     configure()
   }
   func display(_ picture: CGImage) {
+    if image == nil { restoreViewingPosition() }
     if let surface, !inPip, !closed {
       surface.refresh.submit(in: surface.window, fps: Int(displayFPS))
     }

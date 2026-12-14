@@ -3,6 +3,7 @@ import GameController
 import ImageIO
 import Network
 import Observation
+import UIKit
 import UniformTypeIdentifiers
 import XCTest
 import os
@@ -2738,11 +2739,18 @@ extension ClientTests {
     original.muted = true
     original.budget = 3456
     original.fps = 120
+    let frame = try XCTUnwrap(UIGraphicsImageRenderer(size: CGSize(width: 32, height: 18))
+      .image { _ in }.cgImage)
+    original.peer.displays = [.with { $0.name = "Panel" }]
+    original.display(frame)
     original.viewport.key(
       46, picture: CGSize(width: 320, height: 180), in: CGSize(width: 320, height: 180))
     original.finish("test")
     let next = original.replacement(toggleRelay: true)
     XCTAssertTrue(next.forceRelay)
+    XCTAssertEqual(next.viewport, Viewport())
+    next.peer.displays = original.peer.displays
+    next.display(frame)
     XCTAssertEqual(next.viewport, original.viewport)
     XCTAssertEqual(next.menu.pinned, WindowsApp.shortcuts)
     XCTAssertTrue(next.muted && next.hdr && next.software)
@@ -2754,6 +2762,8 @@ extension ClientTests {
     XCTAssertFalse(next.closed || next.ready)
     XCTAssertEqual(DesktopConnecting.message(next), "正在连接远控桌面")
     let watch = next.replacement(mode: .view)
+    watch.peer.displays = original.peer.displays
+    watch.display(frame)
     XCTAssertEqual(watch.viewport, original.viewport)
     XCTAssertEqual(watch.menu.pinned, original.menu.pinned)
     XCTAssertEqual(DesktopConnecting.message(watch), "正在连接观看会话")
@@ -2761,6 +2771,60 @@ extension ClientTests {
     XCTAssertEqual(DesktopConnecting.message(watch), "已连接，正在等待首帧")
     next.finish()
     watch.finish()
+  }
+
+  @MainActor func testDesktopPositionFollowsFirstFrameAndDisplayIdentity() async throws {
+    let desktop = try padSession()
+    let panel = Hbb_DisplayInfo.with { $0.name = "Panel"; $0.width = 320; $0.height = 180 }
+    let external = Hbb_DisplayInfo.with { $0.name = "External"; $0.width = 640; $0.height = 360 }
+    let size = CGSize(width: 320, height: 180)
+    let frame = try XCTUnwrap(UIGraphicsImageRenderer(size: size).image { _ in }.cgImage)
+    desktop.peer.displays = [panel, external]
+    desktop.index = 1
+    desktop.display(frame)
+    desktop.viewport.move(
+      size, in: size, from: CGPoint(x: 160, y: 90), to: CGPoint(x: 90, y: 45), scale: 2)
+    let saved = desktop.viewport
+    XCTAssertNotEqual(saved.pan, .zero)
+    desktop.finish("断开")
+
+    // Login succeeded on a different display but playback never started.
+    let interrupted = desktop.replacement(mode: .view)
+    interrupted.peer.displays = [panel]
+    interrupted.finish("首帧前断开")
+    let resumed = interrupted.replacement(toggleRelay: true)
+    defer { resumed.finish() }
+    resumed.peer.displays = [panel, external]
+    resumed.index = 1
+    resumed.peer.displays[1].width = 1280
+    resumed.peer.displays[1].height = 720
+    XCTAssertEqual(resumed.viewport, Viewport())
+    resumed.display(frame)
+    XCTAssertEqual(resumed.viewport, saved)
+    resumed.viewport = Viewport()
+    resumed.display(frame)
+    XCTAssertEqual(resumed.viewport, Viewport())
+
+    for (index, displays) in [(0, [external]), (1, [external, panel]), (1, [panel])] {
+      let other = desktop.replacement()
+      other.index = index
+      other.peer.displays = displays
+      other.display(frame)
+      XCTAssertEqual(other.viewport, Viewport())
+      other.peer.displays = desktop.peer.displays
+      other.index = 1
+      other.display(frame)
+      XCTAssertEqual(other.viewport, Viewport())
+      other.finish()
+    }
+    resumed.viewport = saved
+    resumed.ready = true
+    try await resumed.handle(.with {
+      $0.misc.switchDisplay.display = 0
+      $0.misc.switchDisplay.width = 320
+      $0.misc.switchDisplay.height = 180
+    })
+    XCTAssertEqual(resumed.viewport, Viewport())
   }
 
   @MainActor func testFailedMappingReleasesSlot() throws {

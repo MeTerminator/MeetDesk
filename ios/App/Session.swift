@@ -152,6 +152,28 @@ private struct DesktopInputWrites {
     }
   }
   var viewport = Viewport()
+  private struct ViewingPosition {
+    let index: Int
+    let name: String
+    let viewport: Viewport
+  }
+  @ObservationIgnored private var retryPosition: ViewingPosition?
+
+  private var viewingPosition: ViewingPosition? {
+    // A retry that never received a frame must not replace the last viewed display.
+    if let retryPosition { return retryPosition }
+    guard image != nil, viewport.zoom > 1, peer.displays.indices.contains(index) else { return nil }
+    return ViewingPosition(index: index, name: peer.displays[index].name, viewport: viewport)
+  }
+
+  func restoreViewingPosition() {
+    guard let position = retryPosition else { return }
+    retryPosition = nil
+    guard position.index == index, peer.displays.indices.contains(index),
+      position.name == peer.displays[index].name
+    else { return }
+    viewport = position.viewport
+  }
   private var pendingText = 0
   private var textGeneration = 0
   var sendingText: Bool { pendingText > 0 }
@@ -454,7 +476,7 @@ private struct DesktopInputWrites {
   func replacement(mode newMode: Mode? = nil, toggleRelay: Bool = false) -> Session {
     let next = Session(account, device, newMode ?? mode, toggleRelay ? !forceRelay : forceRelay)
     next.menu.pinned = menu.pinned
-    next.viewport = viewport
+    if mode.desktop && next.mode.desktop { next.retryPosition = viewingPosition }
     next.hdr = hdr
     next.software = software
     next.chroma444 = chroma444
@@ -965,6 +987,7 @@ private struct DesktopInputWrites {
           let switched = index != Int(d.display)
           if switched {
             surface?.releaseAll()
+            viewport = Viewport()
             image = nil
           }
           let changed = switched || screen.width != d.width || screen.height != d.height

@@ -2299,7 +2299,6 @@ struct Desktop: View {
     } message: {
       Text(message)
     }
-    .onChange(of: s.index) { viewport = Viewport() }
     .onChange(of: trackpad) {
       viewport = Viewport()
     }
