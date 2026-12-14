@@ -22,6 +22,11 @@ final class Layout: XCTestCase {
         path: "../../.build/ios")
       if FileManager.default.isWritableFile(atPath: dir.path) {
         try photo.pngData()?.write(to: dir.appending(path: "i-" + name + ".png"))
+      } else {
+        let attachment = XCTAttachment(image: photo)
+        attachment.name = "i-" + name
+        attachment.lifetime = .keepAlways
+        add(attachment)
       }
     }
     let a = try Account("https://127.0.0.1:43781", ca: nil)
@@ -80,6 +85,31 @@ final class Layout: XCTestCase {
     try await capture("files", Browser(files: session.files))
     session.files.browsing = true
     try await capture("browse", Browser(files: session.files))
+    let transfers = Files()
+    transfers.directory = session.files.directory
+    transfers.history = [
+      TransferRecord(
+        id: UUID(), name: "test.txt", path: "/test", upload: true, size: 3, date: Date(),
+        folder: nil)
+    ]
+    transfers.download(transfers.directory.entries[0])
+    try transfers.handle(
+      .with {
+        $0.fileResponse.error.id = transfers.job
+        $0.fileResponse.error.error = "文件已移动"
+      })
+    try await capture("file-retry", TransferQueue(files: transfers))
+    try await capture("file-sent", HistoryView(files: transfers, upload: true))
+    transfers.retryFailed(try XCTUnwrap(transfers.failures.first))
+    transfers.downloads = [
+      .with {
+        $0.name = "notes.txt"
+        $0.entryType = .file
+      }
+    ]
+    transfers.pauseQueue()
+    try await capture("file-paused", TransferQueue(files: transfers))
+    transfers.cancel()
     session.terminal.owner = session
     session.terminal.status = "已连接 · PID 42"
     try await capture("terminal", ShellView(t: session.terminal, hide: {}, exit: {}))

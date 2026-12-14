@@ -229,6 +229,89 @@ struct Console: UIViewRepresentable {
   var paused = false
   var activeDownload: Hbb_FileEntry?
   var activeUpload: URL?
+  enum Source {
+    case upload(URL)
+    case download(Hbb_FileEntry)
+    var name: String {
+      switch self {
+      case .upload(let url): url.lastPathComponent
+      case .download(let entry): entry.name
+      }
+    }
+    var retryTitle: String {
+      switch self {
+      case .upload: "重试发送"
+      case .download: "重试下载"
+      }
+    }
+  }
+  struct FailedItem: Identifiable {
+    let id = UUID()
+    let source: Source
+    let path: String
+    let reason: String
+    let batch: UUID?
+  }
+  private var batch: UUID?
+  private var retryBatch: UUID?
+  var batchTotal = 0
+  var batchSaved = 0
+  func enqueueDownloads(_ entries: [Hbb_FileEntry]) {
+    guard !occupied, pendingCount == 0, !entries.isEmpty else { return }
+    batch = UUID()
+    batchTotal = entries.count
+    batchSaved = 0
+    downloads = entries
+    next()
+  }
+  var failures = [FailedItem]()
+  var sentCount = 0
+  var receivedCount = 0
+  private var retryPath: String?
+  var transferPath: String { retryPath ?? directory.path }
+  func retryFailed(_ item: FailedItem) {
+    guard !occupied, pendingCount == 0,
+      let index = failures.firstIndex(where: { $0.id == item.id })
+    else { return }
+    failures.remove(at: index)
+    retryPath = item.path
+    retryBatch = item.batch
+    switch item.source {
+    case .download(let entry): download(entry)
+    case .upload(let url): send(url)
+    }
+  }
+  private func failed(_ reason: String, source: Source? = nil, cancelRemote: Bool = false) {
+    let current = source ?? activeUpload.map(Source.upload) ?? activeDownload.map(Source.download)
+    if let current {
+      failures.append(
+        FailedItem(source: current, path: transferPath, reason: reason, batch: retryBatch))
+    }
+    notice = reason
+    if cancelRemote && busy { action(.with { $0.cancel.id = job }) }
+    stop()
+    retryBatch = nil
+    retryPath = nil
+    if pendingCount > 0 {
+      // Do not recurse through a batch of invalid filenames.
+      Task { [weak self] in self?.next() }
+    }
+  }
+  var reveal: TransferRecord?
+  var highlighted: String?
+  func locate(_ record: TransferRecord) {
+    guard record.upload, !occupied, pendingCount == 0 else { return }
+    if directory.path != record.path {
+      past.append(directory.path)
+      future = []
+    }
+    browsing = true
+    selecting = false
+    selected = []
+    highlighted = nil
+    reveal = record
+    list(record.path, includeHidden: hidden || record.name.hasPrefix("."))
+  }
   var browsing = false
   var past = [String]()
   var future = [String]()
@@ -246,7 +329,7 @@ struct Console: UIViewRepresentable {
   }
 
   func reconnect(from previous: Files, choice: Retry) {
-    initial = previous.directory.path.isEmpty ? previous.initial : previous.directory.path
+    initial = previous.transferPath.isEmpty ? previous.initial : previous.transferPath
     hidden = previous.hidden
     past = previous.past
     future = previous.future
@@ -268,6 +351,16 @@ struct Console: UIViewRepresentable {
     recoveryTimeout?.cancel()
     if directory.path != d.path { selected = [] }
     directory = d
+    highlighted = nil
+    if let reveal {
+      if d.path == reveal.path && d.entries.contains(where: { $0.name == reveal.name }) {
+        highlighted = reveal.name
+        notice = "已定位 · " + reveal.name
+      } else {
+        notice = "未找到文件，请检查文件是否已移动或删除"
+      }
+      self.reveal = nil
+    }
     let choice = retry
     retry = .browse
     switch choice {
@@ -333,24 +426,66 @@ struct Console: UIViewRepresentable {
   }
   func action(_ a: Hbb_FileAction) { owner?.post(.with { $0.fileAction = a }) }
   func response(_ r: Hbb_FileResponse) { owner?.post(.with { $0.fileResponse = r }) }
-  func list(_ path: String) {
+  func list(_ path: String, includeHidden: Bool? = nil) {
     action(
       .with {
         $0.readDir.path = path
-        $0.readDir.includeHidden = hidden
+        $0.readDir.includeHidden = includeHidden ?? hidden
       })
   }
   func refresh() { list(directory.path) }
-  func child(_ name: String) -> String {
-    let path = directory.path
+  func child(_ name: String, in folder: String? = nil) -> String {
+    let path = folder ?? directory.path
     if separator == "\\", path == "/" { return name }
     return path + (path.hasSuffix(separator) ? "" : separator) + name
   }
-  func parent() {
-    var path = directory.path
-    if path.hasSuffix(separator) { path.removeLast() }
-    guard let split = path.lastIndex(of: Character(separator)) else { return list("/") }
-    list(String(path[...split]))
+  static func nameError(_ name: String, windows: Bool) -> String? {
+    guard !["", ".", ".."].contains(name), !name.contains("/"), !name.contains("\\"),
+      !name.contains("\0")
+    else { return "文件名无效" }
+    guard windows else { return nil }
+    if name.hasSuffix(" ") || name.hasSuffix(".") { return "Windows 文件名末尾不能是空格或句点" }
+    for c in name.unicodeScalars {
+      if c.value < 32 { return "Windows 文件名不能包含控制字符" }
+      if "<>:\"|?*".unicodeScalars.contains(c) { return "Windows 文件名不能包含「\(c)」" }
+    }
+    let stem = String(name.prefix { $0 != "." })
+    if stem.range(
+      of: #"(?i)^(CON|PRN|AUX|NUL|(?:COM|LPT)[1-9¹²³]) *$"#, options: .regularExpression) != nil
+    {
+      return "这是 Windows 保留的设备名称"
+    }
+    return nil
+  }
+  func editError(_ name: String, replacing previous: String?) -> String? {
+    let windows = separator == "\\"
+    if let error = Self.nameError(name, windows: windows) { return error }
+    if directory.entries.contains(where: {
+      $0.name != previous
+        && ($0.name == name || (windows && $0.name.caseInsensitiveCompare(name) == .orderedSame))
+    }) {
+      return "当前目录已有同名文件或文件夹"
+    }
+    return nil
+  }
+  static func enteredDirectory(_ value: String, windows: Bool) -> String {
+    let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard windows, trimmed.count > 2, trimmed.first == "\"", trimmed.last == "\"" else {
+      return value
+    }
+    return String(trimmed.dropFirst().dropLast())
+  }
+  static func parentDirectory(_ path: String, windows: Bool) -> String {
+    let separator: Character = windows ? "\\" : "/"
+    var dir = windows ? path.replacingOccurrences(of: "/", with: "\\") : path
+    while dir.last == separator { dir.removeLast() }
+    guard let cut = dir.lastIndex(of: separator), cut != dir.startIndex else { return "/" }
+    let parent = String(dir[..<cut])
+    if windows {
+      if dir.hasPrefix("\\\\"), !parent.dropFirst(2).contains(separator) { return "/" }
+      if parent.count == 2 && parent.last == ":" { return parent + "\\" }
+    }
+    return parent
   }
   func stop() {
     recoveryTimeout?.cancel()
@@ -376,6 +511,7 @@ struct Console: UIViewRepresentable {
   func next() {
     guard !occupied, owner?.ready == true else { return }
     if !downloads.isEmpty {
+      if retryPath == nil { retryBatch = batch }
       download(downloads.removeFirst())
     } else if !uploads.isEmpty {
       send(uploads.removeFirst())
@@ -383,6 +519,8 @@ struct Console: UIViewRepresentable {
   }
   func cancel() {
     retry = .browse
+    retryBatch = nil
+    retryPath = nil
     paused = false
     downloads = []
     uploads = []
@@ -390,9 +528,8 @@ struct Console: UIViewRepresentable {
     stop()
   }
   func begin(_ name: String, _ length: UInt64, _ up: Bool) throws {
-    guard !busy, !name.isEmpty, ![".", ".."].contains(name), !name.contains("/"),
-      !name.contains("\\"), !name.contains("\0")
-    else { throw Failure("文件名无效或已有传输") }
+    guard !busy else { throw Failure("已有传输") }
+    if let error = Self.nameError(name, windows: up && separator == "\\") { throw Failure(error) }
     serial += 1
     job = serial
     upload = up
@@ -404,6 +541,7 @@ struct Console: UIViewRepresentable {
     saved = nil
   }
   func download(_ entry: Hbb_FileEntry) {
+    guard !busy else { return }
     do {
       try begin(entry.name, entry.size, false)
       activeDownload = entry
@@ -416,16 +554,16 @@ struct Console: UIViewRepresentable {
       action(
         .with {
           $0.send.id = job
-          $0.send.path = child(entry.name)
+          $0.send.path = child(entry.name, in: transferPath)
         })
     } catch {
-      notice = error.localizedDescription
-      stop()
+      failed(error.localizedDescription, source: .download(entry))
     }
   }
   func send(_ url: URL) {
+    guard !busy else { return }
     do { try begin(url.lastPathComponent, 0, true) } catch {
-      notice = error.localizedDescription
+      failed(error.localizedDescription, source: .upload(url))
       return
     }
     activeUpload = url
@@ -447,7 +585,7 @@ struct Console: UIViewRepresentable {
         }
         size = UInt64(length)
         modified = UInt64(max(0, (attrs.contentModificationDate ?? Date()).timeIntervalSince1970))
-        resumeKey = "upload." + Self.digest(scope + "\0" + child(filename))
+        resumeKey = "upload." + Self.digest(scope + "\0" + child(filename, in: transferPath))
         matching = UserDefaults.standard.string(forKey: resumeKey) == hash
         UserDefaults.standard.set(hash, forKey: resumeKey)
         file = try FileHandle(forReadingFrom: copy)
@@ -460,7 +598,7 @@ struct Console: UIViewRepresentable {
         action(
           .with {
             $0.receive.id = id
-            $0.receive.path = directory.path
+            $0.receive.path = transferPath
             $0.receive.files = [entry]
             $0.receive.totalSize = size
           })
@@ -474,16 +612,14 @@ struct Console: UIViewRepresentable {
       } catch {
         try? FileManager.default.removeItem(at: copy)
         if !Task.isCancelled && id == job {
-          notice = error.localizedDescription
-          cancel()
+          failed(error.localizedDescription)
         }
       }
     }
   }
   func confirm(_ start: UInt32 = 0) {
     do { try file?.seek(toOffset: UInt64(start)) } catch {
-      notice = error.localizedDescription
-      cancel()
+      failed(error.localizedDescription, cancelRemote: true)
       return
     }
     progress = UInt64(start)
@@ -506,8 +642,7 @@ struct Console: UIViewRepresentable {
           try Task.checkCancellation()
           let block: Data
           do { block = try file.read(upToCount: 65536) ?? Data() } catch {
-            notice = error.localizedDescription
-            cancel()
+            failed(error.localizedDescription, cancelRemote: true)
             return
           }
           try await owner.wire.send(
@@ -534,6 +669,8 @@ struct Console: UIViewRepresentable {
     if case .sendConfirm(let c) = msg.fileAction.union, busy, upload, c.id == job {
       if c.skip {
         notice = "已跳过"
+        retryBatch = nil
+        retryPath = nil
         stop()
         next()
       } else {
@@ -545,11 +682,9 @@ struct Console: UIViewRepresentable {
     case .dir(let d) where d.id == 0: try receiveDirectory(d)
     case .error(let e):
       notice = e.error
+      if e.id == 0 { reveal = nil }
       if recovering { throw Failure(e.error) }
-      if busy, e.id == job {
-        stop()
-        next()
-      }
+      if busy, e.id == job { failed(e.error) }
     case .digest(let d) where busy && d.id == job:
       if upload {
         if matching, d.isIdentical, d.fileNum == 0, d.lastModified == modified, d.fileSize == size,
@@ -560,7 +695,10 @@ struct Console: UIViewRepresentable {
         overwrite = true
       } else {
         size = d.fileSize
-        try restore(d)
+        do { try restore(d) } catch {
+          failed(error.localizedDescription, cancelRemote: true)
+          return
+        }
         confirmDownload()
       }
     case .block(let b) where busy && !upload && b.id == job:
@@ -568,25 +706,41 @@ struct Console: UIViewRepresentable {
       guard b.fileNum == 0, progress <= size, UInt64(bytes.count) <= size - progress else {
         throw Failure("文件大小不匹配")
       }
-      try file?.write(contentsOf: bytes)
+      do { try file?.write(contentsOf: bytes) } catch {
+        failed(error.localizedDescription, cancelRemote: true)
+        return
+      }
       progress += UInt64(bytes.count)
     case .done(let d):
       if busy, d.id == job {
         if !upload {
           guard progress == size else { throw Failure("文件接收不完整") }
-          try file?.close()
-          file = nil
-          guard let source = temp else { throw Failure("下载临时文件不可用") }
-          let folder = URL.documentsDirectory.appending(path: "Downloads").appending(
-            path: source.deletingLastPathComponent().lastPathComponent)
-          try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-          let final = folder.appending(path: filename)
-          try FileManager.default.moveItem(at: source, to: final)
-          saved = final
-          temp = nil
+          do {
+            try file?.close()
+            file = nil
+            guard let source = temp else { throw Failure("下载临时文件不可用") }
+            let folder = URL.documentsDirectory.appending(path: "Downloads").appending(
+              path: source.deletingLastPathComponent().lastPathComponent)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let final = folder.appending(path: filename)
+            try FileManager.default.moveItem(at: source, to: final)
+            saved = final
+            temp = nil
+          } catch {
+            failed(error.localizedDescription)
+            return
+          }
         }
         if upload { UserDefaults.standard.removeObject(forKey: resumeKey) }
         record()
+        if upload {
+          sentCount += 1
+        } else {
+          receivedCount += 1
+          if let batch, retryBatch == batch { batchSaved += 1 }
+        }
+        retryBatch = nil
+        retryPath = nil
         notice = upload ? "已上传" : "下载完成，可分享或存储到文件"
         stop()
       }
@@ -612,6 +766,14 @@ struct TransferRecord: Codable, Identifiable {
   let size: UInt64
   let date: Date
   let folder: String?
+  var location: String { upload ? path : "Downloads" }
+  func matches(_ query: String) -> Bool {
+    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(
+      of: "\\", with: "/")
+    let dir = location.replacingOccurrences(of: "\\", with: "/")
+    let full = dir + (dir.isEmpty || dir.hasSuffix("/") ? "" : "/") + name
+    return needle.isEmpty || full.lowercased().contains(needle.lowercased())
+  }
   var url: URL? {
     guard let folder, UUID(uuidString: folder) != nil, !name.contains("/"), name != ".",
       name != ".."
@@ -637,7 +799,7 @@ extension Files {
   func record() {
     history.insert(
       TransferRecord(
-        id: UUID(), name: filename, path: directory.path, upload: upload, size: size, date: Date(),
+        id: UUID(), name: filename, path: transferPath, upload: upload, size: size, date: Date(),
         folder: saved?.deletingLastPathComponent().lastPathComponent), at: 0)
     history = Array(history.prefix(100))
     persist()
@@ -651,7 +813,8 @@ extension Files {
       path: "MeetDeskParts")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     let key = Self.digest(
-      [scope, child(filename), String(size), String(digest.lastModified)].joined(separator: "\0"))
+      [scope, child(filename, in: transferPath), String(size), String(digest.lastModified)].joined(
+        separator: "\0"))
     let slot = folder.appending(path: key)
     checkpoint = slot
     guard

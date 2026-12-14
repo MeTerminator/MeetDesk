@@ -1,5 +1,6 @@
 import GameController
 import PhotosUI
+import QuickLook
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -614,6 +615,11 @@ struct Browser: View {
   @State var loading = false
   @State var confirmExit = false
   func leave() { if let exit { exit() } else { dismiss() } }
+  func enterPath() {
+    let target = Files.enteredDirectory(path, windows: files.separator == "\\")
+    path = target
+    go(target)
+  }
   func go(_ target: String) {
     if target != files.directory.path {
       files.past.append(files.directory.path)
@@ -622,13 +628,13 @@ struct Browser: View {
     files.list(target)
   }
   func download() {
-    files.downloads = files.directory.entries.filter {
+    let entries = files.directory.entries.filter {
       files.selected.contains($0.name) && !folder($0)
     }
     files.selected = []
     selectedOnly = false
     files.selecting = false
-    files.next()
+    files.enqueueDownloads(entries)
   }
   func item(_ title: String, _ asset: String) -> some View {
     VStack(spacing: 8) {
@@ -702,7 +708,7 @@ struct Browser: View {
   var navigation: some View {
     VStack(spacing: 1) {
       TextField("电脑接收目录", text: $path).textInputAutocapitalization(.never).autocorrectionDisabled()
-        .mdField().onSubmit { go(path) }
+        .mdField().onSubmit { enterPath() }
       HStack(spacing: 1) {
         Button {
           if let old = files.past.popLast() {
@@ -721,14 +727,12 @@ struct Browser: View {
           Text("前进").mdButton()
         }
         Button {
-          go(path)
+          enterPath()
         } label: {
           Text("前往").mdButton()
         }
         Button {
-          files.past.append(files.directory.path)
-          files.future = []
-          files.parent()
+          go(Files.parentDirectory(files.directory.path, windows: files.separator == "\\"))
         } label: {
           Text("上级").mdButton()
         }
@@ -823,48 +827,58 @@ struct Browser: View {
     }
   }
   var directory: some View {
-    ScrollView {
-      LazyVStack(spacing: 0) {
-        ForEach(indexes, id: \.self) { i in
-          let e = files.directory.entries[i]
-          HStack {
-            Button {
-              if folder(e) {
-                go(files.child(e.name))
-              } else if files.selecting {
-                toggle(e)
-              } else {
-                files.download(e)
-              }
-            } label: {
-              HStack(spacing: 12) {
-                Image(
-                  systemName: folder(e)
-                    ? "folder.fill"
-                    : files.selecting
-                      ? (files.selected.contains(e.name) ? "checkmark.square.fill" : "square")
-                      : "arrow.down.to.line"
-                ).foregroundStyle(Color.muted)
-                VStack(alignment: .leading, spacing: 3) {
-                  Text(e.name).font(.system(size: 16))
-                  if !folder(e) {
-                    Text(
-                      "\(ByteCountFormatter.string(fromByteCount:Int64(clamping:e.size),countStyle:.file)) · 点按保存到手机下载目录"
-                    ).font(.system(size: 13)).foregroundStyle(Color.muted)
-                  }
+    ScrollViewReader { proxy in
+      ScrollView {
+        LazyVStack(spacing: 0) {
+          ForEach(indexes, id: \.self) { i in
+            let e = files.directory.entries[i]
+            HStack {
+              Button {
+                if folder(e) {
+                  go(files.child(e.name))
+                } else if files.selecting {
+                  toggle(e)
+                } else {
+                  files.download(e)
                 }
-              }.frame(maxWidth: .infinity, minHeight: 58, alignment: .leading).contentShape(
-                Rectangle())
-            }.contextMenu { actions(e) }
-            Menu {
-              actions(e)
-            } label: {
-              icon("device_tool_more", 24, .muted).frame(width: 44, height: 44)
-            }
-          }.padding(.horizontal, 10)
+              } label: {
+                HStack(spacing: 12) {
+                  Image(
+                    systemName: folder(e)
+                      ? "folder.fill"
+                      : files.selecting
+                        ? (files.selected.contains(e.name) ? "checkmark.square.fill" : "square")
+                        : "arrow.down.to.line"
+                  ).foregroundStyle(Color.muted)
+                  VStack(alignment: .leading, spacing: 3) {
+                    Text(e.name).font(.system(size: 16))
+                    if !folder(e) {
+                      Text(
+                        "\(ByteCountFormatter.string(fromByteCount:Int64(clamping:e.size),countStyle:.file)) · 点按保存到手机下载目录"
+                      ).font(.system(size: 13)).foregroundStyle(Color.muted)
+                    }
+                  }
+                }.frame(maxWidth: .infinity, minHeight: 58, alignment: .leading).contentShape(
+                  Rectangle())
+              }.contextMenu { actions(e) }
+              Menu {
+                actions(e)
+              } label: {
+                icon("device_tool_more", 24, .muted).frame(width: 44, height: 44)
+              }
+            }.padding(.horizontal, 10)
+              .background(files.highlighted == e.name ? Color.accentMD.opacity(0.14) : Color.clear)
+              .id(i)
+          }
         }
-      }
-    }.disabled(files.occupied)
+      }.disabled(files.occupied)
+        .onChange(of: files.highlighted, initial: true) {
+          guard let name = files.highlighted,
+            let i = files.directory.entries.firstIndex(where: { $0.name == name })
+          else { return }
+          proxy.scrollTo(i, anchor: .center)
+        }
+    }
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
@@ -892,6 +906,9 @@ struct Browser: View {
       if loading { ProgressView("正在准备照片或视频") }
       if !files.notice.isEmpty { Text(files.notice).font(.footnote) }
       if let url = files.saved { ShareLink("存储到文件或分享", item: url) }
+      if !files.failures.isEmpty {
+        Button("本次连接失败的文件 · \(files.failures.count)") { queue = true }
+      }
       if files.recovering {
         ProgressView("正在核对原目录")
       } else if files.occupied {
@@ -921,6 +938,15 @@ struct Browser: View {
       .onChange(of: files.directory.path, initial: true) {
         selectedOnly = false
         path = files.directory.path
+      }
+      .onChange(of: files.reveal?.id) {
+        if files.reveal != nil {
+          query = ""
+          filter = false
+          selectedOnly = false
+          queue = false
+          records = false
+        }
       }
       .onChange(of: media) { _, items in
         guard !items.isEmpty else { return }
@@ -959,14 +985,11 @@ struct Browser: View {
           files.next()
         }
       }
-      .alert("覆盖远端同名文件？", isPresented: $files.overwrite) {
-        if files.offset > 0 { Button("从 \(files.offset) 字节继续") { files.confirm(files.offset) } }
-        Button("从头覆盖", role: .destructive) { files.confirm() }
-        Button("取消", role: .cancel) { files.cancel() }
-      }
+      .overwritePrompt(files, enabled: !queue)
       .alert(entry == nil ? "新建目录" : "重命名", isPresented: $editing) {
         TextField("名称", text: $name)
         Button("确定") {
+          guard name != entry?.name else { return }
           files.serial += 1
           if let entry {
             files.action(
@@ -982,8 +1005,10 @@ struct Browser: View {
                 $0.create.path = files.child(name)
               })
           }
-        }.disabled(["", ".", ".."].contains(name) || name.contains("/") || name.contains("\\"))
+        }.disabled(files.editError(name, replacing: entry?.name) != nil)
         Button("取消", role: .cancel) {}
+      } message: {
+        if !name.isEmpty, let error = files.editError(name, replacing: entry?.name) { Text(error) }
       }
       .alert("删除 \(entry?.name ?? "")？", isPresented: $deleting) {
         Button("删除", role: .destructive) {
@@ -1841,29 +1866,82 @@ struct Desktop: View {
   }
 }
 
+private func fileAmount(_ bytes: UInt64) -> String {
+  if bytes < 1000 { return "\(bytes) B" }
+  return ByteCountFormatter.string(fromByteCount: Int64(clamping: bytes), countStyle: .file)
+}
+
+private struct FileRecordPage<Content: View>: View {
+  let files: Files
+  let title: String
+  @ViewBuilder var content: () -> Content
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Back()
+        Text("文件传输").font(.system(size: 22, weight: .bold))
+        Spacer()
+        Text(files.owner?.device.name ?? "").font(.system(size: 15))
+      }
+      if let route = files.owner?.route, !route.isEmpty { Text(route).font(.system(size: 14)) }
+      Text(title).font(.system(size: 20)).padding(.top, 8).padding(.bottom, 12)
+      content()
+    }.padding(.horizontal, 16).padding(.vertical, 10).pageStyle()
+  }
+}
+
 struct HistoryView: View {
+  @State private var preview: URL?
+  @State private var query = ""
   let files: Files
   var upload: Bool? = nil
-  var history: [TransferRecord] { files.history.filter { upload == nil || $0.upload == upload } }
+  var history: [TransferRecord] {
+    files.history.filter { (upload == nil || $0.upload == upload) && $0.matches(query) }
+  }
   @Environment(\.dismiss) var dismiss
   var body: some View {
-    NavigationStack {
-      List(history) { item in
-        VStack(alignment: .leading, spacing: 6) {
-          Label(item.name, systemImage: item.upload ? "arrow.up.doc" : "arrow.down.doc").font(
-            .headline)
-          Text(item.path).lineLimit(1).truncationMode(.middle)
-          Text(
-            item.date.formatted() + " · "
-              + ByteCountFormatter.string(
-                fromByteCount: Int64(clamping: item.size), countStyle: .file)
-          ).font(.caption).foregroundStyle(.secondary)
-          if let url = item.url { ShareLink(item: url) }
+    FileRecordPage(files: files, title: upload.map { $0 ? "已发送" : "已接收" } ?? "传输记录") {
+      HStack {
+        Image(systemName: "magnifyingglass")
+        TextField("按文件名或路径筛选", text: $query).autocorrectionDisabled().textInputAutocapitalization(
+          .never)
+        if !query.isEmpty { Button("清除") { query = "" }.foregroundStyle(Color.accentMD) }
+      }.padding(.horizontal, 12).frame(height: 48).tile(10)
+      ScrollView {
+        LazyVStack(spacing: 8) {
+          ForEach(history) { item in
+            VStack(alignment: .leading, spacing: 6) {
+              Label(item.name, systemImage: item.upload ? "arrow.up.doc" : "arrow.down.doc").font(
+                .headline)
+              Text((item.upload ? "电脑目录 · " : "保存位置 · ") + item.location).lineLimit(1)
+                .truncationMode(
+                  .middle)
+              Text(
+                item.date.formatted() + " · "
+                  + fileAmount(item.size)
+              ).font(.caption).foregroundStyle(.secondary)
+              if item.upload {
+                Button("定位文件") {
+                  files.locate(item)
+                  dismiss()
+                }.foregroundStyle(Color.accentMD).disabled(files.occupied || files.pendingCount > 0)
+              } else if let url = item.url {
+                HStack {
+                  Button("打开文件") { preview = url }
+                  ShareLink(item: url)
+                }.buttonStyle(.borderless)
+              } else {
+                Text("无法读取文件，请检查文件是否已移动或删除").font(.footnote)
+              }
+            }.padding(12).frame(maxWidth: .infinity, alignment: .leading).tile(12)
+          }
         }
-      }.overlay {
-        if history.isEmpty { ContentUnavailableView("暂无记录", systemImage: "clock") }
+      }.scrollDismissesKeyboard(.interactively).overlay {
+        if history.isEmpty {
+          ContentUnavailableView(query.isEmpty ? "暂无传输记录" : "没有匹配的传输记录", systemImage: "clock")
+        }
       }
-      .navigationTitle("传输记录").toolbar { Button("完成") { dismiss() } }
+      .quickLookPreview($preview)
     }
   }
 }
@@ -1881,46 +1959,131 @@ struct PickedMedia: Transferable {
   }
 }
 
+extension View {
+  @MainActor fileprivate func overwritePrompt(_ files: Files, enabled: Bool) -> some View {
+    self
+      .alert(
+        "覆盖远端同名文件？",
+        isPresented: Binding(
+          get: { enabled && files.overwrite }, set: { if enabled { files.overwrite = $0 } })
+      ) {
+        if files.offset > 0 { Button("从 \(files.offset) 字节继续") { files.confirm(files.offset) } }
+        Button("从头覆盖", role: .destructive) { files.confirm() }
+        Button("取消", role: .cancel) { files.cancel() }
+      }
+  }
+}
+
 struct TransferQueue: View {
   let files: Files
-  @Environment(\.dismiss) var dismiss
   @State var cancel = false
-  var body: some View {
-    NavigationStack {
-      VStack {
-        List {
-          if files.busy {
-            VStack(alignment: .leading) {
-              Text(files.filename)
-              Text(files.paused ? "已暂停" : files.upload ? "正在发送" : "正在接收")
-              ProgressView(value: Double(files.progress), total: Double(max(1, files.size)))
-            }
-          }
-          ForEach(files.downloads.indices, id: \.self) { i in Text(files.downloads[i].name) }
-          ForEach(files.uploads.indices, id: \.self) { i in Text(files.uploads[i].lastPathComponent)
-          }
-        }.overlay { if files.pendingCount == 0 { Text("暂无进行中的传输") } }
-        if files.pendingCount > 0 {
-          HStack {
-            Button {
-              files.pauseQueue()
-            } label: {
-              Text(files.paused ? "全部继续" : "全部暂停").mdButton()
-            }
-            Button {
-              cancel = true
-            } label: {
-              Text("全部取消").mdButton()
-            }
-          }.padding(12)
+  @State var history = false
+  @State var sent = false
+  var pausedDownload: Bool { files.paused && !files.busy && !files.downloads.isEmpty }
+  var current: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(files.filename).font(.system(size: 17)).foregroundStyle(Color.ink).lineLimit(1)
+        .truncationMode(.middle)
+      let state = files.paused ? "已暂停" : files.upload ? "正在发送" : "正在接收"
+      if files.size > 0 {
+        let ratio = min(1, Double(files.progress) / Double(files.size))
+        ProgressView(value: ratio)
+        Text(
+          "\(state) · \(fileAmount(files.progress)) / \(fileAmount(files.size)) · \(Int((100 * ratio).rounded()))%"
+        )
+      } else {
+        if !files.paused { ProgressView() }
+        Text("\(state) · \(fileAmount(files.progress))")
+      }
+      if pausedDownload {
+        Text(files.progress > 0 ? "继续时核对文件并续传" : "继续时重新传输此文件")
+      }
+      if files.progress > 0 {
+        Text(files.upload ? "断线后，在同一远端目录重新选择原文件，可从主机保留的位置继续发送。" : "断线后，重新连接此设备并下载同一文件可继续传输。")
+          .font(.footnote).foregroundStyle(.secondary)
+      }
+    }.font(.system(size: 14)).foregroundStyle(Color.muted).frame(
+      maxWidth: .infinity, alignment: .leading
+    ).padding(.horizontal, 16).padding(.vertical, 12).tile(12)
+  }
+  var queueRows: some View {
+    ScrollView {
+      LazyVStack(alignment: .leading, spacing: 16) {
+        if files.busy || pausedDownload { current } else if files.paused { Text("队列已暂停") }
+        ForEach(Array(files.downloads.dropFirst(pausedDownload ? 1 : 0).enumerated()), id: \.offset)
+        {
+          _, entry in
+          Text("等待接收 · " + entry.name)
         }
-      }.navigationTitle("传输队列").navigationBarTitleDisplayMode(.inline).toolbar {
-        Button("收起") { dismiss() }
+        ForEach(Array(files.uploads.enumerated()), id: \.offset) { _, url in
+          Text("等待发送 · " + url.lastPathComponent)
+        }
+        if files.batchTotal > 0 {
+          let complete = files.batchSaved == files.batchTotal
+          Text((complete ? "下载完成 · " : "") + "本批已保存 \(files.batchSaved) / \(files.batchTotal) 项")
+        }
+        if files.receivedCount > files.batchSaved { Text("本次已接收 \(files.receivedCount) 项") }
+        if files.sentCount > 0 { Text("本次已发送 \(files.sentCount) 项") }
+        if !files.failures.isEmpty {
+          Group {
+            Text("本次连接失败的文件 · \(files.failures.count)")
+            ForEach(files.failures) { item in
+              Button {
+                files.retryFailed(item)
+              } label: {
+                VStack(alignment: .leading) {
+                  Text(item.source.retryTitle + " · " + item.source.name)
+                  Text(item.path).lineLimit(1).truncationMode(.middle)
+                  Text(item.reason).font(.footnote).foregroundStyle(.secondary)
+                }
+                .padding(12).frame(maxWidth: .infinity, alignment: .leading).tile(10)
+                .foregroundStyle(Color.accentMD)
+              }.disabled(files.pendingCount > 0 || files.occupied)
+            }
+          }
+        } else if files.pendingCount == 0 && files.sentCount == 0 && files.receivedCount == 0 {
+          Text("暂无进行中的传输")
+        }
+      }.font(.system(size: 16))
+    }
+  }
+  var body: some View {
+    FileRecordPage(files: files, title: "传输队列") {
+      queueRows
+      if files.pendingCount == 0 {
+        HStack {
+          ForEach([true, false], id: \.self) { upload in
+            if files.history.contains(where: { $0.upload == upload }) {
+              Button {
+                sent = upload
+                history = true
+              } label: {
+                Text(upload ? "查看已发送文件" : "查看已接收文件").mdButton()
+              }
+            }
+          }
+        }
       }
-      .alert("取消当前文件及队列中所有待传文件？", isPresented: $cancel) {
-        Button("全部取消", role: .destructive) { files.cancel() }
-        Button("返回", role: .cancel) {}
+      if files.pendingCount > 0 {
+        HStack {
+          Button {
+            files.pauseQueue()
+          } label: {
+            Text(files.paused ? "全部继续" : "全部暂停").mdButton()
+          }
+          Button {
+            cancel = true
+          } label: {
+            Text("全部取消").mdButton()
+          }
+        }
       }
+    }
+    .sheet(isPresented: $history) { HistoryView(files: files, upload: sent) }
+    .overwritePrompt(files, enabled: true)
+    .alert("取消当前文件及队列中所有待传文件？", isPresented: $cancel) {
+      Button("全部取消", role: .destructive) { files.cancel() }
+      Button("返回", role: .cancel) {}
     }
   }
 }

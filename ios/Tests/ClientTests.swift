@@ -507,3 +507,109 @@ extension ClientTests {
     XCTAssertFalse(retry.busy)
   }
 }
+
+extension ClientTests {
+  @MainActor func testExplorerPathNavigation() async {
+    XCTAssertEqual(Files.enteredDirectory("  \"C:\\My Docs\"  ", windows: true), "C:\\My Docs")
+    XCTAssertEqual(Files.enteredDirectory("\"/tmp\"", windows: false), "\"/tmp\"")
+    XCTAssertEqual(Files.parentDirectory("C:/one/two//", windows: true), "C:\\one")
+    XCTAssertEqual(Files.parentDirectory("C:\\one", windows: true), "C:\\")
+    XCTAssertEqual(Files.parentDirectory("C:\\", windows: true), "/")
+    XCTAssertEqual(Files.parentDirectory("\\\\host\\share\\", windows: true), "/")
+    XCTAssertEqual(Files.parentDirectory("\\\\host\\share\\dir", windows: true), "\\\\host\\share")
+    XCTAssertEqual(Files.parentDirectory("/one/two///", windows: false), "/one")
+    XCTAssertEqual(Files.parentDirectory("/", windows: false), "/")
+  }
+  @MainActor func testFailedDownloadRetryUsesOriginalDirectory() async throws {
+    let files = Files()
+    files.directory.path = "/original"
+    let entry = Hbb_FileEntry.with {
+      $0.name = "item.txt"
+      $0.entryType = .file
+    }
+    files.download(entry)
+    let oldJob = files.job
+    try files.handle(
+      .with {
+        $0.fileResponse.error.id = oldJob
+        $0.fileResponse.error.error = "failed"
+      })
+    XCTAssertFalse(files.busy)
+    let failure = try XCTUnwrap(files.failures.first)
+    XCTAssertEqual(failure.reason, "failed")
+    files.directory.path = "/elsewhere"
+    files.retryFailed(failure)
+    XCTAssertTrue(files.busy)
+    XCTAssertEqual(files.transferPath, "/original")
+    XCTAssertEqual(files.activeDownload, entry)
+    XCTAssertTrue(files.failures.isEmpty)
+    try files.handle(.with { $0.fileResponse.error.id = oldJob })
+    XCTAssertTrue(files.busy)
+    files.interrupt()
+    let again = Files()
+    again.reconnect(from: files, choice: .downloads)
+    XCTAssertEqual(again.initial, "/original")
+    files.cancel()
+    XCTAssertEqual(files.transferPath, "/elsewhere")
+  }
+  @MainActor func testInvalidUploadKeepsRemainingFiles() async throws {
+    let files = Files()
+    let remaining = URL.temporaryDirectory.appending(path: "remaining")
+    files.uploads = [remaining]
+    let missing = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    files.send(missing)
+    await files.preparing?.value
+    XCTAssertFalse(files.busy)
+    XCTAssertEqual(files.uploads, [remaining])
+    let failure = try XCTUnwrap(files.failures.first)
+    XCTAssertEqual(failure.source.name, missing.lastPathComponent)
+    files.retryFailed(failure)
+    XCTAssertEqual(files.failures.count, 1)
+    files.cancel()
+    files.retryFailed(failure)
+    XCTAssertEqual(files.activeUpload, missing)
+    files.cancel()
+  }
+  @MainActor func testLocateSentFileChecksDirectory() async throws {
+    let f = Files()
+    f.directory.path = "/before"
+    let item = TransferRecord(
+      id: UUID(), name: ".hidden", path: "/after", upload: true, size: 1, date: Date(), folder: nil)
+    f.locate(item)
+    XCTAssertTrue(f.browsing)
+    XCTAssertEqual(f.past, ["/before"])
+    var d = Hbb_FileDirectory.with {
+      $0.path = "/other"
+      $0.entries = [.with { $0.name = item.name }]
+    }
+    try f.receiveDirectory(d)
+    XCTAssertNil(f.highlighted)
+    f.locate(item)
+    d.path = item.path
+    try f.receiveDirectory(d)
+    XCTAssertEqual(f.highlighted, item.name)
+    XCTAssertNil(f.reveal)
+  }
+}
+
+extension ClientTests {
+  @MainActor func testRemoteNamesAndHistorySearch() async {
+    for bad in ["NUL", "cOn .txt", "LPT².txt", "COM1", "?", "a.", "a ", "a:b", "a\n"] {
+      XCTAssertNotNil(Files.nameError(bad, windows: true))
+      XCTAssertNil(Files.nameError(bad, windows: false))
+    }
+    for valid in ["COM10", ".hidden", "试用.txt", "console"] {
+      XCTAssertNil(Files.nameError(valid, windows: true))
+    }
+    let f = Files()
+    f.directory.entries = [.with { $0.name = "report" }]
+    XCTAssertNotNil(f.editError("report", replacing: nil))
+    XCTAssertNil(f.editError("report", replacing: "report"))
+    let sent = TransferRecord(
+      id: UUID(), name: "Report.md", path: "D:\\Docs\\", upload: true, size: 2, date: Date(),
+      folder: nil)
+    XCTAssertTrue(sent.matches("docs/report"))
+    XCTAssertTrue(sent.matches("D:\\DOCS"))
+    XCTAssertFalse(sent.matches("other"))
+  }
+}
