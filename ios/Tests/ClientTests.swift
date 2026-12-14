@@ -2,6 +2,7 @@ import CryptoKit
 import GameController
 import ImageIO
 import Network
+import Observation
 import UniformTypeIdentifiers
 import XCTest
 import os
@@ -1809,6 +1810,105 @@ extension ClientTests {
     XCTAssertEqual(files.activeUpload, missing)
     files.cancel()
   }
+  @MainActor func testSimultaneousFileSessionsShareHistoryOnlyForSameHost() throws {
+    let account = try Account("https://localhost", ca: nil)
+    func connection(_ id: String) -> Session {
+      let device = Device(id: id, name: "fixture", platform: "windows", arch: "x64", online: true, sharing: true)
+      let s = Session(account, device, .files, false)
+      s.files.start(s)
+      return s
+    }
+    let id = UUID().uuidString
+    let first = connection(id), second = connection(id), other = connection(UUID().uuidString)
+    let key = "history." + first.files.scope
+    defer {
+      first.finish()
+      second.finish()
+      other.finish()
+      UserDefaults.standard.removeObject(forKey: key)
+    }
+    let changed = OSAllocatedUnfairLock(initialState: false)
+    withObservationTracking {
+      XCTAssertTrue(second.files.history.isEmpty)
+    } onChange: {
+      changed.withLock { $0 = true }
+    }
+    first.files.filename = "first.txt"
+    first.files.directory.path = "C:\reports"
+    first.files.upload = true
+    first.files.record()
+    XCTAssertTrue(changed.withLock { $0 })
+    XCTAssertEqual(second.files.history.first?.name, "first.txt")
+    second.files.filename = "second.txt"
+    second.files.record()
+    XCTAssertEqual(first.files.history.map(\.name), ["second.txt", "first.txt"])
+    XCTAssertEqual(first.files.history.map(\.upload), [false, true])
+    XCTAssertEqual(first.files.sentCount, 0)
+    XCTAssertTrue(other.files.history.isEmpty)
+    let data = try XCTUnwrap(UserDefaults.standard.data(forKey: key))
+    let stored = try JSONDecoder().decode([TransferRecord].self, from: data)
+    XCTAssertEqual(stored.map(\.id), first.files.history.map(\.id))
+  }
+
+  @MainActor func testHistoryLimitDoesNotRemoveLocalDownload() throws {
+    let folder = URL.documentsDirectory.appending(path: "Downloads").appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let file = folder.appending(path: "retained.txt")
+    let contents = Data("kept".utf8)
+    try contents.write(to: file)
+    let history = TransferHistory()
+    history.prepend(TransferRecord(id: UUID(), name: file.lastPathComponent, path: "/test",
+      upload: false, size: 4, date: Date(), folder: folder.lastPathComponent))
+    XCTAssertEqual(history.records.first?.url?.path, file.path)
+    for n in 1...101 {
+      history.prepend(TransferRecord(id: UUID(), name: String(n), path: "/test",
+        upload: true, size: 0, date: Date(), folder: nil))
+    }
+    XCTAssertEqual(history.records.count, 100)
+    XCTAssertEqual(history.records.first?.name, "101")
+    XCTAssertEqual(history.records.last?.name, "2")
+    XCTAssertEqual(try Data(contentsOf: file), contents)
+  }
+
+  @MainActor func testSingleDownloadAfterBatchKeepsIndependentProgress() throws {
+    let owner = try padSession(.files)
+    owner.ready = true
+    defer { owner.finish() }
+    let f = owner.files
+    f.owner = owner
+    f.directory.path = "/test"
+    let entry = Hbb_FileEntry.with { $0.name = UUID().uuidString; $0.entryType = .file }
+    func complete() throws {
+      try f.handle(.with { $0.fileResponse.done.id = f.job })
+      let saved = try XCTUnwrap(f.saved)
+      try FileManager.default.removeItem(at: saved.deletingLastPathComponent())
+      try f.receiveDirectory(.with { $0.path = "/test" })
+    }
+    XCTAssertNil(f.directoryTransferTitle)
+    f.enqueueDownloads([entry])
+    XCTAssertEqual(f.directoryTransferTitle, "本批已保存 0 / 1 项 · 查看传输")
+    f.pauseQueue()
+    f.pauseQueue()
+    try complete()
+    XCTAssertEqual(f.directoryTransferTitle, "本批已保存 1 / 1 项 · 查看传输")
+    f.download(entry)
+    XCTAssertEqual(f.directoryTransferTitle, "传输中 · 1 · 查看传输")
+    f.pauseQueue()
+    XCTAssertEqual(f.directoryTransferTitle, "已暂停 · 查看传输")
+    f.pauseQueue()
+    try complete()
+    XCTAssertEqual(f.batchSaved, 1)
+    XCTAssertEqual(f.directoryTransferTitle, "本次已接收 2 项 · 查看传输")
+    f.download(entry)
+    try f.handle(.with {
+      $0.fileResponse.error.id = f.job
+      $0.fileResponse.error.error = "文件已移动"
+    })
+    XCTAssertEqual(f.queueTitle, "传输中 · 0 · 失败 1")
+    XCTAssertEqual(f.directoryTransferTitle, "本次已接收 2 项 · 失败 1 · 查看传输")
+  }
+
   @MainActor func testHistoryReturnRestoresFilteredQueueAndDirectory() throws {
     let f = Files()
     f.browsing = true

@@ -885,7 +885,7 @@ struct Browser: View {
         Text("传输记录").font(.system(size: 17)).frame(maxWidth: .infinity, alignment: .leading)
           .padding(.top, 18)
         VStack(spacing: 1) {
-          record("传输中 · \(files.pendingCount)") {
+          record(files.queueTitle) {
             queue = true
           }
           record("已接收 · \(files.history.filter{!$0.upload}.count)") {
@@ -1242,16 +1242,15 @@ struct Browser: View {
         if loading { ProgressView("正在准备照片或视频") }
         if !files.notice.isEmpty { Text(files.notice).font(.footnote) }
         if let url = files.saved { ShareLink("存储到文件或分享", item: url) }
-        if !files.failures.isEmpty {
-          Button("本次连接失败的文件 · \(files.failures.count)") { queue = true }
-        }
         if files.recovering {
           ProgressView("正在核对原目录")
         } else if files.occupied {
           HStack {
             ProgressView(value: Double(files.progress), total: Double(max(1, files.size)))
             Text("\(Int(Double(files.progress)/Double(max(1,files.size))*100))%")
-            Button(files.paused ? "已暂停" : "查看传输") { queue = true }
+            if !files.browsing || files.directoryTransferTitle == nil || details {
+              Button(files.paused ? "已暂停" : "查看传输") { queue = true }
+            }
           }
         }
       }
@@ -1259,6 +1258,13 @@ struct Browser: View {
         entryPage(entry)
       } else if files.browsing {
         if !compactSearch { navigation.disabled(loading) }
+        if !compactSearch && !compactPath {
+          if let status = files.directoryTransferTitle {
+            Button { queue = true } label: { Text(status).mdButton() }
+          } else if !files.failures.isEmpty && !files.occupied {
+            Button { queue = true } label: { Text(files.queueTitle + " · 查看传输").mdButton() }
+          }
+        }
         let layout = compactSearch ? AnyLayout(HStackLayout()) : AnyLayout(VStackLayout())
         layout {
           if filter { searchBar }
@@ -2812,8 +2818,8 @@ struct TransferQueue: View {
           Text("等待发送 · " + url.lastPathComponent)
         }
         if files.batchTotal > 0 {
-          let complete = files.batchSaved == files.batchTotal
-          Text((complete ? "下载完成 · " : "") + "本批已保存 \(files.batchSaved) / \(files.batchTotal) 项")
+          let complete = files.pendingCount == 0 && files.batchSaved == files.batchTotal
+          Text((complete ? "下载完成 · " : "") + files.batchSummary)
         }
         if files.receivedCount > files.batchSaved { Text("本次已接收 \(files.receivedCount) 项") }
         if files.sentCount > 0 { Text("本次已发送 \(files.sentCount) 项") }

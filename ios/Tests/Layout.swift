@@ -347,7 +347,11 @@ final class Layout: XCTestCase {
     session.peer.platform = "Windows"
     try await capture("file-drives", Browser(files: drives))
     session.peer.platform = "android"
-    let transfers = Files()
+    let transfers = Files(history: [
+      TransferRecord(
+        id: UUID(), name: "test.txt", path: "/test", upload: true, size: 3, date: Date(),
+        folder: nil)
+    ])
     transfers.directory = session.files.directory
     transfers.directory.entries.append(
       .with {
@@ -362,17 +366,15 @@ final class Layout: XCTestCase {
       DownloadReview(
         files: transfers, single: transfers.directory.entries[0], localName: "test.txt", started: {}
       ))
-    transfers.history = [
-      TransferRecord(
-        id: UUID(), name: "test.txt", path: "/test", upload: true, size: 3, date: Date(),
-        folder: nil)
-    ]
     transfers.download(transfers.directory.entries[0])
     try transfers.handle(
       .with {
         $0.fileResponse.error.id = transfers.job
         $0.fileResponse.error.error = "文件已移动"
       })
+    try await capture("file-queue-count", Browser(files: transfers))
+    transfers.browsing = true
+    try await capture("file-directory-count", Browser(files: transfers))
     try await capture("file-retry", TransferQueue(files: transfers))
     try await capture("file-sent", HistoryView(files: transfers, upload: true))
     transfers.retryFailed(try XCTUnwrap(transfers.failures.first))
@@ -471,12 +473,11 @@ final class Layout: XCTestCase {
   @MainActor func testSentHistoryRestoresScrollAfterLocate() async throws {
     let window = UIWindow(
       windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene))
-    let files = Files()
-    files.directory.path = "/origin"
-    files.history = (1...48).map { n in
+    let files = Files(history: (1...48).map { n in
       TransferRecord(id: UUID(), name: "demo-\(n).txt", path: "/target", upload: true,
         size: 1024, date: Date(), folder: nil)
-    }
+    })
+    files.directory.path = "/origin"
     func list(_ view: UIView) -> UIScrollView? {
       if let scroll = view as? UIScrollView, scroll.contentSize.height > 2000 { return scroll }
       for child in view.subviews { if let scroll = list(child) { return scroll } }

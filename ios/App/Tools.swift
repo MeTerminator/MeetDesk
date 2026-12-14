@@ -498,6 +498,37 @@ struct UploadVersion {
   }
 }
 
+// Active file sessions for one host share the same observable list. Weak values
+// let the last closed session release the records and their security bookmarks.
+@MainActor @Observable final class TransferHistory {
+  private static let active = NSMapTable<NSString, TransferHistory>.strongToWeakObjects()
+  private let key: String?
+  private(set) var records: [TransferRecord]
+
+  init(records: [TransferRecord] = [], key: String? = nil) {
+    self.records = records
+    self.key = key
+  }
+
+  static func shared(scope: String) -> TransferHistory {
+    let key = "history." + scope
+    if let current = active.object(forKey: key as NSString) { return current }
+    let records = UserDefaults.standard.data(forKey: key).flatMap {
+      try? JSONDecoder().decode([TransferRecord].self, from: $0)
+    } ?? []
+    let history = TransferHistory(records: records, key: key)
+    active.setObject(history, forKey: key as NSString)
+    return history
+  }
+
+  func prepend(_ record: TransferRecord) {
+    records = [record] + records.prefix(99)
+    if let key, let data = try? JSONEncoder().encode(records) {
+      UserDefaults.standard.set(data, forKey: key)
+    }
+  }
+}
+
 @MainActor @Observable final class Files {
   weak var owner: Session?
   var initial = ""
@@ -542,12 +573,34 @@ struct UploadVersion {
   var saving: Bool { exporting != nil }
   private var batch: UUID?
   private var retryBatch: UUID?
+  private var queuedBatch: UUID?
+  private var singleDownload = false
+  private var failureCount: String { failures.isEmpty ? "" : " · 失败 " + String(failures.count) }
+  var queueTitle: String { "传输中 · " + String(pendingCount) + failureCount }
+  var batchSummary: String { "本批已保存 \(batchSaved) / \(batchTotal) 项" }
+  var directoryTransferTitle: String? {
+    let status: String
+    if singleDownload {
+      if pendingCount > 0 {
+        status = paused ? "已暂停" : "传输中 · " + String(pendingCount)
+      } else {
+        status = "本次已接收 \(receivedCount) 项" + failureCount
+      }
+    } else if batchTotal > 0 {
+      status = batchSummary
+    } else {
+      return nil
+    }
+    return status + " · 查看传输"
+  }
   var batchTotal = 0
   var batchSaved = 0
   func enqueueDownloads(_ entries: [Hbb_FileEntry], to target: DownloadTarget? = nil) {
     guard !occupied, pendingCount == 0, !entries.isEmpty else { return }
     destination = target
     batch = UUID()
+    queuedBatch = batch
+    singleDownload = false
     batchTotal = entries.count
     batchSaved = 0
     downloads = entries
@@ -855,6 +908,7 @@ struct UploadVersion {
     paused = true
     if busy, !upload, let entry = activeDownload {
       action(.with { $0.cancel.id = job })
+      queuedBatch = retryBatch
       downloads.insert(entry, at: 0)
       stop()
     }
@@ -864,7 +918,12 @@ struct UploadVersion {
   var job: Int32 = 0
   var checkpoint: URL?
   var filename = ""
-  var history: [TransferRecord] = []
+  private var historyStore: TransferHistory
+  var history: [TransferRecord] { historyStore.records }
+
+  init(history: [TransferRecord] = []) {
+    historyStore = TransferHistory(records: history)
+  }
   var resumeKey = ""
   private var resumeValue = ""
   private var receivedDigest = false
@@ -893,9 +952,7 @@ struct UploadVersion {
   var separator: String { owner?.peer.platform.lowercased() == "windows" ? "\\" : "/" }
   func start(_ session: Session) {
     owner = session
-    if let raw = UserDefaults.standard.data(forKey: "history." + scope) {
-      history = (try? JSONDecoder().decode([TransferRecord].self, from: raw)) ?? []
-    }
+    historyStore = TransferHistory.shared(scope: scope)
     awaitingInitialDirectory = !initial.isEmpty
     if awaitingInitialDirectory {
       recoveryTimeout = Task { [weak self] in
@@ -1020,7 +1077,8 @@ struct UploadVersion {
   func next() {
     guard !occupied, owner?.ready == true else { return }
     if !downloads.isEmpty {
-      if retryPath == nil { retryBatch = batch }
+      retryBatch = queuedBatch
+      if downloads.count == 1 { queuedBatch = nil }
       download(downloads.removeFirst())
     } else if !uploads.isEmpty {
       retryPath = uploadFolder
@@ -1063,6 +1121,7 @@ struct UploadVersion {
     destination = nil
     uploadFolder = nil
     retry = .browse
+    queuedBatch = nil
     retryBatch = nil
     retryPath = nil
     paused = false
@@ -1089,6 +1148,7 @@ struct UploadVersion {
   }
   func download(_ entry: Hbb_FileEntry) {
     guard !busy else { return }
+    singleDownload = retryBatch == nil
     do {
       try begin(entry.name, entry.size, false)
       activeDownload = entry
@@ -1417,18 +1477,13 @@ extension Files {
       ].joined(separator: "\0"))
   }
   func record(_ output: DownloadTarget.Output? = nil) {
-    history.insert(
+    historyStore.prepend(
       TransferRecord(
         id: UUID(), name: output?.url.lastPathComponent ?? filename, path: transferPath,
         upload: upload, size: size, date: Date(),
         folder: saved?.deletingLastPathComponent().lastPathComponent,
         externalFolder: output?.url.deletingLastPathComponent().lastPathComponent,
-        bookmark: output?.bookmark), at: 0)
-    history = Array(history.prefix(100))
-    persist()
-  }
-  func persist() {
-    UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: "history." + scope)
+        bookmark: output?.bookmark))
   }
   func restore(_ digest: Hbb_FileTransferDigest) throws {
     guard owner?.supportsDownloadResume == true, digest.fileNum == 0, progress == 0,
