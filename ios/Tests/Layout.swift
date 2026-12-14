@@ -469,9 +469,10 @@ final class Layout: XCTestCase {
     }
     let bound = child.tunnel.bound
     XCTAssertGreaterThan(bound, 0)
-    let tools = DesktopTools(tunnels: windows, device: device.id)
+    let flow = SessionFlow(Session(account, device, .control, false), tunnels: windows)
+    let tools = flow.tools
     tools.visible = .tunnel
-    window.rootViewController = UIHostingController(rootView: FloatingTools(tools: tools))
+    window.rootViewController = UIHostingController(rootView: FloatingTools(flow: flow, close: {}))
     try await Task.sleep(for: .milliseconds(300))
     tools.visible = nil
     try await Task.sleep(for: .milliseconds(200))

@@ -709,6 +709,67 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testTerminalCanOpenDesktopWithoutReplacingShell() throws {
+    let start = try padSession(.terminal)
+    start.preferStream = false
+    start.software = true
+    start.fps = 120
+    start.terminal.owner = start
+    start.terminal.active.insert(1)
+    let flow = SessionFlow(start)
+    defer { flow.tools.finish(); flow.current.finish() }
+    XCTAssertEqual(flow.tools.visible, .terminal)
+    XCTAssertTrue(flow.tools.terminal === start)
+    flow.showDesktop()
+    let desktop = flow.current
+    XCTAssertEqual(desktop.mode, .control)
+    XCTAssertEqual(desktop.fps, 120)
+    XCTAssertTrue(desktop.software)
+    XCTAssertFalse(desktop.preferStream)
+    XCTAssertTrue(desktop.account === start.account)
+    XCTAssertEqual(desktop.device.id, start.device.id)
+    XCTAssertNil(flow.tools.visible)
+    XCTAssertFalse(start.closed)
+    flow.tools.visible = .terminal
+    flow.showDesktop()
+    XCTAssertTrue(flow.current === desktop)
+    XCTAssertTrue(flow.leaveDesktop())
+    XCTAssertTrue(desktop.closed)
+    XCTAssertTrue(flow.current === start)
+    XCTAssertEqual(flow.tools.visible, .terminal)
+    XCTAssertFalse(start.closed || start.terminal.frozen)
+    XCTAssertEqual(start.terminal.active, [1])
+    XCTAssertFalse(flow.leaveDesktop())
+    flow.showDesktop()
+    XCTAssertFalse(flow.current === desktop)
+    XCTAssertFalse(flow.current.closed)
+  }
+
+  @MainActor func testTerminalReconnectTracksReplacementWhileDesktopIsOpen() throws {
+    let desktop = try padSession(.control)
+    let flow = SessionFlow(desktop)
+    XCTAssertFalse(flow.leaveDesktop())
+    let original = desktop.replacement(mode: .terminal)
+    flow.tools.terminal = original
+    flow.tools.visible = .terminal
+    original.finish("连接中断")
+    let resumed = original.replacement()
+    flow.reconnected(resumed)
+    XCTAssertTrue(flow.current === desktop)
+    XCTAssertTrue(flow.tools.terminal === resumed)
+    desktop.finish("连接中断")
+    flow.showDesktop()
+    XCTAssertFalse(flow.current === desktop)
+    XCTAssertTrue(flow.leaveDesktop())
+    XCTAssertTrue(flow.current === resumed)
+    resumed.finish()
+    let latest = resumed.replacement()
+    flow.reconnected(latest)
+    XCTAssertTrue(flow.current === latest && flow.tools.terminal === latest)
+    flow.tools.finish()
+    XCTAssertTrue(latest.closed)
+  }
+
   @MainActor func testDesktopToolsStayUntilDismissed() throws {
     let account = try Account("https://127.0.0.1", ca: nil)
     let device = Device(

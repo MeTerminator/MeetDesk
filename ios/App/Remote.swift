@@ -21,13 +21,52 @@ import UniformTypeIdentifiers
   }
 }
 
+// The terminal stays mounted across desktop switches, including a cancelled
+// connection. Its foreground state is independent of the desktop transport.
+@MainActor @Observable final class SessionFlow {
+  var current: Session
+  let tools: DesktopTools
+  init(_ session: Session, tunnels: TunnelSessions? = nil) {
+    current = session
+    tools = DesktopTools(tunnels: tunnels, device: session.device.id)
+    if session.mode == .terminal {
+      tools.terminal = session
+      tools.visible = .terminal
+    }
+  }
+  func showDesktop() {
+    guard tools.visible == .terminal else { return }
+    tools.terminal?.terminal.web?.endEditing(true)
+    if current.mode == .terminal || current.closed {
+      current = current.replacement(mode: .control)
+    }
+    tools.visible = nil
+  }
+  func leaveDesktop() -> Bool {
+    guard current.mode.desktop, let terminal = tools.terminal else { return false }
+    current.finish()
+    current = terminal
+    tools.visible = .terminal
+    return true
+  }
+  func reconnected(_ terminal: Session) {
+    tools.terminal = terminal
+    if current.mode == .terminal { current = terminal }
+  }
+}
+
 struct SessionView: View {
-  @State private var tools: DesktopTools
-  @State private var session: Session
+  @State private var flow: SessionFlow
+  var tools: DesktopTools { flow.tools }
+  var session: Session {
+    get { flow.current }
+    nonmutating set { flow.current = newValue }
+  }
   var hide: (() -> Void)?
   var close: (() -> Void)?
   var returnToList: (() -> Void)?
   func exit() {
+    if flow.leaveDesktop() { return }
     tools.finish()
     session.finish()
     if let close { close() } else { dismiss() }
@@ -40,9 +79,10 @@ struct SessionView: View {
     self.hide = hide
     self.close = close
 
-    _tools = State(initialValue: DesktopTools(tunnels: tunnels, device: session.device.id))
-    _session = State(initialValue: session)
-
+    _flow = State(initialValue: SessionFlow(session, tunnels: tunnels))
+  }
+  init(flow: SessionFlow) {
+    _flow = State(initialValue: flow)
   }
   func retry(toggleRelay: Bool = false, files: Files.Retry = .browse, path: String? = nil) {
     let old = session
@@ -54,9 +94,7 @@ struct SessionView: View {
   @Environment(\.dismiss) var dismiss
   @Environment(\.scenePhase) var phase
   var body: some View {
-    if session.mode == .terminal {
-      TerminalWindow(current: session, hide: hide, exit: exit)
-    } else if session.mode == .tunnel {
+    if session.mode == .tunnel {
       TunnelSetup(
         t: session.tunnel, parent: session,
         hide: { if let hide { hide() } else { dismiss() } },
@@ -72,7 +110,9 @@ struct SessionView: View {
   var regular: some View {
     NavigationStack {
       Group {
-        if let reason = session.failure, session.mode.desktop {
+        if session.mode == .terminal {
+          Color.page.ignoresSafeArea()
+        } else if let reason = session.failure, session.mode.desktop {
           RetryDesktop(
             session: session, reason: reason, tools: tools, retry: { retry() },
             leave: {
@@ -104,7 +144,7 @@ struct SessionView: View {
             Desktop(
               s: session, tools: tools, exit: exit, toggleRelay: { retry(toggleRelay: true) },
               switchRole: {
-                tools.finish()
+                tools.visible = nil
                 let old = session
                 old.finish()
                 session = old.replacement(mode: old.mode == .view ? .control : .view)
@@ -125,19 +165,19 @@ struct SessionView: View {
           }
         }
         .toolbar(
-          session.mode.desktop
+          session.mode.desktop || session.mode == .terminal
             || (session.failure == nil && session.ready) ? .hidden : .visible,
           for: .navigationBar)
     }
     .allowsHitTesting(tools.visible == nil)
     .accessibilityHidden(tools.visible != nil)
     .overlay {
-      if session.mode.desktop {
-        FloatingTools(tools: tools).environment(\.colorScheme, .light)
+      if session.mode.desktop || session.mode == .terminal {
+        FloatingTools(flow: flow, close: exit).environment(\.colorScheme, .light)
       }
     }
     .task(id: ObjectIdentifier(session)) { [session] in
-      await session.run()
+      if session.mode != .terminal { await session.run() }
     }
     .modifier(
       DesktopAwake(
@@ -148,6 +188,9 @@ struct SessionView: View {
       session.finish()
     }
     .onChange(of: phase, initial: true) { _, value in
+      // TerminalWindow owns the live shell and any pending reconnect. The
+      // containing view may initially report background before it is mounted.
+      guard session.mode != .terminal else { return }
       session.clipboardForeground = value == .active
       if value == .background && !session.inPip { session.finish("应用已进入后台") }
     }
@@ -352,13 +395,14 @@ struct TerminalWindow: View {
   @State var current: Session
   var hide: (() -> Void)?
   let exit: () -> Void
+  let reconnected: (Session) -> Void
   @State private var pending: Session?
   @State private var retryError: String?
   @Environment(\.scenePhase) private var phase
   func retry() {
     guard pending == nil else { return }
     retryError = nil
-    pending = Session(current.account, current.device, .terminal, current.forceRelay)
+    pending = current.replacement()
   }
   func cancel(_ reason: String) {
     pending?.finish()
@@ -397,6 +441,7 @@ struct TerminalWindow: View {
         .onChange(of: session.terminal.active.contains(session.terminal.selected)) { _, opened in
           if opened, session === pending {
             current = session
+            reconnected(session)
             pending = nil
           }
         }
@@ -1348,25 +1393,33 @@ struct Browser: View {
   }
 }
 struct FloatingTools: View {
-  let tools: DesktopTools
+  let flow: SessionFlow
+  let close: () -> Void
+  var tools: DesktopTools { flow.tools }
+  var standalone: Bool { flow.current.mode == .terminal }
   var body: some View {
     GeometryReader { geometry in
       let insets = geometry.safeAreaInsets
       let fullHeight = geometry.size.height + insets.top + insets.bottom
       let height = min(geometry.size.height, (fullHeight * 0.8).rounded())
       ZStack {
-        if tools.visible != nil {
+        if tools.visible != nil && !standalone {
           Color.black.opacity(0.32).ignoresSafeArea().onTapGesture { tools.visible = nil }
             .accessibilityHidden(true)
         }
         if let terminal = tools.terminal {
-          SessionView(
-            session: terminal, hide: { tools.visible = nil },
-            close: {
-              tools.terminal = nil
-              tools.visible = nil
-            }
-          ).frame(height: height).clipShape(RoundedRectangle(cornerRadius: 10))
+          TerminalWindow(
+            current: terminal, hide: flow.showDesktop,
+            exit: {
+              if standalone {
+                close()
+              } else {
+                tools.terminal = nil
+                tools.visible = nil
+              }
+            }, reconnected: flow.reconnected
+          ).frame(height: standalone ? geometry.size.height : height)
+            .clipShape(RoundedRectangle(cornerRadius: standalone ? 0 : 10))
             .opacity(tools.visible == .terminal ? 1 : 0).allowsHitTesting(
               tools.visible == .terminal
             )
@@ -1581,16 +1634,16 @@ struct Desktop: View {
   }
   func openTool(_ mode: Mode) {
     panel = false
-    let next = Session(s.account, s.device, mode, s.forceRelay)
     switch mode {
     case .terminal:
-      if tools.terminal == nil { tools.terminal = next }
+      if tools.terminal == nil { tools.terminal = s.replacement(mode: .terminal) }
       visible = mode
     case .tunnel:
+      let next = Session(s.account, s.device, mode, s.forceRelay)
       next.tunnel.remote = ""
       tools.tunnels.open(next)
       visible = mode
-    default: child = next
+    default: child = Session(s.account, s.device, mode, s.forceRelay)
     }
   }
   func menuAction(_ id: String) -> () -> Void {
@@ -2218,7 +2271,7 @@ struct Desktop: View {
           to: nil, from: nil, for: nil)
       }
     }
-    .onChange(of: visible == .terminal || child?.mode == .files) { _, covered in
+    .onChange(of: visible == .terminal || child?.mode == .files, initial: true) { _, covered in
       s.coverVideo(covered)
     }
     .sheet(item: $child) { tool in SessionView(session: tool) }
