@@ -121,6 +121,7 @@ final class DesktopSession implements AutoCloseable {
     // Keep TCP channel numbers distinct across reconnects to the same relay.
     final AtomicInteger streamChannels = new AtomicInteger();
     private PausedStream pausedStream;
+    private final StreamUpdates streamUpdates = new StreamUpdates();
     private boolean nativeGamepad;
     private boolean requestedGamepad;
 
@@ -1124,12 +1125,13 @@ final class DesktopSession implements AutoCloseable {
             synchronized (this) {
                 if (round != streamRound || pendingOfferTimeout == null || isClosed()) return;
                 pendingOfferTimeout = null;
+                streamUpdates.cancel();
                 streamFailure("等待 Sunshine 串流授权超时");
                 ui.kernelChanged();
             }
         };
         main.postDelayed(pendingOfferTimeout, 42000);
-        transmit(
+        transmitStreamUpdate(
                 Message.newBuilder()
                         .setMisc(
                                 Misc.newBuilder()
@@ -1144,7 +1146,31 @@ final class DesktopSession implements AutoCloseable {
                         .build());
     }
 
+    // A profile is a complete snapshot and can only follow an accepted offer.
+    // Never coalesce activation/deactivation: the host refreshes RustDesk on active -> zero.
+    static final class StreamUpdates {
+        private final AtomicReference<Object> queued = new AtomicReference<>();
+
+        java.util.function.BooleanSupplier enqueue() {
+            Object ticket = new Object();
+            queued.set(ticket);
+            return () -> queued.compareAndSet(ticket, null);
+        }
+
+        void cancel() {
+            queued.set(null);
+        }
+    }
+
+    private void transmitStreamUpdate(Message update) {
+        java.util.function.BooleanSupplier current = streamUpdates.enqueue();
+        transmit(() -> {
+            if (current.getAsBoolean()) wire.send(update);
+        });
+    }
+
     private synchronized void stopStream() {
+        streamUpdates.cancel();
         pausedStream = null;
         clearResumeTimeout();
         clearOfferTimeout();
@@ -1815,7 +1841,7 @@ final class DesktopSession implements AutoCloseable {
         // Include the size on subsequent bitrate updates so the host keeps the resize.
         if (liveStreamSize != null)
             profile.setWidth(liveStreamSize.getWidth()).setHeight(liveStreamSize.getHeight());
-        transmit(Message.newBuilder().setMisc(Misc.newBuilder().setMeetdeskStreamProfile(profile)).build());
+        transmitStreamUpdate(Message.newBuilder().setMisc(Misc.newBuilder().setMeetdeskStreamProfile(profile)).build());
     }
 
     private int rustDeskBudgetKbps() {

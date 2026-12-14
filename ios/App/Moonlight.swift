@@ -128,7 +128,14 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
     }
   }
   func listen(_ offset: Int) async throws {
-    let parameters = offset < 0 || offset == 21 ? NWParameters.tcp : NWParameters.udp
+    let parameters: NWParameters
+    if offset == -5 || offset == 21 {
+      let tcp = NWProtocolTCP.Options()
+      tcp.noDelay = true
+      parameters = NWParameters(tls: nil, tcp: tcp)
+    } else {
+      parameters = .udp
+    }
     parameters.requiredLocalEndpoint = .hostPort(
       host: "127.0.0.1", port: NWEndpoint.Port(rawValue: UInt16(Int(offer.port) + offset))!)
     let server = try NWListener(using: parameters)

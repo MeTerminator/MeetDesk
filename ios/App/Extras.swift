@@ -424,6 +424,7 @@ extension Session {
     post(.with { $0.misc.meetdeskEmbeddedRequest = request })
   }
   func stopStream() {
+    queuedStreamUpdate = nil
     pausedStream = nil
     clearResumeDeadline()
     resolutionTimeout?.cancel()

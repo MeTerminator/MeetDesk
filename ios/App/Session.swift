@@ -465,6 +465,7 @@ private struct DesktopInputWrites {
   }
   var lease: Task<Void, Never>?
   var writer: Task<Void, Never>?
+  @ObservationIgnored var queuedStreamUpdate: UUID?
   private(set) var path: String?
   private var ticket: SessionGrants.Ticket?
   private var started = false
@@ -777,10 +778,23 @@ private struct DesktopInputWrites {
     } else {
       request = nil
     }
+    // Offers precede playback. Once live, each profile is a complete replacement.
+    // Active/zero transitions must stay ordered so the host refreshes RustDesk.
+    let streamUpdate: UUID?
+    switch msg.misc.union {
+    case .meetdeskEmbeddedRequest, .meetdeskStreamProfile:
+      streamUpdate = UUID()
+      queuedStreamUpdate = streamUpdate
+    default: streamUpdate = nil
+    }
     let previous = writer
     writer = Task {
       await previous?.value
       guard !closed else { return }
+      if let streamUpdate {
+        guard queuedStreamUpdate == streamUpdate else { return }
+        queuedStreamUpdate = nil
+      }
       if let request {
         guard queuedAppRequest == request else { return }
         queuedAppRequest = nil

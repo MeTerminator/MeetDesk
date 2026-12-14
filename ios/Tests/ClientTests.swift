@@ -502,6 +502,36 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testMoonlightRelayListeners() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let pem = try? String(contentsOf: path, encoding: .utf8) else { throw XCTSkip("未启动本地测试环境") }
+    let session = try padSession()
+    defer { session.finish() }
+    func makeRelay(_ base: UInt32) throws -> Moonlight {
+      try Moonlight(session, .with {
+        $0.id = 1
+        $0.token = String(repeating: "a", count: 64)
+        $0.certificate = pem
+        $0.port = base
+      })
+    }
+    for _ in 0..<10 {
+      let base = UInt32.random(in: 35005...48000)
+      for attempt in 0...3 {
+        let relay = try makeRelay(base)
+        defer { relay.stop() }
+        do {
+          for offset in [-5, 21, 9, 10, 11] { try await relay.listen(offset) }
+        } catch NWError.posix(.EADDRINUSE) where attempt == 0 { break }
+        XCTAssertEqual(relay.listeners.count, 5)
+        XCTAssertTrue(relay.listeners.allSatisfy { $0.state == .ready })
+        if attempt == 3 { return }
+      }
+    }
+    XCTFail("无法分配本地串流端口")
+  }
+
   @MainActor func testPausedStreamScopeAndFailedReuse() throws {
     let now = ContinuousClock.now
     let paused = PausedStream(offer: .with { $0.id = 7 }, display: 1, hdrPreference: true,

@@ -3,10 +3,29 @@ package com.meetdesk.mobile;
 import hbb.MessageOuterClass.MeetdeskStreamOffer;
 import java.net.BindException;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BooleanSupplier;
 import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class PausedStreamTest {
+    @Test public void switchDiscardsQueuedOfferAndObsoleteProfiles() {
+        DesktopSession.StreamUpdates updates = new DesktopSession.StreamUpdates();
+        BooleanSupplier cancelled = updates.enqueue();
+        updates.cancel();
+        BooleanSupplier retry = updates.enqueue();
+        assertFalse(cancelled.getAsBoolean());
+        assertTrue(retry.getAsBoolean());
+        assertFalse(retry.getAsBoolean());
+
+        BooleanSupplier first = updates.enqueue();
+        BooleanSupplier latest = updates.enqueue();
+        assertFalse(first.getAsBoolean());
+        assertTrue(latest.getAsBoolean());
+        BooleanSupplier stale = updates.enqueue();
+        updates.cancel();
+        assertFalse(stale.getAsBoolean());
+    }
+
     @Test public void relayCanReopenSameLoopbackPorts() throws Exception {
         AtomicInteger channels = new AtomicInteger();
         for (int port = 37700; port < 38500; port += 43) {

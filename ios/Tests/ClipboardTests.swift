@@ -430,6 +430,47 @@ import os
     }
   }
 
+  func testSwitchDropsQueuedSunshineSetupButKeepsActivationOrder() async throws {
+    for mode in [Mode.control, .view] {
+      let s = try makeSession(TestBoard(), mode: mode)
+      s.peer.meetdeskEmbeddedStream = true
+      try await withLoopback(s) { _, receive in
+        let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+        defer { gate.cancel() }
+        s.writer = gate
+        s.requestStream()
+        for _ in 0..<100 where s.queuedStreamUpdate == nil { await Task.yield() }
+        XCTAssertNotNil(s.queuedStreamUpdate)
+        s.selectKernel(false)
+        XCTAssertNil(s.queuedStreamUpdate)
+        s.selectKernel(true)
+        for _ in 0..<100 where s.queuedStreamUpdate == nil { await Task.yield() }
+        XCTAssertNotNil(s.queuedStreamUpdate)
+        gate.cancel()
+        try await receive(.with {
+          $0.misc.meetdeskEmbeddedRequest.id = s.round
+          $0.misc.meetdeskEmbeddedRequest.batchVideo = true
+          $0.misc.meetdeskEmbeddedRequest.gamepad = s.requestedGamepad
+          $0.misc.meetdeskEmbeddedRequest.touchscreen = mode == .control
+        })
+        let blocked = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+        defer { blocked.cancel() }
+        s.writer = blocked
+        s.streaming = true
+        s.post(.with { $0.misc.meetdeskEmbeddedActive = s.round })
+        for rate: UInt32 in [2000, 4000, 6000] {
+          s.post(.with { $0.misc.meetdeskStreamProfile.bitrateKbps = rate })
+        }
+        blocked.cancel()
+        try await receive(.with { $0.misc.meetdeskEmbeddedActive = s.round })
+        try await receive(.with { $0.misc.meetdeskStreamProfile.bitrateKbps = 6000 })
+        s.post(.with { $0.misc.meetdeskStreamProfile.bitrateKbps = 8000 })
+        s.selectKernel(false)
+        try await receive(.with { $0.misc.meetdeskEmbeddedActive = 0 })
+      }
+    }
+  }
+
   func testUnexpectedStreamEndStillRequestsNewFrame() async throws {
     let s = try makeSession(TestBoard(), mode: .view)
     s.streaming = true
