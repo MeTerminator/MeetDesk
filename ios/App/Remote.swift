@@ -1673,7 +1673,9 @@ struct Desktop: View {
     VStack(spacing: 5) {
       HStack {
         Text("操作").font(.system(size: 22, weight: .bold))
-        if s.curtain { Text(s.privacy ? "防窥已开启" : "防窥已关闭").font(.caption) }
+        if s.hostControls.curtain {
+          Text(s.hostControls.privacy ? "防窥已开启" : "防窥已关闭").font(.caption)
+        }
         Spacer()
         Button("编辑快捷栏") {
           pinEditor = true
@@ -1948,6 +1950,27 @@ struct Desktop: View {
         DesktopOptions(s: s, root: optionRoot, toggleRelay: toggleRelay, close: { extra = false })
       }
     }
+    .overlay(alignment: .top) {
+      if !s.hostControls.notice.isEmpty && !s.inPip {
+        Text(s.hostControls.notice).foregroundStyle(.white).padding(12).tile(
+          10, .black.opacity(0.8)
+        ).padding()
+          .allowsHitTesting(false)
+          .task(id: s.hostControls.notice) {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            s.hostControls.notice = ""
+          }
+      }
+    }
+    .alert(
+      "会话设置",
+      isPresented: Binding(
+        get: { !s.hostControls.error.isEmpty }, set: { if !$0 { s.hostControls.error = "" } })
+    ) {
+      Button("确定", role: .cancel) {}
+    } message: {
+      Text(s.hostControls.error)
+    }
     .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
       s.pasteChanged()
     }
@@ -2025,9 +2048,8 @@ struct Desktop: View {
             })
         }
       }
-      Button(s.hostMuted ? "恢复主机声音" : "主机静音") {
-        s.hostMuted.toggle()
-        s.post(.with { $0.misc.meetdeskHostMute = s.hostMuted })
+      if let muted = s.hostControls.muted {
+        Button(muted ? "恢复被控端声音" : "被控端静音") { s.toggleHostMute() }
       }
       Button(s.voiceID == 0 ? "开启麦克风映射" : "关闭麦克风映射") { Task { await s.voice(s.voiceID == 0) } }
 

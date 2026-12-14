@@ -1046,3 +1046,49 @@ extension ClientTests {
     XCTAssertFalse(buttons.held)
   }
 }
+
+extension ClientTests {
+  func testVirtualDisplayOwnershipFollowsTopologyAndHostReplies() {
+    var controls = HostControls(
+      #"{"meetdesk_native_displays":true,"meetdesk_extra_active":true,"meetdesk_owned_displays":{"ext":12}}"#
+    )
+    let screens: [Hbb_DisplayInfo] = [.with { $0.name = "main" }, .with { $0.name = "ext" }]
+    XCTAssertTrue(controls.extended)
+    XCTAssertNil(controls.selectedKey(screens, index: 0))
+    XCTAssertNil(controls.selectedKey(screens, index: 2))
+    XCTAssertEqual(controls.selectedKey(screens, index: 1), 12)
+    XCTAssertNil(controls.selectedKey(screens.reversed(), index: 1))
+    XCTAssertTrue(
+      controls.receive(
+        "meetdesk-display-updated", title: #"{"ext":2147483645,"main":2147483646}"#, text: "已更新"))
+    XCTAssertNil(controls.selectedKey(screens, index: 0))
+    XCTAssertEqual(controls.selectedKey(screens, index: 1).map { -3 - $0 }, Int32.min)
+    XCTAssertTrue(controls.receive("meetdesk-virtual-display-error", title: "", text: "驱动未安装"))
+    XCTAssertEqual(controls.error, "驱动未安装")
+    XCTAssertTrue(controls.extended)
+    XCTAssertTrue(controls.receive("meetdesk-displays-removed", title: "", text: "已移除"))
+    XCTAssertNil(controls.selectedKey(screens, index: 1))
+    XCTAssertFalse(controls.extended)
+    XCTAssertTrue(controls.receive("meetdesk-display-updated", title: "invalid", text: ""))
+    XCTAssertTrue(controls.extended)
+    XCTAssertNil(controls.selectedKey(screens, index: 1))
+  }
+  func testHostMuteAvailabilityAndFailureRecovery() {
+    XCTAssertNil(HostControls().muted)
+    XCTAssertNil(HostControls("{}").muted)
+    var controls = HostControls(#"{"meetdesk_host_mute":false,"meetdesk_privacy_curtain":true}"#)
+    XCTAssertEqual(controls.muted, false)
+    XCTAssertTrue(controls.curtain)
+    XCTAssertTrue(controls.receive("meetdesk-mute-updated", title: "true", text: ""))
+    XCTAssertEqual(controls.muted, true)
+    XCTAssertEqual(controls.notice, "被控端已静音")
+    XCTAssertTrue(controls.receive("meetdesk-mute-error", title: "true", text: "音频设备不可用"))
+    XCTAssertEqual(controls.muted, true)
+    XCTAssertEqual(controls.error, "音频设备不可用")
+    XCTAssertTrue(controls.receive("meetdesk-super-on", title: "", text: ""))
+    XCTAssertTrue(controls.privacy)
+    XCTAssertTrue(controls.receive("meetdesk-super-off", title: "", text: ""))
+    XCTAssertFalse(controls.privacy)
+    XCTAssertFalse(controls.receive("other", title: "", text: ""))
+  }
+}

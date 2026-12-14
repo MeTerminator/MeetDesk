@@ -413,12 +413,23 @@ struct DesktopOptions: View {
         }
       }
     case "虚拟显示屏":
-      if s.virtual {
-        row("添加虚拟显示屏") { virtual(0, true) }
-        if let id = s.owned[s.screen.name], id > 0, id < Int32.max - 2 {
-          row("移除当前虚拟屏") { virtual(-3 - id, false) }
+      if s.hostControls.virtual {
+        row("添加扩展屏") { virtual(0, true) }
+        if let id = s.selectedDisplayKey {
+          row("移除当前扩展屏") {
+            guard s.selectedDisplayKey == id else {
+              s.hostControls.error = "显示器列表已更新，请重新选择"
+              return
+            }
+            virtual(-3 - id, false)
+          }
         }
-        row("移除本会话的全部虚拟屏") { virtual(0, false) }
+        if s.hostControls.extended {
+          row("移除本会话的扩展屏") {
+            guard s.hostControls.extended else { return }
+            virtual(0, false)
+          }
+        }
       } else {
         Text("被控端未提供虚拟显示屏")
       }
@@ -489,11 +500,12 @@ struct DesktopOptions: View {
     row(s.blocked ? "恢复被控端本地输入" : "阻止被控端本地输入") {
       s.post(.with { $0.misc.option.blockInput = s.blocked ? .no : .yes })
     }
-    row(s.hostMuted ? "恢复被控端声音" : "被控端静音") {
-      s.hostMuted.toggle()
-      s.post(.with { $0.misc.meetdeskHostMute = s.hostMuted })
+    if let muted = s.hostControls.muted {
+      row(muted ? "恢复被控端声音" : "被控端静音") { s.toggleHostMute() }
     }
-    if s.curtain { row(s.privacy ? "关闭防窥模式" : "开启防窥模式") { virtual(-2, !s.privacy) } }
+    if s.hostControls.curtain {
+      row(s.hostControls.privacy ? "关闭防窥模式" : "开启防窥模式") { virtual(-2, !s.hostControls.privacy) }
+    }
     if s.canUnlock { row("自动解锁") { selected = "自动解锁" } }
   }
   func peripheralAction(_ title: String, _ action: @escaping () -> Void) -> some View {

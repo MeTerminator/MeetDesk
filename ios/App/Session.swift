@@ -184,7 +184,11 @@ struct WindowsText: Sequence, IteratorProtocol {
         $0.clipboard.format = .text
       })
   }
-  var hostMuted = false
+  var hostControls = HostControls()
+  func toggleHostMute() {
+    guard ready, !closed, mode == .control, let muted = hostControls.muted else { return }
+    post(.with { $0.misc.meetdeskHostMute = !muted })
+  }
   var quality: Int32 = 70
   var fps: Int32 = 60
   private(set) var covered = false
@@ -233,10 +237,9 @@ struct WindowsText: Sequence, IteratorProtocol {
   var launchID: String?
   var voiceID: Int64 = 0
   var mic: Microphone?
-  var virtual = false
-  var curtain = false
-  var privacy = false
-  var owned: [String: Int32] = [:]
+  var selectedDisplayKey: Int32? {
+    hostControls.selectedKey(peer.displays, index: index)
+  }
   var menu = StartMenu()
   var catalogOnly = false
   var appTimeout: Task<Void, Never>?
@@ -491,15 +494,7 @@ struct WindowsText: Sequence, IteratorProtocol {
       }
       watchdog?.cancel()
       peer = info
-      if let extra = try? JSONSerialization.jsonObject(with: Data(info.platformAdditions.utf8))
-        as? [String: Any]
-      {
-        virtual = extra["meetdesk_native_displays"] as? Bool ?? false
-        curtain = extra["meetdesk_privacy_curtain"] as? Bool ?? false
-        privacy = extra["meetdesk_super_active"] as? Bool ?? false
-        hostMuted = extra["meetdesk_host_mute"] as? Bool ?? false
-        owned = extra["meetdesk_owned_displays"] as? [String: Int32] ?? [:]
-      }
+      hostControls = HostControls(info.platformAdditions)
       index = Int(info.currentDisplay)
       ready = true
       status = "已连接"
@@ -609,15 +604,8 @@ struct WindowsText: Sequence, IteratorProtocol {
       case .voiceCallRequest(let request) where !request.isConnect && voiceID != 0:
         await voice(false)
       case .messageBox(let box):
-        switch box.msgtype {
-        case "meetdesk-super-on": privacy = true
-        case "meetdesk-super-off": privacy = false
-        case "meetdesk-display-updated":
-          owned =
-            (try? JSONDecoder().decode([String: Int32].self, from: Data(box.title.utf8))) ?? [:]
-        case "meetdesk-displays-removed": owned = [:]
-        case "meetdesk-mute-updated", "meetdesk-mute-error": hostMuted = box.title == "true"
-        default: status = box.text
+        if !hostControls.receive(box.msgtype, title: box.title, text: box.text) {
+          status = box.text
         }
       case .cursorPosition(let pos):
         cursor = CGPoint(
