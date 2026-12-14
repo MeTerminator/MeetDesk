@@ -33,7 +33,7 @@ struct RemoteInput: UIViewRepresentable {
     v.isAccessibilityElement = true
     v.accessibilityIdentifier = "remote.canvas"
     v.accessibilityLabel = watch ? "观看画面" : "远控画面"
-    v.accessibilityValue = "\(Int((viewport.zoom*100).rounded()))%"
+    v.refreshNavigation()
     v.accessibilityTraits = watch ? [.adjustable, .image] : [.image]
     // Changing focus during updateUIView can re-enter SwiftUI's focused text field.
     if v.capture == nil && v.isFirstResponder != physicalKeys {
@@ -53,6 +53,7 @@ struct RemoteInput: UIViewRepresentable {
     var toolbar: (() -> Void)?
     var toolbarInput: ((Int, Bool, Bool) -> Bool)?
     private var pageKey = DisplayPageKey()
+    private var toolbarPending = false
     var interaction: (() -> Void)?
     private var lastActivity: TimeInterval = 0
     private func ongoingInteraction() {
@@ -170,31 +171,62 @@ struct RemoteInput: UIViewRepresentable {
           $0.mouseEvent.modifiers = modifiers
         })
     }
+    private var actions = [Viewport.Navigation]()
+    func refreshNavigation() {
+      let value = "\(Int((viewport.zoom * 100).rounded()))%"
+      if accessibilityValue != value { accessibilityValue = value }
+      let available = Viewport.Navigation.allCases.filter {
+        watch && viewport.canNavigate($0, picture: picture, in: bounds.size)
+      }
+      guard actions != available else { return }
+      actions = available
+      accessibilityCustomActions = available.map { action in
+        UIAccessibilityCustomAction(name: action.rawValue) { [weak self] _ in
+          self?.navigate(action) ?? false
+        }
+      }
+    }
+    override func layoutSubviews() {
+      super.layoutSubviews()
+      if !small { refreshNavigation() }
+    }
+    private func publishViewport() {
+      refreshNavigation()
+      changed?(viewport)
+    }
     func transform(_ from: CGPoint, _ to: CGPoint, _ scale: CGFloat = 1) {
       viewport.move(picture, in: bounds.size, from: from, to: to, scale: scale)
-      changed?(viewport)
+      publishViewport()
     }
     func localKey(_ usage: Int) {
       guard watch else { return }
-      if usage == 63 {
-        toolbar?()
-        return
-      }
       viewport.key(usage, picture: picture, in: bounds.size)
-      changed?(viewport)
+      publishViewport()
     }
-    override func accessibilityIncrement() { localKey(46) }
-    override func accessibilityDecrement() { localKey(45) }
+    @discardableResult private func navigate(_ action: Viewport.Navigation) -> Bool {
+      let size = bounds.size
+      guard watch, viewport.canNavigate(action, picture: picture, in: size) else { return false }
+      interaction?()
+      viewport.navigate(action, picture: picture, in: size,
+        step: CGSize(width: size.width / 2, height: size.height / 2))
+      publishViewport()
+      return true
+    }
+    override func accessibilityIncrement() { navigate(.zoomIn) }
+    override func accessibilityDecrement() { navigate(.zoomOut) }
     override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
-      guard watch, viewport.zoom > 1 else { return false }
+      let moved: Bool
       switch direction {
-      case .left: localKey(80)
-      case .right: localKey(79)
-      case .up: localKey(82)
-      case .down: localKey(81)
+      case .left: moved = navigate(.left)
+      case .right: moved = navigate(.right)
+      case .up: moved = navigate(.up)
+      case .down: moved = navigate(.down)
       default: return false
       }
-      return true
+      if moved && UIAccessibility.isVoiceOverRunning {
+        UIAccessibility.post(notification: .pageScrolled, argument: accessibilityValue)
+      }
+      return moved
     }
     @objc func hover(_ g: UIHoverGestureRecognizer) {
       pointerFlags = g.modifierFlags.remoteKeys
@@ -235,7 +267,10 @@ struct RemoteInput: UIViewRepresentable {
       consumed = false
       indirect = mouse
       second = false
-      if watch { return }
+      if watch {
+        consumed = mouse && (mask & 1 == 0 || viewport.zoom <= 1)
+        return
+      }
       heldStroke = main.buttonHeld && !mouse
       relative = (trackpad && !mouse) || heldStroke
       // A host-side move or a re-created canvas can leave last at a stale position.
@@ -335,14 +370,13 @@ struct RemoteInput: UIViewRepresentable {
       main.button(true, down: false, source: source)
       consumed = true
     }
-    private func pair(_ began: Bool) {
-      let points = Array(fingers.values)
-      guard points.count == 2 else { return }
+    func pair(_ points: [CGPoint], reset: Bool) {
+      guard points.count == 2 else { distance = 0; return }
       let p = points[0]
       let q = points[1]
       let center = CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2)
-      let span = max(1, hypot(p.x - q.x, p.y - q.y))
-      if !began && distance > 0 {
+      let span = hypot(p.x - q.x, p.y - q.y)
+      if !reset && distance > 0 && span > 0 {
         if trackpad && !watch {
           main.scroll(CGPoint(x: center.x - previous.x, y: center.y - previous.y))
         } else {
@@ -359,10 +393,16 @@ struct RemoteInput: UIViewRepresentable {
       touch(touches.subtracting(pointers), kind)
       return pointers
     }
+    func beginContact(_ location: CGPoint) -> Bool {
+      guard rect.contains(location), let s, s.acceptsInput, s.streaming else { return false }
+      s.cancelText()
+      return true
+    }
     func touch(_ set: Set<UITouch>, _ kind: UInt8) {
       guard multitouch, s?.acceptsInput == true, s?.streaming == true else { return }
       for t in set {
         if kind == 1 {
+          guard beginContact(t.location(in: self)) else { continue }
           serial &+= 1
           contacts[t] = serial
         }
@@ -390,7 +430,7 @@ struct RemoteInput: UIViewRepresentable {
         cancelStroke()
         tapTask?.cancel()
         tapTask = nil
-        pair(true)
+        pair(Array(fingers.values), reset: true)
       }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -401,12 +441,13 @@ struct RemoteInput: UIViewRepresentable {
       guard !touches.isEmpty else { return }
       for t in touches where fingers[t] != nil { fingers[t] = t.location(in: self) }
       if fingers.count == 1, let p = fingers.values.first {
+        if watch && indirect, let event, !event.buttonMask.contains(.primary) { consumed = true }
         stroke(p)
         if indirect && !consumed && !watch, let mask = event?.buttonMask.rawValue, mask != 0 {
           updateButtons(source, mask: mask)
         }
       } else if fingers.count == 2 {
-        pair(false)
+        pair(Array(fingers.values), reset: false)
       }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -418,6 +459,9 @@ struct RemoteInput: UIViewRepresentable {
         finishStroke(t.location(in: self), timestamp: t.timestamp)
       }
       for t in touches { fingers.removeValue(forKey: t) }
+      // Lifting a third contact can leave a different pair. Do not scroll or
+      // zoom from the midpoint and span of the old pair.
+      if fingers.count == 2 { pair(Array(fingers.values), reset: true) }
       if watch, fingers.count == 1, let p = fingers.values.first {
         previous = p
         consumed = false
@@ -463,6 +507,7 @@ struct RemoteInput: UIViewRepresentable {
     @objc func releaseAll() {
       stopCapture()
       pageKey = DisplayPageKey()
+      toolbarPending = false
       cancelStroke()
       tapTask?.cancel()
       tapTask = nil
@@ -480,6 +525,22 @@ struct RemoteInput: UIViewRepresentable {
       releaseAll()
       return super.resignFirstResponder()
     }
+    func beginToolbarKey(_ usage: Int, flags: UIKeyModifierFlags) -> Bool {
+      guard usage == 63 else { return false }
+      if toolbarPending { return true }
+      let modifiers = flags.intersection([.command, .control, .alternate, .shift])
+      guard watch ? modifiers.isEmpty : (s?.acceptsInput == true && modifiers == [.control, .shift])
+      else { return false }
+      toolbarPending = true
+      return true
+    }
+    func endToolbarKey(_ usage: Int) -> Bool {
+      guard usage == 63, toolbarPending else { return false }
+      toolbarPending = false
+      if !watch { releaseAll() }
+      toolbar?()
+      return true
+    }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       for press in presses {
         if let key = press.key,
@@ -492,11 +553,11 @@ struct RemoteInput: UIViewRepresentable {
       interaction?()
       if watch {
         for press in presses {
-          if let key = press.key,
-            key.modifierFlags.intersection([.command, .control, .alternate]).isEmpty
-          {
-            localKey(key.keyCode.rawValue)
-          }
+          guard let key = press.key else { continue }
+          let usage = key.keyCode.rawValue
+          if beginToolbarKey(usage, flags: key.modifierFlags) { continue }
+          let modifiers = key.modifierFlags.intersection([.command, .control, .alternate, .shift])
+          if modifiers.isEmpty || (usage == 46 && modifiers == .shift) { localKey(usage) }
         }
         return
       }
@@ -508,15 +569,7 @@ struct RemoteInput: UIViewRepresentable {
           s?.cancelText()
           continue
         }
-        if n == 63
-          && k.modifierFlags.intersection([.control, .shift, .command, .alternate]) == [
-            .control, .shift,
-          ]
-        {
-          releaseAll()
-          toolbar?()
-          continue
-        }
+        if beginToolbarKey(n, flags: k.modifierFlags) { continue }
         guard forwardKeys else { continue }
         if let key = keyboard.down(
           n, characters: k.charactersIgnoringModifiers,
@@ -531,6 +584,7 @@ struct RemoteInput: UIViewRepresentable {
     }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       for press in presses {
+        if let key = press.key, endToolbarKey(key.keyCode.rawValue) { continue }
         if let key = press.key, pageKey.end(key.keyCode.rawValue, modified: hasShortcutModifier(key)) {
           _ = toolbarInput?(key.keyCode.rawValue, false, true)
           continue

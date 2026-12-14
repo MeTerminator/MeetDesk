@@ -902,6 +902,125 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testWatchAccessibilityHonorsPictureBounds() {
+    let f = RemoteInput.Surface()
+    f.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+    f.picture = CGSize(width: 400, height: 200)
+    f.watch = true
+    f.refreshNavigation()
+    func names() -> Set<String> { Set(f.accessibilityCustomActions?.map(\.name) ?? []) }
+    XCTAssertEqual(names(), ["放大画面"])
+    XCTAssertFalse(f.accessibilityScroll(.down))
+    f.transform(CGPoint(x: 200, y: 400), CGPoint(x: 200, y: 400), 4)
+    XCTAssertEqual(names(), ["缩小画面", "向左查看", "向右查看"])
+    XCTAssertEqual(f.accessibilityValue, "400%")
+    XCTAssertFalse(f.accessibilityScroll(.up))
+    XCTAssertTrue(f.accessibilityScroll(.left))
+    XCTAssertEqual(f.rect.minX, -400, accuracy: 0.001)
+    XCTAssertTrue(f.accessibilityScroll(.left))
+    XCTAssertTrue(f.accessibilityScroll(.left))
+    XCTAssertFalse(f.accessibilityScroll(.left))
+    XCTAssertEqual(names(), ["缩小画面", "向右查看"])
+    f.frame = CGRect(x: 0, y: 0, width: 800, height: 400)
+    f.picture = f.bounds.size
+    f.refreshNavigation()
+    XCTAssertTrue(f.accessibilityScroll(.down))
+    XCTAssertEqual(f.rect.minY, -800, accuracy: 0.001)
+    f.watch = false
+    f.refreshNavigation()
+    XCTAssertTrue(names().isEmpty)
+    XCTAssertFalse(f.accessibilityScroll(.right))
+    f.accessibilityDecrement()
+    XCTAssertEqual(f.viewport.zoom, 4)
+  }
+
+  @MainActor func testPinchResumesFromRemainingContacts() {
+    let f = RemoteInput.Surface()
+    f.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+    f.picture = f.bounds.size
+    for watch in [true, false] {
+      f.watch = watch
+      f.viewport = Viewport()
+      let a = CGPoint(x: 100, y: 150), b = CGPoint(x: 300, y: 150)
+      let c = CGPoint(x: 150, y: 150), d = CGPoint(x: 250, y: 150)
+      f.pair([c, d], reset: true)
+      f.pair([a, b], reset: false)
+      XCTAssertEqual(f.viewport.zoom, 2)
+      let before = f.rect
+      f.pair([a, b, c], reset: true)
+      f.pair([c, a], reset: true)
+      f.pair([a, c], reset: false)
+      XCTAssertEqual(f.rect, before)
+      f.pair([CGPoint(x: 120, y: 150), CGPoint(x: 170, y: 150)], reset: false)
+      XCTAssertEqual(f.rect.minX, before.minX + 20, accuracy: 0.001)
+      f.pair([a, a], reset: false)
+      f.pair([a, b], reset: false)
+      XCTAssertEqual(f.viewport.zoom, 2)
+    }
+  }
+
+  @MainActor func testWatchMousePansOnlyOnPrimaryDrag() {
+    let f = RemoteInput.Surface()
+    f.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+    f.picture = f.bounds.size
+    f.watch = true
+    let start = CGPoint(x: 200, y: 150), end = CGPoint(x: 222, y: 157)
+    f.transform(start, start, 2)
+    let before = f.rect
+    for mask in [0, 2, 4, 1] {
+      f.begin(start, mouse: true, mask: mask)
+      f.stroke(end)
+      f.finishStroke(end)
+      XCTAssertEqual(f.rect.minX, before.minX + (mask == 1 ? 22 : 0), accuracy: 0.001)
+      XCTAssertFalse(f.buttonHeld)
+    }
+  }
+
+  @MainActor func testNativeTouchIgnoresBarsAndInterruptsTextInsidePicture() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    s.peer.platform = "Windows"
+    s.streaming = true
+    let f = RemoteInput.Surface()
+    f.s = s
+    f.multitouch = true
+    f.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+    f.picture = CGSize(width: 400, height: 200)
+    s.sendText("one\ntwo")
+    XCTAssertFalse(f.beginContact(CGPoint(x: 200, y: 50)))
+    XCTAssertFalse(f.beginContact(CGPoint(x: 200, y: 750)))
+    XCTAssertTrue(s.sendingText)
+    XCTAssertTrue(f.beginContact(CGPoint(x: 200, y: 400)))
+    XCTAssertFalse(s.sendingText)
+    s.inputAllowed = false
+    XCTAssertFalse(f.beginContact(CGPoint(x: 200, y: 400)))
+  }
+
+  @MainActor func testToolbarShortcutCommitsOnceOnRelease() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    let f = RemoteInput.Surface()
+    f.s = s
+    var activations = 0
+    f.toolbar = { activations += 1 }
+    for watch in [true, false] {
+      f.watch = watch
+      let flags: UIKeyModifierFlags = watch ? [] : [.control, .shift]
+      XCTAssertFalse(f.beginToolbarKey(63, flags: .shift))
+      XCTAssertTrue(f.beginToolbarKey(63, flags: flags))
+      f.releaseAll()
+      XCTAssertFalse(f.endToolbarKey(63))
+      XCTAssertTrue(f.beginToolbarKey(63, flags: flags))
+      XCTAssertTrue(f.beginToolbarKey(63, flags: flags))
+      XCTAssertFalse(f.endToolbarKey(62))
+      XCTAssertEqual(activations, watch ? 0 : 1)
+      XCTAssertTrue(f.endToolbarKey(63))
+      XCTAssertFalse(f.endToolbarKey(63))
+    }
+    XCTAssertEqual(activations, 2)
+  }
+
   @MainActor func testAnchoredViewportAndNavigation() {
     let view = CGSize(width: 400, height: 600)
     let picture = Viewport.fit(CGSize(width: 800, height: 600), in: view)

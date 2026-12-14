@@ -38,23 +38,55 @@ struct Viewport: Equatable {
       x: offset(from.x - rect.minX, rect.width, to.x, w, view.width),
       y: offset(from.y - rect.minY, rect.height, to.y, h, view.height))
   }
-  mutating func key(_ usage: Int, picture: CGSize, in view: CGSize) {
+  enum Navigation: String, CaseIterable {
+    case zoomIn = "放大画面", zoomOut = "缩小画面"
+    case left = "向左查看", right = "向右查看", up = "向上查看", down = "向下查看"
+  }
+
+  func canNavigate(_ action: Navigation, picture: CGSize, in view: CGSize) -> Bool {
+    guard picture.width > 0, picture.height > 0, view.width > 0, view.height > 0 else { return false }
+    let rect = frame(picture, in: view)
+    switch action {
+    case .zoomIn: return zoom < 4
+    case .zoomOut: return zoom > 1
+    case .left: return rect.minX < -0.001
+    case .right: return rect.maxX > view.width + 0.001
+    case .up: return rect.minY < -0.001
+    case .down: return rect.maxY > view.height + 0.001
+    }
+  }
+
+  mutating func navigate(_ action: Navigation, picture: CGSize, in view: CGSize, step: CGSize) {
+    guard canNavigate(action, picture: picture, in: view) else { return }
     let center = CGPoint(x: view.width / 2, y: view.height / 2)
     var target = center
     var scale: CGFloat = 1
+    switch action {
+    case .zoomIn: scale = 1.25
+    case .zoomOut: scale = 0.8
+    case .left: target.x += step.width
+    case .right: target.x -= step.width
+    case .up: target.y += step.height
+    case .down: target.y -= step.height
+    }
+    move(picture, in: view, from: center, to: target, scale: scale)
+  }
+
+  mutating func key(_ usage: Int, picture: CGSize, in view: CGSize) {
+    let action: Navigation
     switch usage {
-    case 46, 87, 103: scale = 1.25
-    case 45, 86: scale = 0.8
+    case 46, 87, 103: action = .zoomIn
+    case 45, 86: action = .zoomOut
     case 39, 98:
       self = Viewport()
       return
-    case 80: target.x += 48
-    case 79: target.x -= 48
-    case 82: target.y += 48
-    case 81: target.y -= 48
+    case 80: action = .left
+    case 79: action = .right
+    case 82: action = .up
+    case 81: action = .down
     default: return
     }
-    move(picture, in: view, from: center, to: target, scale: scale)
+    navigate(action, picture: picture, in: view, step: CGSize(width: 48, height: 48))
   }
 }
 
