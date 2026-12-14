@@ -2378,6 +2378,10 @@ struct Desktop: View {
       if extra {
         DesktopOptions(
           s: s, root: optionRoot, toggleRelay: toggleRelay, close: { extra = false },
+          returnToPanel: {
+            extra = false
+            if ["显示", "外设", "安全"].contains(optionRoot) && !s.inPip && !s.closed { panel = true }
+          },
           microphonePinned: microphonePinned)
       }
     }

@@ -530,6 +530,41 @@ extension ClientTests {
     XCTAssertEqual(s.round, 8)
   }
 
+  @MainActor func testColorPickerKeepsLiveStreamAndRejectsStaleSelection() throws {
+    let name = "color." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+    defer { defaults.removePersistentDomain(forName: name) }
+    let s = try padSession()
+    defer { s.finish() }
+    s.peer.meetdeskEmbeddedStream = true
+    s.ready = true
+    s.streaming = true
+    s.hdr = false
+    s.chroma444 = false
+    let round = s.round
+    XCTAssertTrue(s.selectColor(.hdr, enabled: false, defaults: defaults))
+    XCTAssertTrue(s.selectColor(.chroma444, enabled: false, defaults: defaults))
+    XCTAssertTrue(s.streaming)
+    XCTAssertEqual(s.round, round)
+    if !s.supportsDisplayHDR {
+      s.streamNote = "原有提示"
+      XCTAssertTrue(s.selectColor(.hdr, enabled: true, defaults: defaults))
+      XCTAssertTrue(defaults.bool(forKey: "sunshineHdr"))
+      XCTAssertTrue(s.streamNote.contains("当前显示屏不支持 HDR"))
+      XCTAssertTrue(s.selectColor(.hdr, enabled: false, defaults: defaults))
+      XCTAssertEqual(s.streamNote, "原有提示")
+      XCTAssertTrue(s.streaming)
+      XCTAssertEqual(s.round, round)
+    }
+    XCTAssertTrue(s.selectColor(.chroma444, enabled: true, defaults: defaults))
+    XCTAssertEqual(s.round, round + 1)
+    XCTAssertTrue(s.streamStarting)
+    XCTAssertFalse(s.selectColor(.chroma444, enabled: false, defaults: defaults))
+    XCTAssertTrue(s.chroma444)
+    XCTAssertTrue(defaults.bool(forKey: "sunshineTrueColor"))
+    XCTAssertEqual(s.round, round + 1)
+  }
+
   @MainActor func testRepeatedKernelSelectionAndDisplayEventsKeepNegotiation() async throws {
     let s = try padSession()
     defer { s.finish() }

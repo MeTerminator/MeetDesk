@@ -312,6 +312,42 @@ extension Session {
     resumeDeadline?.cancel()
     resumeDeadline = nil
   }
+  var supportsDisplayHDR: Bool {
+    let screen =
+      surface?.window?.screen
+      ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first(where: {
+        $0.activationState == .foregroundActive
+      })?.screen
+    return (screen?.potentialEDRHeadroom ?? 1) > 1
+  }
+
+  enum ColorPreference { case hdr, chroma444 }
+
+  @discardableResult
+  func selectColor(_ option: ColorPreference, enabled: Bool, defaults: UserDefaults = .standard) -> Bool {
+    // A fallback can occur while the picker is still on screen.
+    guard streaming, preferStream, streamStartRequirement.isEmpty else { return false }
+    switch option {
+    case .hdr:
+      guard hdr != enabled else { return true }
+      hdr = enabled
+      defaults.set(enabled, forKey: "sunshineHdr")
+      if !supportsDisplayHDR && !requestedHDR {
+        let message = "当前显示屏不支持 HDR"
+        var notes = streamNote.components(separatedBy: " · ").filter { !$0.isEmpty && $0 != message }
+        if enabled { notes.insert(message, at: 0) }
+        streamNote = notes.joined(separator: " · ")
+        return true
+      }
+    case .chroma444:
+      guard chroma444 != enabled else { return true }
+      chroma444 = enabled
+      defaults.set(enabled, forKey: "sunshineTrueColor")
+    }
+    requestStream()
+    return true
+  }
+
   func requestStream() {
     portRetries = 0
     requestStreamOffer()
@@ -362,12 +398,7 @@ extension Session {
     requestedGamepad = needsGamepad
     streamIssue = "正在启动 Sunshine"
     let id = round
-    let screen =
-      surface?.window?.screen
-      ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first(where: {
-        $0.activationState == .foregroundActive
-      })?.screen
-    let displayHDR = (screen?.potentialEDRHeadroom ?? 1) > 1
+    let displayHDR = supportsDisplayHDR
     let check = hdr && displayHDR
     streamPreparation = Task { [weak self] in
       let supported = check ? await Task.detached { StreamColor.main10.supported }.value : false
@@ -461,6 +492,7 @@ struct DesktopOptions: View {
   var root = "显示"
   var toggleRelay: () -> Void
   var close: () -> Void
+  var returnToPanel: (() -> Void)?
   @State var selected = ""
   @State var password = ""
   @State var notice = ""
@@ -506,7 +538,7 @@ struct DesktopOptions: View {
       enteringRate = false
       selected = root == "自定义码率" ? "" : "自定义码率"
     } else if selected.isEmpty {
-      close()
+      (returnToPanel ?? close)()
     } else {
       selected = ""
       notice = ""
@@ -522,8 +554,7 @@ struct DesktopOptions: View {
   }
   func applyBudget(_ value: Int32) {
     s.setVideoRate(value)
-    if page == "输入自定义码率" { back() }
-    back()
+    close()
   }
   @ViewBuilder var contents: some View {
     switch page {
@@ -541,7 +572,7 @@ struct DesktopOptions: View {
       ForEach(Preset.all) { p in
         row(s.profileTitle(p), p.id == s.preset.id) {
           s.selectPreset(p)
-          back()
+          close()
         }
       }
     case "显示屏":
@@ -559,13 +590,13 @@ struct DesktopOptions: View {
     case "串流内核":
       row("使用 RustDesk", !s.preferStream) {
         s.selectKernel(false)
-        back()
-      }
+        close()
+      }.disabled(!s.preferStream)
       let reason = s.streamStarting ? "正在连接" : s.streamStartRequirement
       row(reason.isEmpty ? "连接 Sunshine" : "连接 Sunshine · " + reason, s.streaming) {
         s.selectKernel(true)
-        back()
-      }.disabled(!reason.isEmpty)
+        close()
+      }.disabled(s.streaming || !reason.isEmpty)
     case "自定义码率":
       ForEach(VideoRate.options.indices, id: \.self) { i in
         let item = VideoRate.options[i]
@@ -597,13 +628,13 @@ struct DesktopOptions: View {
       ForEach([false, true], id: \.self) { software in
         row(software ? "软件解码" : "自动选择", s.software == software) {
           s.selectDecoder(software: software)
-          back()
+          close()
         }
       }
     case "HDR", "Sunshine 色彩采样":
       let hdr = page == "HDR"
       colorStatus
-      if !s.peer.meetdeskEmbeddedStream { Text("主机未提供 Sunshine").foregroundStyle(Color.muted) }
+      if !s.streaming { Text("需使用 Moonlight + Sunshine").foregroundStyle(Color.muted) }
       ForEach([false, true], id: \.self) { enabled in
         row(
           hdr
@@ -611,16 +642,8 @@ struct DesktopOptions: View {
             : (enabled ? "优先真彩（双方支持时使用 4:4:4）" : "标准（4:2:0）"),
           (hdr ? s.hdr : s.chroma444) == enabled
         ) {
-          if hdr {
-            s.hdr = enabled
-          } else {
-            s.chroma444 = enabled
-          }
-          UserDefaults.standard.set(s.hdr, forKey: "sunshineHdr")
-          UserDefaults.standard.set(s.chroma444, forKey: "sunshineTrueColor")
-          s.requestStream()
-          back()
-        }.disabled(!s.peer.meetdeskEmbeddedStream)
+          if s.selectColor(hdr ? .hdr : .chroma444, enabled: enabled) { close() }
+        }.disabled(!s.streaming || !s.peer.meetdeskEmbeddedStream)
       }
     case "分辨率":
       if s.peer.resolutions.resolutions.isEmpty {
@@ -630,7 +653,7 @@ struct DesktopOptions: View {
         let r = s.peer.resolutions.resolutions[i]
         row("\(r.width) × \(r.height)", r.width == s.screen.width && r.height == s.screen.height) {
           s.changeResolution(r)
-          back()
+          close()
         }
       }
     case "虚拟显示屏":
@@ -783,7 +806,7 @@ struct DesktopOptions: View {
         wide ? min(geo.size.width * 0.5, max(300, min(420, geo.size.width * 0.36))) : geo.size.width
       ZStack(alignment: picker || page == "麦克风" ? .center : wide ? .trailing : .bottom) {
         Color.black.opacity(page == "网络状态" ? 0.001 : 0.54).ignoresSafeArea().onTapGesture {
-          close()
+          back()
         }
         VStack(alignment: .leading, spacing: 0) {
           if compactPicker {
@@ -814,7 +837,8 @@ struct DesktopOptions: View {
               ? min(geo.size.height, 280)
               : wide || compactPicker ? geo.size.height : geo.size.height * (picker ? 0.8 : 0.67))
       }
-    }.buttonStyle(.plain).foregroundStyle(Color.ink).font(.system(size: 16)).environment(
+    }.accessibilityAction(.escape, back)
+    .buttonStyle(.plain).foregroundStyle(Color.ink).font(.system(size: 16)).environment(
       \.colorScheme, .light
     ).overlay {
       if showMapping {
