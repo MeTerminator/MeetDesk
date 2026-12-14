@@ -3519,3 +3519,119 @@ extension ClientTests {
     XCTAssertTrue(e.metadata(path: "/a").contains("修改时间 · "))
   }
 }
+
+extension XCTestCase {
+  // Block only this transfer's UUID directory, leaving the user's Downloads intact.
+  @MainActor func blockDownloadFolder(_ files: Files) throws -> URL {
+    let temp = try XCTUnwrap(files.temp)
+    let root = URL.documentsDirectory.appending(path: "Downloads")
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    let blocker = root.appending(component: temp.deletingLastPathComponent().lastPathComponent)
+    try Data("existing".utf8).write(to: blocker, options: .withoutOverwriting)
+    return blocker
+  }
+}
+
+extension ClientTests {
+  @MainActor func testCompletedDownloadCanBeSavedOfflineWithoutRetransmission() async throws {
+    let f = Files()
+    f.directory.path = "/original"
+    let bytes = Data([3, 0, 255])
+    f.download(.with { $0.name = "report.txt"; $0.size = 3; $0.entryType = .file })
+    let id = f.job
+    let temp = try XCTUnwrap(f.temp)
+    let blocker = try blockDownloadFolder(f)
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer {
+      f.cancel()
+      try? FileManager.default.removeItem(at: blocker)
+      try? FileManager.default.removeItem(at: folder)
+    }
+    try f.handle(.with { $0.fileResponse.block.id = id; $0.fileResponse.block.data = bytes })
+    try f.handle(.with { $0.fileResponse.done.id = id })
+    XCTAssertTrue(f.needsSaveLocation)
+    XCTAssertEqual(f.directoryTransferTitle, "等待保存 · 查看传输")
+    XCTAssertEqual(f.queueTitle, "等待保存")
+    XCTAssertEqual(f.receivedCount, 0)
+    XCTAssertTrue(f.history.isEmpty)
+    f.pauseQueue()
+    XCTAssertFalse(f.paused)
+    try f.handle(.with { $0.fileResponse.done.id = id })
+    try f.handle(.with { $0.fileResponse.error.id = id; $0.fileResponse.error.error = "late" })
+    try f.handle(.with { $0.fileResponse.block.id = id; $0.fileResponse.block.data = bytes })
+    f.interrupt()
+    XCTAssertTrue(f.recoveryGroups.isEmpty)
+    f.directory.path = "/elsewhere"
+    f.savePending(in: blocker, job: id)
+    XCTAssertEqual(f.queueTitle, "正在保存")
+    for _ in 0..<200 where f.saving { try await Task.sleep(for: .milliseconds(20)) }
+    XCTAssertFalse(f.saving)
+    XCTAssertTrue(f.needsSaveLocation)
+    XCTAssertTrue(f.notice.contains("保存失败"))
+    XCTAssertEqual(try Data(contentsOf: temp), bytes)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    let existing = folder.appending(path: "report.txt")
+    try Data([42]).write(to: existing)
+    f.savePending(in: folder, job: id)
+    f.savePending(in: folder, job: id)
+    for _ in 0..<200 where f.saving { try await Task.sleep(for: .milliseconds(20)) }
+    XCTAssertFalse(f.needsSaveLocation)
+    XCTAssertFalse(f.busy)
+    XCTAssertEqual(f.job, id)
+    XCTAssertEqual(f.receivedCount, 1)
+    XCTAssertTrue(f.failures.isEmpty)
+    XCTAssertEqual(f.history.count, 1)
+    XCTAssertEqual(f.history.first?.path, "/original")
+    XCTAssertEqual(f.history.first?.name, "report (1).txt")
+    XCTAssertEqual(try Data(contentsOf: existing), Data([42]))
+    XCTAssertEqual(try Data(contentsOf: folder.appending(path: "report (1).txt")), bytes)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: temp.path))
+  }
+
+  @MainActor func testDiscardPendingSaveIgnoresOldPickerAndClearsFile() throws {
+    let f = Files()
+    let entry = Hbb_FileEntry.with { $0.name = "empty"; $0.entryType = .file }
+    for _ in 0..<2 {
+      f.download(entry)
+      let temp = try XCTUnwrap(f.temp)
+      let blocker = try blockDownloadFolder(f)
+      defer { try? FileManager.default.removeItem(at: blocker) }
+      try f.handle(.with { $0.fileResponse.done.id = f.job })
+      f.discardPending(job: f.job - 1)
+      f.savePending(in: blocker, job: f.job - 1)
+      XCTAssertFalse(f.saving)
+      XCTAssertTrue(f.needsSaveLocation)
+      f.discardPending(job: f.job)
+      XCTAssertFalse(f.needsSaveLocation)
+      XCTAssertEqual(f.pendingCount, 0)
+      XCTAssertTrue(f.history.isEmpty)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: temp.path))
+      XCTAssertEqual(try Data(contentsOf: blocker), Data("existing".utf8))
+    }
+  }
+
+  @MainActor func testBatchSaveErrorDoesNotBlockFollowingDownload() async throws {
+    let owner = try padSession(.files)
+    owner.ready = true
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    owner.writer = gate
+    let f = owner.files
+    f.owner = owner
+    defer { gate.cancel(); f.cancel(); owner.finish() }
+    f.enqueueDownloads(["one", "two"].map { name in
+      .with { $0.name = name; $0.entryType = .file }
+    })
+    let blocker = try blockDownloadFolder(f)
+    defer { try? FileManager.default.removeItem(at: blocker) }
+    try f.handle(.with { $0.fileResponse.done.id = f.job })
+    for _ in 0..<50 where !f.busy { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertFalse(f.needsSaveLocation)
+    XCTAssertEqual(f.failures.first?.source.name, "one")
+    XCTAssertEqual(f.activeDownload?.name, "two")
+    try f.handle(.with { $0.fileResponse.done.id = f.job })
+    let saved = try XCTUnwrap(f.saved)
+    try FileManager.default.removeItem(at: saved.deletingLastPathComponent())
+    XCTAssertEqual(f.batchSaved, 1)
+    XCTAssertEqual(f.pendingCount, 0)
+  }
+}

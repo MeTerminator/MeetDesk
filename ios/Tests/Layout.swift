@@ -460,6 +460,25 @@ final class Layout: XCTestCase {
     transfers.pauseQueue()
     try await capture("file-paused", TransferQueue(files: transfers))
     transfers.cancel()
+    let received = Files()
+    received.directory.path = "/inbox"
+    received.browsing = true
+    let document = Hbb_FileEntry.with {
+      $0.name = "会议记录.pdf"
+      $0.entryType = .file
+    }
+    received.directory.entries = [document]
+    received.download(document)
+    let blocker = try blockDownloadFolder(received)
+    defer { try? FileManager.default.removeItem(at: blocker) }
+    try received.handle(.with { $0.fileResponse.done.id = received.job })
+    XCTAssertTrue(received.needsSaveLocation)
+    try await capture("save-location", Browser(files: received))
+    try await capture("save-queue", TransferQueue(files: received))
+    received.interrupt()
+    try await capture(
+      "save-offline", FileRecovery(files: received, reason: "网络中断", retry: { _, _ in }))
+    received.cancel()
     let interrupted = Files()
     interrupted.directory.path = "/inbox"
     interrupted.sentCount = 2

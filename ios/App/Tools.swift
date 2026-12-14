@@ -618,18 +618,45 @@ struct UploadVersion {
   private var destination: DownloadTarget?
   private var exporting: Task<Void, Never>?
   var saving: Bool { exporting != nil }
+
+  // Keep a fully received file alive across picker cancellations, provider errors
+  // and disconnects. A background copy can outlive the session that started it.
+  private final class PendingSave: Sendable {
+    let source: URL
+    init(_ source: URL) { self.source = source }
+    deinit { try? FileManager.default.removeItem(at: source) }
+  }
+  private var pendingSave: PendingSave?
+  var needsSaveLocation: Bool { pendingSave != nil }
+
+  func savePending(in folder: URL, job expected: Int32) {
+    guard let pendingSave, job == expected, !saving else { return }
+    export(pendingSave.source, to: DownloadTarget(folder: folder))
+  }
+
+  func discardPending(job expected: Int32) {
+    guard needsSaveLocation, job == expected, !saving else { return }
+    cancel()
+    notice = "已取消保存"
+  }
+
   private var batch: UUID?
   private var retryBatch: UUID?
   private var queuedBatch: UUID?
   private var singleDownload = false
   private var failureCount: String { failures.isEmpty ? "" : " · 失败 " + String(failures.count) }
-  var queueTitle: String { "传输中 · " + String(pendingCount) + failureCount }
+  private var transferStatus: String {
+    if saving { return "正在保存" }
+    if needsSaveLocation { return "等待保存" }
+    return "传输中 · " + String(pendingCount)
+  }
+  var queueTitle: String { transferStatus + failureCount }
   var batchSummary: String { "本批已保存 \(batchSaved) / \(batchTotal) 项" }
   var directoryTransferTitle: String? {
     let status: String
     if singleDownload {
       if pendingCount > 0 {
-        status = paused ? "已暂停" : "传输中 · " + String(pendingCount)
+        status = paused ? "已暂停" : transferStatus
       } else {
         status = "本次已接收 \(receivedCount) 项" + failureCount
       }
@@ -851,6 +878,7 @@ struct UploadVersion {
   }
 
   func interrupt() {
+    if needsSaveLocation { return }
     interruptedMedia = activeMedia != nil
     interruptedName = activeUpload?.lastPathComponent ?? activeDownload?.name
     if let activeMedia { mediaQueue.insert(activeMedia.source, at: 0) }
@@ -967,7 +995,7 @@ struct UploadVersion {
   var pendingCount: Int { downloads.count + uploads.count + mediaQueue.count + (busy ? 1 : 0) }
   var occupied: Bool { busy || paused || recovering || loadingMedia }
   func pauseQueue() {
-    guard !saving, pendingCount > 0 else { return }
+    guard !saving, !needsSaveLocation, pendingCount > 0 else { return }
     if paused {
       paused = false
       next()
@@ -1110,6 +1138,7 @@ struct UploadVersion {
     return parent
   }
   func stop() {
+    pendingSave = nil
     exporting?.cancel()
     exporting = nil
     recoveryTimeout?.cancel()
@@ -1202,7 +1231,7 @@ struct UploadVersion {
     downloads = []
     uploads = []
     mediaQueue = []
-    if busy { action(.with { $0.cancel.id = job }) }
+    if busy && !needsSaveLocation && !saving { action(.with { $0.cancel.id = job }) }
     stop()
   }
   func begin(_ name: String, _ length: UInt64, _ up: Bool) throws {
@@ -1370,12 +1399,13 @@ struct UploadVersion {
     switch msg.fileResponse.union {
     case .dir(let d) where d.id == 0: try receiveDirectory(d)
     case .error(let e):
+      if e.id == job && (needsSaveLocation || saving) { return }
       notice = e.error
       if recovering || awaitingInitialDirectory { throw Failure(e.error) }
       if pendingEdit?.id == e.id { pendingEdit = nil }
       if e.id == 0 { directoryError(e.error) }
       if busy, e.id == job { failed(e.error) }
-    case .digest(let d) where busy && d.id == job:
+    case .digest(let d) where busy && d.id == job && !needsSaveLocation && !saving:
       if upload {
         guard sending == nil else { return }
         offset = 0
@@ -1399,7 +1429,7 @@ struct UploadVersion {
         }
         confirmDownload()
       }
-    case .block(let b) where busy && !upload && b.id == job:
+    case .block(let b) where busy && !upload && b.id == job && !needsSaveLocation && !saving:
       let bytes = try unpack(b.data, b.compressed)
       guard b.fileNum == 0, progress <= size, UInt64(bytes.count) <= size - progress else {
         throw Failure("文件大小不匹配")
@@ -1412,7 +1442,7 @@ struct UploadVersion {
     case .done(let d):
       if finishEdit(d.id) { return }
       if busy, d.id == job {
-        guard !saving else { return }
+        guard !saving && !needsSaveLocation else { return }
         if !upload {
           guard progress == size else { throw Failure("文件接收不完整") }
           do {
@@ -1425,9 +1455,21 @@ struct UploadVersion {
             }
             let folder = URL.documentsDirectory.appending(path: "Downloads").appending(
               path: source.deletingLastPathComponent().lastPathComponent)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let final = folder.appending(path: filename)
-            try FileManager.default.moveItem(at: source, to: final)
+            do {
+              try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+              try FileManager.default.moveItem(at: source, to: final)
+            } catch {
+              guard singleDownload, FileManager.default.fileExists(atPath: source.path) else {
+                throw error
+              }
+              retryPath = transferPath
+              pendingSave = PendingSave(source)
+              temp = nil
+              checkpoint = nil
+              notice = "无法写入手机下载目录，请选择保存位置"
+              return
+            }
             saved = final
             temp = nil
           } catch {
@@ -1446,22 +1488,30 @@ struct UploadVersion {
     let name = filename
     let id = job
     notice = "正在保存 · " + name
-    // The worker owns the temporary file until the provider finishes copying.
+    // A regular export is one-shot. The fallback can be retried locally.
+    let staged = pendingSave ?? PendingSave(source)
     temp = nil
     exporting = Task {
       let copy = Task.detached(priority: .utility) {
-        defer { try? FileManager.default.removeItem(at: source) }
-        return try target.save(source, original: name)
+        try target.save(staged.source, original: name)
       }
       do {
         let output = try await withTaskCancellationHandler(
           operation: { try await copy.value }, onCancel: { copy.cancel() })
         guard !Task.isCancelled, job == id else { return }
         completed(output)
-        refresh()
-        next()
+        if owner?.ready == true {
+          refresh()
+          next()
+        }
       } catch {
-        if !Task.isCancelled, job == id { failed(error.localizedDescription) }
+        guard !Task.isCancelled, job == id else { return }
+        if needsSaveLocation {
+          exporting = nil
+          notice = "保存失败，请重新选择位置 · " + error.localizedDescription
+        } else {
+          failed(error.localizedDescription)
+        }
       }
     }
   }

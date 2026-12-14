@@ -1240,7 +1240,9 @@ struct Browser: View {
         Text(files.owner?.route ?? "").font(.system(size: 14))
         if !files.notice.isEmpty { Text(files.notice).font(.footnote) }
         if let url = files.saved { ShareLink("存储到文件或分享", item: url) }
-        if files.recovering {
+        if files.needsSaveLocation {
+          SaveReceivedFile(files: files, job: files.job).id(files.job)
+        } else if files.recovering {
           ProgressView("正在核对原目录")
         } else if files.occupied {
           HStack {
@@ -1287,6 +1289,12 @@ struct Browser: View {
       }
     }.padding(.horizontal, 16).padding(.vertical, 10).pageStyle()
       .interactiveDismissDisabled(files.pendingCount > 0)
+      .onChange(of: files.needsSaveLocation) {
+        if files.needsSaveLocation {
+          pathFocused = false
+          searchFocused = false
+        }
+      }
       .alert("退出文件传输？", isPresented: $confirmExit) {
         Button("留在此页", role: .cancel) {}
         Button("退出传输", role: .destructive) {
@@ -2736,6 +2744,33 @@ final class PickedMedia: Transferable {
   }
 }
 
+private struct SaveReceivedFile: View {
+  let files: Files
+  let job: Int32
+  @State private var choosing = false
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(files.filename).lineLimit(1).truncationMode(.middle)
+      if files.saving {
+        ProgressView("正在保存")
+      } else {
+        HStack {
+          Button { choosing = true } label: { Text("选择保存位置").mdButton(true) }
+          Button { files.discardPending(job: job) } label: { Text("取消保存").mdButton() }
+        }
+      }
+    }
+    .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
+      guard files.job == job, files.needsSaveLocation else { return }
+      switch result {
+      case .success(let folder): files.savePending(in: folder, job: job)
+      case .failure(let error): files.notice = error.localizedDescription
+      }
+    }
+  }
+}
+
 struct FileRecovery: View {
   let files: Files
   let reason: String
@@ -2745,12 +2780,16 @@ struct FileRecovery: View {
     let groups = files.recoveryGroups
     VStack(alignment: .leading, spacing: 12) {
       Text("文件连接已断开 · " + reason).font(.system(size: 16, weight: .medium))
+      if files.needsSaveLocation {
+        Text(files.notice).font(.footnote)
+        SaveReceivedFile(files: files, job: files.job).id(files.job)
+      }
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 16) {
           ForEach(Array(files.interruptedSummary.enumerated()), id: \.offset) { _, line in
             Text(line).textSelection(.enabled)
           }
-          ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
+          ForEach(Array((files.needsSaveLocation ? [] : groups).enumerated()), id: \.offset) { _, group in
             if !group.downloads.isEmpty {
               if groups.count > 1 { Text("下载目录 · " + group.path).font(.footnote) }
               Button {
@@ -2774,7 +2813,7 @@ struct FileRecovery: View {
         retry(.browse, nil)
       } label: {
         Text("重新连接").mdButton(true)
-      }
+      }.disabled(files.needsSaveLocation)
     }.font(.system(size: 16)).padding(16).background(Color.page).buttonStyle(.plain)
   }
 }
@@ -2843,7 +2882,10 @@ struct TransferQueue: View {
   var queueRows: some View {
     ScrollView {
       LazyVStack(alignment: .leading, spacing: 16) {
-        if files.busy || pausedDownload { current } else if files.paused { Text("队列已暂停") }
+        if files.needsSaveLocation {
+          Text(files.notice).font(.footnote)
+          SaveReceivedFile(files: files, job: files.job).id(files.job)
+        } else if files.busy || pausedDownload { current } else if files.paused { Text("队列已暂停") }
         ForEach(Array(files.downloads.dropFirst(pausedDownload ? 1 : 0).enumerated()), id: \.offset)
         {
           _, entry in
@@ -2905,7 +2947,7 @@ struct TransferQueue: View {
           }
         }
       }
-      if files.pendingCount > 0 && !files.saving {
+      if files.pendingCount > 0 && !files.saving && !files.needsSaveLocation {
         HStack {
           Button {
             files.pauseQueue()
