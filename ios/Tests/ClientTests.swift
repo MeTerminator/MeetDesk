@@ -716,9 +716,10 @@ extension ClientTests {
     let desktop = Session(account, device, .control, false)
     let terminal = Session(account, device, .terminal, false)
     let port = Session(account, device, .tunnel, false)
-    let tools = DesktopTools()
+    let windows = TunnelSessions { _ in }
+    let tools = DesktopTools(tunnels: windows, device: device.id)
     tools.terminal = terminal
-    tools.port = port
+    windows.open(port)
     desktop.finish("断开")
     tools.visible = .terminal
     XCTAssertTrue(tools.terminal === terminal)
@@ -727,8 +728,14 @@ extension ClientTests {
     tools.finish()
     XCTAssertNil(tools.visible)
     XCTAssertNil(tools.terminal)
-    XCTAssertNil(tools.port)
     XCTAssertTrue(terminal.closed)
+    XCTAssertTrue(tools.port === port)
+    XCTAssertFalse(port.closed)
+    let anotherDesktop = DesktopTools(tunnels: windows, device: device.id)
+    XCTAssertTrue(anotherDesktop.port === port)
+    XCTAssertTrue(windows.open(port.replacement()) === port)
+    windows.disconnect(port)
+    XCTAssertNil(anotherDesktop.port)
     XCTAssertTrue(port.closed)
   }
 }
@@ -1583,6 +1590,36 @@ extension ClientTests {
     XCTAssertEqual(window.written(65536), 131072)
     XCTAssertTrue(window.accept(1))
     XCTAssertEqual(window.remaining, 131072 - 64)
+  }
+
+  @MainActor func testTunnelGroupsDoNotCrossDevicesOrLogins() throws {
+    let first = try Account("https://127.0.0.1", ca: nil)
+    let second = try Account("https://127.0.0.1", ca: nil)
+    var starts = 0
+    let windows = TunnelSessions { _ in starts += 1 }
+    func group(_ id: String, _ account: Account) -> Session {
+      Session(account, Device(id: id, name: "Fixture", platform: "windows", arch: "x64",
+        online: true, sharing: true), .tunnel, false)
+    }
+    let a = windows.open(group("one", first))
+    let b = windows.open(group("two", first))
+    a.tunnel.remote = "443"
+    XCTAssertTrue(windows.open(group("one", first)) === a)
+    XCTAssertEqual(starts, 2)
+    XCTAssertEqual(windows.existing(for: "one")?.tunnel.remote, "443")
+    a.finish("授权已结束")
+    let retry = windows.open(a.replacement())
+    windows.disconnect(a)
+    XCTAssertTrue(windows.existing(for: "one") === retry)
+    XCTAssertEqual(retry.tunnel.remote, "443")
+    let replacement = windows.open(group("one", second))
+    XCTAssertTrue(retry.closed)
+    XCTAssertFalse(b.closed)
+    XCTAssertEqual(starts, 4)
+    windows.finishAll("应用已进入后台")
+    XCTAssertTrue(b.closed && replacement.closed)
+    XCTAssertNil(windows.existing(for: "one"))
+    XCTAssertNil(windows.existing(for: "two"))
   }
 
   @MainActor func testTunnelIndependentLoopbackConnections() async throws {

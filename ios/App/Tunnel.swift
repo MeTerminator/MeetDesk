@@ -2,6 +2,45 @@ import Foundation
 import Network
 import Observation
 
+// A mapping belongs to the signed-in device list, not the view presenting it.
+// The same group can be opened from device details and from a desktop session.
+@MainActor @Observable final class TunnelSessions {
+  private var groups = [String: Session]()
+  private let start: @MainActor (Session) -> Void
+
+  init(start: @escaping @MainActor (Session) -> Void = { group in
+    Task { await group.run(group: true) }
+  }) {
+    self.start = start
+  }
+
+  func existing(for device: String) -> Session? { groups[device] }
+
+  @discardableResult func open(_ candidate: Session) -> Session {
+    precondition(candidate.mode == .tunnel && candidate.mappingParent == nil)
+    let id = candidate.device.id
+    if let current = groups[id] {
+      if current.account === candidate.account && !current.closed { return current }
+      disconnect(current)
+    }
+    groups[id] = candidate
+    // Hiding the panel must not cancel authorization or its lease.
+    start(candidate)
+    return candidate
+  }
+
+  func disconnect(_ group: Session) {
+    if groups[group.device.id] === group { groups[group.device.id] = nil }
+    group.finish()
+  }
+
+  func finishAll(_ reason: String? = nil) {
+    let active = groups
+    groups.removeAll()
+    for group in active.values { group.finish(reason) }
+  }
+}
+
 // Keep the same per-frame accounting as Channels.java and port_forward_mux.rs.
 struct TunnelWindow {
   static let capacity = 256 * 1024

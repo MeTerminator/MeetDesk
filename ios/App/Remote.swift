@@ -6,21 +6,24 @@ import UniformTypeIdentifiers
 
 @MainActor @Observable final class DesktopTools {
   var terminal: Session?
-  var port: Session?
+  let tunnels: TunnelSessions
+  private let device: String
+  var port: Session? { tunnels.existing(for: device) }
+  init(tunnels: TunnelSessions? = nil, device: String = "") {
+    self.tunnels = tunnels ?? TunnelSessions()
+    self.device = device
+  }
   var visible: Mode?
   func finish() {
     terminal?.finish()
-    port?.finish()
     terminal = nil
-    port = nil
     visible = nil
   }
 }
 
 struct SessionView: View {
-  @State private var tools = DesktopTools()
+  @State private var tools: DesktopTools
   @State private var session: Session
-  var started: Bool { session.mode != .tunnel }
   var hide: (() -> Void)?
   var close: (() -> Void)?
   var returnToList: (() -> Void)?
@@ -30,13 +33,14 @@ struct SessionView: View {
     if let close { close() } else { dismiss() }
   }
   init(
-    session: Session, hide: (() -> Void)? = nil, close: (() -> Void)? = nil,
+    session: Session, tunnels: TunnelSessions? = nil, hide: (() -> Void)? = nil, close: (() -> Void)? = nil,
     returnToList: (() -> Void)? = nil
   ) {
     self.returnToList = returnToList
     self.hide = hide
     self.close = close
 
+    _tools = State(initialValue: DesktopTools(tunnels: tunnels, device: session.device.id))
     _session = State(initialValue: session)
 
   }
@@ -52,6 +56,15 @@ struct SessionView: View {
   var body: some View {
     if session.mode == .terminal {
       TerminalWindow(current: session, hide: hide, exit: exit)
+    } else if session.mode == .tunnel {
+      TunnelSetup(
+        t: session.tunnel, parent: session,
+        hide: { if let hide { hide() } else { dismiss() } },
+        exit: {
+          tools.tunnels.disconnect(session)
+          if let close { close() } else { dismiss() }
+        },
+        retry: { session = tools.tunnels.open(session.replacement()) })
     } else {
       regular
     }
@@ -78,8 +91,6 @@ struct SessionView: View {
           } actions: {
             Button("重新连接") { retry() }.buttonStyle(.borderedProminent)
           }
-        } else if !started && session.mode == .tunnel {
-          TunnelSetup(t: session.tunnel, parent: session, hide: hide, exit: exit)
         } else if !session.ready && session.mode.desktop {
           DesktopConnecting(session: session, cancel: exit)
             .preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(.hidden)
@@ -99,7 +110,7 @@ struct SessionView: View {
                 session = old.replacement(mode: old.mode == .view ? .control : .view)
               }
             ).id(ObjectIdentifier(session))
-          case .tunnel: TunnelSetup(t: session.tunnel, parent: session, hide: hide, exit: exit)
+          case .tunnel: EmptyView()
           }
         }
       }.navigationTitle(session.device.name).navigationBarTitleDisplayMode(.inline)
@@ -115,7 +126,7 @@ struct SessionView: View {
         }
         .toolbar(
           session.mode.desktop
-            || (session.failure == nil && (session.ready || !started)) ? .hidden : .visible,
+            || (session.failure == nil && session.ready) ? .hidden : .visible,
           for: .navigationBar)
     }
     .allowsHitTesting(tools.visible == nil)
@@ -126,7 +137,7 @@ struct SessionView: View {
       }
     }
     .task(id: ObjectIdentifier(session)) { [session] in
-      await session.run(group: session.mode == .tunnel)
+      await session.run()
     }
     .modifier(
       DesktopAwake(
@@ -258,10 +269,14 @@ struct RetryDesktop: View {
 struct TunnelSetup: View {
   @Bindable var t: Tunnel
   let parent: Session
-  var hide: (() -> Void)?
-  var exit: () -> Void
+  let hide: () -> Void
+  let exit: () -> Void
+  var retry: (() -> Void)?
+  @FocusState private var field: Field?
+  private enum Field { case local, host, port }
   var mappings: [Session] { parent.mappings }
   func add() {
+    field = nil
     guard t.valid else {
       parent.mappingError = "端口无效或监听失败"
       return
@@ -270,45 +285,58 @@ struct TunnelSetup: View {
   }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
+      Text("端口映射 · " + parent.device.name).font(.system(size: 17, weight: .bold))
+        .lineLimit(1).padding(.bottom, 8)
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
-          Text(
+          if let failure = parent.failure {
+            Text(failure).font(.footnote).foregroundStyle(.red)
+            if let retry { Button("重新连接", action: retry).frame(minHeight: 44).foregroundStyle(Color.accentMD) }
+          } else {
+            Text(
             !parent.ready ? parent.status : mappings.count >= 16 ? "最多可添加 16 个映射" : "选择远端目标后添加映射"
           ).font(.system(size: 14))
+          }
           if !parent.mappingError.isEmpty {
             Text(parent.mappingError).font(.footnote).foregroundStyle(.red)
           }
           TextField("本机监听端口（0 表示自动）", text: $t.local).keyboardType(.numberPad).mdField()
+            .focused($field, equals: .local).submitLabel(.next).onSubmit { field = .host }
           TextField("远端目标主机", text: $t.host).textInputAutocapitalization(.never)
             .autocorrectionDisabled().mdField()
+            .focused($field, equals: .host).submitLabel(.next).onSubmit { field = .port }
           TextField("远端目标端口", text: $t.remote, prompt: Text("远端目标端口").foregroundColor(.secondary))
             .keyboardType(.numberPad).mdField()
+            .focused($field, equals: .port).submitLabel(.done)
+            .onSubmit { if parent.ready && mappings.count < 16 { add() } }
           Button(action: add) {
             Text("添加映射").mdButton().shadow(color: .black.opacity(0.14), radius: 1, y: 2)
           }.disabled(!parent.ready || mappings.count >= 16)
           ForEach(mappings) { s in
             HStack {
               VStack(alignment: .leading, spacing: 4) {
-                Text(s.tunnel.host + ":" + s.tunnel.remote)
+                let target = s.tunnel.host + ":" + s.tunnel.remote
                 if let failure = s.failure {
                   Text(failure).foregroundStyle(.red)
                 } else if s.tunnel.bound > 0 {
-                  Text("127.0.0.1:\(String(s.tunnel.bound)) · 活动连接 \(s.tunnel.channels.count)")
+                  Text("127.0.0.1:\(String(s.tunnel.bound)) → " + target)
                     .textSelection(.enabled)
+                  Text("活动连接 \(s.tunnel.channels.count)").foregroundStyle(Color.muted)
                 } else {
-                  Text(s.status)
+                  Text("正在连接 " + target)
                 }
                 if s.tunnel.bound > 0 && s.status != "已连接" { Text(s.status).foregroundStyle(.red) }
               }
               Spacer()
               Button("移除") { parent.removeMapping(s) }.foregroundStyle(Color.accentMD)
+                .frame(minWidth: 48, minHeight: 44).accessibilityLabel("移除到 " + s.tunnel.host + ":" + s.tunnel.remote + " 的映射")
             }.padding(.vertical, 10).font(.system(size: 14))
             Divider()
           }
         }
-      }
+      }.scrollDismissesKeyboard(.interactively)
       HStack(spacing: 1) {
-        if let hide { Button(action: hide) { Text("收起").mdButton() } }
+        Button(action: hide) { Text("收起").mdButton() }.keyboardShortcut(.cancelAction)
         Button {
           exit()
         } label: {
@@ -316,6 +344,7 @@ struct TunnelSetup: View {
         }
       }
     }.padding(12).background(.white).foregroundStyle(Color.ink).buttonStyle(.plain)
+      .accessibilityAction(.escape, hide)
   }
 }
 // Keep the original WKWebView mounted until the replacement process really opens.
@@ -1343,19 +1372,19 @@ struct FloatingTools: View {
             )
             .accessibilityHidden(tools.visible != .terminal)
         }
-        if let port = tools.port {
+        if tools.visible == .tunnel, let port = tools.port {
           SessionView(
-            session: port, hide: { tools.visible = nil },
+            session: port, tunnels: tools.tunnels, hide: { tools.visible = nil },
             close: {
-              tools.port = nil
               tools.visible = nil
             }
-          ).frame(height: max(1, height - 32)).padding(.horizontal, 16)
-            .opacity(tools.visible == .tunnel ? 1 : 0).allowsHitTesting(tools.visible == .tunnel)
-            .accessibilityHidden(tools.visible != .tunnel)
+          ).id(port.id).frame(height: max(1, height - 32)).padding(.horizontal, 16)
         }
       }.frame(width: geometry.size.width, height: geometry.size.height)
     }.allowsHitTesting(tools.visible != nil)
+      .onChange(of: tools.port?.id) {
+        if tools.port == nil, tools.visible == .tunnel { tools.visible = nil }
+      }
   }
 }
 
@@ -1558,10 +1587,8 @@ struct Desktop: View {
       if tools.terminal == nil { tools.terminal = next }
       visible = mode
     case .tunnel:
-      if tools.port == nil {
-        next.tunnel.remote = ""
-        tools.port = next
-      }
+      next.tunnel.remote = ""
+      tools.tunnels.open(next)
       visible = mode
     default: child = next
     }

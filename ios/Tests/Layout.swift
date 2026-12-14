@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 import WebKit
 import XCTest
@@ -308,9 +309,16 @@ final class Layout: XCTestCase {
     session.terminal.owner = session
     session.terminal.status = "已连接 · PID 42"
     try await capture("terminal", ShellView(t: session.terminal, hide: {}, exit: {}))
-    session.tunnel.remote = ""
-    session.status = "选择远端目标后添加映射"
-    try await capture("tunnel", TunnelSetup(t: session.tunnel, parent: session, hide: {}, exit: {}))
+    let group = Session(a, d, .tunnel, false)
+    group.tunnel.remote = ""
+    group.ready = true
+    try await capture("tunnel", TunnelSetup(t: group.tunnel, parent: group, hide: {}, exit: {}))
+    let mapped = Session(a, d, .tunnel, false)
+    mapped.tunnel.bound = 49123
+    mapped.status = "已连接"
+    group.mappings = [mapped]
+    try await capture("tunnel-active", TunnelSetup(t: group.tunnel, parent: group, hide: {}, exit: {}))
+    group.finish()
     session.finish()
   }
   @Observable final class Panel {
@@ -439,6 +447,55 @@ final class Layout: XCTestCase {
     let readOnly = try await web.evaluateJavaScript("active.options.disableStdin")
     XCTAssertEqual(readOnly as? Bool, true)
   }
+  @MainActor func testTunnelSurvivesClosingViewsAndReleasesListener() async throws {
+    let account = try Account("https://127.0.0.1", ca: nil)
+    let device = Device(id: "fixture", name: "Fixture", platform: "windows", arch: "x64",
+      online: true, sharing: true)
+    let windows = TunnelSessions { $0.ready = true }
+    let group = windows.open(Session(account, device, .tunnel, false))
+    defer { windows.finishAll() }
+    let child = Session(account, device, .tunnel, false)
+    child.peer.features.portForwardMux = true
+    group.mappings = [child]
+    try child.tunnel.start(child)
+    let window = UIWindow(
+      windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+    defer { window.isHidden = true }
+    window.rootViewController = UIHostingController(rootView: SessionView(session: group, tunnels: windows))
+    window.makeKeyAndVisible()
+    for _ in 0..<60 {
+      if child.tunnel.bound > 0 { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    let bound = child.tunnel.bound
+    XCTAssertGreaterThan(bound, 0)
+    let tools = DesktopTools(tunnels: windows, device: device.id)
+    tools.visible = .tunnel
+    window.rootViewController = UIHostingController(rootView: FloatingTools(tools: tools))
+    try await Task.sleep(for: .milliseconds(300))
+    tools.visible = nil
+    try await Task.sleep(for: .milliseconds(200))
+    tools.finish()
+    window.rootViewController = UIViewController()
+    try await Task.sleep(for: .milliseconds(200))
+    let resumed = windows.open(Session(account, device, .tunnel, false))
+    XCTAssertTrue(resumed === group)
+    XCTAssertEqual(resumed.mappings.first?.tunnel.bound, bound)
+    let local = NWConnection(host: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: bound)), using: .tcp)
+    local.start(queue: .global())
+    defer { local.cancel() }
+    for _ in 0..<60 {
+      if !child.tunnel.channels.isEmpty { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertEqual(child.tunnel.channels.count, 1)
+    windows.disconnect(group)
+    XCTAssertTrue(group.closed && child.closed)
+    XCTAssertTrue(child.tunnel.channels.isEmpty)
+    XCTAssertNil(child.tunnel.listener)
+    XCTAssertEqual(child.tunnel.bound, 0)
+  }
+
   @MainActor func testQualityDialogRevealsCurrentChoiceInCompactHeight() async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)

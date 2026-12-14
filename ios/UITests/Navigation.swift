@@ -96,6 +96,12 @@ final class Navigation: XCTestCase {
       tap("添加映射")
       XCTAssertTrue(bound.element(boundBy: 1).waitForExistence(timeout: 15))
       snap("tunnels")
+      let retained = bound.firstMatch.label
+      tap("收起")
+      if !app.buttons["调整顺序"].exists { tap("更多") }
+      tap("端口映射")
+      XCTAssertTrue(bound.element(boundBy: 1).waitForExistence(timeout: 5))
+      XCTAssertEqual(bound.firstMatch.label, retained)
       tap("断开")
       if app.buttons["调整顺序"].exists { tap("返回") }
       tap("进入桌面")

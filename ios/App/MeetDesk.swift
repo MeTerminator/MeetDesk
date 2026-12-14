@@ -141,6 +141,7 @@ struct Home: View {
   // nil until the first successful response, including while retrying.
   @State var devices: [Device]?
   @State var session: Session?
+  @State private var tunnels = TunnelSessions()
   @State var folded = Set<Bool>()
   @State private var searchFolded = Set<Bool>()
   @State private var path = [String]()
@@ -181,9 +182,12 @@ struct Home: View {
         try? await Task.sleep(for: .seconds(4))
       }
     }
+    .onChange(of: phase) { _, newPhase in
+      if newPhase == .background { tunnels.finishAll("应用已进入后台") }
+    }
     .fullScreenCover(item: $session) { s in
       SessionView(
-        session: s,
+        session: s, tunnels: tunnels,
         returnToList: {
           path.removeAll()
           session = nil
@@ -450,7 +454,7 @@ struct Home: View {
           s.menu.pinned = WindowsApp.load(
             scope: a.base.absoluteString + "|" + login.user + "|" + d.id)
           s.launchID = launch
-          session = s
+          session = mode == .tunnel ? tunnels.open(s) : s
         }.pageStyle()
       } else {
         VStack {
@@ -682,6 +686,7 @@ struct Home: View {
           refreshID = nil
           remember = false
           profile = false
+          tunnels.finishAll()
           account = nil
           devices = nil
           folded.removeAll()
