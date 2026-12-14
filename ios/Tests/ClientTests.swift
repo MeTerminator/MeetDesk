@@ -2531,6 +2531,37 @@ extension ClientTests {
     XCTAssertEqual(old.menu.state, .failed("此主机版本未提供应用目录"))
   }
 
+  @MainActor func testSecureDesktopInterruptsWindowsCatalogAndQuickLaunch() async throws {
+    let secure = Hbb_Message.with { $0.misc.meetdeskSecureDesktop = true }
+    let catalog = try padSession()
+    catalog.deviceCommand = .catalog
+    try await catalog.handle(.with { $0.loginResponse.peerInfo.meetdeskStartMenuSupported = true })
+    XCTAssertTrue(catalog.menu.state.pending)
+    try await catalog.handle(secure)
+    XCTAssertTrue(catalog.closed)
+    XCTAssertNil(catalog.appTimeout)
+    XCTAssertEqual(catalog.menu.state, .failed(StartMenu.secureDesktopNotice))
+
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    s.peer.meetdeskStartMenuSupported = true
+    let app = WindowsApp(id: String(repeating: "a", count: 64), name: "Demo")
+    s.requestApps(app, quickLaunch: true)
+    try await s.handle(secure)
+    XCTAssertEqual(s.hostControls.notice, StartMenu.secureDesktopNotice)
+    XCTAssertNil(s.queuedAppRequest)
+    XCTAssertNil(s.appTimeout)
+    XCTAssertFalse(s.closed)
+    s.requestApps()
+    XCTAssertEqual(s.menu.state, .failed(StartMenu.secureDesktopNotice))
+    try await s.handle(.with { $0.misc.meetdeskSecureDesktop = false })
+    s.requestApps()
+    XCTAssertEqual(s.menu.state, .listing)
+    try await s.handle(.with { $0.misc.meetdeskStartMenuReply = #"{"apps":[]}"# })
+    XCTAssertEqual(s.menu.state, .loaded)
+  }
+
   @MainActor func testDeviceCommandsDoNotRunDesktopHandlers() async throws {
     for purpose in [Session.DeviceCommand.catalog, .power] {
       let s = try padSession()

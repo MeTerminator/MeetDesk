@@ -845,6 +845,15 @@ private struct DesktopInputWrites {
       completeAppRequest()
       return
     }
+    // Windows can enter the sign-in screen after advertising Start Menu support.
+    // Handle this for catalog-only connections too, before discarding desktop events.
+    if case .meetdeskSecureDesktop(let active) = msg.misc.union, mode.desktop {
+      guard active != secure else { return }
+      secure = active
+      if active { interruptSecureDesktopRequest() }
+      if !commandOnly { requestStream() }
+      return
+    }
     guard !commandOnly else { return }
     switch mode {
     case .files: try files.handle(msg)
@@ -929,10 +938,6 @@ private struct DesktopInputWrites {
         switch m.union {
         case .meetdeskStreamOffer(let offer): launch(offer)
         case .meetdeskMoonlightRelay(let payload): moon?.receive(payload)
-        case .meetdeskSecureDesktop(let active):
-          guard active != secure else { break }
-          secure = active
-          requestStream()
         case .permissionInfo(let info)
         where info.permission == .keyboard && peer.platform.lowercased() == "android":
           guard mode == .control, info.enabled != inputAllowed else { return }

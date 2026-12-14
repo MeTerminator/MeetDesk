@@ -63,6 +63,8 @@ final class DesktopSession implements AutoCloseable {
 
         void handle(Message msg) throws Exception;
 
+        default void secureDesktop() throws IOException {}
+
         void close();
     }
 
@@ -213,6 +215,7 @@ final class DesktopSession implements AutoCloseable {
 
     int launchShortcut = -1;
     String launchApp;
+    private final StartMenuRequests startMenu = new StartMenuRequests();
 
     enum VideoProfile {
         LOW_BANDWIDTH_TEXT("弱网文字 · 10 FPS · 500 kbps", 10, 40, 1920, 500),
@@ -763,7 +766,7 @@ final class DesktopSession implements AutoCloseable {
             if (supportsWindowsUnlock()) ui.windowsSignInReady();
             if (control && info.getPlatform().equalsIgnoreCase("windows")) {
                 if (launchApp != null) {
-                    if (info.getMeetdeskStartMenuSupported()) transmit(WindowsApps.request(launchApp));
+                    if (info.getMeetdeskStartMenuSupported()) startMenuRequest(launchApp);
                     else ui.startMenu("{\"error\":\"此主机版本未提供应用目录\"}");
                     launchApp = null;
                 }
@@ -842,6 +845,7 @@ final class DesktopSession implements AutoCloseable {
                 }
             }
             if (misc.hasMeetdeskStartMenuReply()) {
+                startMenu.replied();
                 ui.startMenu(misc.getMeetdeskStartMenuReply());
                 return;
             }
@@ -856,6 +860,9 @@ final class DesktopSession implements AutoCloseable {
             }
             if (misc.hasMeetdeskSecureDesktop() && secureDesktop != misc.getMeetdeskSecureDesktop()) {
                 secureDesktop = misc.getMeetdeskSecureDesktop();
+                if (secureDesktop && tool != null) tool.secureDesktop();
+                if (startMenu.desktopChanged(secureDesktop, SystemClock.elapsedRealtime()))
+                    ui.startMenu(StartMenuRequests.SECURE_REPLY);
                 ui.kernelChanged();
                 if (secureDesktop) {
                     stopStream();
@@ -2001,8 +2008,22 @@ final class DesktopSession implements AutoCloseable {
         }
     }
 
-    void startMenuRequest(String request) {
-        if (control && peerInfo.getMeetdeskStartMenuSupported()) send(WindowsApps.request(request));
+    long startMenuRequest(String request) {
+        if (!control || !peerInfo.getMeetdeskStartMenuSupported()) return 0;
+        long ticket = startMenu.begin(SystemClock.elapsedRealtime());
+        if (ticket == 0) {
+            ui.startMenu(StartMenuRequests.SECURE_REPLY);
+            return 0;
+        }
+        transmit(() -> {
+            if (startMenu.active(ticket, SystemClock.elapsedRealtime()))
+                wire.send(WindowsApps.request(request));
+        });
+        return ticket;
+    }
+
+    void cancelStartMenu(long ticket) {
+        startMenu.cancel(ticket);
     }
 
     private volatile int textGeneration;

@@ -68,14 +68,15 @@ final class WindowsApps {
         };
         listing = list;
         sessionQuery = loading;
+        long ticket = session.startMenuRequest(request);
         loading.setOnDismissListener(d -> {
+            session.cancelStartMenu(ticket);
             main.removeCallbacks(timeout);
             if (sessionQuery == loading) sessionQuery = null;
         });
         loading.show();
         ui.trackDesktopDialog(loading);
-        main.postDelayed(timeout, 22000);
-        session.startMenuRequest(request);
+        main.postDelayed(timeout, StartMenuRequests.TIMEOUT_MS);
     }
 
     void sessionReply(String reply, DesktopSession session) {
@@ -144,6 +145,10 @@ final class WindowsApps {
 
                     public void handle(Message ignored) {}
 
+                    public void secureDesktop() throws IOException {
+                        throw new IOException(StartMenuRequests.SECURE);
+                    }
+
                     public void close() {}
                 };
         DesktopSession session =
@@ -198,7 +203,7 @@ final class WindowsApps {
                     session.close();
                 });
         loading.show();
-        main.postDelayed(timeout, 22000);
+        main.postDelayed(timeout, StartMenuRequests.TIMEOUT_MS);
         session.start(null);
     }
 

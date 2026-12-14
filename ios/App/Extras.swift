@@ -40,6 +40,7 @@ struct WindowsApp: Codable, Identifiable, Equatable {
 }
 
 struct StartMenu {
+  static let secureDesktopNotice = "Windows 处于安全桌面，请返回普通桌面后重试"
   enum State: Equatable {
     case idle, listing, loaded
     case launching(String)
@@ -132,6 +133,11 @@ struct PausedStream {
 }
 
 extension Session {
+  func interruptSecureDesktopRequest() {
+    guard menu.state.pending else { return }
+    menu.state = .failed(StartMenu.secureDesktopNotice)
+    completeAppRequest()
+  }
   func interruptQueuedLaunch() {
     guard queuedAppRequest != nil, case .launching(let name) = menu.state else { return }
     menu.state = .failed("远控已暂停，未启动 " + name)
@@ -171,6 +177,11 @@ extension Session {
       guard app.valid, acceptsInput else { return }
     }
     quickLaunchPending = quickLaunch && app != nil
+    guard !secure else {
+      menu.state = .failed(StartMenu.secureDesktopNotice)
+      completeAppRequest()
+      return
+    }
     guard peer.meetdeskStartMenuSupported else {
       menu.state = .failed("此主机版本未提供应用目录")
       completeAppRequest()
