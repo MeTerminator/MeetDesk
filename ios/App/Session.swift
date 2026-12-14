@@ -161,6 +161,13 @@ struct WindowsText: Sequence, IteratorProtocol {
     if !info.friendlyName.isEmpty { title += "\n" + info.friendlyName }
     return title
   }
+  func selectDisplay(_ target: Int, matching expected: Hbb_DisplayInfo) -> Bool {
+    guard peer.displays.indices.contains(target), peer.displays[target] == expected else {
+      return false
+    }
+    selectDisplay(target)
+    return true
+  }
   func selectDisplay(_ target: Int) {
     guard ready, !closed, mode.desktop, peer.displays.indices.contains(target) else { return }
     if let pendingDisplay {

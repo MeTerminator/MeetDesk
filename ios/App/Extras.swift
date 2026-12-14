@@ -518,11 +518,15 @@ struct DesktopOptions: View {
       }
     case "显示屏":
       if s.peer.displays.isEmpty { Text("暂无可用显示屏") }
-      ForEach(s.peer.displays.indices, id: \.self) { i in
+      let displays = s.peer.displays
+      ForEach(displays.indices, id: \.self) { i in
         row(s.displayTitle(i), s.index == i) {
-          s.selectDisplay(i)
-          back()
-        }
+          guard s.selectDisplay(i, matching: displays[i]) else {
+            notice = "显示器列表已更新，请重新选择"
+            return
+          }
+          close()
+        }.id(displays[i])
       }
     case "串流内核":
       row("使用 RustDesk", !s.preferStream) {
@@ -724,7 +728,7 @@ struct DesktopOptions: View {
       Button(
         page == "启动 Windows 应用"
           ? (s.menu.state == .listing || s.menu.state == .loaded ? "取消" : "返回桌面") : "返回"
-      ) { back() }
+      ) { back() }.keyboardShortcut(.cancelAction)
       if page == "麦克风" {
         Button(s.voiceAction, action: s.voiceCommand).disabled(s.mode != .control || !s.ready)
       }

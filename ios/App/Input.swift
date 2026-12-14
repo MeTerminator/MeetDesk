@@ -10,7 +10,7 @@ struct RemoteInput: UIViewRepresentable {
   @Binding var viewport: Viewport
   let picture: CGSize
   var toolbar: () -> Void
-  var toolbarInput: (Int, Bool) -> Bool
+  var toolbarInput: (Int, Bool, Bool) -> Bool
   var interaction: () -> Void
   func makeUIView(context: Context) -> Surface { Surface() }
   func updateUIView(_ v: Surface, context: Context) {
@@ -51,7 +51,8 @@ struct RemoteInput: UIViewRepresentable {
     var viewport = Viewport(), picture = CGSize.zero
     var changed: ((Viewport) -> Void)?
     var toolbar: (() -> Void)?
-    var toolbarInput: ((Int, Bool) -> Bool)?
+    var toolbarInput: ((Int, Bool, Bool) -> Bool)?
+    private var pageKey = DisplayPageKey()
     var interaction: (() -> Void)?
     private var lastActivity: TimeInterval = 0
     private func ongoingInteraction() {
@@ -461,6 +462,7 @@ struct RemoteInput: UIViewRepresentable {
     }
     @objc func releaseAll() {
       stopCapture()
+      pageKey = DisplayPageKey()
       cancelStroke()
       tapTask?.cancel()
       tapTask = nil
@@ -481,8 +483,9 @@ struct RemoteInput: UIViewRepresentable {
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       for press in presses {
         if let key = press.key,
-          toolbarInput?(key.keyCode.rawValue, key.modifierFlags.contains(.shift)) == true
+          toolbarInput?(key.keyCode.rawValue, key.modifierFlags.contains(.shift), false) == true
         {
+          pageKey.begin(key.keyCode.rawValue, modified: hasShortcutModifier(key))
           return
         }
       }
@@ -523,8 +526,15 @@ struct RemoteInput: UIViewRepresentable {
         }
       }
     }
+    private func hasShortcutModifier(_ key: UIKey) -> Bool {
+      !key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty
+    }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       for press in presses {
+        if let key = press.key, pageKey.end(key.keyCode.rawValue, modified: hasShortcutModifier(key)) {
+          _ = toolbarInput?(key.keyCode.rawValue, false, true)
+          continue
+        }
         if let k = press.key,
           let key = keyboard.up(k.keyCode.rawValue, flags: k.modifierFlags.remoteKeys)
         {

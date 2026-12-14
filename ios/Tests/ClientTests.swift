@@ -872,7 +872,10 @@ extension ClientTests {
     try await Task.sleep(for: .milliseconds(150))
     XCTAssertTrue(host.presentedViewController === controller)
     XCTAssertFalse(s.mouseCaptured)
-    XCTAssertTrue(controller.view.subviews.contains { ($0 as? UIButton)?.currentTitle == "释放鼠标 · Esc" })
+    let release = try XCTUnwrap(controller.view.subviews.compactMap { $0 as? UIButton }.first)
+    XCTAssertEqual(release.configuration?.title, "释放鼠标 · Esc")
+    XCTAssertEqual(release.titleLabel?.text, "释放鼠标 · Esc")
+    XCTAssertTrue(release.isEnabled && !release.isHidden && release.bounds.height >= 44)
     try await Task.sleep(for: .milliseconds(1650))
     XCTAssertNil(host.presentedViewController)
     XCTAssertNil(surface.capture)
@@ -2010,6 +2013,45 @@ extension ClientTests {
     XCTAssertTrue(parent.mappingError.contains("远端不支持端口映射"))
     parent.finish()
     XCTAssertTrue(sibling.closed)
+  }
+
+  func testDisplayGestureAndPageKey() {
+    XCTAssertEqual(DisplayGesture.resolve(CGSize(width: 8, height: -6)), .choose)
+    XCTAssertNil(DisplayGesture.resolve(CGSize(width: 0, height: 27)))
+    XCTAssertNil(DisplayGesture.resolve(CGSize(width: 42, height: -42)))
+    XCTAssertNil(DisplayGesture.resolve(CGSize(width: 42, height: 29)))
+    XCTAssertEqual(DisplayGesture.resolve(CGSize(width: 15, height: -28)), .next)
+    XCTAssertEqual(DisplayGesture.resolve(CGSize(width: 1, height: 28)), .previous)
+    var key = DisplayPageKey()
+    XCTAssertFalse(key.end(78, modified: false))
+    key.begin(78, modified: true)
+    XCTAssertFalse(key.end(78, modified: false))
+    key.begin(75, modified: false)
+    XCTAssertFalse(key.end(75, modified: true))
+    XCTAssertFalse(key.end(75, modified: false))
+    key.begin(78, modified: false)
+    key.begin(78, modified: false)
+    XCTAssertFalse(key.end(75, modified: false))
+    XCTAssertTrue(key.end(78, modified: false))
+    XCTAssertFalse(key.end(78, modified: false))
+  }
+
+  @MainActor func testDisplayPickerRejectsReplacedOrRemovedScreen() throws {
+    let s = try padSession(.view)
+    defer { s.finish() }
+    s.ready = true
+    let panel = Hbb_DisplayInfo.with { $0.name = "panel" }
+    let external = Hbb_DisplayInfo.with { $0.name = "external" }
+    s.peer.displays = [panel, external]
+    s.peer.displays[1].name = "replacement"
+    XCTAssertFalse(s.selectDisplay(1, matching: external))
+    XCTAssertNil(s.pendingDisplay)
+    s.peer.displays.removeLast()
+    XCTAssertFalse(s.selectDisplay(1, matching: external))
+    XCTAssertNil(s.pendingDisplay)
+    s.peer.displays.append(external)
+    XCTAssertTrue(s.selectDisplay(1, matching: external))
+    XCTAssertEqual(s.pendingDisplay, 1)
   }
 
   @MainActor func testDisplaySwitchPendingAndCleanup() throws {

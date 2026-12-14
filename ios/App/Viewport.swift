@@ -117,6 +117,31 @@ struct VirtualMouse: View {
   }
 }
 
+enum DisplayGesture: Equatable {
+  case choose, previous, next
+
+  static func resolve(_ translation: CGSize) -> Self? {
+    let dx = abs(translation.width), dy = abs(translation.height)
+    if max(dx, dy) <= 8 { return .choose }
+    guard dy >= 28, dy > dx else { return nil }
+    return translation.height < 0 ? .next : .previous
+  }
+}
+
+struct DisplayPageKey {
+  private var pressed: Int?
+
+  mutating func begin(_ usage: Int, modified: Bool) {
+    if !modified && (usage == 75 || usage == 78) { pressed = usage }
+  }
+
+  mutating func end(_ usage: Int, modified: Bool) -> Bool {
+    guard pressed == usage else { return false }
+    pressed = nil
+    return !modified
+  }
+}
+
 enum DesktopAction: String, Hashable {
   case pointer, back, windows, desktop, keyboard, terminal, tunnel, controls
   static func adjacentDisplay(_ index: Int, count: Int, next: Bool) -> Int? {

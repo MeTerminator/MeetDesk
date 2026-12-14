@@ -1761,12 +1761,12 @@ struct Desktop: View {
       control: control, android: android, terminal: tools.terminal != nil,
       tunnel: tools.port != nil, landscape: landscape)
   }
-  func handleBarKey(_ usage: Int, _ shift: Bool) -> Bool {
+  func handleBarKey(_ usage: Int, _ shift: Bool, _ released: Bool) -> Bool {
     guard let focus = barFocus else { return false }
     switch usage {
     case 41, 63: barFocus = nil
     case 75, 78:
-      if !shift,
+      if released, s.pendingDisplay == nil,
         let target = DesktopAction.adjacentDisplay(
           s.index, count: s.peer.displays.count, next: usage == 78)
       {
@@ -2057,6 +2057,44 @@ struct Desktop: View {
           topTrailingRadius: landscape ? 0 : 16)
       ).buttonStyle(.plain).tint(.accentMD)
   }
+  var displaySwitcher: some View {
+    let displays = s.peer.displays
+    let count = displays.count
+    let current = s.index
+    let label = s.pendingDisplay.map { "\(current+1)→\($0+1)" } ?? "\(current+1)/\(count)"
+    func perform(_ action: DisplayGesture) {
+      barReset += 1
+      guard current == s.index, displays == s.peer.displays else { return }
+      if action == .choose {
+        optionRoot = "显示屏"
+        extra = true
+      } else if let target = DesktopAction.adjacentDisplay(current, count: count, next: action == .next) {
+        s.selectDisplay(target)
+      }
+    }
+    return Text(label).font(.system(size: 13)).foregroundStyle(.white)
+      .frame(minWidth: 48, minHeight: 58).tile(8, Color(hex: 0x293441).opacity(0.74))
+      .contentShape(Rectangle())
+      .gesture(DragGesture(minimumDistance: 0).onEnded { value in
+        if let action = DisplayGesture.resolve(value.translation) { perform(action) }
+      })
+      .accessibilityIdentifier("desktop.displays")
+      .accessibilityAddTraits(.isButton)
+      .accessibilityLabel(
+        s.pendingDisplay.map { "正在从显示屏 \(current+1) 切换到 \($0+1)" }
+          ?? "显示屏 \(current+1)，共 \(count) 个")
+      .accessibilityHint("轻点选择显示屏，上下滑动或按 PgUp / PgDn 切屏")
+      .accessibilityAction { perform(.choose) }
+      .accessibilityAdjustableAction { direction in
+        switch direction {
+        case .increment: perform(.next)
+        case .decrement: perform(.previous)
+        @unknown default: break
+        }
+      }
+      // Replacing or reordering screens during a swipe invalidates that gesture.
+      .id(displays).id(current)
+  }
   var overlayButtons: some View {
     ZStack {
       if virtualMouse && control && !padLayout {
@@ -2070,35 +2108,7 @@ struct Desktop: View {
         && s.peer.displays.indices.contains(s.index)
       {
         HStack {
-          let count = s.peer.displays.count
-          let current = s.index
-          let label = s.pendingDisplay.map { "\(current+1)→\($0+1)" } ?? "\(current+1)/\(count)"
-          Menu {
-            ForEach(s.peer.displays.indices, id: \.self) { i in
-              Button(s.displayTitle(i)) {
-                barReset += 1
-                s.selectDisplay(i)
-              }
-            }
-          } label: {
-            Text(label).font(.system(size: 13)).foregroundStyle(.white).frame(
-              minWidth: 48, minHeight: 58
-            ).tile(8, Color(hex: 0x293441).opacity(0.74))
-          }.accessibilityLabel(
-            s.pendingDisplay.map { "正在从显示屏 \(current+1) 切换到 \($0+1)" }
-              ?? "显示屏 \(current+1)，共 \(count) 个"
-          )
-          .simultaneousGesture(
-            DragGesture(minimumDistance: 28).onEnded { value in
-              barReset += 1
-              let delta = value.translation
-              guard current == s.index, count == s.peer.displays.count, abs(delta.height) >= 28,
-                abs(delta.height) > abs(delta.width),
-                let target = DesktopAction.adjacentDisplay(
-                  current, count: count, next: delta.height < 0)
-              else { return }
-              s.selectDisplay(target)
-            })
+          displaySwitcher
           Spacer()
         }
       }
@@ -2215,6 +2225,10 @@ struct Desktop: View {
       barReset += 1
       if panel { s.mapping.clearScreen() }
     }
+    .onChange(of: extra) {
+      barFocus = nil
+      barReset += 1
+    }
     .onChange(of: s.voiceStatus) {
       if !extra && !s.closed { s.hostControls.notice = s.voiceStatus }
     }
@@ -2223,7 +2237,7 @@ struct Desktop: View {
       barReset += 1
     }
     .task(id: barReset) {
-      guard autoHide && !panel && barFocus == nil && !s.inPip else { return }
+      guard autoHide && !panel && !extra && barFocus == nil && !s.inPip else { return }
       try? await Task.sleep(for: .milliseconds(5500))
       if !Task.isCancelled { hiddenBar = true }
     }
