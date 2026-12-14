@@ -2611,6 +2611,53 @@ extension ClientTests {
     XCTAssertNil(f.returnToHistory())
   }
 
+  @MainActor func testLocatedHistoryReconnectRespectsDirectoryAndExactFilename() throws {
+    let files = Files()
+    files.directory.path = "/origin"
+    let record = TransferRecord(id: UUID(), name: "é.txt", path: "/target", upload: true,
+      size: 1, date: Date(), folder: nil)
+    XCTAssertTrue(files.locate(record))
+    let target = Hbb_FileDirectory.with {
+      $0.path = record.path
+      $0.entries = [.with { $0.name = record.name; $0.entryType = .file }]
+    }
+    try files.receiveDirectory(target)
+    files.interrupt()
+    let retry = Files()
+    retry.reconnect(from: files, choice: .browse)
+    XCTAssertNil(retry.highlighted)
+    retry.interrupt()
+    for path in ["/target", "/unrelated"] {
+      let next = Files()
+      next.reconnect(from: retry, choice: .browse)
+      var reply = target
+      reply.path = path
+      if path == record.path { reply.entries[0].name = "e\u{301}.txt" }
+      try next.receiveDirectory(reply)
+      XCTAssertNil(next.highlighted)
+      try next.receiveDirectory(target)
+      XCTAssertNil(next.highlighted)
+    }
+    let resumed = Files()
+    resumed.reconnect(from: retry, choice: .browse)
+    try resumed.receiveDirectory(target)
+    XCTAssertEqual(resumed.highlighted, record.name)
+    resumed.navigate("/target/sub")
+    try resumed.receiveDirectory(.with { $0.path = "/target/sub" })
+    resumed.interrupt()
+    let sub = Files()
+    sub.reconnect(from: resumed, choice: .browse)
+    try sub.receiveDirectory(.with { $0.path = "/target/sub"; $0.entries = target.entries })
+    XCTAssertNil(sub.highlighted)
+    XCTAssertTrue(sub.backVisitsDirectory)
+    sub.revisit(backward: true)
+    try sub.receiveDirectory(target)
+    XCTAssertFalse(sub.backVisitsDirectory)
+    XCTAssertNotNil(sub.returnToHistory())
+    XCTAssertFalse(sub.browsing)
+    XCTAssertEqual(sub.directory.path, "/origin")
+  }
+
   @MainActor func testHistoryReturnDuringReadAndTransfer() throws {
     let f = Files()
     f.directory.path = "/before"

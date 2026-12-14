@@ -143,6 +143,8 @@ final class Integration: XCTestCase {
         s.files.send(url)
         try await wait { !s.files.busy }
         XCTAssertEqual(s.files.notice, "已上传")
+        let sent = try XCTUnwrap(s.files.history.first)
+        XCTAssertTrue(sent.upload)
         try await wait { !s.files.loadingDirectory }
         let sources = URL.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: sources, withIntermediateDirectories: false)
@@ -184,6 +186,43 @@ final class Integration: XCTestCase {
         let saved = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
         XCTAssertEqual(saved.count, 2)
         XCTAssertEqual(try Set(saved.map { try Data(contentsOf: $0) }), [Data("one".utf8), Data("two".utf8)])
+        try await wait { s.files.canLocate }
+        s.files.browsing = true
+        s.files.browser.current.query = "txt"
+        s.files.selected = [entries[1].fileID]
+        let position = HistoryPosition(fromQueue: true, query: "test", top: sent.id)
+        XCTAssertTrue(s.files.locate(sent, position: position))
+        try await wait { s.files.highlighted == sent.name }
+        s.finish("应用已进入后台")
+        await task.value
+        let replacement = s.replacement()
+        let files = replacement.files
+        files.reconnect(from: s.files, choice: .browse)
+        let run = Task { await replacement.run() }
+        defer { replacement.finish(); run.cancel() }
+        func waitForListing(_ path: String) async throws {
+          for _ in 0..<160 {
+            if let failure = replacement.failure { throw Failure(failure) }
+            if !files.loadingDirectory && files.directory.path == path { return }
+            try await Task.sleep(for: .milliseconds(50))
+          }
+          throw Failure("未能重新读取目录 " + path)
+        }
+        try await waitForListing("/test")
+        XCTAssertEqual(files.highlighted, sent.name)
+        XCTAssertFalse(files.backVisitsDirectory)
+        let restored = try XCTUnwrap(files.returnToHistory())
+        XCTAssertTrue(restored.fromQueue)
+        XCTAssertEqual(restored.query, "test")
+        XCTAssertEqual(restored.top, sent.id)
+        try await waitForListing("/unicode")
+        XCTAssertTrue(files.browsing)
+        XCTAssertEqual(files.browser.current.query, "txt")
+        XCTAssertEqual(files.selected, [entries[1].fileID])
+        XCTAssertNil(files.highlighted)
+        XCTAssertEqual(files.pendingCount, 0)
+        replacement.finish()
+        await run.value
       case .terminal:
         let ui = UIHostingController(rootView: Console(terminal: s.terminal))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)

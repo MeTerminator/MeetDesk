@@ -785,6 +785,7 @@ struct UploadVersion {
   }
   var historyVisit: HistoryVisit?
   private var restoreVisit: HistoryVisit?
+  private var pendingHighlight: String?
   var reveal: TransferRecord?
   var highlighted: String? {
     didSet {
@@ -976,6 +977,12 @@ struct UploadVersion {
     browsing = previous.browsing || choice == .downloads
     retry = choice
     if choice == .browse {
+      // A background transfer may point to a different directory than the one on screen.
+      if let visit = previous.historyVisit {
+        historyVisit = visit
+        if !previous.directory.path.isEmpty { initial = previous.directory.path }
+        pendingHighlight = previous.highlighted ?? previous.pendingHighlight
+      }
       if let draft = previous.interruptedDraft {
         initial = draft.path
         interruptedDraft = draft
@@ -1055,6 +1062,14 @@ struct UploadVersion {
     let first = directory.path.isEmpty
     directory = d
     if first && receiveDirectoryPath == nil && canReceiveHere { receiveDirectoryPath = d.path }
+    if first, let name = pendingHighlight {
+      pendingHighlight = nil
+      if initial.utf8.elementsEqual(d.path.utf8),
+        d.entries.contains(where: { $0.name.utf8.elementsEqual(name.utf8) }) {
+        highlighted = name
+        notice = "已定位 · " + name
+      }
+    }
     if let reveal {
       historyVisit?.targetPath = d.path
       browser.current.query = ""
