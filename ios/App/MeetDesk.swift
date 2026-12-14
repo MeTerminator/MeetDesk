@@ -69,6 +69,40 @@ struct Preset: Identifiable {
     s.budget = id == 20 ? 1000 : (id == 10 || id == 15 ? 500 : 0)
   }
 }
+struct DeviceGroups {
+  let search: String
+  private(set) var online = [Device]()
+  private(set) var offline = [Device]()
+  private(set) var hidden = 0
+  private var names = [String: Int]()
+  var empty: Bool { online.isEmpty && offline.isEmpty }
+  init(_ devices: [Device], query: String, onlyOnline: Bool) {
+    search = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    for device in devices {
+      guard
+        search.isEmpty || device.name.lowercased().contains(search)
+          || device.id.lowercased().contains(search)
+      else { continue }
+      if device.online {
+        online.append(device)
+      } else if onlyOnline {
+        hidden += 1
+        continue
+      } else {
+        offline.append(device)
+      }
+      names[device.name, default: 0] += 1
+    }
+  }
+  func duplicate(_ device: Device) -> Bool { names[device.name, default: 0] > 1 }
+  static func unavailable(_ id: String, in devices: [Device]) -> String? {
+    guard let device = devices.first(where: { $0.id == id }) else { return "设备已从列表中移除" }
+    if !device.online { return device.name + " 已离线" }
+    if !device.sharing { return device.name + " 已停止共享" }
+    return nil
+  }
+}
+
 struct Home: View {
   @State var login = Login()
   @State var account: Account?
@@ -82,6 +116,10 @@ struct Home: View {
   @State var devices = [Device]()
   @State var session: Session?
   @State var folded = Set<Bool>()
+  @State private var searchFolded = Set<Bool>()
+  @State private var path = [String]()
+  @State private var deviceNotice = ""
+  @FocusState private var searching: Bool
   @AppStorage("initialFPS") var fps = 60
   @AppStorage("software") var software = false
   @AppStorage("hardware") var hardware = false
@@ -91,7 +129,7 @@ struct Home: View {
   @State var choice = ""
   var restore = true
   var body: some View {
-    NavigationStack {
+    NavigationStack(path: $path) {
       Group { if let account { dashboard(account) } else { signIn } }.pageStyle()
         .accessibilityHidden(session != nil)
     }.task {
@@ -104,7 +142,15 @@ struct Home: View {
         await connect()
         login.password = ""
       }
-    }.fullScreenCover(item: $session) { s in SessionView(session: s) }
+    }
+    .task(id: phase == .active && session == nil ? account.map(ObjectIdentifier.init) : nil) {
+      guard restore, phase == .active, session == nil, let current = account else { return }
+      while !Task.isCancelled {
+        await refresh(current)
+        try? await Task.sleep(for: .seconds(4))
+      }
+    }
+    .fullScreenCover(item: $session) { s in SessionView(session: s) }
   }
   var signIn: some View {
     ScrollView {
@@ -190,8 +236,13 @@ struct Home: View {
     do {
       try await account.pulse()
       let list = try JSONDecoder().decode([Device].self, from: await account.call("GET", "devices"))
-      guard self.account === account else { return }
+      guard !Task.isCancelled, self.account === account else { return }
       devices = list.filter { $0.id != account.welcome?.deviceId }
+      if session == nil, let id = path.first, let reason = DeviceGroups.unavailable(id, in: devices)
+      {
+        path.removeAll()
+        deviceNotice = reason
+      }
       error = ""
     } catch {
       if !Task.isCancelled, self.account === account { self.error = error.localizedDescription }
@@ -237,18 +288,11 @@ struct Home: View {
           }.pageStyle()
         }
       }
-      .task(id: phase) {
-        while restore && phase == .active && !Task.isCancelled {
-          if session == nil { await refresh(a) }
-          try? await Task.sleep(for: .seconds(4))
-        }
-      }
   }
   func list(_ a: Account) -> some View {
-    let results = devices.filter {
-      query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
-        || $0.id.localizedCaseInsensitiveContains(query)
-    }
+    let groups = DeviceGroups(devices, query: query, onlyOnline: onlyOnline)
+    let normal = groups.search.isEmpty
+    let collapsed = normal ? $folded : $searchFolded
     return VStack(spacing: 0) {
       HStack(spacing: 6) {
         Text("可控设备").font(.system(size: 26, weight: .bold))
@@ -271,6 +315,7 @@ struct Home: View {
         TextField(
           "查找设备名称或 ID", text: $query, prompt: Text("查找设备名称或 ID").foregroundColor(.secondary)
         ).font(.system(size: 18)).autocorrectionDisabled().textInputAutocapitalization(.never)
+          .focused($searching)
         if !query.isEmpty {
           Button {
             query = ""
@@ -283,22 +328,24 @@ struct Home: View {
         LazyVStack(alignment: .leading, spacing: 0) {
           if !error.isEmpty { Text(error).foregroundStyle(.red) }
           ForEach(onlyOnline ? [true] : [true, false], id: \.self) { online in
-            let group = results.filter { $0.online == online }
+            let group = online ? groups.online : groups.offline
+            let closed = collapsed.wrappedValue.contains(online)
             if !group.isEmpty {
               Button {
-                if !folded.insert(online).inserted { folded.remove(online) }
+                collapsed.wrappedValue.formSymmetricDifference([online])
               } label: {
                 HStack(spacing: 6) {
                   Text("\(online ? "在线设备":"离线设备") · \(group.count)").font(.system(size: 14))
-                  Text(folded.contains(online) ? "▸" : "▾").font(.system(size: 10))
+                  Text(closed ? "▸" : "▾").font(.system(size: 10))
                 }.foregroundStyle(Color.muted).padding(.leading, 2).frame(
                   maxWidth: .infinity, minHeight: 48, alignment: .leading
                 ).contentShape(Rectangle())
               }
-              if !folded.contains(online) || !query.isEmpty {
+              .accessibilityValue(closed ? "已收起" : "已展开")
+              if !closed {
                 ForEach(group) { d in
                   let card = Card(
-                    a: a, d: d, duplicate: devices.filter { $0.name == d.name }.count > 1)
+                    a: a, d: d, duplicate: groups.duplicate(d))
                   Group {
                     if d.online && d.sharing { NavigationLink(value: d.id) { card } } else { card }
                   }.padding(.bottom, 8)
@@ -306,21 +353,22 @@ struct Home: View {
               }
             }
           }
-          if results.filter({ !onlyOnline || $0.online }).isEmpty {
-            if onlyOnline && !results.isEmpty {
-              Text(query.isEmpty ? "当前设备均已离线" : "匹配的设备均已离线").padding(.vertical, 10)
+          if groups.empty {
+            if groups.hidden > 0 {
+              Text(normal ? "当前设备均已离线" : "匹配的设备均已离线").padding(.vertical, 10)
               Button {
                 onlyOnline = false
-                folded.remove(false)
+                collapsed.wrappedValue.remove(false)
               } label: {
-                Text("显示离线设备（\(results.count)）").mdButton()
+                Text("显示离线设备（\(groups.hidden)）").mdButton()
               }
-            } else if !query.isEmpty {
+            } else if !normal {
               VStack(alignment: .leading, spacing: 8) {
                 Text("没有匹配的设备").font(.system(size: 18, weight: .bold))
                 Text("可以输入部分设备名称或 ID。").font(.system(size: 14)).foregroundStyle(Color.muted)
                 Button {
                   query = ""
+                  searching = true
                 } label: {
                   Text("清除搜索").font(.system(size: 15)).foregroundStyle(Color.accentMD).frame(
                     maxWidth: .infinity, minHeight: 48
@@ -334,6 +382,16 @@ struct Home: View {
           }
         }
       }.refreshable { await refresh(a) }.scrollDismissesKeyboard(.interactively)
+    }.onChange(of: groups.search) {
+      searchFolded.removeAll()
+    }.overlay(alignment: .bottom) {
+      if !deviceNotice.isEmpty {
+        Text(deviceNotice).foregroundStyle(.white).padding(12).tile(12, .black.opacity(0.8))
+          .task(id: deviceNotice) {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { deviceNotice = "" }
+          }
+      }
     }
   }
   func mine(_ a: Account) -> some View {
@@ -368,6 +426,10 @@ struct Home: View {
           profile = false
           account = nil
           devices = []
+          folded.removeAll()
+          searchFolded.removeAll()
+          deviceNotice = ""
+          path.removeAll()
           query = ""
           error = ""
           Task { try? await a.call("POST", "logout") }

@@ -336,3 +336,32 @@ extension ClientTests {
     XCTAssertFalse(f.buttonHeld)
   }
 }
+
+extension ClientTests {
+  func testDeviceGroupsAndDetailAvailability() {
+    func device(_ id: String, online: Bool, sharing: Bool) -> Device {
+      Device(
+        id: id, name: "Desk", platform: "windows", arch: "x64",
+        online: online, sharing: sharing)
+    }
+    let a = device("homeABC", online: true, sharing: true)
+    let b = device("workDEF", online: false, sharing: true)
+    let c = device("offXYZ", online: true, sharing: false)
+    let all = DeviceGroups([a, b], query: "  dESk ", onlyOnline: false)
+    XCTAssertTrue(all.duplicate(a))
+    XCTAssertEqual(all.online, [a])
+    XCTAssertEqual(all.offline, [b])
+    let visible = DeviceGroups([a, b], query: " ", onlyOnline: true)
+    XCTAssertFalse(visible.duplicate(a))
+    XCTAssertEqual(visible.hidden, 1)
+    let filtered = DeviceGroups([a, b], query: " DeF ", onlyOnline: true)
+    XCTAssertTrue(filtered.empty)
+    XCTAssertEqual(filtered.hidden, 1)
+    let match = DeviceGroups([a, b], query: "ABC", onlyOnline: false)
+    XCTAssertFalse(match.duplicate(a))
+    XCTAssertNil(DeviceGroups.unavailable(a.id, in: [a, b, c]))
+    XCTAssertEqual(DeviceGroups.unavailable(b.id, in: [a, b, c]), "Desk 已离线")
+    XCTAssertEqual(DeviceGroups.unavailable(c.id, in: [a, b, c]), "Desk 已停止共享")
+    XCTAssertEqual(DeviceGroups.unavailable(a.id, in: [b, c]), "设备已从列表中移除")
+  }
+}
