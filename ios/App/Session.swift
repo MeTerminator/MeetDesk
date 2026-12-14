@@ -321,6 +321,7 @@ private struct DesktopInputWrites {
     set { customKbps = newValue }
   }
   var resizeCheck: Task<Void, Never>?
+  var liveStreamSize: (width: Int32, height: Int32)?
   private(set) var covered = false
   var minLiveRate: Int32 = 1000
   func coverVideo(_ value: Bool) {
@@ -331,7 +332,10 @@ private struct DesktopInputWrites {
     }
     covered = value
     resumeDesktopInputIfAvailable()
-    if ready { configure() }
+    if ready {
+      configure()
+      profile()
+    }
   }
   @ObservationIgnored var metrics = VideoMetrics()
   let mapping = PadMapping()
@@ -687,7 +691,6 @@ private struct DesktopInputWrites {
   }
 
   func configure() {
-    profile()
     let option = options()
     post(.with { $0.misc.option = option })
   }
@@ -959,7 +962,7 @@ private struct DesktopInputWrites {
           screen.cursorEmbedded = d.cursorEmbedded
           if changed {
             cursor = nil
-            // An active Sunshine stream already requests a fresh frame on stop.
+            // Switching off the embedded stream resumes and refreshes RustDesk on the host.
             if !streaming {
               resetDesktopDecoder()
               post(.with { $0.misc.refreshVideo = true })

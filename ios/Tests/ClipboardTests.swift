@@ -290,4 +290,58 @@ import os
       try await receive(.with { $0.keyEvent.seq = "after"; $0.keyEvent.press = true })
     }
   }
+
+  func testKernelSwitchAndLiveProfileWireMessages() async throws {
+    let s = try makeSession(TestBoard(), mode: .view)
+    s.screen.width = 1920
+    s.screen.height = 1080
+    s.peer.meetdeskLiveDisplay = true
+    s.streaming = true
+    s.round = 7
+    try await withLoopback(s) { _, receive in
+      s.activeColor = .main10
+      s.selectPreset(Preset.get(30))
+      XCTAssertEqual(s.liveProfile.width, 0)
+      XCTAssertEqual(s.liveProfile.height, 0)
+      XCTAssertFalse(s.liveProfile.hdr)
+      XCTAssertEqual(s.liveProfile.selectedDisplay, 0)
+      try await receive(.with { $0.misc.meetdeskStreamProfile = s.liveProfile })
+      try await receive(.with { $0.misc.option = s.options() })
+      s.activeColor = .standard
+      s.selectPreset(Preset.get(20))
+      XCTAssertEqual(s.liveProfile.width, 960)
+      XCTAssertEqual(s.liveProfile.height, 540)
+      try await receive(.with { $0.misc.meetdeskStreamProfile = s.liveProfile })
+      try await receive(.with { $0.misc.option = s.options() })
+      s.setVideoRate(2000)
+      XCTAssertEqual(s.liveProfile.width, 960)
+      XCTAssertEqual(s.liveProfile.bitrateKbps, 2000)
+      try await receive(.with { $0.misc.meetdeskStreamProfile = s.liveProfile })
+      try await receive(.with { $0.misc.option = s.options() })
+      s.coverVideo(true)
+      XCTAssertEqual(s.liveProfile.fps, 5)
+      XCTAssertEqual(s.liveProfile.height, 540)
+      try await receive(.with { $0.misc.option = s.options() })
+      try await receive(.with { $0.misc.meetdeskStreamProfile = s.liveProfile })
+      s.configure()
+      try await receive(.with { $0.misc.option = s.options() })
+      s.selectKernel(false)
+      XCTAssertNil(s.liveStreamSize)
+      XCTAssertNil(s.resizeCheck)
+      s.configure()
+      try await receive(.with { $0.misc.meetdeskEmbeddedActive = 0 })
+      try await receive(.with { $0.misc.option = s.options() })
+    }
+  }
+
+  func testUnexpectedStreamEndStillRequestsNewFrame() async throws {
+    let s = try makeSession(TestBoard(), mode: .view)
+    s.streaming = true
+    try await withLoopback(s) { _, receive in
+      s.streamEnded("断开")
+      XCTAssertTrue(s.streamFailed)
+      try await receive(.with { $0.misc.meetdeskEmbeddedActive = 0 })
+      try await receive(.with { $0.misc.refreshVideo = true })
+    }
+  }
 }

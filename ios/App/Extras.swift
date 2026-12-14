@@ -210,12 +210,13 @@ extension Session {
     let next = videoPlan
     if displayFPS <= 60 { surface?.refresh.stop() }
     let resized = next.width != previous.width || next.height != previous.height
-    if moon != nil {
+    if streaming || moon != nil {
       if !streaming || !peer.meetdeskLiveDisplay || next.target < minLiveRate
         || (resized && activeColor != .standard)
       {
         requestStream()
       } else if resized {
+        liveStreamSize = (next.width, next.height)
         resizeCheck?.cancel()
         let id = round
         resizeCheck = Task { [weak self] in
@@ -227,6 +228,7 @@ extension Session {
         }
       }
     }
+    profile()
     configure()
   }
   func display(_ picture: CGImage) {
@@ -306,7 +308,6 @@ extension Session {
   }
   func streamEnded(_ reason: String) {
     let restarting = resizeCheck != nil || resumeDeadline != nil
-    let wasLive = streaming
     stopStream()
     guard !closed, ready, preferStream else { return }
     if restarting {
@@ -315,7 +316,7 @@ extension Session {
     }
     streamFailed = true
     streamIssue = reason.isEmpty ? "Sunshine 未连接" : reason
-    if !wasLive { post(.with { $0.misc.refreshVideo = true }) }
+    post(.with { $0.misc.refreshVideo = true })
   }
   func changeResolution(_ size: Hbb_Resolution) {
     guard mode == .control, ready, !closed, index >= 0 else { return }
@@ -382,6 +383,7 @@ extension Session {
     streamIssue = ""
     resizeCheck?.cancel()
     resizeCheck = nil
+    liveStreamSize = nil
     streamPreparation?.cancel()
     streamPreparation = nil
     requestedHDR = false
@@ -395,8 +397,8 @@ extension Session {
       if status == "Sunshine" { status = "已连接" }
       streaming = false
       if !closed { resetDesktopDecoder() }
+      // The host already requests a RustDesk keyframe on the active-to-zero transition.
       post(.with { $0.misc.meetdeskEmbeddedActive = 0 })
-      post(.with { $0.misc.refreshVideo = true })
     }
   }
   func launch(_ offer: Hbb_MeetdeskStreamOffer) {
@@ -417,14 +419,16 @@ extension Session {
     let reduce = covered && peer.meetdeskLiveDisplay && streamRate >= minLiveRate
     return .with {
       $0.id = round
-      $0.hdr = activeColor == .main10
-      $0.trueColor = activeColor == .high444
       $0.fps = reduce ? 5 : UInt32(fps)
       $0.bitrateKbps = UInt32(reduce ? minLiveRate : streamRate)
-      // selectedDisplay is one-based and reserved for an explicit switch.
-      // The mobile switch path uses switchDisplay + captureDisplays separately.
-      $0.width = UInt32(streamSize.0)
-      $0.height = UInt32(streamSize.1)
+      // Leave the RTSP format intact for rate-only updates. Once resized, keep
+      // the override on later updates or the host will revert to the RTSP size.
+      if let liveStreamSize {
+        $0.width = UInt32(liveStreamSize.width)
+        $0.height = UInt32(liveStreamSize.height)
+        $0.hdr = activeColor == .main10
+        $0.trueColor = activeColor == .high444
+      }
     }
   }
   func profile() {
