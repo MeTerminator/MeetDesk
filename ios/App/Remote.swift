@@ -1473,6 +1473,7 @@ struct Desktop: View {
   }
   @State var showCancelText = false
   @State var keyboard = false
+  @State var keyboardDraft = RemoteTextDraft()
   @AppStorage("trackpad") var trackpad = false
   @State var multi = false
   @AppStorage("hardware") var hardware = false
@@ -2192,7 +2193,11 @@ struct Desktop: View {
       Color.black.ignoresSafeArea()
     )
     .preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(.hidden)
-    .overlay { if keyboard && control { ScreenKeyboard(session: s) { keyboard = false } } }
+    .overlay {
+      if keyboard && controlSession && !s.inPip && (control || keyboardDraft.composing) {
+        ScreenKeyboard(session: s, close: { keyboard = false }, draft: $keyboardDraft)
+      }
+    }
     .background(VideoAnchor(pip: pip).allowsHitTesting(false))
     .overlay {
       if panel {
@@ -2207,7 +2212,7 @@ struct Desktop: View {
     .onChange(of: control) {
       barFocus = nil
       if !control {
-        keyboard = false
+        if !keyboardDraft.composing { keyboard = false }
         padLayout = false
         padOptions = false
         pickShortcuts = false
@@ -2233,6 +2238,10 @@ struct Desktop: View {
       if !extra && !s.closed { s.hostControls.notice = s.voiceStatus }
     }
     .onChange(of: s.inPip) {
+      if s.inPip {
+        keyboard = false
+        keyboardDraft = RemoteTextDraft()
+      }
       barFocus = nil
       barReset += 1
     }

@@ -287,6 +287,14 @@ final class Layout: XCTestCase {
       $0.misc.permissionInfo.enabled = false
     }
     try await capture(
+      "draft-restricted",
+      Desktop(s: session, exit: {}, switchRole: {}, keyboard: true,
+        keyboardDraft: RemoteTextDraft(text: "第一行\n草稿仍可编辑", composing: true)),
+      afterMount: { try await session.handle(deny) })
+    var restore = deny
+    restore.misc.permissionInfo.enabled = true
+    try await session.handle(restore)
+    try await capture(
       "ops-restricted", operationPanel(.method),
       afterMount: { try await session.handle(deny) })
     try await capture(

@@ -1,3 +1,4 @@
+import GameController
 import SwiftUI
 
 /// The rows correspond to the controller keyboard in Android ScreenKeyboard.java.
@@ -79,6 +80,33 @@ struct KeyboardState {
       }
     }
   }
+  mutating func restoreFocus(_ key: String, wide: Bool, mac: Bool) -> String {
+    if rows(wide: wide, mac: mac).contains(where: { $0.contains(key) }) { return key }
+    if page == .letters && !wide {
+      if Self.function.contains(where: { $0.contains(key) }) {
+        page = .function
+        return key
+      }
+      if Self.symbols.contains(where: { $0.contains(key) }) {
+        page = .symbols
+        return key
+      }
+    }
+    return page == .letters ? "Fn" : "ABC"
+  }
+  func spokenLabel(_ value: String, platform: String) -> String {
+    let mac = platform.lowercased().contains("mac")
+    switch value {
+    case "Meta" where mac: return "Command"
+    case "Alt" where mac: return "Option"
+    case "Esc": return "发送 Esc 到远端"
+    case "←": return "向左"
+    case "→": return "向右"
+    case "↑": return "向上"
+    case "↓": return "向下"
+    default: return label(value, platform: platform)
+    }
+  }
   func code(_ value: String) -> Hbb_ControlKey? {
     if page == .digits, let key = Self.digits[value] { return key }
     return Self.codes[value]
@@ -142,29 +170,52 @@ struct KeyboardState {
   }
 }
 
+struct RemoteTextDraft {
+  var text = ""
+  var composing = false
+
+  @MainActor func canSend(to session: Session) -> Bool {
+    composing && !text.isEmpty && session.ready && session.acceptsInput
+  }
+
+  @MainActor mutating func send(to session: Session) -> Bool {
+    guard canSend(to: session) else { return false }
+    session.sendText(text)
+    self = RemoteTextDraft()
+    return true
+  }
+}
+
 struct ScreenKeyboard: View {
   let session: Session
   let close: () -> Void
   @State var state = KeyboardState()
-  @State var composing = false
-  @State var text = ""
+  @Binding var draft: RemoteTextDraft
+  @State private var physical = GCKeyboard.coalesced != nil
+  @FocusState private var focused: String?
   @FocusState var active: Bool
   var platform: String { session.peer.platform }
   func send() {
-    guard !text.isEmpty, session.inputAllowed, session.mode == .control else { return }
-    session.sendText(text)
+    guard draft.send(to: session) else { return }
     active = false
-    text = ""
     close()
   }
+  func cancel() {
+    active = false
+    draft = RemoteTextDraft()
+    if !session.acceptsInput { close() }
+  }
   func press(_ value: String) {
-    guard session.mode == .control, session.inputAllowed else { return }
+    guard session.acceptsInput else { return }
     switch value {
     case "收起": close()
-    case "输入法": composing = true
+    case "输入法": draft.composing = true
     default:
+      let previous = state.page
       if let key = state.press(value, platform: platform) {
         session.post(.with { $0.keyEvent = key })
+      } else if previous != state.page && focused != nil {
+        focused = state.page == .letters ? "Fn" : "ABC"
       }
     }
   }
@@ -180,23 +231,30 @@ struct ScreenKeyboard: View {
       ).lineLimit(1).minimumScaleFactor(0.6)
         .foregroundStyle(Color(hex: 0xf1f5fb)).frame(width: max(1, width - 4), height: height - 4)
         .tile(7, Color(hex: fill)).padding(2).contentShape(Rectangle())
-    }.accessibilityIdentifier("remote.key." + value).accessibilityAddTraits(
+        .overlay {
+          if focused == value {
+            RoundedRectangle(cornerRadius: 7)
+              .strokeBorder(Color(hex: latched ? 0xffcf70 : 0xa7caff), lineWidth: 2).padding(2)
+          }
+        }
+    }.focusable().focused($focused, equals: value).focusEffectDisabled()
+      .accessibilityLabel(state.spokenLabel(value, platform: platform))
+      .accessibilityIdentifier("remote.key." + value).accessibilityAddTraits(
       latched ? .isSelected : [])
   }
   var composer: some View {
     VStack(alignment: .leading, spacing: 14) {
-      Text("发送到远程桌面").font(.system(size: 20, weight: .medium))
-      TextField("输入要发送的文字", text: $text, axis: .vertical).lineLimit(1...5).focused($active)
+      Text(session.acceptsInput ? "发送到远程桌面" : "远程输入已关闭")
+        .font(.system(size: 20, weight: .medium)).accessibilityIdentifier("remote.text.title")
+      TextField(physical ? "Enter 换行，Ctrl + Enter 发送" : "输入要发送的文字",
+        text: $draft.text, axis: .vertical)
+        .lineLimit(1...5).focused($active).accessibilityIdentifier("remote.text.draft")
         .textInputAutocapitalization(.never).autocorrectionDisabled().padding(8).tile(6, .page)
       HStack(spacing: 24) {
         Spacer()
-        Button("取消") {
-          active = false
-          composing = false
-          text = ""
-        }.keyboardShortcut(.cancelAction)
+        Button("取消", action: cancel).keyboardShortcut(.cancelAction)
         Button("发送", action: send).keyboardShortcut(.return, modifiers: .control).disabled(
-          text.isEmpty || !session.inputAllowed)
+          !draft.canSend(to: session)).accessibilityIdentifier("remote.text.send")
       }
       .foregroundStyle(Color.accentMD)
     }.padding(20).tile(6).foregroundStyle(Color.ink).frame(maxWidth: 460).padding(20).environment(
@@ -211,14 +269,9 @@ struct ScreenKeyboard: View {
       let bg = Color(hex: 0x101925)
       ZStack(alignment: .bottom) {
         Color.black.opacity(0.46).ignoresSafeArea().onTapGesture {
-          if composing {
-            active = false
-            composing = false
-          } else {
-            close()
-          }
+          if draft.composing { cancel() } else { close() }
         }
-        if composing {
+        if draft.composing {
           composer.frame(maxHeight: .infinity)
         } else {
           VStack(spacing: 0) {
@@ -233,6 +286,17 @@ struct ScreenKeyboard: View {
             bg.ignoresSafeArea(edges: .bottom))
         }
       }.buttonStyle(.plain)
-    }.onChange(of: session.inputAllowed) { if !session.inputAllowed { close() } }
+        .onChange(of: wide) {
+          if let focused {
+            self.focused = state.restoreFocus(focused, wide: wide, mac: platform.lowercased().contains("mac"))
+          }
+        }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidConnect)) { _ in
+      physical = true
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .GCKeyboardDidDisconnect)) { _ in
+      physical = GCKeyboard.coalesced != nil
+    }
   }
 }

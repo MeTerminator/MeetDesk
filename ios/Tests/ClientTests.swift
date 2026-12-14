@@ -501,6 +501,53 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  func testCompactKeyboardKeepsFocusedFunctionAndSymbolKeys() {
+    var state = KeyboardState()
+    XCTAssertEqual(state.restoreFocus("F10", wide: false, mac: false), "F10")
+    XCTAssertEqual(state.page, .function)
+    state.page = .letters
+    XCTAssertEqual(state.restoreFocus(";", wide: false, mac: true), ";")
+    XCTAssertEqual(state.page, .symbols)
+    state.page = .letters
+    for key in ["Meta", "Alt", "a", "Shift"] {
+      XCTAssertEqual(state.restoreFocus(key, wide: false, mac: true), key)
+      XCTAssertEqual(state.page, .letters)
+    }
+    XCTAssertEqual(state.spokenLabel("Meta", platform: "macOS"), "Command")
+    XCTAssertEqual(state.spokenLabel("Alt", platform: "Mac OS"), "Option")
+    XCTAssertEqual(state.spokenLabel("←", platform: "Windows"), "向左")
+    XCTAssertEqual(state.spokenLabel("Esc", platform: "Android"), "发送 Esc 到远端")
+  }
+
+  @MainActor func testDraftSurvivesDeniedInputWithoutAutomaticSend() async throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.peer.platform = "Android"
+    let body = "草稿第一行\n第二行"
+    var draft = RemoteTextDraft(text: body, composing: true)
+    XCTAssertFalse(draft.send(to: s))
+    s.ready = true
+    XCTAssertTrue(draft.canSend(to: s))
+    var permission = Hbb_Message.with {
+      $0.misc.permissionInfo.permission = .keyboard
+      $0.misc.permissionInfo.enabled = false
+    }
+    try await s.handle(permission)
+    XCTAssertFalse(draft.send(to: s))
+    XCTAssertTrue(draft.composing)
+    XCTAssertEqual(draft.text, body)
+    XCTAssertNil(s.writer)
+    permission.misc.permissionInfo.enabled = true
+    try await s.handle(permission)
+    XCTAssertTrue(draft.canSend(to: s))
+    XCTAssertNil(s.writer)
+    XCTAssertTrue(draft.send(to: s))
+    XCTAssertNotNil(s.writer)
+    XCTAssertTrue(draft.text.isEmpty)
+    XCTAssertFalse(draft.composing)
+    XCTAssertFalse(draft.send(to: s))
+  }
+
   func testKeyboardLayouts() throws {
     var state = KeyboardState()
     XCTAssertEqual(state.rows(wide: false, mac: false).map(\.count), [11, 11, 10, 9, 6, 7])
