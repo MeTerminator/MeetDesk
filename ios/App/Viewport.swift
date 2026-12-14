@@ -90,7 +90,7 @@ struct Viewport: Equatable {
   }
 }
 
-/// The small mouse pad shares the desktop cursor, including when both fingers move independently.
+/// The floating pad shares the canvas cursor. A separate finger can hold either mouse button.
 struct VirtualMouse: View {
   let session: Session
   var body: some View {

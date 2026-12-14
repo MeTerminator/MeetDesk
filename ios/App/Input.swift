@@ -86,6 +86,7 @@ struct RemoteInput: UIViewRepresentable {
       heldStroke = false, indirect = false
     private var holdTask: Task<Void, Never>?, tapTask: Task<Void, Never>?
     private var tapLocation = CGPoint.zero
+    private weak var trackpadOwner: Surface?
     private var hoverPoint: CGPoint?
     private var main: Surface { small ? s?.surface ?? self : self }
     var rect: CGRect { picture.width > 0 ? viewport.frame(picture, in: bounds.size) : bounds }
@@ -269,7 +270,29 @@ struct RemoteInput: UIViewRepresentable {
       }
     }
     private var source: String { small ? "mini" : "canvas" }
+    // The canvas and floating pad share one cursor and one pending tap.
+    private func claimTrackpad() {
+      guard trackpad, !watch, main.trackpadOwner !== self else { return }
+      main.trackpadOwner?.cancelTrackpad()
+      main.trackpadOwner = self
+    }
+    private func cancelTrackpad() {
+      tapTask?.cancel()
+      tapTask = nil
+      fingers.removeAll()
+      cancelStroke()
+      if main.trackpadOwner === self { main.trackpadOwner = nil }
+    }
     func begin(_ point: CGPoint, mouse: Bool = false, mask: Int = 1, timestamp: TimeInterval = 0) {
+      if mouse {
+        // An indirect press owns its hardware button until its own release.
+        if let owner = main.trackpadOwner, owner !== self { owner.cancelTrackpad() }
+        if main.trackpadOwner === self { main.trackpadOwner = nil }
+        tapTask?.cancel()
+        tapTask = nil
+      } else {
+        claimTrackpad()
+      }
       startedAt = timestamp
       previous = point
       start = point
@@ -427,6 +450,7 @@ struct RemoteInput: UIViewRepresentable {
       let touches = gestureTouches(touches, kind: 1)
       guard !touches.isEmpty else { return }
       let fresh = fingers.isEmpty
+      if fresh && touches.count > 1 { claimTrackpad() }
       for t in touches { fingers[t] = t.location(in: self) }
       if fingers.count == 1, fresh, let t = touches.first {
         begin(
@@ -515,10 +539,8 @@ struct RemoteInput: UIViewRepresentable {
       pageKey = DisplayPageKey()
       toolbarPending = false
       if s?.surface === self { s?.mapping.clearMouse() }
-      cancelStroke()
-      tapTask?.cancel()
-      tapTask = nil
-      fingers.removeAll()
+      if let owner = trackpadOwner, owner !== self { owner.cancelTrackpad() }
+      cancelTrackpad()
       wheel = WheelSteps()
       for event in buttons.releaseAll() { pointer(event, last) }
       if !contacts.isEmpty, s?.streaming == true { mdTouch(7, 0, 0, 0, 0) }

@@ -1428,6 +1428,94 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testTrackpadSourceHandoff() async throws {
+    let s = try padSession()
+    let canvas = RemoteInput.Surface()
+    let mini = RemoteInput.Surface()
+    s.surface = canvas
+    mini.small = true
+    for pad in [canvas, mini] {
+      pad.trackpad = true
+      pad.s = s
+      pad.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+      pad.picture = Viewport.fit(CGSize(width: 1920, height: 1080), in: pad.bounds.size)
+    }
+    s.ready = true
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    let p = CGPoint(x: 32, y: 26)
+    let q = CGPoint(x: 54, y: 26)
+    XCTAssertFalse(canvas.rect.contains(p))
+    for (first, next) in [(mini, canvas), (canvas, mini)] {
+      first.begin(p)
+      first.finishStroke(p)
+      next.begin(p)
+      next.finishStroke(q)
+      let afterMove = s.writer
+      XCTAssertNotEqual(afterMove, gate)
+      try await Task.sleep(for: .milliseconds(400))
+      XCTAssertEqual(s.writer, afterMove, "The previous pad must not click at the new position")
+
+      first.begin(p)
+      first.finishStroke(p)
+      first.begin(p)
+      first.stroke(q)
+      XCTAssertTrue(canvas.buttonHeld)
+      next.begin(p)
+      XCTAssertFalse(canvas.buttonHeld)
+      let anchor = canvas.last
+      first.finishStroke(CGPoint(x: 90, y: 26))
+      XCTAssertEqual(canvas.last, anchor)
+      next.finishStroke(q)
+      XCTAssertGreaterThan(canvas.last.x, anchor.x)
+    }
+  }
+
+  @MainActor func testMiniPadDoesNotReleasePhysicalMouseAfterCanvasTap() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    let canvas = RemoteInput.Surface()
+    let mini = RemoteInput.Surface()
+    s.surface = canvas
+    canvas.s = s
+    canvas.trackpad = true
+    canvas.frame = CGRect(x: 0, y: 0, width: 390, height: 844)
+    mini.s = s
+    mini.trackpad = true
+    mini.small = true
+    let p = CGPoint(x: 100, y: 100)
+    canvas.begin(p)
+    canvas.finishStroke(p)
+    canvas.begin(p, mouse: true)
+    XCTAssertTrue(canvas.buttonHeld)
+    mini.begin(.zero)
+    mini.finishStroke(CGPoint(x: 20, y: 0))
+    XCTAssertTrue(canvas.buttonHeld)
+    canvas.finishStroke(p)
+    XCTAssertFalse(canvas.buttonHeld)
+  }
+
+  @MainActor func testCanvasReleaseCancelsMiniPadTap() async throws {
+    let s = try padSession()
+    let canvas = RemoteInput.Surface()
+    let mini = RemoteInput.Surface()
+    s.surface = canvas
+    canvas.s = s
+    mini.s = s
+    mini.trackpad = true
+    mini.small = true
+    s.ready = true
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    mini.begin(.zero)
+    mini.finishStroke(.zero)
+    canvas.releaseAll()
+    try await Task.sleep(for: .milliseconds(400))
+    XCTAssertEqual(s.writer, gate)
+  }
+
   @MainActor func testMouseSourcesAndTrackpadDrag() throws {
     let account = try Account("https://127.0.0.1", ca: nil)
     let device = Device(
