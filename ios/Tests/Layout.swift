@@ -6,6 +6,69 @@ import XCTest
 @testable import MeetDesk
 
 final class Layout: XCTestCase {
+  @MainActor func testCompactDesktopRail() async throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    let account = try Account("https://localhost", ca: nil)
+    let device = Device(id: "rail", name: "Test", platform: "windows", arch: "x64",
+      online: true, sharing: true)
+    let s = Session(account, device, .control, false)
+    let tunnels = TunnelSessions(start: { _ in })
+    tunnels.open(Session(account, device, .tunnel, false))
+    let tools = DesktopTools(tunnels: tunnels, device: device.id)
+    tools.terminal = Session(account, device, .terminal, false)
+    defer { window.isHidden = true; tools.finish(); tunnels.finishAll(); s.finish() }
+    s.peer.platform = "Windows"
+    s.image = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 90)).image { ctx in
+      UIColor.blue.setFill()
+      ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 90))
+    }.cgImage
+    let size = CGSize(width: 360, height: 240)
+    let desktop = Desktop(s: s, tools: tools, exit: {}, switchRole: {})
+    window.rootViewController = UIHostingController(rootView:
+      desktop.frame(width: size.width, height: size.height).dynamicTypeSize(.xxLarge))
+    window.makeKeyAndVisible()
+    try await Task.sleep(for: .milliseconds(450))
+    let canvas = try XCTUnwrap(s.surface)
+    let box = canvas.convert(canvas.bounds, to: window)
+    XCTAssertEqual(box.width, size.width - 80, accuracy: 1)
+    XCTAssertEqual(box.height, size.height, accuracy: 1)
+    let rail = CGRect(x: box.maxX, y: box.minY, width: 80, height: size.height)
+    let photo = UIGraphicsImageRenderer(bounds: rail).image { _ in
+      window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+    }
+    let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios")
+    if FileManager.default.isWritableFile(atPath: dir.path) {
+      try photo.pngData()?.write(to: dir.appending(path: "i-compact-rail.png"))
+    }
+
+    func scrollRail(_ view: UIView) -> UIScrollView? {
+      if let scroll = view as? UIScrollView, scroll.bounds.width <= 80,
+        scroll.contentSize.height > scroll.bounds.height { return scroll }
+      for child in view.subviews {
+        if let found = scrollRail(child) { return found }
+      }
+      return nil
+    }
+    XCTAssertNil(scrollRail(window))
+    window.rootViewController = UIHostingController(rootView:
+      desktop.frame(width: size.width, height: 180).dynamicTypeSize(.accessibility3))
+    try await Task.sleep(for: .milliseconds(450))
+    let tiny = try XCTUnwrap(s.surface)
+    let scroll = try XCTUnwrap(scrollRail(window))
+    XCTAssertEqual(scroll.contentSize.height, 7 * 44 + 6 * 2, accuracy: 1)
+    XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+    tiny.toolbar?()
+    try await Task.sleep(for: .milliseconds(100))
+    XCTAssertEqual(tiny.toolbarInput?(82, false, false), true)
+    try await Task.sleep(for: .milliseconds(300))
+    XCTAssertEqual(scroll.contentOffset.y + scroll.bounds.height, scroll.contentSize.height, accuracy: 1)
+    XCTAssertEqual(tiny.toolbarInput?(81, false, false), true)
+    try await Task.sleep(for: .milliseconds(300))
+    XCTAssertEqual(scroll.contentOffset.y, 0, accuracy: 1)
+  }
+
   @MainActor func testPortraitTrackpad() async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)

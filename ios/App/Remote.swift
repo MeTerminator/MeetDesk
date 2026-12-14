@@ -1819,20 +1819,22 @@ struct Desktop: View {
     case .controls: panel = true
     }
   }
-  func barItem(_ item: DesktopAction, short: Bool) -> some View {
+  func barItem(_ item: DesktopAction, short: Bool, inline: Bool = false) -> some View {
     let blue = item == .controls
     let mode = item == .pointer
-    let name = mode && !trackpad ? "touch" : item == .tunnel ? "controls" : item.rawValue
+    let name = item == .tunnel ? "device_tool_tunnel" : "toolbar_" + (mode && !trackpad ? "touch" : item.rawValue)
     let title = item.label(short: short, trackpad: trackpad, nativeTouch: nativeTouch)
     let spoken =
       item == .windows
       ? "展示所有窗口" : item.label(short: false, trackpad: trackpad, nativeTouch: nativeTouch)
+    let layout = inline ? AnyLayout(HStackLayout(spacing: 3)) : AnyLayout(VStackLayout(spacing: 3))
     return Button {
       activate(item)
     } label: {
-      VStack(spacing: 3) {
+      layout {
         icon(
-          "toolbar_" + name, 22, mode ? Color(hex: 0xb8d6ff) : blue ? .white : Color(hex: 0xd6e3f2))
+          name, inline ? 20 : 22,
+          mode ? Color(hex: 0xb8d6ff) : blue ? .white : Color(hex: 0xd6e3f2))
         Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.white)
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity).tile(
@@ -1844,18 +1846,48 @@ struct Desktop: View {
         }
       }
     }.accessibilityLabel(spoken).accessibilityIdentifier("desktop.toolbar." + item.rawValue)
+    .accessibilityHint(mode ? (trackpad ? "切换到屏幕触控" : "切换到鼠标指针") : "")
   }
   var bar: some View {
-    let layout =
-      landscape ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
     let items = barItems
-    let short =
-      typeSize >= .xxLarge
-      || (landscape ? windowSize.height < 320 : windowSize.width < CGFloat(items.count * 60 + 4))
-    return layout {
-      ForEach(items, id: \.self) { item in barItem(item, short: short) }
-    }.frame(width: landscape ? 72 : nil, height: landscape ? nil : typeSize >= .xxLarge ? 64 : 52)
-      .padding(4).background(Color(hex: 0x0d1620)).buttonStyle(.plain)
+    let count = CGFloat(items.count)
+    // A stacked icon and caption need 44 points plus spacing, more for larger type.
+    let stackedHeight: CGFloat = typeSize >= .xxLarge ? 52 : 48
+    let inline = landscape && (windowSize.height < count * stackedHeight + 4 || typeSize.isAccessibilitySize)
+    let short = inline || typeSize >= .xxLarge
+      || (landscape ? windowSize.height < 320 : windowSize.width < count * 60 + 4)
+    let layout = landscape ? AnyLayout(VStackLayout(spacing: inline ? 2 : 4))
+      : AnyLayout(HStackLayout(spacing: 4))
+    return Group {
+      // Keep all actions visible down to 32 points per row plus 2-point gaps.
+      if inline && windowSize.height < count * 34 + 2 {
+        ScrollViewReader { proxy in
+          ScrollView {
+            VStack(spacing: 2) {
+              ForEach(items, id: \.self) { item in
+                barItem(item, short: true, inline: true).frame(height: 44).id(item)
+              }
+            }
+          }
+          .onChange(of: barFocus, initial: true) {
+            if let barFocus { proxy.scrollTo(barFocus, anchor: .center) }
+          }
+          .onChange(of: windowSize) {
+            if let barFocus { proxy.scrollTo(barFocus, anchor: .center) }
+          }
+        }
+      } else {
+        layout {
+          ForEach(items, id: \.self) { item in
+            barItem(item, short: short, inline: inline)
+          }
+        }
+      }
+    }
+    .dynamicTypeSize(...(inline ? DynamicTypeSize.xxxLarge : .accessibility2))
+    .frame(width: landscape ? 72 : nil, height: landscape ? nil : typeSize >= .xxLarge ? 64 : 52)
+    .padding(.horizontal, 4).padding(.vertical, inline ? 2 : 4)
+    .background(Color(hex: 0x0d1620)).buttonStyle(.plain)
   }
   @ViewBuilder func shortcutLabel(_ id: String, width: CGFloat) -> some View {
     let on = id == "sound" && !s.muted
