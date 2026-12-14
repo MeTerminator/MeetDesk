@@ -190,12 +190,21 @@ private struct PadButton: View {
   @GestureState var tracking = false
   @State var start: CGRect?
   @State var thumb = CGPoint.zero
-  @State var wheel = 0
-  var active: Bool { pad.touches[key.id] != nil || pad.mouseDown.contains(key.id) }
+  @State private var contact: UUID?
+  @State private var previous = CGSize.zero
+  var active: Bool { pad.touches[key.id] != nil || pad.mouseDrags[key.id] != nil }
+  func dragMouse(_ translation: CGSize) {
+    let id = contact ?? UUID()
+    if contact == nil {
+      contact = id
+      pad.beginMouse(key.id, id: id)
+    }
+    let delta = CGPoint(x: translation.width - previous.width, y: translation.height - previous.height)
+    previous = translation
+    pad.dragMouse(key.id, id: id, delta: delta)
+  }
   func send(_ down: Bool) {
-    if key.mouse {
-      if key.id != "滚轮" { pad.mouse(key.id, down) }
-    } else if let slot = key.slot {
+    if let slot = key.slot {
       pad.touch(key.id, [slot], down)
     } else {
       pad.press(key.id, down ? [key.id] : [])
@@ -204,8 +213,12 @@ private struct PadButton: View {
   func end() {
     start = nil
     thumb = .zero
-    wheel = 0
-    if !editing && !style.lock { send(false) }
+    if let contact {
+      pad.endMouse(key.id, id: contact)
+      self.contact = nil
+      previous = .zero
+    }
+    if !key.mouse && !editing && !style.lock { send(false) }
   }
   var body: some View {
     ZStack {
@@ -251,18 +264,16 @@ private struct PadButton: View {
             let norm = max(1, hypot(x, y))
             thumb = slots.isEmpty ? .zero : CGPoint(x: x / norm, y: y / norm)
             pad.touch(key.id, slots, !slots.isEmpty)
-          } else if key.id == "滚轮" {
-            let steps = Int(v.translation.height / 12)
-            if steps != wheel {
-              pad.mouse(key.id, false, scroll: Int32(wheel - steps))
-              wheel = steps
-            }
+          } else if key.mouse {
+            dragMouse(v.translation)
           } else if !style.lock && !active {
             send(true)
           }
         }.onEnded { v in
           if editing {
             if hypot(v.translation.width, v.translation.height) <= 5 { select() }
+          } else if key.mouse {
+            if contact != nil { dragMouse(v.translation) }
           } else if style.lock {
             send(!active)
           }

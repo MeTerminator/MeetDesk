@@ -148,6 +148,11 @@ struct RemoteInput: UIViewRepresentable {
       updateButtons("click", mask: right ? 2 : 1, modifiers: modifiers)
       updateButtons("click", mask: 0, modifiers: modifiers)
     }
+    func anchorPointer() {
+      guard !buttonHeld, let cursor = s?.cursor,
+        (0...1).contains(cursor.x), (0...1).contains(cursor.y) else { return }
+      last = cursor
+    }
     func movePointer(_ delta: CGPoint) {
       let r = rect
       pointer(
@@ -275,11 +280,7 @@ struct RemoteInput: UIViewRepresentable {
       relative = (trackpad && !mouse) || heldStroke
       // A host-side move or a re-created canvas can leave last at a stale position.
       // Anchor once per stroke so delayed host updates cannot interrupt a drag.
-      if relative && !heldStroke, let cursor = s?.cursor,
-        (0...1).contains(cursor.x), (0...1).contains(cursor.y)
-      {
-        main.last = cursor
-      }
+      if relative && !heldStroke { main.anchorPointer() }
       if !relative && !rect.contains(point) {
         consumed = true
         return
@@ -508,6 +509,7 @@ struct RemoteInput: UIViewRepresentable {
       stopCapture()
       pageKey = DisplayPageKey()
       toolbarPending = false
+      if s?.surface === self { s?.mapping.clearMouse() }
       cancelStroke()
       tapTask?.cancel()
       tapTask = nil
@@ -637,7 +639,7 @@ struct RemoteInput: UIViewRepresentable {
     for name in profiles.keys { profiles[name] = Self.defaults }
     saveProfile()
   }
-  var mouseDown = Set<String>()
+  private(set) var mouseDrags = [String: UUID]()
   func saveScreen() {
     if let data = try? JSONEncoder().encode(screen) {
       preferences.set(data, forKey: "pad.screen." + current)
@@ -651,36 +653,37 @@ struct RemoteInput: UIViewRepresentable {
   }
   func clearScreen() {
     touches.removeAll()
-    for key in mouseDown { mouse(key, false) }
+    clearMouse()
     update(physical)
   }
-  func mouse(_ key: String, _ down: Bool, scroll: Int32 = 0) {
-    guard let session else { return }
-    if scroll == 0 {
-      guard mouseDown.contains(key) != down else { return }
-      if down { mouseDown.insert(key) } else { mouseDown.remove(key) }
+  func clearMouse() {
+    for (key, id) in mouseDrags { endMouse(key, id: id) }
+  }
+
+  // A layout or session change can cancel an overlay while SwiftUI still
+  // delivers the last events from its drag. Only the current contact may act.
+  func beginMouse(_ key: String, id: UUID) {
+    guard let session, session.acceptsInput, let surface = session.surface,
+      !surface.watch, mouseDrags[key] == nil else { return }
+    mouseDrags[key] = id
+    if key != "滚轮" {
+      surface.anchorPointer()
+      surface.button(key == "右键", down: true, source: "mapped")
     }
-    if let surface = session.surface {
-      if scroll == 0 {
-        surface.button(key == "右键", down: down, source: "mapped")
-      } else {
-        surface.scroll(CGPoint(x: 0, y: CGFloat(scroll) * 24), source: .mapped)
-      }
-      return
+  }
+  func dragMouse(_ key: String, id: UUID, delta: CGPoint) {
+    guard mouseDrags[key] == id, let session, session.acceptsInput,
+      let surface = session.surface, !surface.watch, delta != .zero else { return }
+    if key == "滚轮" {
+      surface.scroll(delta, source: .mapped)
+    } else {
+      surface.movePointer(delta)
     }
-    let point = session.cursor ?? CGPoint(x: 0.5, y: 0.5)
-    let modifiers = pressed.sorted().compactMap { KeyboardState.modifierCodes[$0] }
-    session.post(
-      .with {
-        $0.mouseEvent.mask = scroll != 0 ? 3 : (key == "左键" ? 8 : 16) + (down ? 1 : 2)
-        $0.mouseEvent.modifiers = modifiers
-        $0.mouseEvent.x =
-          scroll != 0
-          ? 0 : session.screen.x + Int32(point.x * CGFloat(max(1, session.screen.width - 1)))
-        $0.mouseEvent.y =
-          scroll != 0
-          ? scroll : session.screen.y + Int32(point.y * CGFloat(max(1, session.screen.height - 1)))
-      })
+  }
+  func endMouse(_ key: String, id: UUID) {
+    guard mouseDrags[key] == id else { return }
+    mouseDrags[key] = nil
+    if key != "滚轮" { session?.surface?.button(key == "右键", down: false, source: "mapped") }
   }
   func reconcile() {
     update(physical.union(touches.values.flatMap { $0 }).subtracting(["无"]))

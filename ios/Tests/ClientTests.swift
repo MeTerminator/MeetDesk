@@ -2825,6 +2825,59 @@ extension ClientTests {
     XCTAssertEqual(keyboard.up(100, flags: [])?.chr, 124)
   }
 
+  @MainActor func testMappedMouseDragSharesCursorAndRejectsStaleTouches() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    let f = RemoteInput.Surface()
+    f.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+    f.picture = CGSize(width: 400, height: 200)
+    f.s = s
+    s.surface = f
+    s.cursor = CGPoint(x: 0.25, y: 0.4)
+    let pad = s.mapping
+    pad.session = s
+    let first = UUID(), second = UUID()
+    pad.beginMouse("左键", id: first)
+    XCTAssertTrue(f.buttonHeld)
+    pad.dragMouse("左键", id: first, delta: CGPoint(x: 40, y: 20))
+    XCTAssertEqual(f.last.x, 0.35, accuracy: 0.0001)
+    XCTAssertEqual(f.last.y, 0.5, accuracy: 0.0001)
+    pad.beginMouse("右键", id: second)
+    pad.endMouse("左键", id: first)
+    XCTAssertTrue(f.buttonHeld)
+    pad.dragMouse("右键", id: second, delta: CGPoint(x: 40, y: -20))
+    XCTAssertEqual(f.last.x, 0.45, accuracy: 0.0001)
+    pad.clearScreen()
+    XCTAssertFalse(f.buttonHeld)
+    let current = UUID()
+    pad.beginMouse("右键", id: current)
+    pad.dragMouse("右键", id: second, delta: CGPoint(x: 80, y: 20))
+    pad.endMouse("右键", id: second)
+    XCTAssertTrue(f.buttonHeld)
+    XCTAssertEqual(f.last.x, 0.45, accuracy: 0.0001)
+    f.releaseAll()
+    XCTAssertTrue(pad.mouseDrags.isEmpty)
+    XCTAssertFalse(f.buttonHeld)
+    pad.beginMouse("滚轮", id: first)
+    XCTAssertFalse(f.buttonHeld)
+    s.setPictureMode(true)
+    XCTAssertTrue(pad.mouseDrags.isEmpty)
+  }
+
+  func testMappedWheelUsesBothAxesAndHostUnits() {
+    var wheel = WheelSteps()
+    let d = CGPoint(x: 8, y: -16)
+    let precise = wheel.consume(d, windows: true, source: .mapped)
+    XCTAssertEqual(precise?.0, 4)
+    XCTAssertEqual(precise?.1, -30)
+    XCTAssertEqual(precise?.2, 60)
+    XCTAssertNil(wheel.consume(d, windows: false, source: .mapped))
+    let other = wheel.consume(CGPoint(x: 24, y: -16), windows: false, source: .mapped)
+    XCTAssertEqual(other?.0, 3)
+    XCTAssertEqual(other?.1, 1)
+    XCTAssertEqual(other?.2, 1)
+  }
+
   func testWheelDoesNotLeakFractionsAcrossModifiersOrSources() {
     var wheel = WheelSteps()
     let small = CGPoint(x: 13, y: 0)

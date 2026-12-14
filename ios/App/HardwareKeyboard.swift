@@ -98,7 +98,7 @@ struct WheelSteps {
   mutating func consume(
     _ delta: CGPoint, windows: Bool, source: Source = .touch, modifiers: [Hbb_ControlKey] = []
   ) -> (Int32, Int32, Int32)? {
-    let factor: CGFloat = (windows ? 120 : 1) / 24
+    let factor: CGFloat = (windows ? 120 : 1) / (source == .mapped ? 32 : 24)
     guard delta.x.isFinite, delta.y.isFinite else { return nil }
     if self.source != source || self.modifiers != modifiers || self.windows != windows {
       remainder = .zero
@@ -106,8 +106,8 @@ struct WheelSteps {
       self.modifiers = modifiers
       self.windows = windows
     }
-    remainder.x += (source == .hardware && windows ? -delta.x : delta.x) * factor
-    remainder.y += delta.y * factor
+    remainder.x += (source != .touch && windows ? -delta.x : delta.x) * factor
+    remainder.y += (source == .mapped ? -delta.y : delta.y) * factor
     let x = Int32(max(-32767, min(32767, remainder.x)))
     let y = Int32(max(-32767, min(32767, remainder.y)))
     remainder.x -= CGFloat(x)
