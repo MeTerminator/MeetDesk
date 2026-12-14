@@ -1457,7 +1457,10 @@ struct UploadVersion {
       if busy, d.id == job {
         guard !saving && !needsSaveLocation else { return }
         if !upload {
-          guard progress == size else { throw Failure("文件接收不完整") }
+          guard progress == size else {
+            failed("接收长度不完整")
+            return
+          }
           do {
             try file?.close()
             file = nil
@@ -1628,7 +1631,9 @@ extension Files {
       let temp, digest.lastModified > 0 else { return }
     let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(
       path: "MeetDeskParts")
-    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    do {
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    } catch { return }
     let key = Self.digest(
       [scope, child(filename, in: transferPath), String(size), String(digest.lastModified)].joined(
         separator: "\0"))
@@ -1636,15 +1641,29 @@ extension Files {
     checkpoint = slot
     pausedPart = nil
     guard
-      let attrs = try? slot.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey]),
-      let count = attrs.fileSize, count > 0, UInt64(count) <= min(size, UInt64(UInt32.max)),
-      let date = attrs.contentModificationDate, date.timeIntervalSinceNow > -172800
+      let attrs = try? slot.resourceValues(forKeys: [
+        .isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey, .contentModificationDateKey
+      ]), attrs.isRegularFile == true, attrs.isSymbolicLink == false,
+      let count = attrs.fileSize, let date = attrs.contentModificationDate
     else { return }
+    guard count > 0, UInt64(count) <= min(size, UInt64(UInt32.max)),
+      date.timeIntervalSinceNow > -172800
+    else {
+      unlink(slot.path)
+      return
+    }
+    // Keep the empty download open if the cache entry disappears before we claim it.
+    guard rename(slot.path, temp.path) == 0 else { return }
     try file?.close()
-    try FileManager.default.removeItem(at: temp)
-    try FileManager.default.moveItem(at: slot, to: temp)
-    file = try FileHandle(forWritingTo: temp)
-    progress = try file?.seekToEnd() ?? 0
+    let restored = try FileHandle(forWritingTo: temp)
+    file = restored
+    let length = try restored.seekToEnd()
+    guard length == UInt64(count) else {
+      try restored.truncate(atOffset: 0)
+      try restored.seek(toOffset: 0)
+      return
+    }
+    progress = length
     notice = "已恢复下载 · " + filename + " · " + String(progress) + " 字节"
   }
   func storePart(_ temp: URL, _ slot: URL) {

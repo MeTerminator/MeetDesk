@@ -6,6 +6,69 @@ import XCTest
 @testable import MeetDesk
 
 final class Integration: XCTestCase {
+  @MainActor func testInterruptedBatchRetriesOnlyMatchingDownloadVersions() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let ca = try? Data(contentsOf: path) else { throw XCTSkip("未启动本地测试环境") }
+    let account = try Account("https://127.0.0.1:43781", ca: ca)
+    try await account.login("fixture", "fixture-test", "iPhone")
+    do {
+      try await account.pulse()
+      let devices = try JSONDecoder().decode([Device].self, from: await account.call("GET", "devices"))
+      let host = try XCTUnwrap(devices.first { $0.name == "Fixture" })
+      let session = Session(account, host, .files, false)
+      let task = Task { await session.run() }
+      let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+      defer {
+        session.finish()
+        task.cancel()
+        try? FileManager.default.removeItem(at: folder)
+      }
+      try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+      let files = session.files
+      func wait(_ test: () -> Bool) async throws {
+        for _ in 0..<160 {
+          if let reason = session.failure { throw Failure(reason) }
+          if test() { return }
+          try await Task.sleep(for: .milliseconds(50))
+        }
+        throw Failure("等待下载超时：" + files.notice)
+      }
+      try await wait { files.directory.path == "/test" }
+      let batch = ["short.bin", "changed.bin", "test.txt", "pause.bin"].map { name in
+        Hbb_FileEntry.with {
+          $0.entryType = .file
+          $0.name = name
+          $0.size = name == "test.txt" ? 3 : 6
+        }
+      }
+      files.enqueueDownloads(batch, to: DownloadTarget(folder: folder))
+      try await wait { files.filename == "pause.bin" && files.progress == 3 }
+      XCTAssertEqual(files.failures.map { $0.source.name }, ["short.bin", "changed.bin"])
+      XCTAssertTrue(files.failures.allSatisfy { $0.reason == "接收长度不完整" })
+      XCTAssertEqual(files.batchSaved, 1)
+      files.pauseQueue()
+      XCTAssertTrue(files.paused && files.resumableProgress)
+      files.pauseQueue()
+      try await wait { files.pendingCount == 0 && files.batchSaved == 2 }
+      for item in files.failures {
+        files.retryFailed(item)
+        try await wait { files.pendingCount == 0 }
+      }
+      XCTAssertTrue(files.failures.isEmpty)
+      XCTAssertEqual(files.batchSaved, 4)
+      XCTAssertEqual(files.receivedCount, 4)
+      for (name, body) in [("test.txt", "abc"), ("short.bin", "abc123"),
+                           ("changed.bin", "XYZ789"), ("pause.bin", "abc123")] {
+        XCTAssertEqual(try Data(contentsOf: folder.appending(path: name)), Data(body.utf8))
+      }
+    } catch {
+      _ = try? await account.call("POST", "logout")
+      throw error
+    }
+    try await account.call("POST", "logout")
+  }
+
   @MainActor func testSessions() async throws {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")

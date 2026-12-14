@@ -134,6 +134,20 @@ extension ClientTests {
         })
     }
     try begin()
+    let slot = try XCTUnwrap(f.checkpoint)
+    f.cancel()
+    for expired in [false, true] {
+      try Data(repeating: 1, count: expired ? 3 : 7).write(to: slot)
+      if expired {
+        try FileManager.default.setAttributes(
+          [.modificationDate: Date(timeIntervalSinceNow: -172801)], ofItemAtPath: slot.path)
+      }
+      try begin()
+      XCTAssertEqual(f.progress, 0)
+      XCTAssertFalse(FileManager.default.fileExists(atPath: slot.path))
+      f.cancel()
+    }
+    try begin()
     try f.handle(
       .with {
         $0.fileResponse.block.id = f.job

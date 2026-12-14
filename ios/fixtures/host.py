@@ -196,6 +196,7 @@ def relay(read, send):
                 peer_info=m.PeerInfo(
                     platform="Windows" if windows else "Android",
                     meetdesk_start_menu_supported=windows,
+                    platform_additions='{"meetdesk_download_offsets":true}',
                     features=m.Features(port_forward_mux=True), displays=[m.DisplayInfo(width=128, height=96)]
                 )
             )
@@ -205,6 +206,10 @@ def relay(read, send):
         frame = m.VideoFrame()
         frame.vp8s.frames.add(data=open("test.ivf", "rb").read()[44:], key=True)
         put(m.Message(video_frame=frame))
+    # Synthetic files announce six bytes but initially deliver only three.
+    revision = time.time_ns()
+    attempts = {}
+    offsets = {}
     upload = bytearray()
     pasted = []
     while True:
@@ -251,7 +256,16 @@ def relay(read, send):
             )
         if msg.file_action.HasField("send"):
             i = msg.file_action.send.id
-            data = unicode_files.get(msg.file_action.send.path, b"abc")
+            path = msg.file_action.send.path
+            if path in ("/test/short.bin", "/test/changed.bin", "/test/pause.bin"):
+                retry = path in attempts
+                attempts[path] = i
+                changed = retry and path == "/test/changed.bin"
+                offsets[i] = (path, retry, changed)
+                digest = m.FileTransferDigest(id=i, file_size=6, last_modified=revision + int(changed))
+                put(m.Message(file_response=m.FileResponse(digest=digest)))
+                continue
+            data = unicode_files.get(path, b"abc")
             put(
                 m.Message(
                     file_response=m.FileResponse(
@@ -260,6 +274,17 @@ def relay(read, send):
                 )
             )
             put(m.Message(file_response=m.FileResponse(done=m.FileTransferDone(id=i))))
+        if msg.file_action.HasField("send_confirm"):
+            confirm = msg.file_action.send_confirm
+            path, retry, changed = offsets.pop(confirm.id)
+            expected = 3 if retry and not changed else 0
+            print("OFFSET", path, confirm.offset_blk, flush=True)
+            assert confirm.offset_blk == expected
+            content = b"XYZ789" if changed else b"abc123"
+            block = m.FileTransferBlock(id=confirm.id, data=content[expected:6 if retry else 3])
+            put(m.Message(file_response=m.FileResponse(block=block)))
+            if retry or path != "/test/pause.bin":
+                put(m.Message(file_response=m.FileResponse(done=m.FileTransferDone(id=confirm.id))))
         if msg.file_response.HasField("digest"):
             put(
                 m.Message(
