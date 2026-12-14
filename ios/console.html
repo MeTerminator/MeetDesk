@@ -1,17 +1,18 @@
 <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
-<link rel="stylesheet" href="xterm.css"><style>body{margin:4px;background:#14212b}</style>
+<link rel="stylesheet" href="xterm.css"><style>body{margin:4px;background:#13202b}</style>
 <script src="xterm.js"></script><body><script>
 const replaying=new WeakSet(),terms=new Map(),send=x=>webkit.messageHandlers.bridge.postMessage(x)
-let active, activeId=0, font=14, frozen=false, initialized=false
+let active, activeId=0, font=window.initialTerminal.font, frozen=false, initialized=false
 function freezeSessions(){
  frozen=true
- terms.forEach(t=>{t.options.disableStdin=true;t.blur()})
+ terms.forEach(t=>{t.options.disableStdin=true;t.options.cursorBlink=false;t.blur()})
 }
-function get(id){
+function get(id,cols=80,rows=24){
  if(!terms.has(id)){
   const el=document.createElement('div');document.body.append(el)
-  const term=new Terminal({disableStdin:frozen,fontSize:font,scrollback:5000,theme:{background:"#14212b"}})
+  const term=new Terminal({cols,rows,disableStdin:frozen,fontSize:font,scrollback:5000,
+   cursorBlink:!frozen,theme:{background:"#13202b",foreground:"#e1edf0"}})
   term.open(el);term.onData(input=>{if(!frozen&&!replaying.has(term)&&active===term)send({id,input})})
   terms.set(id,term);el.hidden=true
  }
@@ -27,7 +28,8 @@ function fit(){
  const m=active._core._renderService.dimensions.css.cell
  if(!m.width||!m.height)return
  const {width,height}=viewport||{width:innerWidth,height:innerHeight}
- const cols=Math.max(10,Math.floor((width-10)/m.width)),rows=Math.max(2,Math.floor((height-10)/m.height))
+ const cols=Math.min(500,Math.max(10,Math.floor((width-10)/m.width)))
+ const rows=Math.min(300,Math.max(2,Math.floor((height-10)/m.height)))
  active.resize(cols,rows)
  if(!frozen)send({id:activeId,ready:!initialized,cols,rows})
  initialized=true
@@ -83,18 +85,41 @@ function readableOutput(id) {
     return {text: parts.reverse().join(''), truncated: false};
 }
 
-let previous="",position=-1
+// String offsets count UTF-16 units. xterm selects columns, including both
+// cells of a wide glyph and just one cell for a base letter with accents.
+function matchColumns(line,start,length){
+ let offset=0,first=-1
+ for(let col=0;col<line.length;col++){
+  const cell=line.getCell(col)
+  if(!cell.getWidth())continue
+  offset+=(cell.getChars()||' ').toLowerCase().length
+  if(first<0&&offset>start)first=col
+  if(offset>=start+length)return [first,col+cell.getWidth()-first]
+ }
+ return null
+}
+const searches=new WeakMap()
 function searchBuffer(query,direction){
- if(!active)return
- const buf=active.buffer.active
- if(previous!==query){position=direction>0?-1:buf.length;previous=query}
+ if(!active||!query)return
+ const buf=active.buffer.active,needle=query.toLowerCase()
+ const last=searches.get(active)
+ let position=last?.query===query&&last.buffer===buf?last.position:(direction>0?-1:buf.length)
  for(let i=0;i<buf.length;i++){
   position=(position+direction+buf.length)%buf.length
-  const line=buf.getLine(position).translateToString(true)
-  const start=line.toLowerCase().indexOf(query.toLowerCase())
-  if(start>=0){active.scrollToLine(position);active.select(start,position,query.length);return}
+  const line=buf.getLine(position)
+  const start=line.translateToString(true).toLowerCase().indexOf(needle)
+  if(start<0)continue
+  const columns=matchColumns(line,start,needle.length)
+  if(!columns)continue
+  searches.set(active,{query,buffer:buf,position})
+  active.scrollToLine(position)
+  active.select(columns[0],position,columns[1])
+  return
  }
+ searches.delete(active)
  active.clearSelection()
 }
-onresize=()=>fit();show(1);requestAnimationFrame(()=>fit())
+onresize=()=>fit()
+if(window.initialTerminal.id>0)show(window.initialTerminal.id)
+requestAnimationFrame(()=>fit())
 </script>

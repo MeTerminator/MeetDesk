@@ -825,6 +825,90 @@ final class Layout: XCTestCase {
     queue.dismiss(animated: false)
   }
 
+  @MainActor func testRestoredTerminalBuffers() async throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    let account = try Account("https://localhost", ca: nil)
+    let device = Device(id: UUID().uuidString, name: "Test", platform: "windows", arch: "x64",
+      online: true, sharing: true)
+    let session = Session(account, device, .terminal, false)
+    let t = session.terminal
+    t.owner = session
+    let key = t.selectedKey
+    UserDefaults.standard.set(5, forKey: key)
+    defer {
+      window.isHidden = true
+      session.finish()
+      UserDefaults.standard.removeObject(forKey: key)
+    }
+    t.start(session)
+    window.rootViewController = UIHostingController(rootView:
+      Console(terminal: t).frame(width: 330, height: 220))
+    window.makeKeyAndVisible()
+    for _ in 0..<80 {
+      if let web = t.web, !web.isLoading, t.cols != 80 { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    let web = try XCTUnwrap(t.web)
+    XCTAssertNotEqual(t.cols, 80)
+    XCTAssertEqual(t.selected, 5)
+    func ids() async throws -> [Int] {
+      let value = try await web.evaluateJavaScript("Array.from(terms.keys())")
+      return try XCTUnwrap(value as? [Int])
+    }
+    let initial = try await ids()
+    XCTAssertEqual(initial, [5])
+    try t.handle(.with {
+      $0.opened.terminalID = 5; $0.opened.success = true
+      $0.opened.persistentSessions = [8, 9, 8, 5]
+    })
+    let restored = try await ids()
+    XCTAssertEqual(restored, [5, 8, 9])
+    try t.handle(.with { $0.opened.terminalID = 9; $0.opened.success = false })
+    try t.handle(.with {
+      $0.opened.terminalID = 8; $0.opened.success = true; $0.opened.replayTerminalOutput = true
+    })
+    func write(_ id: Int32, _ text: String) throws {
+      try t.handle(.with { $0.data.terminalID = id; $0.data.data = Data(text.utf8) })
+    }
+    try write(5, "hit\r\nheader")
+    try write(8, "中文HIT\r\nsecond hit\r\ne\u{301}中tail")
+    let dimensions = try await web.evaluateJavaScript("[terms.get(8).cols,terms.get(8).rows]")
+    XCTAssertEqual(dimensions as? [Int], [Int(t.cols), Int(t.rows)])
+    func findHit() async throws -> String {
+      for _ in 0..<50 {
+        let ready = try await web.evaluateJavaScript("readableOutput(activeId).text.includes('\\n')")
+        if ready as? Bool == true { break }
+        try await Task.sleep(for: .milliseconds(20))
+      }
+      let value = try await web.evaluateJavaScript("searchBuffer('hit',1); active.getSelection()")
+      return try XCTUnwrap(value as? String)
+    }
+    let first = try await findHit()
+    XCTAssertEqual(first, "hit")
+    t.select(8)
+    let second = try await findHit()
+    XCTAssertEqual(second, "HIT")
+    let again = try await findHit()
+    XCTAssertEqual(again, "hit")
+    let wide = try await web.evaluateJavaScript("searchBuffer('中文',-1); active.getSelection()")
+    XCTAssertEqual(wide as? String, "中文")
+    let accent = try await web.evaluateJavaScript("searchBuffer('tail',1); active.getSelection()")
+    XCTAssertEqual(accent as? String, "tail")
+    let blink = try await web.evaluateJavaScript("active.options.cursorBlink")
+    XCTAssertEqual(blink as? Bool, true)
+    try t.handle(.with { $0.closed.terminalID = 8 })
+    try write(8, "late output")
+    let remaining = try await ids()
+    XCTAssertEqual(remaining, [5])
+    XCTAssertEqual(t.selected, 5)
+    let text = try await web.evaluateJavaScript("readableOutput(5).text")
+    XCTAssertEqual(text as? String, "hit\nheader")
+    t.freeze()
+    let frozen = try await web.evaluateJavaScript("active.options.disableStdin && !active.options.cursorBlink")
+    XCTAssertEqual(frozen as? Bool, true)
+  }
+
   @MainActor func testTerminalSidebarKeepsWebViewAndOutput() async throws {
     struct Host: View {
       let panel: Panel

@@ -277,6 +277,8 @@ enum TerminalKeys {
         ids.append(id)
         nextID = max(nextID, id + 1)
         opening.insert(id)
+        // A background shell can replay output before it is selected.
+        script("get(\(id),\(cols),\(rows));void 0")
         action(
           .with {
             $0.open.terminalID = id
@@ -325,11 +327,14 @@ struct Console: UIViewRepresentable {
   func makeUIView(context: Context) -> WKWebView {
     let config = WKWebViewConfiguration()
     config.userContentController.add(terminal, name: "bridge")
+    config.userContentController.addUserScript(WKUserScript(
+      source: "window.initialTerminal = {id:\(terminal.selected), font:\(terminal.font)}",
+      injectionTime: .atDocumentStart, forMainFrameOnly: true))
     let web = ConsoleWebView(frame: .zero, configuration: config)
     web.navigationDelegate = web
     web.scrollView.isScrollEnabled = false
     web.isOpaque = false
-    web.backgroundColor = UIColor(Color(hex: 0x14212b))
+    web.backgroundColor = UIColor(Color(hex: 0x13202b))
     terminal.web = web
     if let file = Bundle.main.url(
       forResource: "console", withExtension: "html", subdirectory: "terminal")
