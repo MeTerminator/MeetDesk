@@ -62,6 +62,23 @@ final class Navigation: XCTestCase {
         }
         XCTAssertFalse(dismiss.exists)
       }
+      let search = app.textFields["查找设备名称或 ID"]
+      XCTAssertTrue(search.waitForExistence(timeout: 14))
+      search.tap()
+      search.typeText("nomatchzzz")
+      tap("清除搜索")
+      search.typeText("fixt")
+      tap("Fixture", 14)
+      tap("返回")
+      XCTAssertTrue(search.waitForExistence(timeout: 5))
+      XCTAssertEqual(search.value as? String, "fixt")
+      XCTAssertTrue(app.buttons["我的"].isHittable)
+      tap("我的")
+      XCTAssertTrue(app.buttons["画质"].waitForExistence(timeout: 5))
+      XCTAssertFalse(search.exists && search.isHittable)
+      tap("我的设备")
+      XCTAssertEqual(search.value as? String, "fixt")
+      tap("清空设备搜索")
       tap("Fixture", 14)
       snap("detail")
       tap("更多")

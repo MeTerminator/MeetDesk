@@ -66,7 +66,7 @@ struct DeviceSearchLayout {
 }
 
 enum DeviceFocus: Hashable {
-  case search, heading(Bool), card(String)
+  case search, revealOffline, heading(Bool), card(String)
 }
 
 struct DeviceGroups {
@@ -94,6 +94,26 @@ struct DeviceGroups {
       names[device.name, default: 0] += 1
     }
   }
+  // Only changes visible in the results should reopen manually folded search groups.
+  struct SearchResults: Equatable {
+    struct Row: Equatable {
+      let id, name, platform: String
+      let wallpaper: String?
+      let online, sharing: Bool
+    }
+    let query: String
+    let rows: [Row]
+    let hiddenCount: Int
+  }
+  var searchResults: SearchResults? {
+    guard !search.isEmpty else { return nil }
+    let rows = (online + offline).map {
+      SearchResults.Row(
+        id: $0.id, name: $0.name, platform: $0.platform, wallpaper: $0.wallpaperVersion,
+        online: $0.online, sharing: $0.sharing)
+    }
+    return SearchResults(query: search, rows: rows, hiddenCount: empty ? hidden : 0)
+  }
   func firstCard(collapsed: Set<Bool>) -> DeviceFocus? {
     guard !collapsed.contains(true), let device = online.first(where: { $0.sharing }) else {
       return nil
@@ -108,7 +128,9 @@ struct DeviceGroups {
       return focus
     case .heading(let connected) where !(connected ? online : offline).isEmpty:
       return focus
-    case .card, .heading:
+    case .revealOffline where empty && hidden > 0:
+      return focus
+    case .card, .heading, .revealOffline:
       return empty ? nil : .heading(!online.isEmpty)
     default: return focus
     }
@@ -135,7 +157,7 @@ struct Home: View {
   @FocusState private var field: Field?
   @State var pick = false
   @State var profile = false
-  @AppStorage("onlyOnline") var onlyOnline = false
+  @State var onlyOnline = false
   @State var error = ""
   @State var query = ""
   // nil until the first successful response, including while retrying.
@@ -387,11 +409,17 @@ struct Home: View {
     GeometryReader { geo in
       let layout = DeviceSearchLayout(size: geo.size, searching: !profile && deviceFocus == .search)
       VStack(spacing: 0) {
-        if profile { mine(a) } else { list(a, layout) }
+        // Keep the device scroll view mounted across tab changes.
+        ZStack {
+          list(a, layout).opacity(profile ? 0 : 1).disabled(profile)
+            .allowsHitTesting(!profile).accessibilityHidden(profile)
+          if profile { mine(a) }
+        }
         if !layout.compact {
           HStack(spacing: 0) {
             ForEach([false, true], id: \.self) { me in
               Button {
+                if me { deviceFocus = nil }
                 profile = me
               } label: {
                 let tint: Color = profile == me ? .accentMD : .muted
@@ -541,14 +569,19 @@ struct Home: View {
     return VStack(spacing: 0) {
       if !layout.compact { deviceHeading(a).padding(.bottom, 8) }
       stack {
-        searchBar(groups, collapsed: collapsed.wrappedValue).frame(width: layout.searchWidth)
+        if profile {
+          // Remove the native text field from the focus chain without shifting the list.
+          Color.clear.frame(height: 48)
+        } else {
+          searchBar(groups, collapsed: collapsed.wrappedValue).frame(width: layout.searchWidth)
+        }
         ScrollViewReader { reader in
           results(a, groups, collapsed).onChange(of: deviceFocus) {
             if let target = deviceFocus, target != .search { reader.scrollTo(target) }
           }
         }
       }
-    }.onChange(of: groups.search) {
+    }.onChange(of: groups.searchResults) {
       searchFolded.removeAll()
     }.overlay(alignment: .bottom) {
       if !deviceNotice.isEmpty {
@@ -605,7 +638,16 @@ struct Home: View {
                     a: a, d: d, duplicate: groups.duplicate(d))
                   Group {
                     if d.online && d.sharing {
-                      NavigationLink(value: d.id) { card }
+                      Button {
+                        // Resign before the push so UIKit won't restore the search
+                        // keyboard over the bottom tabs when popping the detail.
+                        if deviceFocus == .search {
+                          UIApplication.shared.sendAction(
+                            #selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                          deviceFocus = nil
+                        }
+                        path.append(d.id)
+                      } label: { card }
                         .focusable().focused($deviceFocus, equals: .card(d.id))
                         .id(DeviceFocus.card(d.id))
                         .onKeyPress(
@@ -627,11 +669,21 @@ struct Home: View {
             if groups.hidden > 0 {
               Text(normal ? "当前设备均已离线" : "匹配的设备均已离线").padding(.vertical, 10)
               Button {
+                let restoreHeading = deviceFocus == .revealOffline
                 onlyOnline = false
                 collapsed.wrappedValue.remove(false)
+                if restoreHeading {
+                  DispatchQueue.main.async {
+                    guard !profile, path.isEmpty, !onlyOnline, session == nil else { return }
+                    let current = DeviceGroups(devices ?? [], query: query, onlyOnline: false)
+                    guard current.search == groups.search, !current.offline.isEmpty else { return }
+                    deviceFocus = .heading(false)
+                  }
+                }
               } label: {
                 Text("显示离线设备（\(groups.hidden)）").mdButton()
-              }
+              }.focusable().focused($deviceFocus, equals: .revealOffline)
+                .id(DeviceFocus.revealOffline)
             } else if !normal {
               VStack(alignment: .leading, spacing: 8) {
                 Text("没有匹配的设备").font(.system(size: 18, weight: .bold))
@@ -686,6 +738,7 @@ struct Home: View {
           refreshID = nil
           remember = false
           profile = false
+          onlyOnline = false
           tunnels.finishAll()
           account = nil
           devices = nil

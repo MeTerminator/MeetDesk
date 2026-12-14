@@ -55,7 +55,7 @@ struct Card: View {
         Text(detail).font(.system(size: 13)).foregroundStyle(
           d.online ? Color(hex: 0xe4edf9) : .muted)
       }.padding(.leading, d.online ? 18 : 0).padding(.vertical, 10)
-      Spacer()
+      Spacer(minLength: d.online && d.sharing ? 2 : 46)
       if d.online && d.sharing {
         icon("file_page_next", 16, .white).padding(8).tile(
           18, Color(hex: 0x314259).opacity(0.44)

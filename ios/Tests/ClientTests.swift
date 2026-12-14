@@ -1467,6 +1467,27 @@ extension ClientTests {
     XCTAssertNil(narrow.searchWidth)
   }
 
+  func testDeviceSearchRefreshAndOfflineFocus() {
+    func host(_ id: String, online: Bool = true, shared: Bool = true) -> Device {
+      Device(
+        id: id, name: id, platform: "windows", arch: "x64", online: online, sharing: shared)
+    }
+    let a = host("Desk"), b = host("Desk2", online: false)
+    let initial = DeviceGroups([a], query: " Desk ", onlyOnline: true)
+    let same = DeviceGroups([a, b, host("phone")], query: "desk", onlyOnline: true)
+    XCTAssertEqual(initial.searchResults, same.searchResults)
+    XCTAssertNil(DeviceGroups([a], query: " ", onlyOnline: false).searchResults)
+    let revealed = DeviceGroups([a, b], query: "desk", onlyOnline: false)
+    XCTAssertNotEqual(initial.searchResults, revealed.searchResults)
+    let shared = DeviceGroups([host("Desk", shared: false)], query: "desk", onlyOnline: true)
+    XCTAssertNotEqual(initial.searchResults, shared.searchResults)
+    let hidden = DeviceGroups([b], query: "desk", onlyOnline: true)
+    XCTAssertEqual(hidden.restored(.revealOffline, collapsed: []), .revealOffline)
+    let offline = DeviceGroups([b], query: "desk", onlyOnline: false)
+    XCTAssertEqual(offline.restored(.revealOffline, collapsed: []), .heading(false))
+    XCTAssertEqual(initial.restored(.revealOffline, collapsed: []), .heading(true))
+  }
+
   func testDeviceGroupsAndDetailAvailability() {
     func device(_ id: String, online: Bool, sharing: Bool) -> Device {
       Device(
