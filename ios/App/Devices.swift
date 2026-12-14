@@ -1,41 +1,39 @@
-import CryptoKit
 import SwiftUI
 
 struct Cover: View {
   let a: Account, d: Device
   var detail = false
-  @State var wallpaper: UIImage?
-  static let cache = NSCache<NSString, UIImage>()
+  @State private var wallpaper: (WallpaperStore.Key, UIImage)?
+  private var key: WallpaperStore.Key { .init(device: d.id, version: d.wallpaperVersion ?? "") }
   var body: some View {
     Color(hex: detail ? 0x142b3e : d.online ? 0x344f72 : 0xe9eef4).overlay {
-      if let wallpaper {
-        Image(uiImage: wallpaper).resizable().scaledToFill()
+      if let wallpaper, wallpaper.0 == key {
+        Image(uiImage: wallpaper.1).resizable().scaledToFill()
       } else if !detail {
         Image(
           ["ios", "android"].contains(d.platform.lowercased()) ? "phone_device" : "desktop_device"
         ).resizable().scaledToFit().padding(12)
       }
-    }.clipped().task(id: d.wallpaperVersion) {
+    }.clipped().accessibilityHidden(true).task(id: key) {
+      let requested = key
       wallpaper = nil
-      guard let version = d.wallpaperVersion, !version.isEmpty else { return }
-      if let image = Self.cache.object(forKey: version as NSString) {
-        wallpaper = image
-        return
-      }
-      guard let data = try? await a.call("GET", "devices/" + d.id + "/wallpaper"),
-        let bytes = Data(base64Encoded: data),
-        SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == version,
-        let image = UIImage(data: bytes), max(image.size.width, image.size.height) <= 640,
-        !Task.isCancelled
+      guard
+        let image = await a.wallpapers.image(
+          requested,
+          fetch: { [a] in
+            try await a.call("GET", "devices/" + requested.device + "/wallpaper")
+          }), !Task.isCancelled
       else { return }
-      Self.cache.countLimit = 48
-      Self.cache.setObject(image, forKey: version as NSString)
-      wallpaper = image
+      wallpaper = (requested, UIImage(cgImage: image))
     }
   }
 }
 struct Card: View {
   let a: Account, d: Device, duplicate: Bool
+  var detail: String {
+    platform + (d.online && !d.sharing ? " · 未开启共享" : "")
+      + (duplicate ? " · ID " + d.id.suffix(6) : "")
+  }
   var platform: String {
     ["ios": "iOS", "macos": "macOS", "android": "Android", "windows": "Windows", "linux": "Linux"][
       d.platform.lowercased()] ?? d.platform
@@ -54,10 +52,8 @@ struct Card: View {
         }
         Text(d.name).font(.system(size: d.online ? 21 : 16, weight: .bold)).lineLimit(2)
           .foregroundStyle(d.online ? .white : Color.ink)
-        Text(
-          platform + (d.online && !d.sharing ? " · 未开启共享" : "")
-            + (duplicate ? " · ID " + d.id.suffix(6) : "")
-        ).font(.system(size: 13)).foregroundStyle(d.online ? Color(hex: 0xe4edf9) : .muted)
+        Text(detail).font(.system(size: 13)).foregroundStyle(
+          d.online ? Color(hex: 0xe4edf9) : .muted)
       }.padding(.leading, d.online ? 18 : 0).padding(.vertical, 10)
       Spacer()
       if d.online && d.sharing {
@@ -78,26 +74,26 @@ struct Card: View {
         Color.white
       }
     }.clipShape(RoundedRectangle(cornerRadius: 18, style: .circular)).contentShape(Rectangle())
+      .accessibilityElement(children: .ignore)
+      .accessibilityLabel(
+        d.name + "，" + (d.online ? "在线" : "离线") + "，" + detail
+          + (d.online && d.sharing ? "，已开启共享" : "")
+      )
+      .accessibilityHint(d.online && d.sharing ? "打开设备操作" : "")
   }
 }
-enum Tool: String, CaseIterable, Identifiable {
-  case files, view, terminal, tunnel, restart, shutdown
-  var id: String { rawValue }
+extension Tool {
   var title: String {
     Mode(rawValue: id)?.title ?? (self == .restart ? "重启电脑" : "关机")
   }
   var asset: String { "device_tool_" + id }
-  static func order(_ value: String) -> [Tool] {
-    var result = [Tool]()
-    for t in value.split(separator: ",").compactMap({ Tool(rawValue: String($0)) }) + allCases
-    where !result.contains(t) { result.append(t) }
-    return result
-  }
+
 }
 struct DeviceDetails: View {
   let account: Account, d: Device, user: String
   let refresh: () async -> Void
   let start: (Mode, String?) -> Void
+  @ScaledMetric(relativeTo: .footnote) private var toolFont: CGFloat = 13
   @State var order = Tool.allCases
   @State var name = ""
   @State var notice = ""
@@ -106,9 +102,12 @@ struct DeviceDetails: View {
   @State var more = false
   @State var power: Tool?
   @State var command: Session?
+  @State private var sendingPower = false
+  @State private var sentNotice = ""
   @Environment(\.dismiss) var dismiss
   var scope: String { account.base.absoluteString + "|" + user + "|" + d.id }
   func open(_ t: Tool) {
+    guard command == nil else { return }
     more = false
     if let mode = Mode(rawValue: t.id) {
       start(mode, nil)
@@ -128,13 +127,13 @@ struct DeviceDetails: View {
       ScrollView {
         VStack(spacing: 12) {
           HStack {
-            Back()
-            Text(d.name).font(.system(size: 20, weight: .bold)).lineLimit(2)
+            Back().accessibilityLabel("返回我的设备")
+            Text(d.name).font(.system(size: 21, weight: .bold)).lineLimit(2)
             Spacer()
             Text(d.online ? "在线" : "离线").font(.system(size: 14, weight: .medium)).foregroundStyle(
-              d.online ? Color(hex: 0x08795d) : .muted
+              d.online ? Color(hex: 0x176b51) : .muted
             ).padding(.horizontal, 8).frame(height: 27).tile(
-              8, d.online ? Color(hex: 0xddf3e9) : .pill)
+              8, d.online ? Color(hex: 0xdef2e8) : .pill)
           }.contextMenu {
             Button("重命名") {
               name = d.name
@@ -144,10 +143,10 @@ struct DeviceDetails: View {
           }
           if !notice.isEmpty { Text(notice).foregroundStyle(.red) }
           if d.online && d.sharing {
-            let wide = geo.size.width >= 640 && geo.size.width > geo.size.height
+            let metrics = DeviceLayout(geo.size)
             let layout =
-              wide
-              ? AnyLayout(HStackLayout(alignment: .top, spacing: 14))
+              metrics.wide
+              ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
               : AnyLayout(VStackLayout(spacing: 14))
             layout {
               Button {
@@ -163,20 +162,30 @@ struct DeviceDetails: View {
                   Text("进入桌面").font(.system(size: 15, weight: .bold)).foregroundStyle(
                     Color(hex: 0x15283d)
                   ).frame(minWidth: 132, minHeight: 44).tile(24).padding(16)
-                }.frame(
-                  height: min(
-                    max(0, geo.size.width - 36) * (wide ? 0.3 : 0.5625), geo.size.height * 0.55)
-                ).clipShape(RoundedRectangle(cornerRadius: 18))
-              }
+                }.frame(width: metrics.cover.width, height: metrics.cover.height)
+                  .clipShape(RoundedRectangle(cornerRadius: 18))
+              }.accessibilityLabel("进入桌面")
               VStack(spacing: 14) {
-                HStack(spacing: 0) {
+                let labels = order.prefix(3).map(\.title) + ["更多"]
+                let longest =
+                  labels.map {
+                    ($0 as NSString).size(withAttributes: [
+                      .font: UIFont.systemFont(ofSize: toolFont)
+                    ]).width
+                  }.max() ?? 0
+                let count = DeviceLayout.columns(width: metrics.cover.width, label: longest)
+                LazyVGrid(
+                  columns: Array(
+                    repeating: GridItem(.flexible(minimum: 0), spacing: 0), count: count),
+                  spacing: 0
+                ) {
                   ForEach(order.prefix(3)) { t in shortcut(t.title, t.asset) { open(t) } }
                   shortcut("更多", "device_tool_more") { more = true }
                 }.tile(12)
                 if d.platform.lowercased() == "windows" {
                   Launchers(a: account, d: d, scope: scope) { start(.control, $0) }
                 }
-              }
+              }.frame(width: metrics.cover.width)
             }
           }
         }.padding(18)
@@ -187,6 +196,17 @@ struct DeviceDetails: View {
     .navigationDestination(isPresented: $more) {
       MoreTools(order: $order, scope: scope, open: open).pageStyle()
     }
+    .disabled(command != nil)
+    .accessibilityHidden(command != nil)
+    .overlay(alignment: .bottom) {
+      if !sentNotice.isEmpty {
+        Text(sentNotice).foregroundStyle(.white).padding(12).tile(12, .black.opacity(0.8)).padding()
+          .allowsHitTesting(false).task(id: sentNotice) {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            sentNotice = ""
+          }
+      }
+    }
     .overlay {
       if let power, let command {
         powerPrompt(power, command)
@@ -194,7 +214,7 @@ struct DeviceDetails: View {
     }.onDisappear { endCommand() }
     .alert("重命名设备", isPresented: $rename) {
       TextField("设备名称", text: $name)
-      Button("保存") { Task { await edit(false) } }.disabled(name.isEmpty || name.count > 64)
+      Button("保存") { Task { await edit(false) } }.disabled(!DeviceLayout.validName(name))
       Button("取消", role: .cancel) {}
     }
     .alert("移除“\(d.name)”并撤销其会话？", isPresented: $remove) {
@@ -210,11 +230,13 @@ struct DeviceDetails: View {
       let action: String = power == .shutdown ? "关机。" : "重新启动。"
       let message: String = "请先保存远端工作。确认后，" + d.name + " 将" + action
       let status: String = !command.ready ? "正在连接主机…" : (unsupported ? "此主机版本未提供关机功能" : message)
-      Text(command.failure ?? status)
+      Text(command.failure ?? (sendingPower ? "正在发送请求…" : status))
       HStack {
         Spacer()
         Button("取消") { endCommand() }
         Button(power == .shutdown ? "关机" : "重启") {
+          guard self.command === command, !sendingPower, command.ready, !unsupported else { return }
+          sendingPower = true
           command.post(
             .with {
               if power == .shutdown {
@@ -225,10 +247,13 @@ struct DeviceDetails: View {
             })
           Task {
             await command.writer?.value
-            notice = command.failure ?? "已发送" + power.title + "请求"
+            guard self.command === command else { return }
+            sendingPower = false
+            guard command.failure == nil, !command.closed else { return }
+            sentNotice = "已发送" + power.title + "请求"
             endCommand()
           }
-        }.disabled(!command.ready || unsupported)
+        }.disabled(!command.ready || unsupported || sendingPower)
       }.foregroundStyle(Color.accentMD)
     }.padding(24).tile(6).padding(28).frame(maxWidth: .infinity, maxHeight: .infinity).background(
       Color.black.opacity(0.38).ignoresSafeArea())
@@ -236,14 +261,15 @@ struct DeviceDetails: View {
   func endCommand() {
     command?.finish()
     command = nil
+    sendingPower = false
     power = nil
   }
   func shortcut(_ name: String, _ asset: String, _ action: @escaping () -> Void) -> some View {
     Button(action: action) {
       VStack(spacing: 4) {
         icon(asset, 28)
-        Text(name).font(.system(size: 13))
-      }.frame(maxWidth: .infinity, minHeight: 69).contentShape(Rectangle())
+        Text(name).font(.system(size: toolFont))
+      }.padding(.vertical, 9).frame(maxWidth: .infinity, minHeight: 69).contentShape(Rectangle())
     }
   }
   func edit(_ deleting: Bool) async {
@@ -255,16 +281,46 @@ struct DeviceDetails: View {
     } catch { notice = error.localizedDescription }
   }
 }
+private struct ToolDrag: ViewModifier {
+  let editing: Bool
+  let tool: Tool
+  @Binding var target: Tool?
+  let move: (Tool) -> Void
+  func body(content: Content) -> some View {
+    if editing {
+      content.draggable(tool.id).dropDestination(for: String.self) { ids, _ in
+        guard let id = ids.first, let item = Tool(rawValue: id) else { return false }
+        target = nil
+        move(item)
+        return true
+      } isTargeted: { over in
+        if over { target = tool } else if target == tool { target = nil }
+      }
+    } else {
+      content
+    }
+  }
+}
 struct MoreTools: View {
   @Binding var order: [Tool]
   let scope: String, open: (Tool) -> Void
   @State var draft = [Tool]()
   @State var moving: Tool?
+  @FocusState private var focused: Tool?
+  @AccessibilityFocusState private var spokenFocus: Tool?
+  @State private var dropTarget: Tool?
+  @State private var pageWidth: CGFloat = 0
+  @ScaledMetric(relativeTo: .subheadline) private var rowFont: CGFloat = 15
   var editing: Bool { !draft.isEmpty }
   func move(_ t: Tool, _ index: Int) {
-    guard let old = draft.firstIndex(of: t), draft.indices.contains(index) else { return }
-    draft.remove(at: old)
-    draft.insert(t, at: index)
+    let keyboard = focused == t
+    let spoken = spokenFocus == t
+    guard Tool.move(t, to: index, in: &draft) else { return }
+    DispatchQueue.main.async {
+      guard editing else { return }
+      if keyboard { focused = t }
+      if spoken { spokenFocus = t }
+    }
   }
   var body: some View {
     VStack(spacing: 8) {
@@ -272,9 +328,9 @@ struct MoreTools: View {
         if editing {
           Button("取消") { draft = [] }.font(.system(size: 14)).foregroundStyle(Color.accentMD).frame(
             width: 52, height: 48
-          ).tile(24)
+          ).tile(24).accessibilityLabel("取消调整顺序")
         } else {
-          Back()
+          Back().accessibilityLabel("返回设备详情")
         }
         Text("更多工具").font(.system(size: 19, weight: .bold))
         Spacer()
@@ -297,25 +353,25 @@ struct MoreTools: View {
         VStack(alignment: .leading, spacing: 8) {
           if !editing { Color.clear.frame(height: 4) }
           if editing {
-            Text("前三项显示在设备详情。长按可选位置，也可用 Alt + ↑ / ↓ 移动。").font(.system(size: 14)).foregroundStyle(
+            Text("前三项显示在设备详情。点按可选位置，也可用 Alt + ↑ / ↓ 移动。").font(.system(size: 14)).foregroundStyle(
               Color.muted
             ).padding(.bottom, 6)
           }
           ForEach([true, false], id: \.self) { top in
             Text(top ? "设备详情快捷工具" : "其他工具").font(.system(size: 15, weight: .bold)).foregroundStyle(
               Color(hex: 0x35485f)
-            ).padding(.top, 6)
+            ).padding(.top, 6).accessibilityAddTraits(.isHeader)
             let tools = editing ? draft : order
             let items = Array(top ? tools.prefix(3) : tools.dropFirst(3))
-            if top && !editing {
+            if top && !editing && pageWidth >= 300 * rowFont / 15 {
               HStack(spacing: 6) {
                 ForEach(items) { t in
                   Button {
                     open(t)
                   } label: {
-                    VStack(spacing: 18) {
+                    VStack(spacing: 8) {
                       icon(t.asset, 22, Color(hex: 0xddeaff))
-                      Text(t.title).font(.system(size: 14)).foregroundStyle(.white)
+                      Text(t.title).font(.system(size: rowFont * 14 / 15)).foregroundStyle(.white)
                     }.frame(maxWidth: .infinity, minHeight: 84).tile(14, Color(hex: 0x243c58))
                   }
                 }
@@ -329,27 +385,27 @@ struct MoreTools: View {
                   } label: {
                     HStack(spacing: 12) {
                       icon(t.asset, 22, Color(hex: 0x48638a))
-                      Text(t.title).font(.system(size: 15))
+                      Text(t.title).font(.system(size: rowFont))
                       Spacer()
                       icon(editing ? "tool_reorder" : "file_page_next", 16)
-                    }.padding(.horizontal, 16).frame(height: 54).contentShape(Rectangle())
+                    }.padding(.horizontal, 16).padding(.vertical, 6).frame(minHeight: 54)
+                      .contentShape(Rectangle())
                   }.accessibilityLabel(t.title)
-                    .contextMenu {
-                      if editing {
-                        ForEach(draft.indices, id: \.self) { i in
-                          Button("移至第 \(i+1) 位") { move(t, i) }
-                        }
+                    .accessibilityValue(editing ? Tool.position(draft.firstIndex(of: t) ?? 0) : "")
+                    .accessibilityHint(editing ? "点按选位置或长按拖动" : "")
+                    .accessibilityFocused($spokenFocus, equals: t)
+                    .opacity(dropTarget == t ? 0.65 : 1)
+                    .modifier(
+                      ToolDrag(editing: editing, tool: t, target: $dropTarget) { tool in
+                        if let index = draft.firstIndex(of: t) { move(tool, index) }
                       }
-                    }
-                    .draggable(editing ? t.id : "").dropDestination(for: String.self) { ids, _ in
-                      guard editing, let id = ids.first, let tool = Tool(rawValue: id),
-                        let i = draft.firstIndex(of: t)
-                      else { return false }
-                      move(tool, i)
-                      return true
-                    }
-                    .focusable(editing).onKeyPress(phases: .down) { key in
-                      guard editing, key.modifiers.contains(.option),
+                    )
+                    .focusable(editing).focused($focused, equals: t).onKeyPress(phases: [
+                      .down, .repeat,
+                    ]) { key in
+                      guard editing,
+                        key.modifiers.intersection([.option, .control, .command, .shift])
+                          == .option,
                         let i = draft.firstIndex(of: t),
                         [KeyEquivalent.upArrow, .downArrow].contains(key.key)
                       else { return .ignored }
@@ -363,12 +419,24 @@ struct MoreTools: View {
         }
       }
     }.padding(.horizontal, 16).padding(.top, 10)
+      .onGeometryChange(for: CGFloat.self) {
+        $0.size.width
+      } action: {
+        pageWidth = $0
+      }
+      .onChange(of: editing) {
+        if !editing {
+          dropTarget = nil
+          moving = nil
+        }
+      }
       .confirmationDialog(
-        "选择位置", isPresented: Binding(get: { moving != nil }, set: { if !$0 { moving = nil } }),
-        presenting: moving
+        moving?.title ?? "选择位置",
+        isPresented: Binding(get: { moving != nil }, set: { if !$0 { moving = nil } }),
+        titleVisibility: .visible, presenting: moving
       ) { t in
         ForEach(draft.indices, id: \.self) { i in
-          Button("第 \(i+1) 位 · " + draft[i].title) { move(t, i) }
+          Button(Tool.position(i) + (draft[i] == t ? " · 当前" : "")) { move(t, i) }
         }
       }
   }

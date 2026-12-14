@@ -63,6 +63,19 @@ final class Layout: XCTestCase {
       NavigationStack {
         MoreTools(order: .constant(Tool.allCases), scope: "demo", open: { _ in }).pageStyle()
       })
+    try await capture(
+      "more-edit",
+      NavigationStack {
+        MoreTools(
+          order: .constant(Tool.allCases), scope: "demo", open: { _ in }, draft: Tool.allCases
+        ).pageStyle()
+      })
+    try await capture(
+      "detail-large-text",
+      NavigationStack {
+        DeviceDetails(account: a, d: d, user: "fixture", refresh: {}, start: { _, _ in })
+          .pageStyle().dynamicTypeSize(.accessibility2)
+      })
     let session = Session(a, d, .control, false)
     session.ready = true
     session.route = "加密中继"

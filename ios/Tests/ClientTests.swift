@@ -1,5 +1,7 @@
 import CryptoKit
+import ImageIO
 import Network
+import UniformTypeIdentifiers
 import XCTest
 
 @testable import MeetDesk
@@ -1138,5 +1140,99 @@ extension ClientTests {
     XCTAssertNil(stored)
     XCTAssertThrowsError(
       try login.persist(remember: true) { _ in throw CocoaError(.fileWriteUnknown) })
+  }
+}
+
+extension ClientTests {
+  func testDeviceDetailMeasurementsAndNameRules() {
+    let narrow = DeviceLayout(CGSize(width: 390, height: 844))
+    XCTAssertFalse(narrow.wide)
+    XCTAssertEqual(narrow.cover.width, 354)
+    XCTAssertEqual(narrow.cover.height, 354 * 9 / 16)
+    let wide = DeviceLayout(CGSize(width: 596, height: 350))
+    XCTAssertTrue(wide.wide)
+    XCTAssertEqual(wide.cover.width, 274)
+    XCTAssertEqual(wide.cover.height, 274 * 9 / 16)
+    XCTAssertEqual(DeviceLayout(CGSize(width: 1100, height: 360)).cover.height, 180)
+    XCTAssertEqual(DeviceLayout.columns(width: 224, label: 52), 4)
+    XCTAssertEqual(DeviceLayout.columns(width: 223, label: 52), 2)
+    XCTAssertEqual(DeviceLayout.columns(width: 111, label: 52), 1)
+    XCTAssertFalse(DeviceLayout.validName("  "))
+    XCTAssertFalse(DeviceLayout.validName("a\tb"))
+    XCTAssertTrue(DeviceLayout.validName(String(repeating: "中", count: 64)))
+    XCTAssertFalse(DeviceLayout.validName(String(repeating: "e\u{301}", count: 33)))
+  }
+
+  func testToolMovesAcrossShortcutBoundary() {
+    var order = Tool.order("files,unknown,view,files")
+    XCTAssertEqual(order, Tool.allCases)
+    XCTAssertFalse(Tool.move(.files, to: -1, in: &order))
+    XCTAssertFalse(Tool.move(.files, to: order.count, in: &order))
+    XCTAssertTrue(Tool.move(.tunnel, to: 2, in: &order))
+    XCTAssertEqual(Array(order.prefix(3)), [.files, .view, .tunnel])
+    XCTAssertEqual(Tool.position(2), "第 3 位 · 设备详情")
+    XCTAssertEqual(Tool.position(3), "第 4 位 · 更多工具")
+    XCTAssertEqual(Tool.order(order.map(\.id).joined(separator: ",")), order)
+    XCTAssertTrue(Tool.move(.tunnel, to: 3, in: &order))
+    XCTAssertEqual(order, Tool.allCases)
+  }
+
+  private func wallpaper(_ width: Int, type: UTType = .jpeg) throws -> (Data, String) {
+    let context = try XCTUnwrap(
+      CGContext(
+        data: nil, width: width, height: 16, bitsPerComponent: 8, bytesPerRow: 0,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue))
+    context.fill(CGRect(x: 0, y: 0, width: width, height: 16))
+    let image = try XCTUnwrap(context.makeImage())
+    let data = NSMutableData()
+    let output = try XCTUnwrap(
+      CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil))
+    CGImageDestinationAddImage(output, image, nil)
+    XCTAssertTrue(CGImageDestinationFinalize(output))
+    let bytes = data as Data
+    let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+    return (bytes.base64EncodedData(), digest)
+  }
+
+  func testWallpaperChecksVersionFormatAndDimensions() throws {
+    let (good, hash) = try wallpaper(640)
+    XCTAssertEqual(WallpaperStore.decode(good, version: hash)?.width, 640)
+    XCTAssertNil(WallpaperStore.decode(good, version: String(repeating: "f", count: 64)))
+    let (png, pngHash) = try wallpaper(16, type: .png)
+    XCTAssertNil(WallpaperStore.decode(png, version: pngHash))
+    let (large, largeHash) = try wallpaper(641)
+    XCTAssertNil(WallpaperStore.decode(large, version: largeHash))
+  }
+
+  func testWallpaperRetryDeduplicationAndAccountIsolation() async throws {
+    actor Counter {
+      var count = 0
+      func next() -> Int {
+        count += 1
+        return count
+      }
+    }
+    let (bytes, hash) = try wallpaper(32)
+    let key = WallpaperStore.Key(device: "a", version: hash)
+    let store = WallpaperStore()
+    let counter = Counter()
+    let fetch: @Sendable () async throws -> Data = {
+      let number = await counter.next()
+      try await Task.sleep(for: .milliseconds(25))
+      if number == 1 { throw URLError(.networkConnectionLost) }
+      return bytes
+    }
+    async let card = store.image(key, fetch: fetch)
+    async let detail = store.image(key, fetch: fetch)
+    let images = await [card, detail]
+    XCTAssertEqual(images.compactMap { $0?.width }, [32, 32])
+    let calls = await counter.count
+    XCTAssertEqual(calls, 2)
+    _ = await store.image(.init(device: "b", version: hash), fetch: fetch)
+    let cachedCalls = await counter.count
+    XCTAssertEqual(cachedCalls, 2)
+    _ = await WallpaperStore().image(key, fetch: fetch)
+    let total = await counter.count
+    XCTAssertEqual(total, 3)
   }
 }

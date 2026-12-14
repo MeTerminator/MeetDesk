@@ -97,6 +97,7 @@ final class Trust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
   }
 }
 final class Account {
+  let wallpapers = WallpaperStore()
   let base: URL, http: URLSession
   private(set) var welcome: Welcome?
   init(_ address: String, ca: Data?) throws {

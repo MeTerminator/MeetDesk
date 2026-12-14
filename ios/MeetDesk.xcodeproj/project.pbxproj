@@ -37,6 +37,7 @@
 		9BAF1CCE1574CA3394C70CEC /* Bridge.c in Sources */ = {isa = PBXBuildFile; fileRef = B552FB4366282A6AC5501674 /* Bridge.c */; };
 		B512F17415741024F2FD03D6 /* Remote.swift in Sources */ = {isa = PBXBuildFile; fileRef = F29FF5276E2AD625BBC86491 /* Remote.swift */; };
 		BAC5962B3AA2C6015116AFF0 /* Playback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8338AA35C6452ED2356ACD5C /* Playback.swift */; };
+		C2AD6F9C272A0A67192DD242 /* DevicePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 898CAC169A1BDF071B415A61 /* DevicePresentation.swift */; };
 		CDAEFEFEBE829F81BF62E434 /* Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = F260EF0A3DDB09AA99C5ADE9 /* Account.swift */; };
 		D5A7B6F6C5027ED024115A61 /* Main10.bin in Resources */ = {isa = PBXBuildFile; fileRef = ACAC7708BCFD4F1C3B2033C0 /* Main10.bin */; };
 		E831A9368BA0FDDD0B1731C9 /* rendezvous.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = EC0B7AE5C863E1AAE4DAF03C /* rendezvous.pb.swift */; };
@@ -82,6 +83,7 @@
 		81DF3E58BAB84B3411E86134 /* Wire.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Wire.swift; sourceTree = "<group>"; };
 		8338AA35C6452ED2356ACD5C /* Playback.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Playback.swift; sourceTree = "<group>"; };
 		83E552E2CBAF887D6D69DA62 /* High444.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = High444.bin; sourceTree = "<group>"; };
+		898CAC169A1BDF071B415A61 /* DevicePresentation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DevicePresentation.swift; sourceTree = "<group>"; };
 		8DF48E8ACDF725090EFD63AF /* desktop-cover.jpg */ = {isa = PBXFileReference; lastKnownFileType = image.jpeg; path = "desktop-cover.jpg"; sourceTree = "<group>"; };
 		916D51C0B335011AEC46AB40 /* ScreenPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenPad.swift; sourceTree = "<group>"; };
 		ACAC7708BCFD4F1C3B2033C0 /* Main10.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = Main10.bin; sourceTree = "<group>"; };
@@ -162,6 +164,7 @@
 				B552FB4366282A6AC5501674 /* Bridge.c */,
 				F9EF4E0489506B7C5702EE5E /* Bridge.h */,
 				FD9ED0DBF15A529086FB6A95 /* ControllerSlots.swift */,
+				898CAC169A1BDF071B415A61 /* DevicePresentation.swift */,
 				1AABD6E86BC83F64F5DE3BBF /* Devices.swift */,
 				1354187E83A3BB78A6722904 /* Extras.swift */,
 				040A06E62358A7C57B048588 /* HardwareKeyboard.swift */,
@@ -348,6 +351,7 @@
 				CDAEFEFEBE829F81BF62E434 /* Account.swift in Sources */,
 				9BAF1CCE1574CA3394C70CEC /* Bridge.c in Sources */,
 				6D7CB15762F279570FFEF7DC /* ControllerSlots.swift in Sources */,
+				C2AD6F9C272A0A67192DD242 /* DevicePresentation.swift in Sources */,
 				3DEDA4D7E39FF160FADB782B /* Devices.swift in Sources */,
 				6ACE5FFCF208BD16104C682F /* Extras.swift in Sources */,
 				F6A4DC6799CFD5A0AD992DA9 /* HardwareKeyboard.swift in Sources */,
@@ -509,7 +513,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;
@@ -622,7 +626,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 19;
+				CURRENT_PROJECT_VERSION = 20;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;
