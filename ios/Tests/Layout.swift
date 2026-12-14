@@ -6,6 +6,56 @@ import XCTest
 @testable import MeetDesk
 
 final class Layout: XCTestCase {
+  @MainActor func testPortraitTrackpad() async throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    let suite = "portrait-trackpad-" + UUID().uuidString
+    let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+    let account = try Account("https://localhost", ca: nil)
+    let device = Device(id: "fixture", name: "Test", platform: "windows", arch: "x64",
+      online: true, sharing: true)
+    let session = Session(account, device, .control, false)
+    defer {
+      window.isHidden = true
+      session.finish()
+      store.removePersistentDomain(forName: suite)
+    }
+    session.screen.width = 1920
+    session.screen.height = 1080
+    session.image = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 90)).image { ctx in
+      UIColor.blue.setFill()
+      ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 90))
+    }.cgImage
+    store.set(true, forKey: "trackpad")
+    let desktop = Desktop(s: session, exit: {}, switchRole: {}, pinStore: store)
+    window.rootViewController = UIHostingController(rootView: desktop.defaultAppStorage(store))
+    window.makeKeyAndVisible()
+    try await Task.sleep(for: .milliseconds(450))
+    let canvas = try XCTUnwrap(session.surface)
+    XCTAssertTrue(canvas.trackpad)
+    let size = window.bounds.size
+    let box = canvas.convert(canvas.bounds, to: window)
+    let picture = canvas.convert(canvas.rect, to: window)
+    XCTAssertGreaterThan(box.height, picture.height)
+    for y in [size.height * 0.18, size.height * 0.77, 48] {
+      let start = CGPoint(x: size.width * 0.22, y: y)
+      let hit = window.hitTest(start, with: nil)
+      XCTAssertTrue(box.contains(start))
+      XCTAssertTrue(hit === canvas)
+      XCTAssertFalse(picture.contains(start))
+      let local = canvas.convert(start, from: window)
+      let end = CGPoint(x: local.x + 24, y: local.y + 10)
+      let last = canvas.last
+      canvas.begin(local)
+      canvas.stroke(end)
+      canvas.finishStroke(end)
+      XCTAssertEqual(session.cursor, canvas.last)
+      XCTAssertGreaterThan(canvas.last.x, last.x)
+      XCTAssertGreaterThan(canvas.last.y, last.y)
+      XCTAssertFalse(canvas.buttonHeld)
+    }
+  }
+
   @MainActor func testPages() async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)

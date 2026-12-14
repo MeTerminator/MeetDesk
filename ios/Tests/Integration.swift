@@ -53,7 +53,7 @@ final class Integration: XCTestCase {
         surface.stroke(CGPoint(x: 300, y: 150))
         surface.finishStroke(CGPoint(x: 300, y: 150))
         if mode == .control {
-          try await wait { s.cursor?.x == 79.0 / 128.0 }
+          try await wait { s.cursor?.x == 79.0 / 127.0 }
           XCTAssertFalse(surface.buttonHeld)
         } else {
           XCTAssertNil(s.writer)

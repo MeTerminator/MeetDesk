@@ -2,6 +2,31 @@ import CryptoKit
 import SwiftProtobuf
 import SwiftUI
 
+final class CursorBitmap {
+  let image: CGImage
+  let hotspot: CGPoint
+
+  init?(_ data: Hbb_CursorData) {
+    let w = Int(data.width), h = Int(data.height)
+    guard (1...256).contains(w), (1...256).contains(h),
+      let colors = try? unpack(data.colors, true), colors.count == w * h * 4,
+      let provider = CGDataProvider(data: colors as CFData),
+      let image = CGImage(
+        width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.last.rawValue), provider: provider,
+        decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    else { return nil }
+    self.image = image
+    hotspot = CGPoint(x: Int(data.hotx), y: Int(data.hoty))
+  }
+
+  func frame(at point: CGPoint, scale: CGSize) -> CGRect {
+    CGRect(x: point.x - hotspot.x * scale.width, y: point.y - hotspot.y * scale.height,
+      width: CGFloat(image.width) * scale.width, height: CGFloat(image.height) * scale.height)
+  }
+}
+
 enum Mode: String, CaseIterable, Identifiable {
   case control, view, files, tunnel, terminal
   var id: String { rawValue }
@@ -158,6 +183,13 @@ struct WindowsText: Sequence, IteratorProtocol {
   var screen = Hbb_DisplayInfo()
   var image: CGImage?
   var cursor: CGPoint?
+  var cursorShape: CursorBitmap?
+  private let cursorCache: NSCache<NSNumber, CursorBitmap> = {
+    let cache = NSCache<NSNumber, CursorBitmap>()
+    cache.totalCostLimit = 1024 * 1024
+    cache.countLimit = 256
+    return cache
+  }()
   @ObservationIgnored private(set) var video = Video()
   let audio = AudioPlayer()
   var muted = false
@@ -713,10 +745,19 @@ struct WindowsText: Sequence, IteratorProtocol {
         if !hostControls.receive(box.msgtype, title: box.title, text: box.text) {
           status = box.text
         }
+      case .cursorData(let data):
+        if let shape = CursorBitmap(data) {
+          cursorCache.setObject(shape, forKey: NSNumber(value: data.id),
+            cost: shape.image.bytesPerRow * shape.image.height)
+          cursorShape = shape
+        }
+      case .cursorID(let id):
+        cursorShape = cursorCache.object(forKey: NSNumber(value: id))
       case .cursorPosition(let pos):
+        guard screen.width > 1, screen.height > 1 else { break }
         cursor = CGPoint(
-          x: (Double(pos.x) - Double(screen.x)) / Double(max(1, screen.width)),
-          y: (Double(pos.y) - Double(screen.y)) / Double(max(1, screen.height)))
+          x: (Double(pos.x) - Double(screen.x)) / Double(screen.width - 1),
+          y: (Double(pos.y) - Double(screen.y)) / Double(screen.height - 1))
       case .misc(let m):
         switch m.union {
         case .meetdeskStreamOffer(let offer): launch(offer)

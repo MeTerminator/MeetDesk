@@ -1492,17 +1492,34 @@ struct Desktop: View {
   func canvas(_ image: CGImage, _ size: CGSize) -> some View {
     let picture = Viewport.fit(CGSize(width: image.width, height: image.height), in: size)
     let rect = viewport.frame(picture, in: size)
+    let portraitPad = trackpad && control && !nativeTouch && size.height > size.width
     return ZStack {
       Image(decorative: image, scale: 1).resizable().allowedDynamicRange(
         s.hostHDR ? .high : .standard
       )
       .frame(width: rect.width, height: rect.height)
       .overlay(alignment: .topLeading) {
-        if let cursor = s.cursor, !s.screen.cursorEmbedded, !s.streaming {
-          Image(systemName: "cursorarrow").foregroundStyle(.white).shadow(radius: 2)
-            .offset(x: rect.width * cursor.x, y: rect.height * cursor.y)
+        if let cursor = s.cursor, !s.screen.cursorEmbedded, !s.streaming,
+          (0...1).contains(cursor.x), (0...1).contains(cursor.y)
+        {
+          let point = CGPoint(x: rect.width * cursor.x, y: rect.height * cursor.y)
+          let scale = CGSize(width: rect.width / CGFloat(max(1, s.screen.width)),
+            height: rect.height / CGFloat(max(1, s.screen.height)))
+          if let shape = s.cursorShape {
+            let frame = shape.frame(at: point, scale: scale)
+            Image(decorative: shape.image, scale: 1).resizable()
+              .frame(width: frame.width, height: frame.height)
+              .offset(x: frame.minX, y: frame.minY)
+          } else {
+            Image(systemName: "cursorarrow").font(.system(size: 12))
+              .foregroundStyle(.white).shadow(color: .black, radius: 1)
+              .offset(x: point.x, y: point.y)
+          }
         }
-      }.position(x: rect.midX, y: rect.midY).allowsHitTesting(false)
+      }.clipped().position(x: rect.midX, y: rect.midY)
+    }.frame(width: size.width, height: size.height).clipped().allowsHitTesting(false)
+    .overlay {
+      // Relative input belongs to the viewport, including its letterbox bars.
       RemoteInput(
         session: s, trackpad: trackpad && control, multitouch: nativeTouch && control,
         forwardKeys: hardware,
@@ -1518,7 +1535,10 @@ struct Desktop: View {
           if barFocus != nil { barFocus = nil }
           if autoHide && !hiddenBar { barReset += 1 }
         })
-    }.frame(width: size.width, height: size.height).clipped()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .ignoresSafeArea(.container, edges: portraitPad ? .top : [])
+    }
   }
   var gestureGuide: String {
     let text: String
@@ -1529,7 +1549,7 @@ struct Desktop: View {
       text = "每个触点都会传给远端。用一根或多根手指操作，手势效果由远端应用决定。"
     } else if trackpad {
       text =
-        "单指滑动移动指针，轻点左击，长按右击。\n\n拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。抬手松开窗口。原地快速点两下是双击。\n\n长距离拖动时，打开「虚拟鼠标」，一指按住「左键」，另一指可在画面上反复滑动。松开左键即可放下窗口。\n\n双指同向滑动可滚动页面。"
+        "单指滑动移动指针，竖屏时也可在画面上下的黑边滑动。轻点左击，长按右击。\n\n拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。抬手松开窗口。原地快速点两下是双击。\n\n长距离拖动时，打开「虚拟鼠标」，一指按住「左键」，另一指可在画面上反复滑动。松开左键即可放下窗口。\n\n双指同向滑动可滚动页面。"
     } else {
       text = "轻点可在该位置左击，按住并移动可拖拽。\n\n双指张开或捏合可缩放画面，放大后双指同向滑动可移动视野。"
     }

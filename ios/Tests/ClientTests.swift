@@ -720,6 +720,38 @@ extension ClientTests {
     XCTAssertEqual(precise?.0, 4)
     XCTAssertEqual(precise?.2, 120)
   }
+  @MainActor func testCursorBitmapAndMovement() async throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.screen.width = 1920
+    s.screen.height = 1080
+    s.screen.x = -1920
+    s.ready = true
+    // Zstandard frame with one raw block containing two RGBA pixels.
+    let data = Hbb_CursorData.with {
+      $0.id = UInt64.max
+      $0.width = 2
+      $0.height = 1
+      $0.hotx = 1
+      $0.colors = Data([40, 181, 47, 253, 32, 8, 65, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0])
+    }
+    try await s.handle(.with { $0.cursorData = data })
+    let shape = try XCTUnwrap(s.cursorShape)
+    XCTAssertEqual(shape.frame(at: CGPoint(x: 10, y: 20), scale: CGSize(width: 0.5, height: 0.5)),
+      CGRect(x: 9.5, y: 20, width: 1, height: 0.5))
+    try await s.handle(.with { $0.cursorID = 12 })
+    XCTAssertNil(s.cursorShape)
+    try await s.handle(.with { $0.cursorID = data.id })
+    XCTAssertTrue(s.cursorShape === shape)
+    var invalid = data
+    invalid.width = 257
+    XCTAssertNil(CursorBitmap(invalid))
+    invalid.width = 3
+    XCTAssertNil(CursorBitmap(invalid))
+    try await s.handle(.with { $0.cursorPosition.x = -1; $0.cursorPosition.y = 1079 })
+    XCTAssertEqual(s.cursor, CGPoint(x: 1, y: 1))
+  }
+
   @MainActor func testMouseSourcesAndTrackpadDrag() throws {
     let account = try Account("https://127.0.0.1", ca: nil)
     let device = Device(

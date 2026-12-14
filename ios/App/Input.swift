@@ -117,6 +117,7 @@ struct RemoteInput: UIViewRepresentable {
     func pointer(_ mask: Int32, _ pos: CGPoint, modifiers snapshot: [Hbb_ControlKey]? = nil) {
       guard let s, s.acceptsInput, !watch else { return }
       last = pos
+      if mask == 0 { s.cursor = pos }
       let x = Int32(
         clamping: Int(s.screen.x) + Int((pos.x * CGFloat(max(1, s.screen.width) - 1)).rounded()))
       let y = Int32(
