@@ -689,6 +689,25 @@ struct UploadVersion {
   private var pendingSave: PendingSave?
   var needsSaveLocation: Bool { pendingSave != nil }
 
+  nonisolated static func pickerError(_ error: Error, folder: Bool) -> String? {
+    switch error {
+    case CocoaError.userCancelled, URLError.cancelled, is CancellationError: return nil
+    case CocoaError.fileReadNoPermission: return folder ? "目录访问权限已失效" : "文件读取权限已失效"
+    case CocoaError.fileReadNoSuchFile, CocoaError.fileNoSuchFile:
+      return folder ? "目录不存在，请重新选择" : "无法读取文件，请检查文件是否已移动或删除"
+    default: return (folder ? "无法选择目录" : "无法选择文件") + " · " + error.localizedDescription
+    }
+  }
+
+  func finishSavePicker(_ result: Result<URL, Error>, job expected: Int32) {
+    guard needsSaveLocation, job == expected, !saving else { return }
+    switch result {
+    case .success(let folder): savePending(in: folder, job: expected)
+    case .failure(let error):
+      if let message = Self.pickerError(error, folder: true) { notice = message }
+    }
+  }
+
   func savePending(in folder: URL, job expected: Int32) {
     guard let pendingSave, job == expected, !saving else { return }
     export(pendingSave.source, to: DownloadTarget(folder: folder))
@@ -860,13 +879,25 @@ struct UploadVersion {
   var canReceiveHere: Bool {
     !loadingDirectory && !directory.path.isEmpty && !(separator == "\\" && directory.path == "/")
   }
-  func enqueueUploads(_ sources: [URL], to path: String) {
+  func finishUploadPicker(_ result: Result<[URL], Error>, to path: String) -> Bool {
+    guard !occupied, pendingCount == 0 else { return false }
+    switch result {
+    case .success(let urls): return enqueueUploads(urls, to: path)
+    case .failure(let error):
+      if let message = Self.pickerError(error, folder: false) { notice = message }
+      return false
+    }
+  }
+
+  @discardableResult
+  func enqueueUploads(_ sources: [URL], to path: String) -> Bool {
     guard !occupied, pendingCount == 0, !sources.isEmpty, !path.isEmpty,
       !(separator == "\\" && path == "/")
-    else { return }
+    else { return false }
     uploadFolder = path
     uploads = sources
     next()
+    return true
   }
   var selected = Set<RemoteFileID>()
   var selecting = false
@@ -1832,10 +1863,25 @@ extension Files {
   nonisolated static func copySource(_ url: URL, _ destination: URL, fingerprint: Bool) throws -> String? {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-    guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
-      throw Failure("请选择普通文件")
+    // The provider may materialize a cloud item or return a different URL during the read.
+    try Task.checkCancellation()
+    var coordination: NSError?
+    var result: Result<Void, Error>?
+    NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordination) { source in
+      result = Result {
+        try Task.checkCancellation()
+        guard try source.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+          throw Failure("请选择普通文件")
+        }
+        try FileManager.default.copyItem(at: source, to: destination)
+      }
     }
-    try FileManager.default.copyItem(at: url, to: destination)
+    guard let result else {
+      if let coordination { throw coordination }
+      throw Failure("文件提供方不可用")
+    }
+    try result.get()
+    try Task.checkCancellation()
     guard fingerprint else { return nil }
     let input = try FileHandle(forReadingFrom: destination)
     defer { try? input.close() }

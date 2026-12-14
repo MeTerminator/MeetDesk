@@ -1511,10 +1511,7 @@ struct Browser: View {
       .fileImporter(
         isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true
       ) {
-        if let urls = try? $0.get() {
-          files.enqueueUploads(urls, to: uploadPath)
-          if !urls.isEmpty { queue = true }
-        }
+        if files.finishUploadPicker($0, to: uploadPath) { queue = true }
       }
       .overwritePrompt(files, enabled: !queue)
       .disabled(editing).accessibilityHidden(editing)
@@ -2624,7 +2621,9 @@ struct DownloadReview: View {
         let url = try result.get()
         let target = DownloadTarget(folder: url, rename: single == nil ? nil : localName)
         start(target)
-      } catch { self.error = error.localizedDescription }
+      } catch {
+        if let message = Files.pickerError(error, folder: true) { self.error = message }
+      }
     }
     .interactiveDismissDisabled(choosing)
     .onAppear { if single == nil { files.activeReview = review } }
@@ -2963,11 +2962,7 @@ private struct SaveReceivedFile: View {
       }
     }
     .fileImporter(isPresented: $choosing, allowedContentTypes: [.folder]) { result in
-      guard files.job == job, files.needsSaveLocation else { return }
-      switch result {
-      case .success(let folder): files.savePending(in: folder, job: job)
-      case .failure(let error): files.notice = error.localizedDescription
-      }
+      files.finishSavePicker(result, job: job)
     }
   }
 }

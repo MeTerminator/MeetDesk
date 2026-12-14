@@ -2370,6 +2370,48 @@ extension ClientTests {
     XCTAssertEqual(Files.parentDirectory("/one/two///", windows: false), "/one")
     XCTAssertEqual(Files.parentDirectory("/", windows: false), "/")
   }
+  @MainActor func testFilePickerCancellationFailureAndQueueAdmission() {
+    let f = Files()
+    f.notice = "previous"
+    let url = URL.temporaryDirectory.appending(path: "one")
+    for error: Error in [CocoaError(.userCancelled), URLError(.cancelled), CancellationError()] {
+      XCTAssertFalse(f.finishUploadPicker(.failure(error), to: "/target"))
+      XCTAssertNil(Files.pickerError(error, folder: true))
+      XCTAssertEqual(f.notice, "previous")
+    }
+    XCTAssertFalse(f.finishUploadPicker(.failure(CocoaError(.fileReadNoPermission)), to: "/target"))
+    XCTAssertEqual(f.notice, "文件读取权限已失效")
+    XCTAssertFalse(f.finishUploadPicker(.failure(Failure("offline")), to: "/target"))
+    XCTAssertTrue(f.notice.contains("offline"))
+    XCTAssertFalse(f.finishUploadPicker(.success([]), to: "/target"))
+    XCTAssertFalse(f.finishUploadPicker(.success([url]), to: ""))
+    XCTAssertEqual(f.pendingCount, 0)
+    XCTAssertTrue(f.finishUploadPicker(.success([url]), to: "/target"))
+    f.notice = "queued"
+    XCTAssertFalse(f.finishUploadPicker(.failure(CocoaError(.fileReadNoSuchFile)), to: "/other"))
+    XCTAssertFalse(f.finishUploadPicker(.success([url, url]), to: "/other"))
+    XCTAssertEqual(f.notice, "queued")
+    XCTAssertEqual(f.uploads, [url])
+  }
+
+  func testCoordinatedSourceCopyUsesStableSnapshot() throws {
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let source = dir.appending(path: "云端文件.txt")
+    let copy = dir.appending(path: "copy")
+    let bytes = Data("abc".utf8)
+    try bytes.write(to: source)
+    XCTAssertEqual(try Files.copySource(source, copy, fingerprint: true),
+      "ungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=")
+    try Data([0]).write(to: source)
+    XCTAssertEqual(try Data(contentsOf: copy), bytes)
+    try FileManager.default.removeItem(at: source)
+    XCTAssertThrowsError(try Files.copySource(source, copy, fingerprint: false))
+    XCTAssertThrowsError(try Files.copySource(dir, source, fingerprint: false))
+    XCTAssertEqual(try Data(contentsOf: copy), bytes)
+  }
+
   @MainActor func testSkipConflictContinuesOnlyRemainingUploads() throws {
     let owner = try padSession(.files)
     owner.ready = true
@@ -4298,7 +4340,15 @@ extension ClientTests {
     f.interrupt()
     XCTAssertTrue(f.recoveryGroups.isEmpty)
     f.directory.path = "/elsewhere"
-    f.savePending(in: blocker, job: id)
+    let before = f.notice
+    f.finishSavePicker(.failure(CocoaError(.userCancelled)), job: id)
+    f.finishSavePicker(.failure(Failure("late")), job: id - 1)
+    XCTAssertEqual(f.notice, before)
+    f.finishSavePicker(.failure(CocoaError(.fileReadNoPermission)), job: id)
+    XCTAssertEqual(f.notice, "目录访问权限已失效")
+    XCTAssertTrue(f.needsSaveLocation)
+    XCTAssertEqual(try Data(contentsOf: temp), bytes)
+    f.finishSavePicker(.success(blocker), job: id)
     XCTAssertEqual(f.queueTitle, "正在保存")
     for _ in 0..<200 where f.saving { try await Task.sleep(for: .milliseconds(20)) }
     XCTAssertFalse(f.saving)
