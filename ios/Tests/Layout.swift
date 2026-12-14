@@ -38,6 +38,7 @@ final class Layout: XCTestCase {
     let picture = canvas.convert(canvas.rect, to: window)
     XCTAssertGreaterThan(box.height, picture.height)
     for y in [size.height * 0.18, size.height * 0.77, 48] {
+      session.streaming = y != size.height * 0.18
       let start = CGPoint(x: size.width * 0.22, y: y)
       let hit = window.hitTest(start, with: nil)
       XCTAssertTrue(box.contains(start))
@@ -49,7 +50,7 @@ final class Layout: XCTestCase {
       canvas.begin(local)
       canvas.stroke(end)
       canvas.finishStroke(end)
-      XCTAssertEqual(session.cursor, canvas.last)
+      XCTAssertEqual(session.visibleCursor, canvas.last)
       XCTAssertGreaterThan(canvas.last.x, last.x)
       XCTAssertGreaterThan(canvas.last.y, last.y)
       XCTAssertFalse(canvas.buttonHeld)

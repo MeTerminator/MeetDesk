@@ -25,7 +25,7 @@ final class SunshineStream implements AutoCloseable {
 
     private static final Object NATIVE_RUN = new Object();
     private final DesktopSession desktop;
-    private final MeetdeskStreamOffer offer;
+    final MeetdeskStreamOffer offer;
     final StreamRelay relay;
     private final int width, height, fps, bitrate;
     private final boolean hevc;
@@ -143,7 +143,7 @@ final class SunshineStream implements AutoCloseable {
         SSLContext ssl = SSLContext.getInstance("TLS");
         ssl.init(null, tm.getTrustManagers(), null);
         tls = ssl.getSocketFactory();
-        relay = new StreamRelay(wire, offer.getId(), offer.getPort());
+        relay = new StreamRelay(wire, offer.getId(), offer.getPort(), desktop.streamChannels);
     }
 
     void start() {

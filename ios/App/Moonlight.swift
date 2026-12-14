@@ -49,7 +49,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
   let offer: Hbb_MeetdeskStreamOffer
   let http: URLSession
   weak var owner: Session?
-  var listeners = [NWListener](), sockets = [Int: NWConnection](), serial = 0
+  var listeners = [NWListener](), sockets = [Int: NWConnection]()
   var stopped = false, native = false
   var task: Task<Void, Never>?, receiver: Task<Void, Never>?
   let stopSignal = DispatchSemaphore(value: 0)
@@ -140,8 +140,10 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
           return
         }
         let udp = (9...11).contains(offset)
-        self.serial += 1
-        let id = udp ? -offset : self.serial
+        guard let owner = self.owner, owner.moon === self else { c.cancel(); return }
+        // Reconnecting to the same relay must not reuse a closing TCP channel.
+        owner.streamChannel = owner.streamChannel == Int(Int32.max) ? 1 : owner.streamChannel + 1
+        let id = udp ? -offset : owner.streamChannel
         self.sockets[id]?.cancel()
         self.sockets[id] = c
         c.start(queue: .global(qos: .userInitiated))
@@ -314,6 +316,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
           if let picture = decoded {
             let firstFrame = !s.streaming
             if firstFrame {
+              s.clearResumeDeadline()
               s.streaming = true
               s.status = "Sunshine"
               s.streamIssue = ""

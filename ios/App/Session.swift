@@ -183,6 +183,13 @@ struct WindowsText: Sequence, IteratorProtocol {
   var screen = Hbb_DisplayInfo()
   var image: CGImage?
   var cursor: CGPoint?
+  // Managed Sunshine leaves cursor composition to the control channel.
+  var visibleCursor: CGPoint? {
+    guard streaming || !screen.cursorEmbedded, let cursor,
+      (0...1).contains(cursor.x), (0...1).contains(cursor.y)
+    else { return nil }
+    return cursor
+  }
   var cursorShape: CursorBitmap?
   private let cursorCache: NSCache<NSNumber, CursorBitmap> = {
     let cache = NSCache<NSNumber, CursorBitmap>()
@@ -260,6 +267,11 @@ struct WindowsText: Sequence, IteratorProtocol {
   var secure = false
   var round: UInt32 = 0
   var moon: Moonlight?
+  // The host keeps its process alive while RustDesk supplies the picture.
+  // This offer is scoped to this authenticated session and this display.
+  var pausedStream: PausedStream?
+  var resumeDeadline: Task<Void, Never>?
+  var streamChannel = 0
   @ObservationIgnored weak var surface: RemoteInput.Surface?
   var inPip = false
   var acceptsInput: Bool { mode == .control && !commandOnly && inputAllowed && !inPip && !closed }

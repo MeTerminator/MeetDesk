@@ -6,6 +6,7 @@ import android.media.MediaCodecInfo;
 import android.media.MediaFormat;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.view.Surface;
 
 import com.google.protobuf.ByteString;
@@ -30,6 +31,7 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 final class DesktopSession implements AutoCloseable {
@@ -114,7 +116,16 @@ final class DesktopSession implements AutoCloseable {
     private volatile String outputSize = "";
     volatile SunshineStream sunshine;
     private int streamRound;
+    // Keep TCP channel numbers distinct across reconnects to the same relay.
+    final AtomicInteger streamChannels = new AtomicInteger();
+    private PausedStream pausedStream;
+    private Runnable resumeTimeout;
     private Runnable pendingOfferTimeout;
+
+    private void clearResumeTimeout() {
+        if (resumeTimeout != null) main.removeCallbacks(resumeTimeout);
+        resumeTimeout = null;
+    }
 
     synchronized boolean streamStarting() {
         return !streaming && (pendingOfferTimeout != null || sunshine != null);
@@ -1102,6 +1113,8 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private synchronized void stopStream() {
+        pausedStream = null;
+        clearResumeTimeout();
         clearOfferTimeout();
         waitingForDisplayMode = false;
         main.removeCallbacks(resumeAfterResolutionChange);
@@ -1131,9 +1144,26 @@ final class DesktopSession implements AutoCloseable {
     synchronized void selectKernel(boolean enabled) {
         // A manual connection attempt while on fallback also serves as a retry.
         if (kernelSelected(enabled) || (enabled && streamStarting())) return;
+        if (enabled && !streamStartRequirement().isEmpty()) return;
         useSunshine = enabled;
         streamIssue = "";
-        requestStream();
+        boolean hdr = preferHdr && hdrDisplay;
+        if (!enabled) {
+            PausedStream paused = streaming && sunshine != null
+                    ? new PausedStream(sunshine.offer, currentDisplay, hdr, SystemClock.elapsedRealtime())
+                    : null;
+            stopStream();
+            pausedStream = paused;
+        } else if (pausedStream != null
+                && pausedStream.matches(streamRound, currentDisplay, hdr, SystemClock.elapsedRealtime())) {
+            MeetdeskStreamOffer offer = pausedStream.offer;
+            pausedStream = null;
+            portRetries = 0;
+            streamIssue = "正在恢复 Sunshine";
+            startMoonlight(offer, true);
+        } else {
+            requestStream();
+        }
     }
 
     private synchronized void acceptStream(MeetdeskStreamOffer offer) {
@@ -1143,12 +1173,24 @@ final class DesktopSession implements AutoCloseable {
                 || isClosed()
                 || sunshine != null) return;
         clearOfferTimeout();
+        startMoonlight(offer, false);
+    }
+
+    private void startMoonlight(MeetdeskStreamOffer offer, boolean resume) {
         try {
             int bitrate = bitrateKbps();
             android.util.Size size = streamSize();
             SunshineStream next =
                     new SunshineStream(this, wire, offer, size.getWidth(), size.getHeight(), targetFps(), bitrate, decoding.getAbilityH265() != 0);
             sunshine = next;
+            if (resume) {
+                resumeTimeout = () -> {
+                    synchronized (this) {
+                        if (sunshine == next && !streaming && !isClosed()) requestStream();
+                    }
+                };
+                main.postDelayed(resumeTimeout, 5000);
+            }
             next.start();
         } catch (SocketException e) {
             // A port available to Sunshine on the host can be reserved on Android.
@@ -1160,7 +1202,8 @@ final class DesktopSession implements AutoCloseable {
                 streamFailure(e.getMessage());
             }
         } catch (Exception | LinkageError e) {
-            streamFailure(e.getMessage());
+            if (resume) requestStream();
+            else streamFailure(e.getMessage());
         }
     }
 
@@ -1203,6 +1246,7 @@ final class DesktopSession implements AutoCloseable {
                     h,
                     source)) return false;
             if (!streaming) {
+                clearResumeTimeout();
                 streaming = true;
                 ui.fps(surfaceFps());
                 if (videoCovered) updateCoveredStream();
@@ -1224,9 +1268,9 @@ final class DesktopSession implements AutoCloseable {
 
     synchronized void streamEnded(SunshineStream source, String reason) {
         if (sunshine != source) return;
-        boolean resizeFailed = resizingStream && !hasRequestedSize();
+        boolean retry = resumeTimeout != null || (resizingStream && !hasRequestedSize());
         stopStream();
-        if (resizeFailed && !isClosed()) {
+        if (retry && !isClosed()) {
             requestStream();
             return;
         }

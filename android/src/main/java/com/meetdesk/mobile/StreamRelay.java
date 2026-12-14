@@ -27,18 +27,22 @@ final class StreamRelay implements AutoCloseable {
     private final ConcurrentMap<Integer, ServerSocket> listeners = new ConcurrentHashMap<>();
     private final ConcurrentMap<Integer, DatagramSocket> udp = new ConcurrentHashMap<>();
     private final ConcurrentMap<Integer, SocketAddress> endpoints = new ConcurrentHashMap<>();
-    private final AtomicInteger serial = new AtomicInteger();
+    private final AtomicInteger serial;
     private volatile boolean closed;
 
-    StreamRelay(Wire wire, int round, int port) throws IOException {
+    StreamRelay(Wire wire, int round, int port, AtomicInteger serial) throws IOException {
+        this.serial = serial;
         this.wire = wire;
         this.round = round;
         if (port < 35000 || port >= 55000) throw new IOException("串流端口无效");
         loopback = InetAddress.getByName("127.0.0.1");
         try {
             for (int offset : new int[] {-5, 21}) {
-                ServerSocket server = new ServerSocket(port + offset, 8, loopback);
+                ServerSocket server = new ServerSocket();
                 listeners.put(offset, server);
+                // A previous RTSP connection on this offer may still be in TIME_WAIT.
+                server.setReuseAddress(true);
+                server.bind(new InetSocketAddress(loopback, port + offset), 8);
                 workers.execute(() -> accept(server, offset));
             }
             for (int offset : new int[] {9, 10, 11}) {

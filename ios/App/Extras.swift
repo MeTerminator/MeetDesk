@@ -118,6 +118,19 @@ struct StartMenu {
       ? ordered : ordered.filter { $0.name.localizedCaseInsensitiveContains(text) }
   }
 }
+struct PausedStream {
+  let offer: Hbb_MeetdeskStreamOffer
+  let display: Int
+  let hdrPreference: Bool
+  let requestedHDR: Bool
+  let pausedAt: ContinuousClock.Instant
+
+  func matches(round: UInt32, display: Int, hdr: Bool, now: ContinuousClock.Instant) -> Bool {
+    offer.id == round && display == self.display && hdrPreference == hdr
+      && now - pausedAt < .seconds(60)
+  }
+}
+
 extension Session {
   func cancelAppRequest() {
     appTimeout?.cancel()
@@ -247,7 +260,33 @@ extension Session {
       return
     }
     preferStream = enabled
-    requestStream()
+    if !enabled {
+      let paused = streaming ? moon.map {
+        PausedStream(offer: $0.offer, display: index, hdrPreference: hdr,
+          requestedHDR: requestedHDR, pausedAt: .now)
+      } : nil
+      stopStream()
+      pausedStream = paused
+    } else if let paused = pausedStream,
+      paused.matches(round: round, display: index, hdr: hdr, now: .now)
+    {
+      pausedStream = nil
+      requestedHDR = paused.requestedHDR
+      portRetries = 0
+      streamIssue = "正在恢复 Sunshine"
+      resumeDeadline = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(5)) } catch { return }
+        guard let self, !self.closed, !self.streaming else { return }
+        self.requestStream()
+      }
+      startMoonlight(paused.offer)
+    } else {
+      requestStream()
+    }
+  }
+  func clearResumeDeadline() {
+    resumeDeadline?.cancel()
+    resumeDeadline = nil
   }
   func requestStream() {
     portRetries = 0
@@ -262,11 +301,11 @@ extension Session {
     requestStreamOffer()
   }
   func streamEnded(_ reason: String) {
-    let resizing = resizeCheck != nil
+    let restarting = resizeCheck != nil || resumeDeadline != nil
     let wasLive = streaming
     stopStream()
     guard !closed, ready, preferStream else { return }
-    if resizing {
+    if restarting {
       requestStream()
       return
     }
@@ -330,6 +369,8 @@ extension Session {
     post(.with { $0.misc.meetdeskEmbeddedRequest = request })
   }
   func stopStream() {
+    pausedStream = nil
+    clearResumeDeadline()
     resolutionTimeout?.cancel()
     resolutionTimeout = nil
     streamFailed = false
@@ -358,6 +399,9 @@ extension Session {
     else { return }
     streamPreparation?.cancel()
     streamPreparation = nil
+    startMoonlight(offer)
+  }
+  private func startMoonlight(_ offer: Hbb_MeetdeskStreamOffer) {
     do {
       moon = try Moonlight(self, offer)
       moon?.start()

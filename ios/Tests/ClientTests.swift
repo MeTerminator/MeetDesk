@@ -308,6 +308,34 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testPausedStreamScopeAndFailedReuse() throws {
+    let now = ContinuousClock.now
+    let paused = PausedStream(offer: .with { $0.id = 7 }, display: 1, hdrPreference: true,
+      requestedHDR: false, pausedAt: now)
+    XCTAssertTrue(paused.matches(round: 7, display: 1, hdr: true, now: now + .seconds(59)))
+    XCTAssertFalse(paused.matches(round: 7, display: 1, hdr: true, now: now + .seconds(60)))
+    XCTAssertFalse(paused.matches(round: 8, display: 1, hdr: true, now: now))
+    XCTAssertFalse(paused.matches(round: 7, display: 0, hdr: true, now: now))
+    XCTAssertFalse(paused.matches(round: 7, display: 1, hdr: false, now: now))
+    let s = try padSession()
+    defer { s.finish() }
+    s.peer.meetdeskEmbeddedStream = true
+    s.round = 7
+    s.index = 1
+    s.hdr = true
+    s.ready = true
+    s.preferStream = false
+    s.pausedStream = paused
+    // No certificate or ports. A failed resume must request a new offer exactly once.
+    s.selectKernel(true)
+    XCTAssertNil(s.pausedStream)
+    XCTAssertNil(s.resumeDeadline)
+    XCTAssertTrue(s.streamStarting)
+    XCTAssertEqual(s.round, 8)
+    s.selectKernel(true)
+    XCTAssertEqual(s.round, 8)
+  }
+
   @MainActor func testRepeatedKernelSelectionAndDisplayEventsKeepNegotiation() async throws {
     let s = try padSession()
     defer { s.finish() }
@@ -776,7 +804,13 @@ extension ClientTests {
     invalid.width = 3
     XCTAssertNil(CursorBitmap(invalid))
     try await s.handle(.with { $0.cursorPosition.x = -1; $0.cursorPosition.y = 1079 })
-    XCTAssertEqual(s.cursor, CGPoint(x: 1, y: 1))
+    XCTAssertEqual(s.visibleCursor, CGPoint(x: 1, y: 1))
+    s.screen.cursorEmbedded = true
+    XCTAssertNil(s.visibleCursor)
+    s.streaming = true
+    XCTAssertEqual(s.visibleCursor, CGPoint(x: 1, y: 1))
+    s.cursor = CGPoint(x: -0.1, y: 0.5)
+    XCTAssertNil(s.visibleCursor)
   }
 
   @MainActor func testMouseSourcesAndTrackpadDrag() throws {

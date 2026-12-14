@@ -1499,9 +1499,7 @@ struct Desktop: View {
       )
       .frame(width: rect.width, height: rect.height)
       .overlay(alignment: .topLeading) {
-        if let cursor = s.cursor, !s.screen.cursorEmbedded, !s.streaming,
-          (0...1).contains(cursor.x), (0...1).contains(cursor.y)
-        {
+        if let cursor = s.visibleCursor {
           let point = CGPoint(x: rect.width * cursor.x, y: rect.height * cursor.y)
           let scale = CGSize(width: rect.width / CGFloat(max(1, s.screen.width)),
             height: rect.height / CGFloat(max(1, s.screen.height)))
