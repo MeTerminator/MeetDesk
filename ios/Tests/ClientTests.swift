@@ -153,6 +153,56 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testOperationPanelTracksHostPermissionWithoutChangingRole() async throws {
+    let s = try padSession(.control)
+    defer { s.finish() }
+    s.ready = true
+    s.peer.platform = "Android"
+    let panel = Desktop(s: s, exit: {}, switchRole: {})
+    let deny = Hbb_Message.with {
+      $0.misc.permissionInfo.permission = .keyboard
+      $0.misc.permissionInfo.enabled = false
+    }
+    var allow = deny
+    allow.misc.permissionInfo.enabled = true
+    XCTAssertTrue(panel.control && panel.controlSession)
+    XCTAssertFalse(panel.inputRestricted)
+    XCTAssertEqual(panel.touchTitle, "平板多点触控（需使用 Moonlight + Sunshine）")
+    s.streaming = true
+    XCTAssertEqual(panel.touchTitle, "平板多点触控（被控端未提供原生触控）")
+    s.streaming = false
+    try await s.handle(deny)
+    XCTAssertTrue(panel.controlSession && panel.inputRestricted)
+    XCTAssertFalse(panel.control)
+    XCTAssertEqual(panel.gestureHint, "双指缩放，放大后可单指拖动画面。")
+    XCTAssertEqual(panel.touchTitle, "平板多点触控")
+    for id in ["pointer", "system", "pad", "multi", "mouse", "mapping", "layout", "direction",
+      "shortcuts", "profiles", "keyboard", "apps"] {
+      XCTAssertFalse(panel.available(id), id)
+    }
+    for id in ["files", "terminal", "tunnel", "tools", "display", "guide", "exit"] {
+      XCTAssertTrue(panel.available(id), id)
+    }
+    s.post(.with { $0.keyEvent.press = true })
+    s.post(.with { $0.mouseEvent.mask = 9 })
+    XCTAssertNil(s.writer)
+    s.status = "测试状态"
+    try await s.handle(deny)
+    XCTAssertEqual(s.status, "测试状态")
+    try await s.handle(allow)
+    XCTAssertTrue(panel.control && panel.available("system"))
+    XCTAssertFalse(panel.inputRestricted)
+    let viewer = try padSession(.view)
+    defer { viewer.finish() }
+    viewer.ready = true
+    viewer.peer.platform = "Android"
+    let watch = Desktop(s: viewer, exit: {}, switchRole: {})
+    try await viewer.handle(deny)
+    try await viewer.handle(allow)
+    XCTAssertFalse(watch.controlSession || watch.control || watch.inputRestricted)
+    XCTAssertFalse(watch.available("keyboard"))
+  }
+
   @MainActor func testManualDecoderChoicePersistsAndResetsOnlyOnChange() throws {
     let key = "decoder-test." + UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: key))

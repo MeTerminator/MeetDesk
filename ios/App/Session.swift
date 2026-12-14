@@ -726,6 +726,7 @@ struct WindowsText: Sequence, IteratorProtocol {
           requestStream()
         case .permissionInfo(let info)
         where info.permission == .keyboard && peer.platform.lowercased() == "android":
+          guard mode == .control, info.enabled != inputAllowed else { return }
           if !info.enabled {
             surface?.releaseAll()
             mapping.release()

@@ -10,11 +10,18 @@ final class Layout: XCTestCase {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)
     defer { window.isHidden = true }
-    func capture<V: View>(_ name: String, _ content: V, focusSearch: Bool = false) async throws {
+    func capture<V: View>(
+      _ name: String, _ content: V, focusSearch: Bool = false,
+      afterMount: (() async throws -> Void)? = nil
+    ) async throws {
       let controller = UIHostingController(rootView: content.preferredColorScheme(.light))
       window.rootViewController = controller
       window.makeKeyAndVisible()
       try await Task.sleep(for: .milliseconds(350))
+      if let afterMount {
+        try await afterMount()
+        try await Task.sleep(for: .milliseconds(350))
+      }
       if focusSearch {
         func findSearch(_ view: UIView) -> UITextField? {
           if let field = view as? UITextField { return field }
@@ -210,6 +217,18 @@ final class Layout: XCTestCase {
     try await capture("keyboard", Desktop(s: session, exit: {}, switchRole: {}, keyboard: true))
     try await capture("ops", Desktop(s: session, exit: {}, switchRole: {}, panel: true))
     try await capture("actions", Desktop(s: session, exit: {}, switchRole: {}, panel: true, tab: 2))
+    let deny = Hbb_Message.with {
+      $0.misc.permissionInfo.permission = .keyboard
+      $0.misc.permissionInfo.enabled = false
+    }
+    try await capture(
+      "ops-restricted", Desktop(s: session, exit: {}, switchRole: {}, panel: true, tab: 0),
+      afterMount: { try await session.handle(deny) })
+    try await capture(
+      "tools-restricted", Desktop(s: session, exit: {}, switchRole: {}, panel: true, tab: 2))
+    var allow = deny
+    allow.misc.permissionInfo.enabled = true
+    try await session.handle(allow)
     session.files.owner = session
     session.files.directory.path = "/test"
     session.files.directory.entries = [

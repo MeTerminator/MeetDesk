@@ -1460,7 +1460,7 @@ struct Desktop: View {
   @State var restart = false
   @State var child: Session?
   @State var shutdown = false
-  var nativeTouch: Bool { multi && s.streaming && s.moon?.offer.touchscreen == true }
+  var nativeTouch: Bool { multi && canTouch }
   func shortcut(_ key: Hbb_ControlKey, _ modifiers: [Hbb_ControlKey]) {
     s.post(
       .with {
@@ -1547,7 +1547,10 @@ struct Desktop: View {
   @State var padOptions = false
   @State var pip = FloatingVideo()
   @Environment(\.verticalSizeClass) var vertical
+  // The session role controls the menu. Live permission controls input actions.
+  var controlSession: Bool { s.mode == .control }
   var control: Bool { s.acceptsInput }
+  var inputRestricted: Bool { controlSession && !s.inputAllowed }
   var android: Bool { s.peer.platform.lowercased() == "android" }
   var mac: Bool { s.peer.platform.lowercased().contains("mac") }
   @State var barFocus: DesktopAction?
@@ -1590,6 +1593,14 @@ struct Desktop: View {
     ]
   }
   var canTouch: Bool { s.streaming && s.moon?.offer.touchscreen == true && mdTouchSupported() != 0 }
+  var touchTitle: String {
+    if inputRestricted || canTouch { return "平板多点触控" }
+    return s.streaming ? "平板多点触控（被控端未提供原生触控）" : "平板多点触控（需使用 Moonlight + Sunshine）"
+  }
+  var gestureHint: String {
+    if !control { return "双指缩放，放大后可单指拖动画面。" }
+    return trackpad ? "轻点一下，紧接着按住第二下并滑动，拖动窗口。" : "按住窗口标题栏并滑动，即可拖动窗口。"
+  }
   func available(_ id: String) -> Bool {
     if id == "multi" { return control && canTouch }
     return control
@@ -1652,6 +1663,7 @@ struct Desktop: View {
     return { command(); panel = false }
   }
   func perform(_ action: String) {
+    guard available(action) else { return }
     switch action {
     case "sound":
       s.muted.toggle()
@@ -1828,7 +1840,7 @@ struct Desktop: View {
           Spacer()
         }.frame(height: 48)
       }
-    }.disabled(!available(id))
+    }.disabled(!available(id)).opacity(available(id) ? 1 : 0.55)
   }
   @ViewBuilder var quick: some View {
     let shown = (mainKeys + pinChoices.filter { !mainKeys.contains($0) }).filter {
@@ -1846,7 +1858,8 @@ struct Desktop: View {
                 Button(action: menuAction(id)) {
                   shortcutLabel(id, width: width)
                 }
-                .disabled(!available(id)).accessibilityIdentifier("pin." + id)
+                .disabled(!available(id)).opacity(available(id) ? 1 : 0.55)
+                .accessibilityIdentifier("pin." + id)
               }
             }
           }
@@ -1865,7 +1878,7 @@ struct Desktop: View {
           ).foregroundStyle(i == index.wrappedValue ? Color.accentMD : .muted).frame(
             maxWidth: .infinity, minHeight: 42
           ).tile(10, i == index.wrappedValue ? .white : .clear)
-        }
+        }.accessibilityAddTraits(i == index.wrappedValue ? .isSelected : [])
       }
     }.padding(3).tile(12, Color(hex: 0xedf2f8))
   }
@@ -1879,23 +1892,25 @@ struct Desktop: View {
     }
   }
   @ViewBuilder var method: some View {
-    if !pins.contains("pad") { Toggle("启用屏幕按键映射", isOn: $shortcuts).frame(height: 48) }
+    if !pins.contains("pad") {
+      Toggle("启用屏幕按键映射", isOn: $shortcuts).frame(height: 48).disabled(!control)
+    }
     if shortcuts {
       if !pins.contains("profiles") {
-        line("切换操控方案 · \(s.mapping.current)") { perform("profiles") }
+        line("切换操控方案 · \(s.mapping.current)") { perform("profiles") }.disabled(!control)
       }
-      if !pins.contains("layout") { line("编辑当前方案") { perform("layout") } }
+      if !pins.contains("layout") { line("编辑当前方案") { perform("layout") }.disabled(!control) }
     }
     choiceBar(
       ["屏幕触控", "鼠标指针"],
       Binding(
-        get: { trackpad ? 1 : 0 },
+        get: { nativeTouch ? -1 : trackpad ? 1 : 0 },
         set: {
           multi = false
           trackpad = $0 == 1
-        }))
+        })).disabled(!control).opacity(control ? 1 : 0.55)
     HStack {
-      Text(trackpad ? "轻点一下，紧接着按住第二下并滑动，拖动窗口。" : "按住窗口标题栏并滑动，即可拖动窗口。").font(.system(size: 13))
+      Text(gestureHint).font(.system(size: 13))
         .foregroundStyle(Color.muted)
       Spacer()
       if !pins.contains("guide") {
@@ -1904,20 +1919,20 @@ struct Desktop: View {
     }.frame(minHeight: 54)
     if !pins.contains("multi") {
       Toggle(
-        canTouch ? "平板多点触控" : "平板多点触控（需使用 Moonlight + Sunshine）",
+        touchTitle,
         isOn: Binding(
           get: { nativeTouch },
           set: {
             if $0 { trackpad = false }
             multi = $0
           })
-      ).font(.system(size: 13)).frame(minHeight: 48).disabled(!canTouch)
+      ).font(.system(size: 13)).frame(minHeight: 48).disabled(!available("multi"))
     }
     if !pins.contains("mouse") {
       Toggle("虚拟鼠标", isOn: $virtualMouse).frame(minHeight: 48).accessibilityIdentifier(
-        "toggle.mouse")
+        "toggle.mouse").disabled(!control)
     }
-    if virtualMouse {
+    if virtualMouse && control {
       Toggle("虚拟鼠标靠左显示", isOn: $mouseLeft).frame(height: 48).accessibilityIdentifier("toggle.dock")
     }
     options(["mapping", "direction", "shortcuts"])
@@ -1925,11 +1940,12 @@ struct Desktop: View {
   @ViewBuilder func options(_ items: [String]) -> some View {
     ForEach(items.filter { !pins.contains($0) }, id: \.self) { id in
       line(labels[id] ?? id, nil, menuAction(id)).disabled(!available(id))
+        .opacity(available(id) ? 1 : 0.55)
     }
   }
   @ViewBuilder var sessionOptions: some View {
     options(["display", "rotate", "pip", "sound", "watch"])
-    if control {
+    if controlSession {
       options(["peripherals", "security", "auto", "mic"])
     } else {
       options(["exit", "auto", "guide"])
@@ -1943,7 +1959,7 @@ struct Desktop: View {
     }
     if !pins.contains("system") { menuButton("system") }
     if s.peer.meetdeskStartMenuSupported && !pins.contains("apps") {
-      line("启动 Windows 应用", "toolbar_windows") { perform("apps") }
+      line("启动 Windows 应用", "toolbar_windows") { perform("apps") }.disabled(!control)
     }
     if !pins.contains("tools") { menuButton("tools") }
     options(["exit"])
@@ -1968,11 +1984,16 @@ struct Desktop: View {
           pinEditor = true
         }.foregroundStyle(Color.accentMD)
       }.frame(height: 43).padding(.trailing, 12)
+      if inputRestricted {
+        Text("仅观看 · 对方已关闭远程输入").font(.system(size: 14))
+          .foregroundStyle(Color(hex: 0x364c68)).padding(.horizontal, 12).padding(.vertical, 6)
+          .frame(maxWidth: .infinity, alignment: .leading).tile(8, Color(hex: 0xeef3fa))
+      }
       quick
-      if control { choiceBar(["操作方式", "会话设置", "工具与连接"], $tab) }
+      if controlSession { choiceBar(["操作方式", "会话设置", "工具与连接"], $tab) }
       ScrollView {
         VStack(spacing: 0) {
-          if !control {
+          if !controlSession {
             sessionOptions
             line("适应屏幕") {
               viewport = Viewport()
@@ -1980,13 +2001,13 @@ struct Desktop: View {
             }
           } else if tab == 0 {
             method
-          } else if tab == (control ? 1 : 0) {
+          } else if tab == 1 {
             sessionOptions
           } else {
             toolsMenu
           }
         }.padding(.horizontal, 12)
-      }
+      }.id(tab)
     }.toggleStyle(AndroidSwitch()).font(.system(size: 15)).foregroundStyle(Color(hex: 0x17283c))
       .padding(.horizontal, 12).padding(.top, 6).frame(
         maxWidth: landscape ? 420 : .infinity, maxHeight: landscape ? .infinity : 552
@@ -2112,7 +2133,7 @@ struct Desktop: View {
   var body: some View {
     VStack(spacing: 0) {
       display
-      if s.mode == .control && !s.inputAllowed { Text("仅观看 · 对方已关闭远程输入").font(.caption) }
+      if inputRestricted && !panel { Text("仅观看 · 对方已关闭远程输入").font(.caption) }
     }.onGeometryChange(for: CGSize.self) {
       $0.size
     } action: {
@@ -2140,7 +2161,10 @@ struct Desktop: View {
       barFocus = nil
       if !control {
         keyboard = false
-        panel = false
+        padLayout = false
+        padOptions = false
+        pickShortcuts = false
+        if s.inPip { panel = false }
       }
     }
     .background {
@@ -2309,7 +2333,7 @@ struct Desktop: View {
         Button(s.displayTitle(i)) { s.selectDisplay(i) }
       }
     }
-    if s.mode == .control {
+    if control {
       Menu("输入方式") {
         Toggle("触控板", isOn: $trackpad).disabled(nativeTouch)
         Toggle("映射外接键盘", isOn: $hardware)
