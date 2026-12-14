@@ -296,7 +296,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
             if s.activeColor != color { s.activeColor = color }
             if s.hostHDR != (color == .main10 && hdr) { s.hostHDR = color == .main10 && hdr }
             if firstFrame && s.covered { s.profile() }
-            s.display(picture, data.count, detail)
+            s.display(picture)
           } else if !self.stopped {
             misses += 1
             if misses == 5 { mdRequestIDR() }

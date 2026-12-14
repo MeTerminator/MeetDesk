@@ -89,6 +89,14 @@ final class Layout: XCTestCase {
         UIColor.blue.setFill()
         ctx.fill(CGRect(x: 0, y: 0, width: 128, height: 96))
       }.cgImage
+    for (id, page) in [("profiles", "画质与帧率"), ("bitrate", "自定义码率"), ("network", "网络状态")] {
+      try await capture(
+        id,
+        ZStack {
+          Color.black
+          DesktopOptions(s: session, root: page, toggleRelay: {}, close: {})
+        })
+    }
     try await capture("desktop", Desktop(s: session, exit: {}, switchRole: {}))
     try await capture("keyboard", Desktop(s: session, exit: {}, switchRole: {}, keyboard: true))
     try await capture("ops", Desktop(s: session, exit: {}, switchRole: {}, panel: true))

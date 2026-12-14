@@ -49,20 +49,10 @@ struct Back: View {
     }.accessibilityLabel("返回")
   }
 }
-struct Preset: Identifiable {
-  let id: Int, quality: Int32, name: String
-  var title: String { id == 0 ? name : "\(name) · \(id) FPS" + (id <= 15 ? " · 500 kbps" : "") }
-  static let all: [Preset] = [
-    (10, 40, "弱网文字"), (15, 10, "极弱网"), (20, 15, "弱网"), (30, 0, "均衡"), (60, 135, "高清"),
-    (90, 220, "高刷新率"), (120, 250, "高刷新率"), (144, 250, "高刷新率"), (165, 250, "高刷新率"),
-    (180, 250, "高刷新率"), (240, 250, "高刷新率"), (0, 250, "跟随目标显示器"),
-  ].map { Preset(id: $0.0, quality: Int32($0.1), name: $0.2) }
-  static func get(_ n: Int) -> Preset { all.first { $0.id == n } ?? all[4] }
+extension Preset {
   @MainActor func apply(_ s: Session) {
-    s.followDisplay = id == 0
-    s.fps = Int32(id == 0 ? 60 : id)
-    s.quality = quality
-    s.budget = id == 20 ? 1000 : (id == 10 || id == 15 ? 500 : 0)
+    if s.preset.id != id && fixedKbps > 0 { s.customKbps = 0 }
+    s.preset = self
   }
 }
 struct DeviceGroups {

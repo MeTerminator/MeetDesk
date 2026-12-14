@@ -106,6 +106,41 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testVideoPresetAndRateChanges() throws {
+    let a = try Account("https://127.0.0.1", ca: nil)
+    let d = Device(
+      id: "abc", name: "test", platform: "windows", arch: "x64", online: true, sharing: true)
+    let s = Session(a, d, .control, false)
+    s.screen.width = 2560
+    s.screen.height = 1440
+    s.screen.meetdeskPhysicalFpsLimit = 120
+    s.route = "局域网直连"
+    s.selectPreset(Preset.get(240))
+    XCTAssertEqual(s.liveProfile.fps, 120)
+    XCTAssertEqual(s.liveProfile.bitrateKbps, 49000)
+    XCTAssertEqual(s.options().customFps, 120)
+    s.setVideoRate(12001)
+    s.selectPreset(Preset.get(30))
+    XCTAssertEqual(s.customKbps, 12001)
+    s.selectPreset(Preset.get(10))
+    XCTAssertEqual(s.customKbps, 0)
+    XCTAssertEqual(s.streamRate, 500)
+    s.setVideoRate(1555)
+    s.selectPreset(Preset.get(10))
+    XCTAssertEqual(s.streamRate, 1555)
+    s.setVideoRate(0)
+    XCTAssertEqual(s.streamRate, 500)
+    s.selectPreset(Preset.get(60))
+    XCTAssertEqual(s.budget, 0)
+    XCTAssertEqual(s.streamRate, 35000)
+    XCTAssertTrue(s.diagnostics(at: 0).contains("自动码率"))
+    s.streaming = true
+    XCTAssertTrue(s.diagnostics(at: 0).contains("35 Mbps"))
+    s.setVideoRate(500001)
+    XCTAssertEqual(s.customKbps, 0)
+    s.finish()
+  }
+
   @MainActor func testControllerPresets() throws {
     let a = try Account("https://127.0.0.1", ca: nil)
     let d = Device(
@@ -1336,5 +1371,76 @@ extension ClientTests {
     XCTAssertEqual(grant.id, "retry")
     XCTAssertEqual(deletes, 0)
     next.finish()
+  }
+}
+
+extension ClientTests {
+  func testAndroidBitrateInputPrecisionAndUsage() {
+    for (input, expected): (String, Int32) in [
+      (".5", 500), ("0,501", 501), ("150.001", 150001), ("500", 500000), (" 12.010 ", 12010),
+    ] {
+      XCTAssertEqual(VideoRate.parse(input), expected)
+      XCTAssertEqual(VideoRate.parse(VideoRate.input(expected)), expected)
+    }
+    for value in [
+      "", ".", "0", "-1", "0.499", "500.001", "1e2", "0.5001", "1.", "12,3.4", "NaN", "1 0", "1000",
+    ] {
+      XCTAssertNil(VideoRate.parse(value), value)
+    }
+    XCTAssertEqual(VideoRate.format(8000), "8 Mbps")
+    XCTAssertEqual(VideoRate.format(150001), "150001 kbps")
+    XCTAssertEqual(VideoRate.usage(14000), "约 6.30 GB/小时")
+    XCTAssertEqual(VideoRate.measured(0), "0 kbps")
+    XCTAssertEqual(VideoRate.measured(0.004), "<1 kbps")
+    XCTAssertEqual(VideoRate.measured(42), "42 kbps")
+    XCTAssertEqual(VideoRate.measured(1000), "1.0 Mbps")
+    XCTAssertEqual(VideoRate.measured(35500), "35.5 Mbps")
+  }
+  func testAndroidStreamBudgetAndSize() {
+    var screen = Hbb_DisplayInfo()
+    func plan(_ id: Int, lan: Bool = true, custom: Int32 = 0) -> VideoPlan {
+      VideoPlan(preset: Preset.get(id), screen: screen, lan: lan, custom: custom)
+    }
+    XCTAssertEqual(plan(60).target, 14000)
+    screen.width = 2560
+    screen.height = 1440
+    for (id, kbps) in [(10, 500), (15, 500), (20, 1000), (30, 16000), (60, 35000), (120, 49000)] {
+      XCTAssertEqual(plan(id).target, Int32(kbps))
+    }
+    XCTAssertEqual(plan(10).width, 1920)
+    XCTAssertEqual(plan(15).width, 640)
+    XCTAssertEqual(plan(20).height, 540)
+    XCTAssertEqual(plan(20, lan: false).target, 1000)
+    XCTAssertEqual(plan(30, lan: false).target, 8000)
+    XCTAssertEqual(plan(120, lan: false).target, 14000)
+    XCTAssertEqual(plan(120, custom: 12345).target, 12345)
+    screen.width = 7680
+    screen.height = 4320
+    XCTAssertEqual(plan(240).target, 150000)
+    XCTAssertEqual(plan(240).width, 3840)
+    XCTAssertEqual(plan(240).height, 2160)
+    screen.height = 1600
+    XCTAssertEqual(plan(60).width, 4096)
+    XCTAssertEqual(plan(60).height % 2, 0)
+  }
+  func testAndroidPhysicalFrameRateLimitsAndLabels() {
+    let follow = Preset.get(0)
+    for (refresh, expected): (UInt32, Int32) in [
+      (165, 165), (90, 90), (360, 240), (0, 60), (4, 60),
+    ] {
+      XCTAssertEqual(follow.frames(refresh: refresh, limit: 0), expected)
+    }
+    XCTAssertEqual(follow.frames(refresh: 60, limit: 120), 120)
+    XCTAssertEqual(Preset.get(180).frames(refresh: 90, limit: 0), 180)
+    let screen = Hbb_DisplayInfo.with {
+      $0.width = 1920
+      $0.height = 1080
+      $0.meetdeskPhysicalFpsLimit = 120
+    }
+    let preset = Preset.get(240)
+    let plan = VideoPlan(preset: preset, screen: screen, lan: false, custom: 0)
+    XCTAssertEqual(plan.fps, 120)
+    XCTAssertTrue(plan.choice(preset, screen: screen, streaming: true).contains("主机限 120 FPS"))
+    XCTAssertTrue(plan.choice(preset, screen: screen, streaming: false).contains("生效 120 FPS"))
   }
 }

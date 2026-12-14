@@ -189,8 +189,20 @@ struct WindowsText: Sequence, IteratorProtocol {
     guard ready, !closed, mode == .control, let muted = hostControls.muted else { return }
     post(.with { $0.misc.meetdeskHostMute = !muted })
   }
-  var quality: Int32 = 70
-  var fps: Int32 = 60
+  var preset = Preset.get(60)
+  var customKbps: Int32 = 0
+  var fps: Int32 {
+    get {
+      preset.frames(refresh: screen.meetdeskRefreshRate, limit: screen.meetdeskPhysicalFpsLimit)
+    }
+    set { Preset.get(Int(newValue)).apply(self) }
+  }
+  var followDisplay: Bool { preset.id == 0 }
+  var budget: Int32 {
+    get { customKbps > 0 ? customKbps : preset.fixedKbps }
+    set { customKbps = newValue }
+  }
+  var resizeCheck: Task<Void, Never>?
   private(set) var covered = false
   var minLiveRate: Int32 = 1000
   func coverVideo(_ value: Bool) {
@@ -198,10 +210,7 @@ struct WindowsText: Sequence, IteratorProtocol {
     covered = value
     if ready { configure() }
   }
-  var followDisplay = false
-  var budget: Int32 = 0
   @ObservationIgnored var metrics = VideoMetrics()
-  var stats = ""
   let mapping = PadMapping()
   var streamPreparation: Task<Void, Never>?
   var requestedHDR = false
@@ -243,9 +252,6 @@ struct WindowsText: Sequence, IteratorProtocol {
   var menu = StartMenu()
   var catalogOnly = false
   var appTimeout: Task<Void, Never>?
-  @ObservationIgnored var frameCount = 0
-  @ObservationIgnored var frameBytes = 0
-  @ObservationIgnored var sampleTime = ProcessInfo.processInfo.systemUptime
   var delay: UInt32 = 0
   var files = Files()
   var terminal = Terminal()
@@ -291,12 +297,10 @@ struct WindowsText: Sequence, IteratorProtocol {
     next.hdr = hdr
     next.software = software
     next.chroma444 = chroma444
-    next.quality = quality
-    next.fps = fps
-    next.followDisplay = followDisplay
+    next.preset = preset
     next.preferStream = preferStream
     next.muted = muted
-    next.budget = budget
+    next.customKbps = customKbps
     next.tunnel.host = tunnel.host
     next.tunnel.remote = tunnel.remote
     next.tunnel.local = tunnel.local
@@ -462,10 +466,10 @@ struct WindowsText: Sequence, IteratorProtocol {
       $0.showRemoteCursor = .yes
       $0.customFps = covered ? 5 : min(144, fps)
       let pixels = max(400000, Double(screen.width) * Double(screen.height))
-      let kbps = covered ? 500 : budget > 0 ? budget : fps == 20 ? 1000 : 0
+      let kbps = covered ? 500 : budget
       let q =
         kbps > 0 && screen.width > 0
-        ? Int32(max(10, min(2000, (Double(kbps) * 50000 / pixels).rounded()))) : quality
+        ? Int32(max(10, min(2000, (Double(kbps) * 50000 / pixels).rounded()))) : preset.quality
       $0.customImageQuality = q << 8
       if q == 0 { $0.imageQuality = .balanced }
       $0.supportedDecoding = .with {
@@ -577,11 +581,7 @@ struct WindowsText: Sequence, IteratorProtocol {
             }
           }
         }
-        if followDisplay {
-          fps = Int32(
-            max(15, min(240, screen.meetdeskRefreshRate == 0 ? 60 : screen.meetdeskRefreshRate)))
-        }
-        if followDisplay || budget > 0 || fps == 20 { configure() }
+        if followDisplay || budget > 0 || fps != preset.id { configure() }
         requestStream()
       case .files: files.start(self)
       case .terminal: terminal.start(self)
@@ -626,7 +626,7 @@ struct WindowsText: Sequence, IteratorProtocol {
           now: ProcessInfo.processInfo.systemUptime, delivered: decoded != nil)
         if let next = decoded {
           stalledFrames = 0
-          display(next, bytes, codec)
+          display(next)
         }
         if decoded == nil {
           stalledFrames += 1
@@ -695,21 +695,21 @@ struct WindowsText: Sequence, IteratorProtocol {
             screen.x = d.x
             screen.y = d.y
           }
-          if followDisplay {
-            fps = Int32(
-              max(15, min(240, screen.meetdeskRefreshRate == 0 ? 60 : screen.meetdeskRefreshRate)))
-            configure()
-          }
           screen.width = d.width
           screen.height = d.height
           cursor = nil
           requestStream()
+          configure()
         default: break
         }
       case .peerInfo(let info):
         if peer.displays != info.displays { clearDisplayRequest() }
         peer.displays = info.displays
-        if info.displays.indices.contains(index) { screen = info.displays[index] }
+        if info.displays.indices.contains(index) {
+          let previous = videoPlan
+          screen = info.displays[index]
+          if videoPlan != previous { updateVideo(previous) }
+        }
       case .clipboard(let c): try receive(c)
       case .multiClipboards(let clips):
         if let c = clips.clipboards.first(where: { $0.format == .text }) { try receive(c) }

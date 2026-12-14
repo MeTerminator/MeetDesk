@@ -46,6 +46,7 @@
 		F4DE4657B0452382F4A71E40 /* Input.swift in Sources */ = {isa = PBXBuildFile; fileRef = C45F2E2FA998B1ACDD0B0494 /* Input.swift */; };
 		F5C7CE5C0F46891A54927B8E /* Tunnel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 66C8E2964D0890C2C47AF57D /* Tunnel.swift */; };
 		F6A4DC6799CFD5A0AD992DA9 /* HardwareKeyboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 040A06E62358A7C57B048588 /* HardwareKeyboard.swift */; };
+		F6B0CA1328F38289360915AD /* VideoProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13828377217659C75F3B9D7A /* VideoProfile.swift */; };
 		F95FB378A661D138ABC4D492 /* Wire.swift in Sources */ = {isa = PBXBuildFile; fileRef = 81DF3E58BAB84B3411E86134 /* Wire.swift */; };
 /* End PBXBuildFile section */
 
@@ -72,6 +73,7 @@
 		040A06E62358A7C57B048588 /* HardwareKeyboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HardwareKeyboard.swift; sourceTree = "<group>"; };
 		0898F7EBAF18394C61ECA0E4 /* Navigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Navigation.swift; sourceTree = "<group>"; };
 		1354187E83A3BB78A6722904 /* Extras.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Extras.swift; sourceTree = "<group>"; };
+		13828377217659C75F3B9D7A /* VideoProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoProfile.swift; sourceTree = "<group>"; };
 		1AABD6E86BC83F64F5DE3BBF /* Devices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Devices.swift; sourceTree = "<group>"; };
 		2C403E5647B9AF118118D61C /* VideoMetrics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VideoMetrics.swift; sourceTree = "<group>"; };
 		393EB54C56AE50214CBAAB0A /* Tools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools.swift; sourceTree = "<group>"; };
@@ -189,6 +191,7 @@
 				393EB54C56AE50214CBAAB0A /* Tools.swift */,
 				66C8E2964D0890C2C47AF57D /* Tunnel.swift */,
 				2C403E5647B9AF118118D61C /* VideoMetrics.swift */,
+				13828377217659C75F3B9D7A /* VideoProfile.swift */,
 				CD2D5876CFE41CB7C64E0D4A /* Viewport.swift */,
 				81DF3E58BAB84B3411E86134 /* Wire.swift */,
 			);
@@ -375,6 +378,7 @@
 				6EE237AAA4F4444441C456D6 /* Tools.swift in Sources */,
 				F5C7CE5C0F46891A54927B8E /* Tunnel.swift in Sources */,
 				37AB030A0C01462B53D4962E /* VideoMetrics.swift in Sources */,
+				F6B0CA1328F38289360915AD /* VideoProfile.swift in Sources */,
 				708277B9A76CA2376F174803 /* Viewport.swift in Sources */,
 				F95FB378A661D138ABC4D492 /* Wire.swift in Sources */,
 				300F1F493441F4521D0F5346 /* message.pb.swift in Sources */,
@@ -517,7 +521,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 21;
+				CURRENT_PROJECT_VERSION = 22;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;
@@ -630,7 +634,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 21;
+				CURRENT_PROJECT_VERSION = 22;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;

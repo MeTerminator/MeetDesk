@@ -145,35 +145,63 @@ extension Session {
       if self?.catalogOnly == true { self?.finish() }
     }
   }
+  func plan(_ choice: Preset) -> VideoPlan {
+    let reset = choice.id != preset.id && choice.fixedKbps > 0
+    return VideoPlan(
+      preset: choice, screen: screen, lan: route == "局域网直连" && preferStream,
+      custom: reset ? 0 : customKbps)
+  }
+  var videoPlan: VideoPlan { plan(preset) }
   var streamSize: (Int32, Int32) {
-    let w = Double(max(2, screen.width))
-    let h = Double(max(2, screen.height))
-    let scale = min(
-      1, (fps == 20 ? 960 : fps == 15 ? 640 : fps == 10 ? 1920 : 3840) / max(w, h),
-      sqrt(8_294_400 / (w * h)))
-    return (max(2, Int32(w * scale) & ~1), max(2, Int32(h * scale) & ~1))
+    let p = videoPlan
+    return (p.width, p.height)
   }
-  var streamRate: Int32 {
-    budget > 0
-      ? budget
-      : fps == 20
-        ? 1000
-        : max(
-          4000, min(80000, Int32(Double(streamSize.0) * Double(streamSize.1) * Double(fps) / 9000)))
+  var streamRate: Int32 { videoPlan.target }
+  func profileTitle(_ choice: Preset) -> String {
+    guard ready, screen.width > 0, screen.height > 0 else { return choice.title }
+    return plan(choice).choice(choice, screen: screen, streaming: streaming)
   }
-  func display(_ picture: CGImage, _ size: Int, _ codec: String) {
+  func selectPreset(_ choice: Preset) {
+    guard choice.id != preset.id else { return }
+    let previous = videoPlan
+    choice.apply(self)
+    updateVideo(previous)
+  }
+  func setVideoRate(_ value: Int32) {
+    guard value != customKbps, value == 0 || (500...500000).contains(value) else { return }
+    let previous = videoPlan
+    customKbps = value
+    updateVideo(previous)
+  }
+  func updateVideo(_ previous: VideoPlan) {
+    let next = videoPlan
+    let resized = next.width != previous.width || next.height != previous.height
+    if moon != nil {
+      if !streaming || !peer.meetdeskLiveDisplay || next.target < minLiveRate
+        || (resized && activeColor != .standard)
+      {
+        requestStream()
+      } else if resized {
+        resizeCheck?.cancel()
+        let id = round
+        resizeCheck = Task { [weak self] in
+          do { try await Task.sleep(for: .seconds(5)) } catch { return }
+          guard let self, self.streaming, self.round == id, self.ready, !self.closed else { return }
+          if self.image?.width != Int(next.width) || self.image?.height != Int(next.height) {
+            self.requestStream()
+          }
+        }
+      }
+    }
+    configure()
+  }
+  func display(_ picture: CGImage) {
     image = picture
-    frameCount += 1
-    frameBytes += size
-    let now = ProcessInfo.processInfo.systemUptime
-    let elapsed = now - sampleTime
-    if elapsed >= 1 {
-      stats = String(
-        format: "%@ · %d × %d · %.0f FPS · %.2f Mbps", codec, picture.width, picture.height,
-        Double(frameCount) / elapsed, Double(frameBytes) * 8 / elapsed / 1e6)
-      sampleTime = now
-      frameCount = 0
-      frameBytes = 0
+    if resizeCheck != nil, picture.width == Int(videoPlan.width),
+      picture.height == Int(videoPlan.height)
+    {
+      resizeCheck?.cancel()
+      resizeCheck = nil
     }
   }
   func refreshPicture() {
@@ -216,6 +244,8 @@ extension Session {
     post(.with { $0.misc.meetdeskEmbeddedRequest = request })
   }
   func stopStream() {
+    resizeCheck?.cancel()
+    resizeCheck = nil
     streamPreparation?.cancel()
     streamPreparation = nil
     requestedHDR = false
@@ -254,7 +284,7 @@ extension Session {
     }
   }
   func profile() {
-    guard streaming else { return }
+    guard streaming, peer.meetdeskLiveDisplay, streamRate >= minLiveRate else { return }
     let p = liveProfile
     post(.with { $0.misc.meetdeskStreamProfile = p })
   }
@@ -270,6 +300,18 @@ struct DesktopOptions: View {
   @State var notice = ""
   @State var query = ""
   @State var rate = ""
+  @FocusState private var enteringRate: Bool
+  var rateTitle: String { s.streaming ? "目标视频码率" : "参考视频码率" }
+  var selectedRate: Int32 { s.streaming ? s.videoPlan.target : s.budget }
+  var currentRate: String { selectedRate > 0 ? VideoRate.format(selectedRate) : "自动" }
+  var pageTitle: String {
+    switch page {
+    case "自定义码率": return rateTitle + " · 当前 " + currentRate
+    case "输入自定义码率": return rateTitle + " · 0.5–500 Mbps"
+    case "HDR": return "Sunshine 动态范围"
+    default: return page
+    }
+  }
   @State private var showMapping = false
   @AppStorage("hardware") var hardware = false
   var page: String { selected.isEmpty ? root : selected }
@@ -290,7 +332,10 @@ struct DesktopOptions: View {
     }
   }
   func back() {
-    if selected.isEmpty {
+    if page == "输入自定义码率" {
+      enteringRate = false
+      selected = root == "自定义码率" ? "" : "自定义码率"
+    } else if selected.isEmpty {
       close()
     } else {
       selected = ""
@@ -306,8 +351,8 @@ struct DesktopOptions: View {
       })
   }
   func applyBudget(_ value: Int32) {
-    s.budget = value
-    s.configure()
+    s.setVideoRate(value)
+    if page == "输入自定义码率" { back() }
     back()
   }
   @ViewBuilder var contents: some View {
@@ -320,12 +365,8 @@ struct DesktopOptions: View {
       }
     case "画质与帧率":
       ForEach(Preset.all) { p in
-        row(p.title, p.id == (s.followDisplay ? 0 : Int(s.fps))) {
-          p.apply(s)
-          if s.followDisplay, s.screen.meetdeskRefreshRate > 0 {
-            s.fps = Int32(min(240, s.screen.meetdeskRefreshRate))
-          }
-          s.configure()
+        row(s.profileTitle(p), p.id == s.preset.id) {
+          s.selectPreset(p)
           back()
         }
       }
@@ -349,23 +390,32 @@ struct DesktopOptions: View {
         back()
       }.disabled(!s.peer.meetdeskEmbeddedStream || s.software)
     case "自定义码率":
-      ForEach([0, 8000, 14000, 30000, 80000], id: \.self) { n in
-        row(
-          n == 0
-            ? "自动 · 跟随画质与分辨率"
-            : "\([8000:"高清",14000:"超清",30000:"原画",80000:"高细节"][n] ?? "") · \(n/1000) Mbps",
-          Int(s.budget) == n
-        ) { applyBudget(Int32(n)) }
+      ForEach(VideoRate.options.indices, id: \.self) { i in
+        let item = VideoRate.options[i]
+        let suggested = s.streaming ? s.videoPlan.automatic : s.preset.fixedKbps
+        let value = i == 0 ? suggested : item.kbps
+        let suffix =
+          value > 0 ? " · " + VideoRate.format(value) + "（" + VideoRate.usage(value) + "）" : ""
+        row(item.name + suffix, item.kbps == s.customKbps) { applyBudget(item.kbps) }
       }
-      TextField("输入自定义码率（0.5–500 Mbps）", text: $rate).keyboardType(.decimalPad).mdField()
-      if let v = Double(rate), v >= 0.5, v <= 500 {
-        row(String(format: "应用 · 预计 %.2f GB / 小时", v * 0.45)) { applyBudget(Int32(v * 1000)) }
+      let custom = !VideoRate.options.contains { $0.kbps == s.customKbps }
+      row("输入自定义码率" + (custom ? " · " + currentRate : ""), custom) {
+        rate = VideoRate.input(selectedRate)
+        selected = "输入自定义码率"
+      }
+    case "输入自定义码率":
+      TextField("0.5–500 Mbps", text: $rate).keyboardType(.decimalPad).mdField()
+        .focused($enteringRate).submitLabel(.done)
+        .onSubmit { if let value = VideoRate.parse(rate) { applyBudget(value) } }
+        .onAppear { enteringRate = true }
+      if let value = VideoRate.parse(rate) {
+        Text("预计视频流量 · " + VideoRate.usage(value)).font(.system(size: 14))
+      } else {
+        Text("请输入 0.5 至 500 Mbps，最多三位小数").font(.system(size: 14)).foregroundStyle(.red)
       }
     case "网络状态":
-      TimelineView(.periodic(from: .now, by: 1)) { _ in
-        Text(s.diagnostics(at: ProcessInfo.processInfo.systemUptime)).font(.system(size: 16))
-          .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
-      }
+      VideoReadout(session: s, detailed: true).font(.system(size: 16))
+        .lineSpacing(3).fixedSize(horizontal: false, vertical: true)
     case "解码方式":
       ForEach([false, true], id: \.self) { software in
         row(software ? "软件解码" : "自动选择", s.software == software) {
@@ -524,6 +574,10 @@ struct DesktopOptions: View {
       }
       Spacer()
       Button(page == "启动 Windows 应用" ? (s.menu.state == .listing ? "取消" : "返回桌面") : "返回") { back() }
+      if page == "输入自定义码率" {
+        Button("应用") { if let value = VideoRate.parse(rate) { applyBudget(value) } }
+          .disabled(VideoRate.parse(rate) == nil).opacity(VideoRate.parse(rate) == nil ? 0.4 : 1)
+      }
       if page == "网络状态" {
         if s.peer.meetdeskEmbeddedStream && !s.streaming && s.moon == nil && s.preferStream
           && !s.software && !s.secure
@@ -546,8 +600,10 @@ struct DesktopOptions: View {
           close()
         }
         VStack(alignment: .leading, spacing: 0) {
-          Text(page == "HDR" ? "Sunshine 动态范围" : page).font(.system(size: 20, weight: .medium))
-            .frame(height: 56)
+          Text(pageTitle).font(.system(size: 20, weight: .medium)).lineLimit(2).minimumScaleFactor(
+            0.8
+          )
+          .frame(height: 56)
           ScrollView {
             VStack(alignment: .leading, spacing: page == "外设" ? 4 : 0) {
               contents

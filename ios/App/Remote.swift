@@ -1821,12 +1821,8 @@ struct Desktop: View {
         DesktopConnecting(session: s, cancel: exit)
       }
     }.background(.black).overlay(alignment: .top) {
-      Text(
-        s.route + " · "
-          + (s.stats.isEmpty
-            ? "\(s.screen.width) × \(s.screen.height) · " + (s.streaming ? "Sunshine" : "RustDesk")
-            : s.stats)
-      ).font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(.white)
+      VideoReadout(session: s, detailed: false)
+        .font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.65).foregroundStyle(.white)
         .padding(6).background(.black.opacity(0.32)).allowsHitTesting(false)
     }.overlay(alignment: .bottomLeading) {
       if viewport.zoom > 1 && !s.inPip {
@@ -2057,13 +2053,7 @@ struct Desktop: View {
     Button("刷新画面") { s.refreshPicture() }
     Menu("远控与观看画质") {
       ForEach(Preset.all) { p in
-        Button(p.title) {
-          p.apply(s)
-          if s.followDisplay && s.screen.meetdeskRefreshRate > 0 {
-            s.fps = Int32(min(240, s.screen.meetdeskRefreshRate))
-          }
-          s.configure()
-        }
+        Button(s.profileTitle(p)) { s.selectPreset(p) }
       }
     }
     Menu("显示器") {

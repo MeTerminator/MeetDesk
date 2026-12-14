@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 
 /// Count compressed video bytes before decoding. SwiftUI output is measured at image delivery,
 /// not at display scan-out. Idle seconds age out of the one-second rate window.
@@ -49,25 +50,65 @@ struct VideoMetrics {
 }
 
 extension Session {
+  func videoSummary(at now: Double) -> String {
+    let kernel = streaming ? "Sunshine" : "RustDesk"
+    let size = image.map { "\($0.width) × \($0.height)" } ?? "等待画面尺寸"
+    guard metrics.path == kernel else { return "\(route) · \(size) · \(kernel)" }
+    let rates = metrics.rates(at: now)
+    return
+      "\(route) · \(size) · \(rates.output) FPS · \(VideoRate.measured(rates.kbps)) · \(kernel) \(metrics.codec)"
+  }
   func diagnostics(at now: Double) -> String {
     let rates = metrics.rates(at: now)
-    let limit = budget > 0 ? String(format: "%.1f Mbps", Double(budget) / 1000) : "自动码率"
+    let plan = videoPlan
+    let limit =
+      streaming
+      ? VideoRate.format(plan.target)
+      : budget > 0 ? "参考码率 " + VideoRate.format(budget) : "自动码率"
+    let effective = streaming ? plan.fps : min(144, plan.fps)
+    let kernel = streaming ? "Sunshine" : "RustDesk"
+    let codec = metrics.path == kernel && !metrics.codec.isEmpty ? metrics.codec : "等待视频帧"
+    let size = image.map { " · 串流 \($0.width) × \($0.height)" } ?? ""
     let decoder = metrics.codec.hasPrefix("VP") ? "libvpx" : "VideoToolbox"
     var lines = [
-      [route, metrics.path, metrics.codec].filter { !$0.isEmpty }.joined(separator: " · "),
-      "\(screen.width) × \(screen.height) · 串流 \(image?.width ?? 0) × \(image?.height ?? 0) · 目标 \(fps) FPS · "
-        + limit,
-      "送入解码器 \(rates.input) FPS · 输出 \(rates.output) FPS",
-      String(format: "视频数据 %.0f kbps", rates.kbps),
+      [route, kernel, codec].filter { !$0.isEmpty }.joined(separator: " · "),
+      "\(screen.width) × \(screen.height)" + size + " · 目标 \(effective) FPS · " + limit,
     ]
-    if !metrics.recent.isEmpty {
+    if metrics.path == kernel {
+      lines.append("送入解码器 \(rates.input) FPS · 输出 \(rates.output) FPS")
+      lines.append("视频数据 " + VideoRate.measured(rates.kbps))
+    } else {
+      lines.append("等待视频采样")
+    }
+    if streaming {
+      lines.append("Sunshine 码流色彩采样 " + (activeColor == .high444 ? "4:4:4" : "4:2:0"))
+      lines.append(
+        activeColor == .main10 ? (hostHDR ? "HDR10 · 主机 HDR" : "Main10 · 主机 SDR") : "标准（SDR）")
+    }
+    if metrics.path == kernel && !metrics.recent.isEmpty {
       lines.append(
         String(format: "最近 %d 帧均值 · 解码至画面提交 %.1f ms", metrics.recent.count, metrics.average))
       lines.append("解码器 " + decoder)
     }
-    if delay > 0 { lines.append("网络延迟 \(delay) ms") }
+    if delay > 0 { lines.append("控制连接往返延迟 \(delay) ms") }
     if !streamNote.isEmpty { lines.append(streamNote) }
     if !status.isEmpty && !["已连接", "Sunshine"].contains(status) { lines.append(status) }
     return lines.joined(separator: "\n")
+  }
+}
+
+/// Reading the current image inside SwiftUI's body would rescan the rate window every frame.
+struct VideoReadout: View {
+  let session: Session
+  let detailed: Bool
+  @State private var value = ""
+  var body: some View {
+    Text(value).task(id: ObjectIdentifier(session)) {
+      while !Task.isCancelled {
+        let now = ProcessInfo.processInfo.systemUptime
+        value = detailed ? session.diagnostics(at: now) : session.videoSummary(at: now)
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+      }
+    }
   }
 }
