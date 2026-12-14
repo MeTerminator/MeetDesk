@@ -592,6 +592,33 @@ struct ShellView: View {
 struct Browser: View {
   @Bindable var files: Files
   @State var importing = false
+  enum Choose { case directory, media, documents }
+  @State var choosing: Choose?
+  @State var pickMedia = false
+  @State var uploadPath = ""
+  func choose(_ purpose: Choose) {
+    files.browsing = true
+    filter = false
+    query = ""
+    selectedOnly = false
+    choosing = purpose
+    if let path = files.receiveDirectoryPath, files.directory.path != path { go(path) }
+  }
+  func sendFromPhone(_ purpose: Choose) {
+    guard let path = files.receiveDirectoryPath else {
+      choose(purpose)
+      return
+    }
+    uploadPath = path
+    if purpose == .media { pickMedia = true } else { importing = true }
+  }
+  func useFolder() {
+    guard let purpose = choosing, files.canReceiveHere else { return }
+    files.receiveDirectoryPath = files.directory.path
+    files.browsing = false
+    choosing = nil
+    if purpose != .directory { sendFromPhone(purpose) }
+  }
   @State var records = false
   @State var editing = false
   @State var deleting = false
@@ -650,11 +677,13 @@ struct Browser: View {
     VStack(spacing: 0) {
       ScrollView {
         HStack(spacing: 0) {
-          PhotosPicker(
-            selection: $media, maxSelectionCount: 30, matching: .any(of: [.images, .videos])
-          ) { item("发照片或视频", "send_media") }
           Button {
-            importing = true
+            sendFromPhone(.media)
+          } label: {
+            item("发照片或视频", "send_media")
+          }
+          Button {
+            sendFromPhone(.documents)
           } label: {
             item("发送文件", "send_document")
           }
@@ -680,13 +709,17 @@ struct Browser: View {
           }
         }
       }
-      record("电脑接收目录  ·  " + files.directory.path) { files.browsing = true }
+      record(files.receiveDirectoryPath.map { "电脑接收目录  ·  " + $0 } ?? "选择电脑接收目录") {
+        choose(.directory)
+      }
+      .disabled(files.occupied || loading)
     }
   }
   var indexes: [Int] {
     let entries = files.directory.entries
     return entries.indices.filter {
-      (!selectedOnly || files.selected.contains(entries[$0].name))
+      (choosing == nil || folder(entries[$0]))
+        && (!selectedOnly || files.selected.contains(entries[$0].name))
         && (query.isEmpty || entries[$0].name.localizedCaseInsensitiveContains(query))
     }.sorted {
       let a = entries[$0]
@@ -730,23 +763,28 @@ struct Browser: View {
         } label: {
           Text("上级").mdButton()
         }
-        Button {
-          importing = true
-        } label: {
-          Text("上传").mdButton()
+        if choosing == nil {
+          Button {
+            uploadPath = files.directory.path
+            importing = true
+          } label: {
+            Text("上传").mdButton()
+          }.disabled(!files.canReceiveHere)
         }
       }
       HStack(spacing: 1) {
-        Button {
-          files.selecting = true
-        } label: {
-          Text("多选下载").mdButton()
+        if choosing == nil {
+          Button {
+            files.selecting = true
+          } label: {
+            Text("多选下载").mdButton()
+          }
         }
         Button {
           filter.toggle()
           query = ""
         } label: {
-          Text("筛选文件").mdButton()
+          Text(choosing == nil ? "筛选文件" : "筛选文件夹").mdButton()
         }
         Menu {
           Picker("排序", selection: $sort) {
@@ -762,26 +800,29 @@ struct Browser: View {
         Menu {
           Button("刷新目录") { files.refresh() }
           Button("复制当前目录路径") { UIPasteboard.general.string = files.directory.path }
-          Button("全选匹配项") {
-            files.selecting = true
-            files.selected.formUnion(
-              indexes.map { files.directory.entries[$0] }.filter { !folder($0) }.map(\.name))
-          }
-          Button("取消全选") {
-            files.selected = []
-            selectedOnly = false
-            files.selecting = false
-          }
-          Toggle("只看已选", isOn: $selectedOnly)
-          Button("传输记录") {
-            direction = nil
-            records = true
+          if choosing == nil {
+            Button("全选匹配项") {
+              files.selecting = true
+              files.selected.formUnion(
+                indexes.map { files.directory.entries[$0] }.filter { !folder($0) }.map(\.name))
+            }
+            Button("取消全选") {
+              files.selected = []
+              selectedOnly = false
+              files.selecting = false
+            }
+            Toggle("只看已选", isOn: $selectedOnly)
+            Button("传输记录") {
+              direction = nil
+              records = true
+            }
           }
           Button("新建目录") {
             entry = nil
             name = ""
             editing = true
           }
+          .disabled(!files.canReceiveHere)
           Toggle("显示隐藏项目", isOn: $files.hidden)
         } label: {
           Text("更多操作").mdButton()
@@ -846,18 +887,31 @@ struct Browser: View {
                   }
                 }.frame(maxWidth: .infinity, minHeight: 58, alignment: .leading).contentShape(
                   Rectangle())
-              }.contextMenu { actions(e) }
-              Menu {
-                actions(e)
-              } label: {
-                icon("device_tool_more", 24, .muted).frame(width: 44, height: 44)
+              }.contextMenu { if choosing == nil { actions(e) } }
+              if choosing == nil {
+                Menu {
+                  actions(e)
+                } label: {
+                  icon("device_tool_more", 24, .muted).frame(width: 44, height: 44)
+                }
               }
             }.padding(.horizontal, 10)
               .background(files.highlighted == e.name ? Color.accentMD.opacity(0.14) : Color.clear)
               .id(i)
           }
         }
-      }.disabled(files.occupied)
+      }.disabled(files.occupied || files.loadingDirectory)
+        .overlay {
+          if files.loadingDirectory {
+            ProgressView("正在读取目录")
+          } else if indexes.isEmpty {
+            Text(
+              choosing != nil
+                ? (query.isEmpty ? "没有子文件夹" : "没有匹配的子文件夹")
+                : (query.isEmpty ? "目录为空" : "没有匹配的文件或文件夹")
+            ).foregroundStyle(Color.muted)
+          }
+        }
         .onChange(of: files.highlighted, initial: true) {
           guard let name = files.highlighted,
             let i = files.directory.entries.firstIndex(where: { $0.name == name })
@@ -872,6 +926,9 @@ struct Browser: View {
         Button {
           if files.browsing {
             files.browsing = false
+            choosing = nil
+            query = ""
+            filter = false
             files.selected = []
             files.selecting = false
           } else if files.pendingCount > 0 {
@@ -907,6 +964,14 @@ struct Browser: View {
       if files.browsing {
         navigation
         directory
+        if let choosing {
+          Button {
+            useFolder()
+          } label: {
+            Text(choosing == .directory ? "使用此接收目录" : "发送到此目录").mdButton()
+          }.disabled(!files.canReceiveHere || files.occupied).opacity(
+            files.canReceiveHere ? 1 : 0.45)
+        }
       } else {
         landing
       }
@@ -934,6 +999,10 @@ struct Browser: View {
           records = false
         }
       }
+      .photosPicker(
+        isPresented: $pickMedia, selection: $media, maxSelectionCount: 30,
+        matching: .any(of: [.images, .videos])
+      )
       .onChange(of: media) { _, items in
         guard !items.isEmpty else { return }
         loading = true
@@ -949,8 +1018,7 @@ struct Browser: View {
                 urls.append(asset.url)
               }
             }
-            files.uploads = urls
-            files.next()
+            files.enqueueUploads(urls, to: uploadPath)
           } catch { files.notice = error.localizedDescription }
         }
       }
@@ -986,8 +1054,7 @@ struct Browser: View {
         isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true
       ) {
         if let urls = try? $0.get() {
-          files.uploads = urls
-          files.next()
+          files.enqueueUploads(urls, to: uploadPath)
         }
       }
       .overwritePrompt(files, enabled: !queue)

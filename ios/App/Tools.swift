@@ -382,6 +382,7 @@ struct DownloadTarget: Sendable {
     retryBatch = nil
     retryPath = nil
     if downloads.isEmpty { destination = nil }
+    if uploads.isEmpty { uploadFolder = nil }
     if pendingCount > 0 {
       // Do not recurse through a batch of invalid filenames.
       Task { [weak self] in self?.next() }
@@ -403,6 +404,20 @@ struct DownloadTarget: Sendable {
     list(record.path, includeHidden: hidden || record.name.hasPrefix("."))
   }
   var browsing = false
+  var receiveDirectoryPath: String?
+  private var uploadFolder: String?
+  var loadingDirectory = false
+  var canReceiveHere: Bool {
+    !loadingDirectory && !directory.path.isEmpty && !(separator == "\\" && directory.path == "/")
+  }
+  func enqueueUploads(_ sources: [URL], to path: String) {
+    guard !occupied, pendingCount == 0, !sources.isEmpty, !path.isEmpty,
+      !(separator == "\\" && path == "/")
+    else { return }
+    uploadFolder = path
+    uploads = sources
+    next()
+  }
   var past = [String]()
   var future = [String]()
   var selected = Set<String>()
@@ -420,6 +435,7 @@ struct DownloadTarget: Sendable {
 
   func reconnect(from previous: Files, choice: Retry) {
     initial = previous.transferPath.isEmpty ? previous.initial : previous.transferPath
+    receiveDirectoryPath = previous.receiveDirectoryPath
     hidden = previous.hidden
     past = previous.past
     future = previous.future
@@ -437,10 +453,13 @@ struct DownloadTarget: Sendable {
     if recovering && (initial.isEmpty || !initial.utf8.elementsEqual(d.path.utf8)) {
       throw Failure("无法确认原目录，请重新连接并选择目录")
     }
+    loadingDirectory = false
     if busy || paused { return }
     recoveryTimeout?.cancel()
     if directory.path != d.path { selected = [] }
+    let first = directory.path.isEmpty
     directory = d
+    if first && receiveDirectoryPath == nil && canReceiveHere { receiveDirectoryPath = d.path }
     highlighted = nil
     if let reveal {
       if d.path == reveal.path && d.entries.contains(where: { $0.name == reveal.name }) {
@@ -518,6 +537,7 @@ struct DownloadTarget: Sendable {
   func action(_ a: Hbb_FileAction) { owner?.post(.with { $0.fileAction = a }) }
   func response(_ r: Hbb_FileResponse) { owner?.post(.with { $0.fileResponse = r }) }
   func list(_ path: String, includeHidden: Bool? = nil) {
+    loadingDirectory = true
     action(
       .with {
         $0.readDir.path = path
@@ -607,11 +627,13 @@ struct DownloadTarget: Sendable {
       if retryPath == nil { retryBatch = batch }
       download(downloads.removeFirst())
     } else if !uploads.isEmpty {
+      retryPath = uploadFolder
       send(uploads.removeFirst())
     }
   }
   func cancel() {
     destination = nil
+    uploadFolder = nil
     retry = .browse
     retryBatch = nil
     retryPath = nil
@@ -776,7 +798,10 @@ struct DownloadTarget: Sendable {
     case .dir(let d) where d.id == 0: try receiveDirectory(d)
     case .error(let e):
       notice = e.error
-      if e.id == 0 { reveal = nil }
+      if e.id == 0 {
+        reveal = nil
+        loadingDirectory = false
+      }
       if recovering { throw Failure(e.error) }
       if busy, e.id == job { failed(e.error) }
     case .digest(let d) where busy && d.id == job:
@@ -872,6 +897,7 @@ struct DownloadTarget: Sendable {
     retryBatch = nil
     retryPath = nil
     if downloads.isEmpty { destination = nil }
+    if uploads.isEmpty { uploadFolder = nil }
     notice =
       output.map { "已保存 · " + $0.url.lastPathComponent } ?? (upload ? "已上传" : "下载完成，可分享或存储到文件")
     stop()

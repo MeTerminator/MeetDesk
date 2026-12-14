@@ -694,3 +694,22 @@ extension ClientTests {
     XCTAssertFalse(manager.fileExists(atPath: folder.appending(path: "cancelled").path))
   }
 }
+
+extension ClientTests {
+  @MainActor func testReceiveDirectorySurvivesBrowsingAndReconnect() async throws {
+    let f = Files()
+    try f.receiveDirectory(.with { $0.path = "/inbox" })
+    f.list("/browse")
+    XCTAssertFalse(f.canReceiveHere)
+    try f.receiveDirectory(.with { $0.path = "/browse" })
+    XCTAssertTrue(f.canReceiveHere)
+    XCTAssertEqual(f.receiveDirectoryPath, "/inbox")
+    f.receiveDirectoryPath = "/chosen"
+    let again = Files()
+    again.reconnect(from: f, choice: .browse)
+    try again.receiveDirectory(.with { $0.path = "/another" })
+    XCTAssertEqual(again.receiveDirectoryPath, "/chosen")
+    again.enqueueUploads([URL.temporaryDirectory.appending(path: "one")], to: "")
+    XCTAssertEqual(again.pendingCount, 0)
+  }
+}

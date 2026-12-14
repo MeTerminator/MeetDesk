@@ -82,9 +82,16 @@ final class Layout: XCTestCase {
         $0.entryType = .file
       }
     ]
+    session.files.receiveDirectoryPath = "/test"
     try await capture("files", Browser(files: session.files))
     session.files.browsing = true
     try await capture("browse", Browser(files: session.files))
+    session.files.directory.entries.append(
+      .with {
+        $0.name = "Documents"
+        $0.entryType = .dir
+      })
+    try await capture("file-receive", Browser(files: session.files, choosing: .directory))
     let transfers = Files()
     transfers.directory = session.files.directory
     transfers.directory.entries.append(
