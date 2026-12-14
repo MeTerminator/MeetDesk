@@ -63,8 +63,15 @@ struct RemoteInput: UIViewRepresentable {
     var last = CGPoint(x: 0.5, y: 0.5)
     var contacts = [UITouch: UInt32]()
     var serial: UInt32 = 0
-    var keys = [UIKeyboardHIDUsage: Hbb_KeyEvent]()
-    private var sources = [false: Set<String>(), true: Set<String>()]
+    private var keyboard = HardwareKeyboard()
+    private var pointerFlags = [Hbb_ControlKey]()
+    private var mouseModifiers: [Hbb_ControlKey] {
+      let mapped = s?.mapping.pressed.compactMap { KeyboardState.modifierCodes[$0] } ?? []
+      return keyboard.mouseModifiers(forwardKeys ? pointerFlags + mapped : mapped)
+    }
+    private var buttons = PointerButtons()
+    private var tapModifiers = [Hbb_ControlKey]()
+    private var startedAt: TimeInterval = 0
     private var wheel = WheelSteps()
     private var fingers = [UITouch: CGPoint]()
     private var start = CGPoint.zero, previous = CGPoint.zero
@@ -105,14 +112,14 @@ struct RemoteInput: UIViewRepresentable {
         x: min(1, max(0, (p.x - r.minX) / max(1, r.width))),
         y: min(1, max(0, (p.y - r.minY) / max(1, r.height))))
     }
-    func pointer(_ mask: Int32, _ pos: CGPoint) {
+    func pointer(_ mask: Int32, _ pos: CGPoint, modifiers snapshot: [Hbb_ControlKey]? = nil) {
       guard let s, s.acceptsInput, !watch else { return }
       last = pos
       let x = Int32(
         clamping: Int(s.screen.x) + Int((pos.x * CGFloat(max(1, s.screen.width) - 1)).rounded()))
       let y = Int32(
         clamping: Int(s.screen.y) + Int((pos.y * CGFloat(max(1, s.screen.height) - 1)).rounded()))
-      let modifiers = s.mapping.pressed.sorted().compactMap { KeyboardState.modifierCodes[$0] }
+      let modifiers = snapshot ?? mouseModifiers
       s.post(
         .with {
           $0.mouseEvent.mask = mask
@@ -121,17 +128,20 @@ struct RemoteInput: UIViewRepresentable {
           $0.mouseEvent.modifiers = modifiers
         })
     }
-    var buttonHeld: Bool { sources.values.contains { !$0.isEmpty } }
-    func button(_ right: Bool, down: Bool, source: String) {
-      guard let s, s.acceptsInput, !watch else { return }
-      let before = sources[right]?.isEmpty == false
-      if down { sources[right, default: []].insert(source) } else { sources[right]?.remove(source) }
-      let after = sources[right]?.isEmpty == false
-      if before != after { pointer((right ? 16 : 8) + (after ? 1 : 2), last) }
+    var buttonHeld: Bool { buttons.held }
+    private func updateButtons(_ source: String, mask: Int, modifiers: [Hbb_ControlKey]? = nil) {
+      guard mask == 0 || (s?.acceptsInput == true && !watch) else { return }
+      for event in buttons.update(source, mask: mask) {
+        pointer(event, last, modifiers: modifiers)
+      }
     }
-    func click(_ right: Bool) {
-      button(right, down: true, source: "click")
-      button(right, down: false, source: "click")
+    func button(_ right: Bool, down: Bool, source: String) {
+      let bit = right ? 2 : 1
+      updateButtons(source + String(bit), mask: down ? bit : 0)
+    }
+    func click(_ right: Bool, modifiers: [Hbb_ControlKey]? = nil) {
+      updateButtons("click", mask: right ? 2 : 1, modifiers: modifiers)
+      updateButtons("click", mask: 0, modifiers: modifiers)
     }
     func movePointer(_ delta: CGPoint) {
       let r = rect
@@ -141,12 +151,13 @@ struct RemoteInput: UIViewRepresentable {
           x: max(0, min(1, last.x + delta.x / max(1, r.width))),
           y: max(0, min(1, last.y + delta.y / max(1, r.height)))))
     }
-    func scroll(_ delta: CGPoint) {
+    func scroll(_ delta: CGPoint, source: WheelSteps.Source = .touch) {
       guard let s, s.acceptsInput, !watch,
         let (mask, x, y) = wheel.consume(
-          delta, windows: s.peer.platform.lowercased().contains("windows"))
+          delta, windows: s.peer.platform.lowercased().contains("windows"), source: source,
+          modifiers: mouseModifiers)
       else { return }
-      let modifiers = s.mapping.pressed.sorted().compactMap { KeyboardState.modifierCodes[$0] }
+      let modifiers = mouseModifiers
       s.post(
         .with {
           $0.mouseEvent.mask = mask
@@ -182,6 +193,8 @@ struct RemoteInput: UIViewRepresentable {
       return true
     }
     @objc func hover(_ g: UIHoverGestureRecognizer) {
+      pointerFlags = g.modifierFlags.remoteKeys
+      defer { pointerFlags = [] }
       hoverPoint = g.state == .ended ? nil : g.location(in: self)
       if !watch && !small && !multitouch, let point = hoverPoint, rect.contains(point) {
         pointer(0, normalize(point))
@@ -200,16 +213,20 @@ struct RemoteInput: UIViewRepresentable {
           transform(.zero, delta)
         }
       } else {
-        main.scroll(delta)
+        main.pointerFlags = g.modifierFlags.remoteKeys
+        main.scroll(delta, source: .hardware)
+        main.pointerFlags = []
       }
     }
     private var source: String { small ? "mini" : "canvas" }
-    func begin(_ point: CGPoint, mouse: Bool = false, right: Bool = false) {
+    func begin(_ point: CGPoint, mouse: Bool = false, mask: Int = 1, timestamp: TimeInterval = 0) {
+      startedAt = timestamp
       previous = point
       start = point
       moved = false
       consumed = false
       indirect = mouse
+      second = false
       if watch { return }
       heldStroke = main.buttonHeld && !mouse
       relative = (trackpad && !mouse) || heldStroke
@@ -219,7 +236,7 @@ struct RemoteInput: UIViewRepresentable {
       }
       if mouse {
         pointer(0, normalize(point))
-        button(right, down: true, source: source)
+        updateButtons(source, mask: mask == 0 ? 1 : mask)
         return
       }
       let pending = tapTask != nil
@@ -227,7 +244,7 @@ struct RemoteInput: UIViewRepresentable {
       tapTask = nil
       second =
         pending && !heldStroke && hypot(point.x - tapLocation.x, point.y - tapLocation.y) < 60
-      if pending && !second && !heldStroke { main.click(false) }
+      if pending && !second && !heldStroke { main.click(false, modifiers: tapModifiers) }
       guard !heldStroke else { return }
       holdTask = Task { [weak self] in
         try? await Task.sleep(for: .milliseconds(500))
@@ -265,24 +282,31 @@ struct RemoteInput: UIViewRepresentable {
       }
       previous = point
     }
-    func finishStroke(_ point: CGPoint) {
+    func finishStroke(_ point: CGPoint, timestamp: TimeInterval = 0) {
       holdTask?.cancel()
       if !consumed && !watch {
+        // A queued lift can arrive before the long-press task runs.
+        if second && relative && !moved && !indirect && startedAt > 0
+          && timestamp - startedAt >= 0.5
+        {
+          hold()
+        }
         if point != previous { stroke(point) }
         if !moved && !heldStroke && !indirect {
           if !relative {
             pointer(0, normalize(point))
             click(false)
           } else if second {
-            main.click(false)
+            main.click(false, modifiers: tapModifiers)
             main.click(false)
           } else {
             tapLocation = point
+            tapModifiers = main.mouseModifiers
             tapTask = Task { [weak self] in
               try? await Task.sleep(for: .milliseconds(280))
               guard !Task.isCancelled, let self else { return }
               self.tapTask = nil
-              self.main.click(false)
+              self.main.click(false, modifiers: self.tapModifiers)
             }
           }
         }
@@ -291,6 +315,7 @@ struct RemoteInput: UIViewRepresentable {
     }
     func cancelStroke() {
       holdTask?.cancel()
+      updateButtons(source, mask: 0)
       main.button(false, down: false, source: source)
       main.button(true, down: false, source: source)
       consumed = true
@@ -328,6 +353,8 @@ struct RemoteInput: UIViewRepresentable {
       }
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+      main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
+      defer { main.pointerFlags = [] }
       interaction?()
       if multitouch && !watch {
         touch(touches, 1)
@@ -338,7 +365,7 @@ struct RemoteInput: UIViewRepresentable {
       if fingers.count == 1, fresh, let t = touches.first {
         begin(
           t.location(in: self), mouse: t.type == .indirectPointer,
-          right: event?.buttonMask.contains(.secondary) == true)
+          mask: event?.buttonMask.rawValue ?? 1, timestamp: t.timestamp)
       } else {
         cancelStroke()
         tapTask?.cancel()
@@ -347,6 +374,8 @@ struct RemoteInput: UIViewRepresentable {
       }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+      main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
+      defer { main.pointerFlags = [] }
       ongoingInteraction()
       if multitouch && !watch {
         touch(touches, 3)
@@ -355,17 +384,22 @@ struct RemoteInput: UIViewRepresentable {
       for t in touches where fingers[t] != nil { fingers[t] = t.location(in: self) }
       if fingers.count == 1, let p = fingers.values.first {
         stroke(p)
+        if indirect && !consumed && !watch, let mask = event?.buttonMask.rawValue, mask != 0 {
+          updateButtons(source, mask: mask)
+        }
       } else if fingers.count == 2 {
         pair(false)
       }
     }
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
+      main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
+      defer { main.pointerFlags = [] }
       if multitouch && !watch {
         touch(touches, 2)
         return
       }
       if fingers.count == 1, let t = touches.first, fingers[t] != nil {
-        finishStroke(t.location(in: self))
+        finishStroke(t.location(in: self), timestamp: t.timestamp)
       }
       for t in touches { fingers.removeValue(forKey: t) }
       if watch, fingers.count == 1, let p = fingers.values.first {
@@ -374,6 +408,8 @@ struct RemoteInput: UIViewRepresentable {
       }
     }
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
+      main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
+      defer { main.pointerFlags = [] }
       if multitouch && !watch {
         touch(touches, 4)
         return
@@ -387,17 +423,13 @@ struct RemoteInput: UIViewRepresentable {
       tapTask = nil
       fingers.removeAll()
       wheel = WheelSteps()
-      for right in [false, true] where sources[right]?.isEmpty == false {
-        pointer(right ? 18 : 10, last)
-      }
-      sources = [false: [], true: []]
+      for event in buttons.releaseAll() { pointer(event, last) }
       if !contacts.isEmpty, s?.streaming == true { mdTouch(7, 0, 0, 0, 0) }
       contacts.removeAll()
-      for var key in keys.values {
-        key.down = false
+      for key in keyboard.releaseAll() {
         s?.post(.with { $0.keyEvent = key })
       }
-      keys.removeAll()
+      pointerFlags = []
     }
     override func resignFirstResponder() -> Bool {
       releaseAll()
@@ -423,20 +455,6 @@ struct RemoteInput: UIViewRepresentable {
         return
       }
       guard s?.acceptsInput == true else { return }
-      let codes: [Int: Hbb_ControlKey] = [
-        40: .return, 41: .escape, 42: .backspace, 43: .tab, 44: .space, 57: .capsLock, 73: .insert,
-        70: .snapshot, 71: .scroll, 72: .pause, 83: .numLock, 84: .divide, 85: .multiply,
-        86: .subtract, 87: .add, 88: .numpadEnter,
-        89: .numpad1, 90: .numpad2, 91: .numpad3, 92: .numpad4, 93: .numpad5, 94: .numpad6,
-        95: .numpad7, 96: .numpad8, 97: .numpad9, 98: .numpad0, 99: .decimal, 101: .apps,
-        103: .equals,
-        74: .home, 75: .pageUp, 76: .delete, 77: .end, 78: .pageDown, 79: .rightArrow,
-        80: .leftArrow, 81: .downArrow, 82: .upArrow, 224: .control, 225: .shift, 226: .alt,
-        227: .meta, 228: .rcontrol, 229: .rshift, 230: .ralt, 231: .rwin,
-      ]
-      let function: [Hbb_ControlKey] = [
-        .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12,
-      ]
       for press in presses {
         guard let k = press.key else { continue }
         let n = k.keyCode.rawValue
@@ -454,30 +472,19 @@ struct RemoteInput: UIViewRepresentable {
           continue
         }
         guard forwardKeys else { continue }
-        var key = Hbb_KeyEvent()
-        if let special = codes[n] {
-          key.controlKey = special
-        } else if (58...69).contains(n) {
-          key.controlKey = function[n - 58]
-        } else if let c = k.charactersIgnoringModifiers.unicodeScalars.first {
-          key.chr = c.value
-        } else {
-          continue
+        if let key = keyboard.down(
+          n, characters: k.charactersIgnoringModifiers,
+          flags: k.modifierFlags.remoteKeys, platform: s?.peer.platform ?? "")
+        {
+          s?.post(.with { $0.keyEvent = key })
         }
-        if k.modifierFlags.contains(.command) { key.modifiers.append(.meta) }
-        if k.modifierFlags.contains(.control) { key.modifiers.append(.control) }
-        if k.modifierFlags.contains(.alternate) { key.modifiers.append(.alt) }
-        if k.modifierFlags.contains(.shift) { key.modifiers.append(.shift) }
-        if (84...99).contains(n) { key.modifiers.append(.numLock) }
-        key.down = true
-        keys[k.keyCode] = key
-        s?.post(.with { $0.keyEvent = key })
       }
     }
     override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
       for press in presses {
-        if let k = press.key, var key = keys.removeValue(forKey: k.keyCode) {
-          key.down = false
+        if let k = press.key,
+          let key = keyboard.up(k.keyCode.rawValue, flags: k.modifierFlags.remoteKeys)
+        {
           s?.post(.with { $0.keyEvent = key })
         }
       }
@@ -528,7 +535,7 @@ struct RemoteInput: UIViewRepresentable {
       if scroll == 0 {
         surface.button(key == "右键", down: down, source: "mapped")
       } else {
-        surface.scroll(CGPoint(x: 0, y: CGFloat(scroll) * 24))
+        surface.scroll(CGPoint(x: 0, y: CGFloat(scroll) * 24), source: .mapped)
       }
       return
     }
@@ -723,5 +730,17 @@ struct GamepadSettings: View {
         }
         Button("取消", role: .cancel) {}
       }
+  }
+}
+
+extension UIKeyModifierFlags {
+  fileprivate var remoteKeys: [Hbb_ControlKey] {
+    var keys = [Hbb_ControlKey]()
+    if contains(.command) { keys.append(.meta) }
+    if contains(.control) { keys.append(.control) }
+    if contains(.alternate) { keys.append(.alt) }
+    if contains(.shift) { keys.append(.shift) }
+    if contains(.alphaShift) { keys.append(.capsLock) }
+    return keys
   }
 }

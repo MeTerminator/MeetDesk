@@ -970,3 +970,79 @@ extension ClientTests {
     XCTAssertEqual(tunnel.bound, 0)
   }
 }
+
+extension ClientTests {
+  func testPhysicalModifiersTrackCurrentSidesAndPointerState() {
+    var keyboard = HardwareKeyboard()
+    func press(_ usage: Int, _ text: String = "", _ flags: [Hbb_ControlKey] = []) -> Hbb_KeyEvent? {
+      keyboard.down(usage, characters: text, flags: flags, platform: "Windows")
+    }
+    XCTAssertEqual(press(228, "", [.control])?.modifiers, [.rcontrol])
+    XCTAssertEqual(press(225)?.modifiers, [.rcontrol, .shift])
+    XCTAssertEqual(keyboard.mouseModifiers([.control, .meta, .meta]), [.control, .shift, .meta])
+    XCTAssertEqual(press(4, "a")?.modifiers, [.rcontrol, .shift])
+    XCTAssertEqual(keyboard.up(225, flags: [])?.modifiers, [.rcontrol])
+    let repeated = press(4, "A")
+    XCTAssertEqual(repeated?.chr, 97)
+    XCTAssertEqual(repeated?.modifiers, [.rcontrol])
+    XCTAssertEqual(press(224)?.modifiers, [.control, .rcontrol])
+    XCTAssertEqual(keyboard.up(228, flags: [.control])?.modifiers, [.control])
+    XCTAssertEqual(keyboard.up(224, flags: [])?.modifiers, [])
+    XCTAssertEqual(keyboard.up(4, flags: [])?.modifiers, [])
+    XCTAssertTrue(keyboard.mouseModifiers([]).isEmpty)
+    XCTAssertEqual(press(133)?.controlKey, .separator)
+    XCTAssertEqual(press(133)?.modifiers, [.numLock])
+    XCTAssertEqual(press(5, "b", [.capsLock])?.modifiers, [.capsLock])
+    XCTAssertEqual(keyboard.releaseAll().count, 2)
+    XCTAssertTrue(keyboard.releaseAll().isEmpty)
+  }
+
+  func testPhysicalEditKeysAndSharedCharacters() {
+    var keyboard = HardwareKeyboard()
+    for platform in ["Mac OS", "macOS", "Windows", "Linux"] {
+      for (usage, letter) in [(123, 120), (124, 99), (125, 118)] {
+        let edit = keyboard.down(usage, characters: "", flags: [], platform: platform)
+        XCTAssertEqual(edit?.chr, UInt32(letter))
+        XCTAssertEqual(
+          edit?.modifiers, platform.lowercased().hasPrefix("mac") ? [.meta] : [.control])
+        XCTAssertEqual(edit?.press, true)
+        XCTAssertNil(keyboard.down(usage, characters: "", flags: [], platform: platform))
+        XCTAssertNil(keyboard.up(usage, flags: []))
+      }
+    }
+    XCTAssertNotNil(keyboard.down(49, characters: "|", flags: [], platform: "Linux"))
+    XCTAssertNil(keyboard.down(100, characters: "|", flags: [], platform: "Linux"))
+    XCTAssertNil(keyboard.up(49, flags: []))
+    XCTAssertEqual(keyboard.up(100, flags: [])?.chr, 124)
+  }
+
+  func testWheelDoesNotLeakFractionsAcrossModifiersOrSources() {
+    var wheel = WheelSteps()
+    let small = CGPoint(x: 13, y: 0)
+    XCTAssertNil(wheel.consume(small, windows: false))
+    XCTAssertNil(wheel.consume(small, windows: false, modifiers: [.control]))
+    XCTAssertNil(wheel.consume(small, windows: false, source: .hardware, modifiers: [.control]))
+    XCTAssertEqual(
+      wheel.consume(small, windows: false, source: .hardware, modifiers: [.control])?.1, 1)
+    let step = CGPoint(x: 24, y: -24)
+    XCTAssertEqual(wheel.consume(step, windows: true, source: .hardware)?.1, -120)
+    XCTAssertEqual(wheel.consume(step, windows: true, source: .hardware)?.2, -120)
+    XCTAssertEqual(wheel.consume(step, windows: true)?.1, 120)
+    XCTAssertEqual(wheel.consume(step, windows: false, source: .hardware)?.1, 1)
+  }
+}
+
+extension ClientTests {
+  func testMouseButtonMaskOverlappingSourcesAndExtraButtons() {
+    var buttons = PointerButtons()
+    XCTAssertEqual(buttons.update("physical", mask: 1 | 4 | 8 | 16), [9, 33, 65, 129])
+    XCTAssertTrue(buttons.update("virtual", mask: 1).isEmpty)
+    XCTAssertEqual(buttons.update("physical", mask: 2 | 4), [17, 66, 130])
+    XCTAssertEqual(buttons.update("physical", mask: 0), [18, 34])
+    XCTAssertTrue(buttons.held)
+    XCTAssertEqual(buttons.releaseAll(), [10])
+    XCTAssertFalse(buttons.held)
+    XCTAssertTrue(buttons.update("physical", mask: 32).isEmpty)
+    XCTAssertFalse(buttons.held)
+  }
+}
