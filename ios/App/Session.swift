@@ -115,6 +115,42 @@ struct WindowsText: Sequence, IteratorProtocol {
   var watchdog: Task<Void, Never>?
   var closed = false
   var peer = Hbb_PeerInfo()
+  var pendingDisplay: Int?
+  var displayNotice = ""
+  private var switchTimeout: Task<Void, Never>?
+  func clearDisplayRequest() {
+    switchTimeout?.cancel()
+    switchTimeout = nil
+    pendingDisplay = nil
+    displayNotice = ""
+  }
+  func displayTitle(_ i: Int) -> String {
+    guard peer.displays.indices.contains(i) else { return "暂无可用显示屏" }
+    let info = peer.displays[i]
+    var title = "显示屏 \(i+1) · \(info.width) × \(info.height)"
+    if info.meetdeskRefreshRate > 0 { title += " · \(info.meetdeskRefreshRate) Hz" }
+    if i == index { title += " · 当前" }
+    if !info.friendlyName.isEmpty { title += "\n" + info.friendlyName }
+    return title
+  }
+  func selectDisplay(_ target: Int) {
+    guard ready, !closed, mode.desktop, peer.displays.indices.contains(target) else { return }
+    if let pendingDisplay {
+      if target != pendingDisplay { displayNotice = "正在切换到显示屏 \(pendingDisplay+1)" }
+      return
+    }
+    guard target != index else { return }
+    displayNotice = ""
+    pendingDisplay = target
+    post(.with { $0.misc.switchDisplay.display = Int32(target) })
+    post(.with { $0.misc.captureDisplays.set = [Int32(target)] })
+    switchTimeout = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(5)) } catch { return }
+      guard let self, self.pendingDisplay == target else { return }
+      self.clearDisplayRequest()
+      self.displayNotice = "尚未收到切屏确认，可重新选择显示屏"
+    }
+  }
   var index = 0
   var screen = Hbb_DisplayInfo()
   var image: CGImage?
@@ -212,6 +248,8 @@ struct WindowsText: Sequence, IteratorProtocol {
   var terminal = Terminal()
   var tunnel = Tunnel()
   var mappingGrant: Grant?
+  weak var mappingParent: Session?
+  var mappingError = ""
   var mappings = [Session]()
   func removeMapping(_ child: Session) {
     child.finish()
@@ -221,6 +259,8 @@ struct WindowsText: Sequence, IteratorProtocol {
     guard mode == .tunnel, ready, !closed, mappings.count < 16, tunnel.valid, let mappingGrant
     else { return nil }
     let child = Session(account, device, .tunnel, forceRelay)
+    mappingError = ""
+    child.mappingParent = self
     child.tunnel.host = tunnel.host.trimmingCharacters(in: .whitespacesAndNewlines)
     child.tunnel.remote = tunnel.remote
     child.tunnel.local = tunnel.local
@@ -241,11 +281,16 @@ struct WindowsText: Sequence, IteratorProtocol {
   func finish(_ reason: String? = nil) {
     guard !closed else { return }
     cancelAppRequest()
+    clearDisplayRequest()
     mapping.release()
     cancelText()
     closed = true
     ready = false
     failure = reason
+    if let parent = mappingParent, !parent.closed, let reason {
+      parent.mappingError = tunnel.host + ":" + tunnel.remote + " · " + reason
+      parent.mappings.removeAll { $0 === self }
+    }
     if mode == .terminal { terminal.freeze() }
     watchdog?.cancel()
     lease?.cancel()
@@ -512,7 +557,7 @@ struct WindowsText: Sequence, IteratorProtocol {
     switch mode {
     case .files: try files.handle(msg)
     case .terminal: try terminal.handle(msg.terminalResponse)
-    case .tunnel: try await tunnel.handle(msg.portForwardChannel)
+    case .tunnel: tunnel.handle(msg.portForwardChannel)
     default:
       switch msg.union {
       case .videoFrame(let frame) where frame.display == index && !streaming:
@@ -613,6 +658,7 @@ struct WindowsText: Sequence, IteratorProtocol {
         case .audioFormat(let f): audio.configure(f)
         case .switchDisplay(let d):
           index = Int(d.display)
+          if pendingDisplay == index { clearDisplayRequest() }
           screen.x = d.x
           screen.y = d.y
           if d.hasResolutions { peer.resolutions = d.resolutions }
@@ -633,6 +679,7 @@ struct WindowsText: Sequence, IteratorProtocol {
         default: break
         }
       case .peerInfo(let info):
+        if peer.displays != info.displays { clearDisplayRequest() }
         peer.displays = info.displays
         if info.displays.indices.contains(index) { screen = info.displays[index] }
       case .clipboard(let c): try receive(c)

@@ -330,11 +330,10 @@ struct DesktopOptions: View {
         }
       }
     case "显示屏":
+      if s.peer.displays.isEmpty { Text("暂无可用显示屏") }
       ForEach(s.peer.displays.indices, id: \.self) { i in
-        let d = s.peer.displays[i]
-        row("\(i+1) · \(d.name) · \(d.width) × \(d.height)", s.index == i) {
-          s.post(.with { $0.misc.switchDisplay.display = Int32(i) })
-          s.post(.with { $0.misc.captureDisplays.set = [Int32(i)] })
+        row(s.displayTitle(i), s.index == i) {
+          s.selectDisplay(i)
           back()
         }
       }

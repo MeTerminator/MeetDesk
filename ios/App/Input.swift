@@ -10,6 +10,8 @@ struct RemoteInput: UIViewRepresentable {
   @Binding var viewport: Viewport
   let picture: CGSize
   var toolbar: () -> Void
+  var toolbarInput: (Int, Bool) -> Bool
+  var interaction: () -> Void
   func makeUIView(context: Context) -> Surface { Surface() }
   func updateUIView(_ v: Surface, context: Context) {
     v.s = session
@@ -26,6 +28,8 @@ struct RemoteInput: UIViewRepresentable {
     v.picture = picture
     v.changed = { viewport = $0 }
     v.toolbar = toolbar
+    v.toolbarInput = toolbarInput
+    v.interaction = interaction
     v.isAccessibilityElement = true
     v.accessibilityIdentifier = "remote.canvas"
     v.accessibilityLabel = watch ? "观看画面" : "远控画面"
@@ -47,6 +51,15 @@ struct RemoteInput: UIViewRepresentable {
     var viewport = Viewport(), picture = CGSize.zero
     var changed: ((Viewport) -> Void)?
     var toolbar: (() -> Void)?
+    var toolbarInput: ((Int, Bool) -> Bool)?
+    var interaction: (() -> Void)?
+    private var lastActivity: TimeInterval = 0
+    private func ongoingInteraction() {
+      let now = ProcessInfo.processInfo.systemUptime
+      guard now - lastActivity > 0.5 else { return }
+      lastActivity = now
+      interaction?()
+    }
     var last = CGPoint(x: 0.5, y: 0.5)
     var contacts = [UITouch: UInt32]()
     var serial: UInt32 = 0
@@ -175,6 +188,7 @@ struct RemoteInput: UIViewRepresentable {
       }
     }
     @objc func scrollWheel(_ g: UIPanGestureRecognizer) {
+      ongoingInteraction()
       let delta = g.translation(in: self)
       g.setTranslation(.zero, in: self)
       guard !multitouch else { return }
@@ -314,6 +328,7 @@ struct RemoteInput: UIViewRepresentable {
       }
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+      interaction?()
       if multitouch && !watch {
         touch(touches, 1)
         return
@@ -332,6 +347,7 @@ struct RemoteInput: UIViewRepresentable {
       }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+      ongoingInteraction()
       if multitouch && !watch {
         touch(touches, 3)
         return
@@ -388,6 +404,14 @@ struct RemoteInput: UIViewRepresentable {
       return super.resignFirstResponder()
     }
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+      for press in presses {
+        if let key = press.key,
+          toolbarInput?(key.keyCode.rawValue, key.modifierFlags.contains(.shift)) == true
+        {
+          return
+        }
+      }
+      interaction?()
       if watch {
         for press in presses {
           if let key = press.key,
@@ -420,7 +444,11 @@ struct RemoteInput: UIViewRepresentable {
           s?.cancelText()
           continue
         }
-        if n == 63 && k.modifierFlags.contains([.control, .shift]) {
+        if n == 63
+          && k.modifierFlags.intersection([.control, .shift, .command, .alternate]) == [
+            .control, .shift,
+          ]
+        {
           releaseAll()
           toolbar?()
           continue

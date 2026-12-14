@@ -801,3 +801,172 @@ extension ClientTests {
     XCTAssertNil(pad.profileError(" 新方案 "))
   }
 }
+
+extension ClientTests {
+  @MainActor func testFailedMappingReleasesSlot() throws {
+    let account = try Account("https://127.0.0.1", ca: nil)
+    let device = Device(
+      id: "test", name: "Fixture", platform: "windows", arch: "x64", online: true, sharing: true)
+    let parent = Session(account, device, .tunnel, false)
+    let failed = Session(account, device, .tunnel, false)
+    let sibling = Session(account, device, .tunnel, false)
+    parent.mappings = [failed, sibling]
+    failed.mappingParent = parent
+    failed.finish("远端不支持端口映射")
+    XCTAssertEqual(parent.mappings.count, 1)
+    XCTAssertTrue(parent.mappings.first === sibling)
+    XCTAssertTrue(parent.mappingError.contains("远端不支持端口映射"))
+    parent.finish()
+    XCTAssertTrue(sibling.closed)
+  }
+
+  @MainActor func testDisplaySwitchPendingAndCleanup() throws {
+    let account = try Account("https://127.0.0.1", ca: nil)
+    let device = Device(
+      id: "test", name: "Fixture", platform: "windows", arch: "x64", online: true, sharing: true)
+    let s = Session(account, device, .view, false)
+    s.peer.displays = [
+      .with {
+        $0.width = 1920
+        $0.height = 1080
+        $0.meetdeskRefreshRate = 60
+        $0.friendlyName = "Panel"
+      }, .init(),
+    ]
+    XCTAssertEqual(s.displayTitle(0), "显示屏 1 · 1920 × 1080 · 60 Hz · 当前\nPanel")
+    XCTAssertEqual(s.displayTitle(2), "暂无可用显示屏")
+    s.ready = true
+    s.selectDisplay(0)
+    XCTAssertNil(s.pendingDisplay)
+    s.selectDisplay(1)
+    XCTAssertEqual(s.pendingDisplay, 1)
+    s.selectDisplay(0)
+    XCTAssertEqual(s.pendingDisplay, 1)
+    XCTAssertFalse(s.displayNotice.isEmpty)
+    s.finish()
+    XCTAssertNil(s.pendingDisplay)
+    XCTAssertTrue(s.displayNotice.isEmpty)
+  }
+
+  func testToolbarOrderFocusAndCompactTitles() {
+    XCTAssertNil(DesktopAction.adjacentDisplay(0, count: 1, next: true))
+    XCTAssertNil(DesktopAction.adjacentDisplay(-1, count: 2, next: true))
+    XCTAssertEqual(DesktopAction.adjacentDisplay(2, count: 3, next: true), 0)
+    XCTAssertEqual(DesktopAction.adjacentDisplay(0, count: 3, next: false), 2)
+    let portrait = DesktopAction.items(
+      control: true, android: false, terminal: true, tunnel: false, landscape: false)
+    XCTAssertEqual(portrait, [.pointer, .windows, .desktop, .keyboard, .terminal, .controls])
+    let side = DesktopAction.items(
+      control: true, android: false, terminal: true, tunnel: false, landscape: true)
+    XCTAssertEqual(side, Array(portrait.reversed()))
+    XCTAssertEqual(DesktopAction.controls.move(1, in: side), .terminal)
+    XCTAssertEqual(DesktopAction.controls.move(-1, in: side), .pointer)
+    XCTAssertEqual(
+      DesktopAction.items(
+        control: false, android: false, terminal: false, tunnel: false, landscape: true),
+      [.controls])
+    XCTAssertEqual(
+      DesktopAction.items(
+        control: true, android: true, terminal: false, tunnel: false, landscape: false),
+      [.pointer, .back, .keyboard, .controls])
+    XCTAssertEqual(
+      DesktopAction.pointer.label(short: false, trackpad: false, nativeTouch: true), "多点触控")
+    XCTAssertEqual(
+      DesktopAction.windows.label(short: true, trackpad: false, nativeTouch: false), "窗口")
+  }
+
+  func testTunnelCreditLimits() {
+    var window = TunnelWindow()
+    XCTAssertEqual(window.readLimit, 0)
+    XCTAssertFalse(window.accept(1))
+    window.open(0)
+    XCTAssertEqual(window.credit, 65536)
+    window.advance(1)
+    window.open(.max)
+    XCTAssertEqual(window.credit, 65536 - 64)
+    window.advance(32768)
+    window.advance(32703)
+    XCTAssertEqual(window.readLimit, 0)
+    window.grant(63)
+    XCTAssertEqual(window.readLimit, 64)
+    window.grant(.max)
+    XCTAssertEqual(window.credit, 262144)
+    XCTAssertFalse(window.accept(0))
+    XCTAssertFalse(window.accept(65537))
+    for _ in 0..<4 { XCTAssertTrue(window.accept(65536)) }
+    XCTAssertFalse(window.accept(1))
+    XCTAssertNil(window.written(65536))
+    XCTAssertEqual(window.written(65536), 131072)
+    XCTAssertTrue(window.accept(1))
+    XCTAssertEqual(window.remaining, 131072 - 64)
+  }
+
+  @MainActor func testTunnelIndependentLoopbackConnections() async throws {
+    let session = Session(
+      try Account("https://127.0.0.1", ca: nil),
+      Device(
+        id: "fixture", name: "test", platform: "windows", arch: "arm64", online: true, sharing: true
+      ), .tunnel, false)
+    let tunnel = Tunnel()
+    XCTAssertThrowsError(try tunnel.start(session))
+    session.peer.features.portForwardMux = true
+    try tunnel.start(session)
+    defer { tunnel.stop() }
+    func waitFor(_ condition: () -> Bool) async throws {
+      for _ in 0..<200 {
+        if condition() { return }
+        try await Task.sleep(for: .milliseconds(15))
+      }
+      throw Failure("等待本机映射超时")
+    }
+    try await waitFor { tunnel.bound > 0 }
+    let port = try XCTUnwrap(NWEndpoint.Port(rawValue: tunnel.bound))
+    var sockets = [NWConnection]()
+    defer { for socket in sockets { socket.cancel() } }
+    for id in 1...2 {
+      let local = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+      sockets.append(local)
+      local.start(queue: .global())
+      try await waitFor { tunnel.channels.count == id }
+      tunnel.handle(
+        .with {
+          $0.opened.channelID = Int32(id)
+          $0.opened.success = true
+          $0.opened.window = 262144
+        })
+    }
+    let data = Data(repeating: 42, count: 65536)
+    for _ in 0..<4 {
+      tunnel.handle(
+        .with {
+          $0.data.channelID = 1
+          $0.data.data = data
+        })
+    }
+    let done = expectation(description: "Second connection drains before remote close")
+    sockets[1].receive(minimumIncompleteLength: data.count, maximumLength: data.count) {
+      payload, _, _, error in
+      XCTAssertNil(error)
+      XCTAssertEqual(payload?.count, data.count)
+      XCTAssertTrue(payload == data)
+      done.fulfill()
+    }
+    tunnel.handle(
+      .with {
+        $0.data.channelID = 2
+        $0.data.data = data
+      })
+    tunnel.handle(.with { $0.close.channelID = 2 })
+    await fulfillment(of: [done], timeout: 4)
+    try await waitFor { tunnel.channels[2] == nil }
+    XCTAssertNotNil(tunnel.channels[1])
+    tunnel.handle(
+      .with {
+        $0.data.channelID = 1
+        $0.data.data = Data(count: 65537)
+      })
+    XCTAssertTrue(tunnel.channels.isEmpty)
+    tunnel.stop()
+    XCTAssertEqual(tunnel.bound, 0)
+  }
+}

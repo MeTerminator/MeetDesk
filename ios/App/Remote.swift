@@ -220,7 +220,13 @@ struct TunnelSetup: View {
   var hide: (() -> Void)?
   var exit: () -> Void
   var mappings: [Session] { parent.mappings }
-  func add() { _ = parent.addMapping() }
+  func add() {
+    guard t.valid else {
+      parent.mappingError = "端口无效或监听失败"
+      return
+    }
+    _ = parent.addMapping()
+  }
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       ScrollView {
@@ -228,6 +234,9 @@ struct TunnelSetup: View {
           Text(
             !parent.ready ? parent.status : mappings.count >= 16 ? "最多可添加 16 个映射" : "选择远端目标后添加映射"
           ).font(.system(size: 14))
+          if !parent.mappingError.isEmpty {
+            Text(parent.mappingError).font(.footnote).foregroundStyle(.red)
+          }
           TextField("本机监听端口（0 表示自动）", text: $t.local).keyboardType(.numberPad).mdField()
           TextField("远端目标主机", text: $t.host).textInputAutocapitalization(.never)
             .autocorrectionDisabled().mdField()
@@ -235,7 +244,7 @@ struct TunnelSetup: View {
             .keyboardType(.numberPad).mdField()
           Button(action: add) {
             Text("添加映射").mdButton().shadow(color: .black.opacity(0.14), radius: 1, y: 2)
-          }.disabled(!parent.ready || !t.valid || mappings.count >= 16)
+          }.disabled(!parent.ready || mappings.count >= 16)
           ForEach(mappings) { s in
             HStack {
               VStack(alignment: .leading, spacing: 4) {
@@ -248,6 +257,7 @@ struct TunnelSetup: View {
                 } else {
                   Text(s.status)
                 }
+                if s.tunnel.bound > 0 && s.status != "已连接" { Text(s.status).foregroundStyle(.red) }
               }
               Spacer()
               Button("移除") { parent.removeMapping(s) }.foregroundStyle(Color.accentMD)
@@ -1201,14 +1211,20 @@ struct Desktop: View {
         viewport: Binding(get: { s.viewport }, set: { s.viewport = $0 }), picture: picture,
         toolbar: {
           hiddenBar = false
-          panel = true
+          barFocus = barItems.first
+          barReset += 1
+        }, toolbarInput: handleBarKey,
+        interaction: {
+          if barFocus != nil { barFocus = nil }
+          if autoHide && !hiddenBar { barReset += 1 }
         })
     }.frame(width: size.width, height: size.height).clipped()
   }
   var gestureGuide: String {
     let text: String
     if !control {
-      text = "双指张开或捏合可缩放画面。放大后，单指拖动画面即可查看其他区域。点「适应屏幕」恢复全景。\n\n键盘按 + 或 − 缩放，方向键移动视野，0 恢复全景。F6 打开操作。"
+      text =
+        "双指张开或捏合可缩放画面。放大后，单指拖动画面即可查看其他区域。点「适应屏幕」恢复全景。\n\n键盘按 + 或 − 缩放，方向键移动视野，0 恢复全景。F6 进入工具栏，Esc 返回画面。"
     } else if nativeTouch {
       text = "每个触点都会传给远端。用一根或多根手指操作，手势效果由远端应用决定。"
     } else if trackpad {
@@ -1217,7 +1233,10 @@ struct Desktop: View {
     } else {
       text = "轻点可在该位置左击，按住并移动可拖拽。\n\n双指张开或捏合可缩放画面，放大后双指同向滑动可移动视野。"
     }
-    return text + (s.peer.displays.count > 1 ? "\n\n在左侧屏幕编号上向上滑动可切到下一屏，向下滑动可切到上一屏，轻点可选择显示屏。" : "")
+    let keys = control ? "\n\n外接键盘按 Ctrl + Shift + F6 进入工具栏，方向键选择，回车执行，Esc 返回画面。" : ""
+    return text + keys
+      + (s.peer.displays.count > 1
+        ? "\n\n轻点左侧屏幕编号可选择显示屏，上滑切到下一屏，下滑切到上一屏。进入工具栏后也可按 PgUp 或 PgDn 切屏。" : "")
   }
   func key(_ code: Hbb_ControlKey) {
     s.post(
@@ -1251,7 +1270,12 @@ struct Desktop: View {
   var control: Bool { s.acceptsInput }
   var android: Bool { s.peer.platform.lowercased() == "android" }
   var mac: Bool { s.peer.platform.lowercased().contains("mac") }
-  var landscape: Bool { vertical == .compact }
+  @State var barFocus: DesktopAction?
+  @State var windowSize = CGSize.zero
+  @Environment(\.dynamicTypeSize) var typeSize
+  var landscape: Bool {
+    windowSize == .zero ? vertical == .compact : windowSize.width > windowSize.height
+  }
   var pinKey: String { "pins." + s.mode.rawValue }
   var mainKeys: [String] { ["exit", "rotate", "sound", "watch", "pip"] }
   var pinChoices: [String] {
@@ -1392,59 +1416,95 @@ struct Desktop: View {
     }
     panel = false
   }
-  func barItem(_ name: String, _ title: String, _ action: @escaping () -> Void) -> some View {
-    let blue = name == "controls"
-    let mode = name == "touch" || name == "pointer"
+  var barItems: [DesktopAction] {
+    DesktopAction.items(
+      control: control, android: android, terminal: tools.terminal != nil,
+      tunnel: tools.port != nil, landscape: landscape)
+  }
+  func handleBarKey(_ usage: Int, _ shift: Bool) -> Bool {
+    guard let focus = barFocus else { return false }
+    switch usage {
+    case 41, 63: barFocus = nil
+    case 75, 78:
+      if !shift,
+        let target = DesktopAction.adjacentDisplay(
+          s.index, count: s.peer.displays.count, next: usage == 78)
+      {
+        s.selectDisplay(target)
+      }
+    case 40, 44, 88: activate(focus)
+    case 43: barFocus = focus.move(shift ? -1 : 1, in: barItems)
+    case 79, 81: barFocus = focus.move(1, in: barItems)
+    case 80, 82: barFocus = focus.move(-1, in: barItems)
+    default: break
+    }
+    barReset += 1
+    return true
+  }
+  func activate(_ item: DesktopAction) {
+    barFocus = nil
+    barReset += 1
+    guard barItems.contains(item) else { return }
+    switch item {
+    case .pointer:
+      multi = false
+      trackpad.toggle()
+    case .back: key(.escape)
+    case .windows: shortcut(mac ? .upArrow : .tab, mac ? [.control] : [.meta])
+    case .desktop:
+      if mac {
+        key(.f11)
+      } else {
+        s.post(
+          .with {
+            $0.keyEvent.chr = 100
+            $0.keyEvent.modifiers = [.meta]
+            $0.keyEvent.press = true
+          })
+      }
+    case .keyboard: keyboard.toggle()
+    case .terminal: visible = .terminal
+    case .tunnel: visible = .tunnel
+    case .controls: panel = true
+    }
+  }
+  func barItem(_ item: DesktopAction, short: Bool) -> some View {
+    let blue = item == .controls
+    let mode = item == .pointer
+    let name = mode && !trackpad ? "touch" : item == .tunnel ? "controls" : item.rawValue
+    let title = item.label(short: short, trackpad: trackpad, nativeTouch: nativeTouch)
+    let spoken =
+      item == .windows
+      ? "展示所有窗口" : item.label(short: false, trackpad: trackpad, nativeTouch: nativeTouch)
     return Button {
-      barReset += 1
-      action()
+      activate(item)
     } label: {
-      VStack(spacing: 4) {
+      VStack(spacing: 3) {
         icon(
           "toolbar_" + name, 22, mode ? Color(hex: 0xb8d6ff) : blue ? .white : Color(hex: 0xd6e3f2))
-        Text(title).font(.system(size: 12)).lineLimit(1).minimumScaleFactor(0.68).foregroundStyle(
-          .white)
+        Text(title).font(.caption).lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(.white)
       }
       .frame(maxWidth: .infinity, maxHeight: .infinity).tile(
-        12, Color(hex: blue ? 0x305bb4 : mode ? 0x293e54 : 0x1b2838))
-    }
+        12, Color(hex: blue ? 0x305bb4 : mode ? 0x293e54 : 0x1b2838)
+      )
+      .overlay {
+        if barFocus == item {
+          RoundedRectangle(cornerRadius: 12).strokeBorder(.white, lineWidth: 2)
+        }
+      }
+    }.accessibilityLabel(spoken).accessibilityIdentifier("desktop.toolbar." + item.rawValue)
   }
   var bar: some View {
     let layout =
       landscape ? AnyLayout(VStackLayout(spacing: 4)) : AnyLayout(HStackLayout(spacing: 4))
+    let items = barItems
+    let short =
+      typeSize >= .xxLarge
+      || (landscape ? windowSize.height < 320 : windowSize.width < CGFloat(items.count * 60 + 4))
     return layout {
-      if control {
-        barItem(trackpad ? "pointer" : "touch", trackpad ? "鼠标指针" : "屏幕触控") {
-          multi = false
-          trackpad.toggle()
-        }
-        if android {
-          barItem("back", "远端返回") { key(.escape) }
-        } else {
-          barItem("windows", "展示所有窗口") {
-            shortcut(mac ? .upArrow : .tab, mac ? [.control] : [.meta])
-          }
-          barItem("desktop", "显示桌面") {
-            if mac {
-              key(.f11)
-            } else {
-              s.post(
-                .with {
-                  $0.keyEvent.chr = 100
-                  $0.keyEvent.modifiers = [.meta]
-                  $0.keyEvent.press = true
-                })
-            }
-          }
-        }
-        barItem("keyboard", "键盘") { keyboard.toggle() }
-      }
-      if tools.terminal != nil { barItem("terminal", "终端") { visible = .terminal } }
-      if tools.port != nil { barItem("controls", "端口映射") { visible = .tunnel } }
-      barItem("controls", "操作") { panel = true }
-    }.frame(width: landscape ? 78 : nil, height: landscape ? nil : 50).padding(4).background(
-      Color(hex: 0x0d1620)
-    ).buttonStyle(.plain)
+      ForEach(items, id: \.self) { item in barItem(item, short: short) }
+    }.frame(width: landscape ? 72 : nil, height: landscape ? nil : typeSize >= .xxLarge ? 64 : 52)
+      .padding(4).background(Color(hex: 0x0d1620)).buttonStyle(.plain)
   }
   @ViewBuilder func shortcutLabel(_ id: String, width: CGFloat) -> some View {
     let on = id == "sound" && !s.muted
@@ -1659,28 +1719,51 @@ struct Desktop: View {
       if shortcuts && control {
         ScreenPad(pad: s.mapping, editing: $padLayout)
       }
-      if s.peer.displays.count > 1 {
+      if !hiddenBar && !s.inPip && s.peer.displays.count > 1
+        && s.peer.displays.indices.contains(s.index)
+      {
         HStack {
+          let count = s.peer.displays.count
+          let current = s.index
+          let label = s.pendingDisplay.map { "\(current+1)→\($0+1)" } ?? "\(current+1)/\(count)"
           Menu {
             ForEach(s.peer.displays.indices, id: \.self) { i in
-              Button("显示屏 \(i+1)") { changeDisplay(i) }
+              Button(s.displayTitle(i)) {
+                barReset += 1
+                s.selectDisplay(i)
+              }
             }
           } label: {
-            Text("\(s.index+1)").frame(width: 38, height: 58).tile(12, .black.opacity(0.65))
-          }.simultaneousGesture(
-            DragGesture(minimumDistance: 16).onEnded { value in
-              changeDisplay(
-                (s.index + (value.translation.height < 0 ? 1 : s.peer.displays.count - 1))
-                  % s.peer.displays.count)
+            Text(label).font(.system(size: 13)).foregroundStyle(.white).frame(
+              minWidth: 48, minHeight: 58
+            ).tile(8, Color(hex: 0x293441).opacity(0.74))
+          }.accessibilityLabel(
+            s.pendingDisplay.map { "正在从显示屏 \(current+1) 切换到 \($0+1)" }
+              ?? "显示屏 \(current+1)，共 \(count) 个"
+          )
+          .simultaneousGesture(
+            DragGesture(minimumDistance: 28).onEnded { value in
+              barReset += 1
+              let delta = value.translation
+              guard current == s.index, count == s.peer.displays.count, abs(delta.height) >= 28,
+                abs(delta.height) > abs(delta.width),
+                let target = DesktopAction.adjacentDisplay(
+                  current, count: count, next: delta.height < 0)
+              else { return }
+              s.selectDisplay(target)
             })
           Spacer()
         }
       }
+      if !s.displayNotice.isEmpty {
+        Text(s.displayNotice).foregroundStyle(.white).padding(12).tile(10, .black.opacity(0.8))
+          .allowsHitTesting(false)
+          .task(id: s.displayNotice) {
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            s.displayNotice = ""
+          }
+      }
     }
-  }
-  func changeDisplay(_ index: Int) {
-    s.post(.with { $0.misc.switchDisplay.display = Int32(index) })
-    s.post(.with { $0.misc.captureDisplays.set = [Int32(index)] })
   }
   var screen: some View {
     GeometryReader { geo in
@@ -1721,14 +1804,14 @@ struct Desktop: View {
           if !Task.isCancelled { showCancelText = true }
         }
       }
-      .overlay(alignment: .bottom) {
-        if hiddenBar && !s.inPip {
+      .overlay(alignment: .bottomTrailing) {
+        if hiddenBar && !s.inPip && !showCancelText {
           Button {
             hiddenBar = false
             barReset += 1
           } label: {
-            Image(systemName: "chevron.up").frame(width: 64, height: 36).tile(
-              18, .black.opacity(0.65))
+            Text("工具栏").font(.system(size: 15, weight: .medium)).foregroundStyle(Color.accentMD)
+              .frame(width: 78, height: 48).tile(10)
           }
         }
       }
@@ -1745,137 +1828,148 @@ struct Desktop: View {
     VStack(spacing: 0) {
       display
       if s.mode == .control && !s.inputAllowed { Text("仅观看 · 对方已关闭远程输入").font(.caption) }
-    }.allowsHitTesting(visible == nil)
-      .accessibilityHidden(panel || visible != nil || keyboard || extra || pickShortcuts)
-      .background(
-        Color.black.ignoresSafeArea()
-      )
-      .preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(.hidden)
-      .overlay { if keyboard && control { ScreenKeyboard(session: s) { keyboard = false } } }
-      .background(VideoAnchor(pip: pip).allowsHitTesting(false))
-      .overlay {
-        if panel {
-          ZStack(alignment: landscape ? .trailing : .bottom) {
-            Color.black.opacity(0.55).ignoresSafeArea().onTapGesture { panel = false }
-            optionsPanel.environment(\.colorScheme, .light)
-          }
+    }.onGeometryChange(for: CGSize.self) {
+      $0.size
+    } action: {
+      windowSize = $0
+    }
+    .allowsHitTesting(visible == nil)
+    .accessibilityHidden(panel || visible != nil || keyboard || extra || pickShortcuts)
+    .background(
+      Color.black.ignoresSafeArea()
+    )
+    .preferredColorScheme(.dark).statusBarHidden().persistentSystemOverlays(.hidden)
+    .overlay { if keyboard && control { ScreenKeyboard(session: s) { keyboard = false } } }
+    .background(VideoAnchor(pip: pip).allowsHitTesting(false))
+    .overlay {
+      if panel {
+        ZStack(alignment: landscape ? .trailing : .bottom) {
+          Color.black.opacity(0.55).ignoresSafeArea().onTapGesture { panel = false }
+          optionsPanel.environment(\.colorScheme, .light)
         }
       }
-      .onAppear { pins = UserDefaults.standard.stringArray(forKey: pinKey) ?? mainKeys }
-      .onDisappear { pip.end() }
-      .onChange(of: control) {
-        if !control {
-          keyboard = false
-          panel = false
-        }
+    }
+    .onAppear { pins = UserDefaults.standard.stringArray(forKey: pinKey) ?? mainKeys }
+    .onDisappear { pip.end() }
+    .onChange(of: control) {
+      barFocus = nil
+      if !control {
+        keyboard = false
+        panel = false
       }
-      .background {
-        if panel && !pinEditor {
-          Button("返回远控画面") { panel = false }.keyboardShortcut(.cancelAction).opacity(0)
-            .accessibilityHidden(true)
-        }
+    }
+    .background {
+      if panel && !pinEditor {
+        Button("返回远控画面") { panel = false }.keyboardShortcut(.cancelAction).opacity(0)
+          .accessibilityHidden(true)
       }
-      .onChange(of: panel) {
-        barReset += 1
-        if panel { s.mapping.clearScreen() }
+    }
+    .onChange(of: panel) {
+      barFocus = nil
+      barReset += 1
+      if panel { s.mapping.clearScreen() }
+    }
+    .onChange(of: s.inPip) {
+      barFocus = nil
+      barReset += 1
+    }
+    .task(id: barReset) {
+      guard autoHide && !panel && barFocus == nil && !s.inPip else { return }
+      try? await Task.sleep(for: .milliseconds(5500))
+      if !Task.isCancelled { hiddenBar = true }
+    }
+    .accessibilityHidden(pinEditor)
+    .overlay {
+      if pinEditor {
+        ChoiceDialog(
+          title: "编辑快捷栏", items: pinChoices, labels: labels, initial: Set(pins),
+          save: { selected in
+            pins = pinChoices.filter { selected.contains($0) }
+            UserDefaults.standard.set(pins, forKey: pinKey)
+          }, dismiss: { pinEditor = false })
       }
-      .task(id: barReset) {
-        guard autoHide && !panel else { return }
-        try? await Task.sleep(for: .seconds(5))
-        if !Task.isCancelled { hiddenBar = true }
+    }
+    .overlay {
+      if pickShortcuts {
+        ChoiceDialog(
+          title: "屏幕快捷键", items: PadProfile.shortcuts, initial: s.mapping.screen.selected,
+          save: { selected in
+            s.mapping.clearScreen()
+            s.mapping.screen.selected = selected
+            s.mapping.saveScreen()
+            shortcuts = true
+          }, dismiss: { pickShortcuts = false })
       }
-      .accessibilityHidden(pinEditor)
-      .overlay {
-        if pinEditor {
-          ChoiceDialog(
-            title: "编辑快捷栏", items: pinChoices, labels: labels, initial: Set(pins),
-            save: { selected in
-              pins = pinChoices.filter { selected.contains($0) }
-              UserDefaults.standard.set(pins, forKey: pinKey)
-            }, dismiss: { pinEditor = false })
-        }
+    }
+    .sheet(isPresented: $padOptions) {
+      NavigationStack {
+        GamepadSettings(pad: s.mapping).toolbar { Button("完成") { padOptions = false } }
+      }.preferredColorScheme(.light)
+    }
+    .alert("手势指南", isPresented: $guidance) {
+      Button("关闭") {}
+    } message: {
+      Text(gestureGuide)
+    }
+    .alert(
+      "会话提示", isPresented: Binding(get: { !message.isEmpty }, set: { if !$0 { message = "" } })
+    ) {
+      Button("关闭") { message = "" }
+    } message: {
+      Text(message)
+    }
+    .onChange(of: s.index) { viewport = Viewport() }
+    .onChange(of: trackpad) {
+      viewport = Viewport()
+    }
+    .onChange(of: multi) {
+      viewport = Viewport()
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
+    ) { _ in
+      s.cancelText()
+      s.mapping.release()
+      s.moon?.detachControllers()
+    }
+    .onReceive(
+      NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+    ) { _ in
+      if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
+      if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in
+      if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
+    }
+    .overlay {
+      if extra {
+        DesktopOptions(s: s, root: optionRoot, toggleRelay: toggleRelay, close: { extra = false })
       }
-      .overlay {
-        if pickShortcuts {
-          ChoiceDialog(
-            title: "屏幕快捷键", items: PadProfile.shortcuts, initial: s.mapping.screen.selected,
-            save: { selected in
-              s.mapping.clearScreen()
-              s.mapping.screen.selected = selected
-              s.mapping.saveScreen()
-              shortcuts = true
-            }, dismiss: { pickShortcuts = false })
-        }
+    }
+    .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
+      s.pasteChanged()
+    }
+    .onChange(of: visible) { _, mode in
+      if mode == nil {
+        UIApplication.shared.sendAction(
+          #selector(UIResponder.resignFirstResponder),
+          to: nil, from: nil, for: nil)
       }
-      .sheet(isPresented: $padOptions) {
-        NavigationStack {
-          GamepadSettings(pad: s.mapping).toolbar { Button("完成") { padOptions = false } }
-        }.preferredColorScheme(.light)
-      }
-      .alert("手势指南", isPresented: $guidance) {
-        Button("关闭") {}
-      } message: {
-        Text(gestureGuide)
-      }
-      .alert(
-        "会话提示", isPresented: Binding(get: { !message.isEmpty }, set: { if !$0 { message = "" } })
-      ) {
-        Button("关闭") { message = "" }
-      } message: {
-        Text(message)
-      }
-      .onChange(of: s.index) { viewport = Viewport() }
-      .onChange(of: trackpad) {
-        viewport = Viewport()
-      }
-      .onChange(of: multi) {
-        viewport = Viewport()
-      }
-      .onReceive(
-        NotificationCenter.default.publisher(for: UIApplication.willResignActiveNotification)
-      ) { _ in
-        s.cancelText()
-        s.mapping.release()
-        s.moon?.detachControllers()
-      }
-      .onReceive(
-        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
-      ) { _ in
-        if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
-      }
-      .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
-        if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
-      }
-      .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidDisconnect)) { _ in
-        if s.mapping.enabled { s.mapping.attach() } else { s.moon?.attachController() }
-      }
-      .overlay {
-        if extra {
-          DesktopOptions(s: s, root: optionRoot, toggleRelay: toggleRelay, close: { extra = false })
-        }
-      }
-      .onReceive(NotificationCenter.default.publisher(for: UIPasteboard.changedNotification)) { _ in
-        s.pasteChanged()
-      }
-      .onChange(of: visible) { _, mode in
-        if mode == nil {
-          UIApplication.shared.sendAction(
-            #selector(UIResponder.resignFirstResponder),
-            to: nil, from: nil, for: nil)
-        }
-      }
-      .onChange(of: visible == .terminal || child?.mode == .files) { _, covered in
-        s.coverVideo(covered)
-      }
-      .sheet(item: $child) { tool in SessionView(session: tool) }
-      .alert("确认重新启动远端设备？", isPresented: $restart) {
-        Button("重启", role: .destructive) { s.post(.with { $0.misc.restartRemoteDevice = true }) }
-        Button("取消", role: .cancel) {}
-      }
-      .alert("确认关闭远端设备？", isPresented: $shutdown) {
-        Button("关机", role: .destructive) { s.post(.with { $0.misc.meetdeskShutdown = true }) }
-        Button("取消", role: .cancel) {}
-      }
+    }
+    .onChange(of: visible == .terminal || child?.mode == .files) { _, covered in
+      s.coverVideo(covered)
+    }
+    .sheet(item: $child) { tool in SessionView(session: tool) }
+    .alert("确认重新启动远端设备？", isPresented: $restart) {
+      Button("重启", role: .destructive) { s.post(.with { $0.misc.restartRemoteDevice = true }) }
+      Button("取消", role: .cancel) {}
+    }
+    .alert("确认关闭远端设备？", isPresented: $shutdown) {
+      Button("关机", role: .destructive) { s.post(.with { $0.misc.meetdeskShutdown = true }) }
+      Button("取消", role: .cancel) {}
+    }
   }
   @ViewBuilder var settings: some View {
     Button("会话设置与网络状态") {
@@ -1905,10 +1999,7 @@ struct Desktop: View {
     }
     Menu("显示器") {
       ForEach(s.peer.displays.indices, id: \.self) { i in
-        Button("显示器 \(i+1)") {
-          s.post(.with { $0.misc.switchDisplay.display = Int32(i) })
-          s.post(.with { $0.misc.captureDisplays.set = [Int32(i)] })
-        }
+        Button(s.displayTitle(i)) { s.selectDisplay(i) }
       }
     }
     if s.mode == .control {

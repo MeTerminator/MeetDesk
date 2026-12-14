@@ -188,7 +188,7 @@ def relay(read, send):
         m.Message(
             login_response=m.LoginResponse(
                 peer_info=m.PeerInfo(
-                    platform="Android", displays=[m.DisplayInfo(width=128, height=96)]
+                    platform="Android", features=m.Features(port_forward_mux=True), displays=[m.DisplayInfo(width=128, height=96)]
                 )
             )
         )

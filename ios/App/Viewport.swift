@@ -131,3 +131,45 @@ struct VirtualMouse: View {
     }
   }
 }
+
+enum DesktopAction: String, Hashable {
+  case pointer, back, windows, desktop, keyboard, terminal, tunnel, controls
+  static func adjacentDisplay(_ index: Int, count: Int, next: Bool) -> Int? {
+    guard count > 1, (0..<count).contains(index) else { return nil }
+    return next ? (index + 1) % count : (index == 0 ? count - 1 : index - 1)
+  }
+  static func items(control: Bool, android: Bool, terminal: Bool, tunnel: Bool, landscape: Bool)
+    -> [Self]
+  {
+    var items: [Self] = []
+    if control {
+      items.append(.pointer)
+      items += android ? [.back] : [.windows, .desktop]
+      items.append(.keyboard)
+    }
+    if terminal { items.append(.terminal) }
+    if tunnel { items.append(.tunnel) }
+    items.append(.controls)
+    return landscape ? Array(items.reversed()) : items
+  }
+  func label(short: Bool, trackpad: Bool, nativeTouch: Bool) -> String {
+    switch self {
+    case .pointer:
+      if nativeTouch { return short ? "多点" : "多点触控" }
+      if trackpad { return short ? "指针" : "鼠标指针" }
+      return short ? "触控" : "屏幕触控"
+    case .back: return short ? "返回" : "远端返回"
+    case .windows: return short ? "窗口" : "窗口总览"
+    case .desktop: return short ? "桌面" : "显示桌面"
+    case .keyboard: return "键盘"
+    case .terminal: return "终端"
+    case .tunnel: return short ? "映射" : "端口映射"
+    case .controls: return "操作"
+    }
+  }
+  func move(_ step: Int, in items: [Self]) -> Self? {
+    guard !items.isEmpty else { return nil }
+    let index = items.firstIndex(of: self) ?? 0
+    return items[(index + items.count + step % items.count) % items.count]
+  }
+}
