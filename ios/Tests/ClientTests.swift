@@ -982,6 +982,54 @@ extension ClientTests {
     menu.timeout()
     XCTAssertEqual(menu.state, .failed("主机未返回应用目录，请重试"))
   }
+  func testTerminalExtraKeySequences() {
+    XCTAssertEqual(TerminalKeys.extra.count, 18)
+    XCTAssertEqual(
+      TerminalKeys.extra.prefix(2).compactMap { TerminalKeys.cursors[$0] }, ["H", "F"])
+    let expected = [
+      "[5~", "[6~", "[2~", "[3~", "OP", "OQ", "OR", "OS", "[15~", "[17~", "[18~",
+      "[19~", "[20~", "[21~", "[23~", "[24~",
+    ]
+    XCTAssertEqual(
+      TerminalKeys.extra.dropFirst(2).compactMap { TerminalKeys.sequences[$0] },
+      expected.map { "\u{1b}" + $0 })
+    XCTAssertEqual(TerminalKeys.sequences["Ctrl+C"], "\u{3}")
+    XCTAssertEqual(TerminalKeys.sequences["Ctrl+Z"], "\u{1a}")
+    XCTAssertNil(TerminalKeys.sequences["Ctrl+V"])
+  }
+
+  @MainActor func testTerminalIgnoresLateResizeAndClosedTab() throws {
+    let t = Terminal()
+    t.resize(1, columns: 0, lines: 1, initial: true)
+    XCTAssertEqual(t.cols, 10)
+    XCTAssertEqual(t.rows, 2)
+    try t.handle(
+      .with {
+        $0.opened.success = true
+        $0.opened.terminalID = 1
+        $0.opened.persistentSessions = [5, 8]
+      })
+    t.create()
+    XCTAssertEqual(t.selected, 9)
+    t.resize(9, columns: 999, lines: 999, initial: false)
+    t.resize(1, columns: 80, lines: 24, initial: false)
+    XCTAssertEqual(t.cols, 500)
+    XCTAssertEqual(t.rows, 300)
+    try t.handle(.with { $0.closed.terminalID = 9 })
+    t.create()
+    XCTAssertEqual(t.selected, 10)
+    try t.handle(.with { $0.closed.terminalID = 9 })
+    XCTAssertEqual(t.selected, 10)
+    for _ in 0..<12 { t.create() }
+    XCTAssertEqual(t.ids.count, 8)
+    let previous = t.selected
+    t.freeze()
+    t.create()
+    t.resize(previous, columns: 80, lines: 24, initial: false)
+    XCTAssertEqual(t.cols, 500)
+    XCTAssertEqual(t.selected, previous)
+  }
+
   @MainActor func testTerminalSessionStatesAndReplay() async throws {
     let t = Terminal()
     try t.handle(

@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 import XCTest
 
 @testable import MeetDesk
@@ -203,6 +204,65 @@ final class Layout: XCTestCase {
     session.status = "选择远端目标后添加映射"
     try await capture("tunnel", TunnelSetup(t: session.tunnel, parent: session, hide: {}, exit: {}))
     session.finish()
+  }
+  @Observable final class Panel {
+    var size = CGSize(width: 350, height: 540)
+  }
+  @MainActor func testTerminalSidebarKeepsWebViewAndOutput() async throws {
+    struct Host: View {
+      let panel: Panel
+      let terminal: Terminal
+      var body: some View {
+        ShellView(t: terminal, hide: {}, exit: {})
+          .frame(width: panel.size.width, height: panel.size.height)
+          .scaleEffect(panel.size.width > 420 ? 0.5 : 1)
+      }
+    }
+    XCTAssertFalse(ShellView.compact(CGSize(width: 420, height: 229)))
+    XCTAssertFalse(ShellView.compact(CGSize(width: 421, height: 230)))
+    XCTAssertTrue(ShellView.compact(CGSize(width: 421, height: 229)))
+    let t = Terminal()
+    let panel = Panel()
+    let window = UIWindow(
+      windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene))
+    window.rootViewController = UIHostingController(rootView: Host(panel: panel, terminal: t))
+    window.makeKeyAndVisible()
+    defer { window.isHidden = true }
+    for _ in 0..<80 {
+      if let web = t.web, !web.isLoading, t.cols != 80 { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    let web = try XCTUnwrap(t.web)
+    XCTAssertNotEqual(t.cols, 80)
+    try t.handle(
+      .with {
+        $0.opened.terminalID = 1; $0.opened.success = true
+      })
+    try t.handle(
+      .with {
+        $0.data.terminalID = 1; $0.data.data = Data("terminal-26".utf8)
+      })
+    let normal = t.cols
+    panel.size = CGSize(width: 780, height: 190)
+    try await Task.sleep(for: .milliseconds(450))
+    XCTAssertTrue(t.web === web)
+    XCTAssertEqual(web.bounds.width, 580, accuracy: 2)
+    XCTAssertGreaterThan(t.cols, normal)
+    let photo = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
+      window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+    }
+    let attachment = XCTAttachment(image: photo)
+    attachment.name = "i-terminal-sidebar"
+    attachment.lifetime = .keepAlways
+    add(attachment)
+    t.freeze()
+    panel.size = CGSize(width: 350, height: 540)
+    try await Task.sleep(for: .milliseconds(450))
+    XCTAssertTrue(t.web === web)
+    let text = try await web.evaluateJavaScript("readableOutput(1).text")
+    XCTAssertTrue((text as? String)?.contains("terminal-26") == true)
+    let readOnly = try await web.evaluateJavaScript("active.options.disableStdin")
+    XCTAssertEqual(readOnly as? Bool, true)
   }
   func testOrderAndPresets() {
     XCTAssertEqual(

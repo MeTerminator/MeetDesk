@@ -442,158 +442,197 @@ struct ShellView: View {
       output = OutputSnapshot(title: t.title(id) + suffix, text: text)
     }
   }
-  var controls: some View {
-    HStack(spacing: 1) {
-      Menu {
-        ForEach(t.ids, id: \.self) { id in Button(t.sessionLabel(id)) { t.select(id) } }
-        Button("新建会话") {
-          if let id = (1...64).first(where: { !t.ids.contains(Int32($0)) }) { t.select(Int32(id)) }
-        }
-        .disabled(t.ids.count >= 8)
+  static func compact(_ size: CGSize) -> Bool { size.width > 420 && size.height < 230 }
+  var running: Bool { !t.frozen && t.active.contains(t.selected) }
+  var sessionName: String { t.ids.isEmpty ? "新建会话" : t.title(t.selected) }
+  func sendKey(_ key: String) {
+    guard running else { return }
+    if key == "Ctrl+V" {
+      if let text = UIPasteboard.general.string { t.paste(text, enter: false) }
+    } else {
+      t.key(key)
+    }
+  }
+  @ViewBuilder var sessions: some View {
+    ForEach(t.ids, id: \.self) { id in Button(t.sessionLabel(id)) { t.select(id) } }
+    if !t.frozen {
+      if t.ids.count < 8 { Button("新建会话") { t.create() } }
+      if running {
         Button("重命名会话") {
           title = t.title(t.selected)
           renaming = true
         }
-        .disabled(!t.active.contains(t.selected))
         Button("关闭当前会话", role: .destructive) { ending = true }
-          .disabled(!t.active.contains(t.selected))
-      } label: {
-        Text(t.ids.isEmpty ? "新建会话" : t.title(t.selected)).lineLimit(1).mdButton()
-      }
-      Button {
-        line = ""
-        editing = true
-        searching = false
-      } label: {
-        Text("输入行").mdButton()
-      }
-      .disabled(!t.active.contains(t.selected))
-      Button {
-        copyOutput()
-      } label: {
-        Text("复制输出").mdButton()
-      }
-      Menu {
-        Button("Esc") { t.input("\u{1b}") }
-        Button("Tab") { t.input("\t") }
-        Menu("更多按键") {
-          ForEach(
-            [
-              "Ctrl+A", "Ctrl+D", "Ctrl+E", "Ctrl+L", "Ctrl+R", "Ctrl+U", "Ctrl+W", "Home", "End",
-              "Page Up", "Page Down", "Delete",
-            ], id: \.self
-          ) { key in
-            Button(key) {
-              if key == "Home" || key == "End" {
-                t.cursor(key == "Home" ? "H" : "F")
-                return
-              }
-              let codes = [
-                "Page Up": "\u{1b}[5~",
-                "Page Down": "\u{1b}[6~", "Delete": "\u{1b}[3~",
-              ]
-              if let code = codes[key] {
-                t.input(code)
-              } else if let ascii = key.utf8.last {
-                t.input(String(UnicodeScalar(ascii - 64)))
-              }
-            }
-          }
-        }
-        Button("收起终端工具栏") { collapsed = true }
-        Button("搜索输出") {
-          searching.toggle()
-          editing = false
-        }
-        Button("字号") { chooseFont = true }
-        Button("清屏") { t.script("active.clear()") }
-        Button("结束进程", role: .destructive) { ending = true }
-      } label: {
-        Text("更多").mdButton()
       }
     }
   }
-  var body: some View {
-    VStack(spacing: 0) {
+  @ViewBuilder var tools: some View {
+    if !t.frozen {
+      Button("Esc") { t.key("Esc") }
+      Button("Tab") { t.key("Tab") }
+      Menu("更多按键") {
+        ForEach(TerminalKeys.extra, id: \.self) { key in Button(key) { t.key(key) } }
+        Section {
+          ForEach(TerminalKeys.controls, id: \.self) { key in Button(key) { t.key(key) } }
+        }
+      }
+    }
+    Button("字号") { chooseFont = true }
+    Button("搜索输出") {
+      searching.toggle(); editing = false
+    }
+    if !t.frozen {
+      Button("清屏") { t.script("if(active) active.clear()") }
+      Button("结束进程", role: .destructive) { ending = true }.disabled(!running)
+    }
+  }
+  func compose() {
+    line = ""
+    editing = true
+    searching = false
+  }
+  var header: some View {
+    VStack(spacing: 1) {
       HStack {
         Text("远程终端 · " + (t.owner?.device.name ?? "")).font(.system(size: 15, weight: .bold))
-        Spacer()
-        Text(t.owner?.route ?? "").font(.system(size: 14))
+          .lineLimit(1).truncationMode(.middle)
+        Spacer(minLength: 2)
+        Text(t.owner?.route ?? "").font(.system(size: 14)).fixedSize()
       }.frame(height: 22)
       if t.frozen {
         Text("上次输出只读 · " + (retryError ?? t.owner?.failure ?? "连接已结束"))
           .font(.footnote).lineLimit(3)
       } else if !t.status.isEmpty {
-        Text(t.status).font(.footnote)
+        Text(t.status).font(.footnote).lineLimit(2)
       }
-      if searching {
-        HStack {
-          TextField("搜索输出", text: $search).textInputAutocapitalization(.never)
-            .autocorrectionDisabled()
-          Button("上一个") { t.find(search, -1) }
-          Button("下一个") { t.find(search, 1) }
-        }.frame(minHeight: 44)
-      }
-      Console(terminal: t).alert("重命名终端", isPresented: $renaming) {
-        TextField("名称", text: $title)
-        Button("确定") { t.rename(title) }
-        Button("取消", role: .cancel) {}
-      }
-      if t.frozen {
-        HStack(spacing: 1) {
-          Menu {
-            ForEach(t.ids, id: \.self) { id in Button(t.sessionLabel(id)) { t.select(id) } }
-          } label: {
-            Text(t.title(t.selected)).lineLimit(1).mdButton()
-          }
-          Button(action: copyOutput) { Text("复制输出").mdButton() }
-          Button {
-            searching.toggle()
-          } label: {
-            Text("搜索输出").mdButton()
-          }
-          Button {
-            chooseFont = true
-          } label: {
-            Text("字号").mdButton()
-          }
-        }
-      } else if collapsed {
+    }
+  }
+  var disconnectLabel: String { t.resumable ? "保留会话并断开" : "断开" }
+  var reconnectLabel: String { t.resumable ? "重新连接终端" : "新建终端连接" }
+  var toolbar: some View {
+    VStack(spacing: 0) {
+      if collapsed && !t.frozen {
         Button("展开终端工具栏") { collapsed = false }.frame(height: 44)
       } else {
-        controls
         HStack(spacing: 1) {
-          ForEach(["↑", "↓", "→", "←", "Ctrl+C", "Ctrl+V", "Ctrl+Z"], id: \.self) { key in
+          Menu {
+            sessions
+          } label: {
+            Text(sessionName).lineLimit(1).mdButton()
+          }
+          if !t.frozen {
+            Button(action: compose) { Text("输入行").mdButton() }.disabled(!running)
+          }
+          Button(action: copyOutput) { Text("复制输出").mdButton() }
+          if t.frozen {
             Button {
-              let map = [
-                "Ctrl+C": "\u{3}", "Ctrl+Z": "\u{1a}",
-              ]
-              if let cursor = ["↑": "A", "↓": "B", "←": "D", "→": "C"][key] {
-                t.cursor(cursor)
-              } else if let sequence = map[key] {
-                t.input(sequence)
-              } else if let text = UIPasteboard.general.string {
-                t.paste(text, enter: false)
-              }
+              searching.toggle()
             } label: {
-              Text(key).font(.system(size: 13, weight: .medium)).minimumScaleFactor(0.7)
-                .foregroundStyle(Color.accentMD).frame(maxWidth: .infinity, minHeight: 48).tile(10)
+              Text("搜索输出").mdButton()
+            }
+            Button {
+              chooseFont = true
+            } label: {
+              Text("字号").mdButton()
+            }
+          } else {
+            Menu {
+              tools
+              Button("收起终端工具栏") { collapsed = true }
+            } label: {
+              Text("更多").mdButton()
             }
           }
+        }
+        if !t.frozen {
+          HStack(spacing: 1) {
+            ForEach(TerminalKeys.arrows, id: \.self) { key in
+              Button {
+                sendKey(key)
+              } label: {
+                Text(key).font(.system(size: 13, weight: .medium)).minimumScaleFactor(0.7)
+                  .foregroundStyle(Color.accentMD).frame(maxWidth: .infinity, minHeight: 48).tile(
+                    10)
+              }
+            }
+          }.disabled(!running)
         }
       }
       HStack(spacing: 1) {
         if t.frozen {
-          if let reconnect {
-            Button(action: reconnect) { Text(t.resumable ? "重新连接终端" : "新建终端连接").mdButton() }
-          }
+          if let reconnect { Button(action: reconnect) { Text(reconnectLabel).mdButton() } }
           Button(action: exit) { Text("关闭").mdButton() }
         } else {
           if let hide { Button(action: hide) { Text("桌面").mdButton() } }
-          Button(action: exit) { Text(t.resumable ? "保留会话并断开" : "断开").mdButton() }
+          Button(action: exit) { Text(disconnectLabel).mdButton() }
         }
       }
-    }.padding(.horizontal, 12).padding(.vertical, 8).background(.white).foregroundStyle(Color.ink)
+    }
+  }
+  var sidebar: some View {
+    VStack(spacing: 0) {
+      if collapsed {
+        Button("展开") { collapsed = false }.accessibilityLabel("展开终端工具栏").frame(
+          width: 48, height: 48)
+      } else {
+        header.foregroundStyle(Color.ink)
+        HStack(spacing: 0) {
+          if !t.frozen {
+            Button("↑") { sendKey("↑") }.accessibilityLabel("上一条命令").frame(width: 52, height: 48)
+              .disabled(!running)
+            Button("Ctrl+C") { sendKey("Ctrl+C") }.frame(width: 52, height: 48).disabled(!running)
+          }
+          Menu {
+            Menu(sessionName) { sessions }
+            if !t.frozen { Button("输入行", action: compose).disabled(!running) }
+            Button("复制输出", action: copyOutput)
+            Menu("更多") { tools }
+            if t.frozen {
+              if let reconnect { Button(reconnectLabel, action: reconnect) }
+              Button("关闭", action: exit)
+            } else {
+              ForEach(TerminalKeys.arrows, id: \.self) { key in
+                Button(key) { sendKey(key) }.disabled(!running)
+              }
+              if let hide { Button("桌面", action: hide) }
+              Button(disconnectLabel, action: exit)
+            }
+          } label: {
+            Text("操作").frame(width: 48, height: 48)
+          }.accessibilityLabel("终端操作")
+          Button("收起") { collapsed = true }.accessibilityLabel("收起终端工具栏").frame(
+            width: 48, height: 48)
+        }
+      }
+    }.font(.system(size: 14, weight: .medium)).foregroundStyle(Color.accentMD)
+      .frame(width: collapsed ? 48 : 200)
+  }
+  var body: some View {
+    GeometryReader { geo in
+      let small = Self.compact(geo.size)
+      let layout = small ? AnyLayout(HStackLayout(spacing: 0)) : AnyLayout(VStackLayout(spacing: 0))
+      layout {
+        if !small { header }
+        VStack(spacing: 0) {
+          if searching {
+            HStack {
+              TextField("搜索输出", text: $search).textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+              Button("上一个") { t.find(search, -1) }
+              Button("下一个") { t.find(search, 1) }
+              Button("关闭") { searching = false }
+            }.frame(minHeight: 44)
+          }
+          Console(terminal: t).alert("重命名会话", isPresented: $renaming) {
+            TextField("名称", text: $title)
+            Button("保存") { t.rename(title) }
+            Button("取消", role: .cancel) {}
+          }
+        }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        if small { sidebar } else { toolbar }
+      }.padding(.horizontal, small ? 0 : 12).padding(.vertical, small ? 0 : 8)
+        .onChange(of: small) { if !small { collapsed = false } }
+    }.background(.white).foregroundStyle(Color.ink)
       .buttonStyle(.plain)
       .onChange(of: t.frozen) {
         if t.frozen {
@@ -603,6 +642,9 @@ struct ShellView: View {
         }
       }
       .onChange(of: t.selected) {
+        output = nil
+        ending = false
+        renaming = false
         editing = false
         line = ""
         previous = ""
@@ -646,7 +688,7 @@ struct ShellView: View {
         }
         Button("取消", role: .cancel) {}
       }
-      .alert("结束当前会话中的终端进程？", isPresented: $ending) {
+      .alert("结束「\(sessionName)」中的终端进程？", isPresented: $ending) {
         Button("取消", role: .cancel) {}
         Button("结束", role: .destructive) { t.action(.with { $0.close.terminalID = t.selected }) }
       }

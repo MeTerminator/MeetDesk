@@ -16,10 +16,47 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
   return buffer.prefix(count)
 }
 
+enum TerminalKeys {
+  static let arrows = ["↑", "↓", "→", "←", "Ctrl+C", "Ctrl+V", "Ctrl+Z"]
+  static let cursors = ["↑": "A", "↓": "B", "→": "C", "←": "D", "Home": "H", "End": "F"]
+  static let extra =
+    ["Home", "End", "Page Up", "Page Down", "Insert", "Delete"]
+    + (1...12).map { "F\($0)" }
+  static let controls = ["Ctrl+A", "Ctrl+D", "Ctrl+E", "Ctrl+L", "Ctrl+R", "Ctrl+U", "Ctrl+W"]
+  static let sequences: [String: String] = {
+    let suffixes = [
+      "[5~", "[6~", "[2~", "[3~", "OP", "OQ", "OR", "OS",
+      "[15~", "[17~", "[18~", "[19~", "[20~", "[21~", "[23~", "[24~",
+    ]
+    var result = Dictionary(
+      uniqueKeysWithValues: zip(extra.dropFirst(2), suffixes.map { "\u{1b}" + $0 }))
+    result["Esc"] = "\u{1b}"
+    result["Tab"] = "\t"
+    for key in controls + ["Ctrl+C", "Ctrl+Z"] {
+      if let ascii = key.utf8.last { result[key] = String(UnicodeScalar(ascii - 64)) }
+    }
+    return result
+  }()
+}
+
 @MainActor @Observable final class Terminal: NSObject, WKScriptMessageHandler {
   weak var owner: Session?
   var selected: Int32 = 1
   var ids: [Int32] = [1]
+  private var nextID: Int32 = 2
+  func create() {
+    guard !frozen, ids.count < 8 else { return }
+    if nextID == .max { nextID = 1 }
+    while ids.contains(nextID) { nextID += 1 }
+    select(nextID)
+  }
+  func key(_ name: String) {
+    if let suffix = TerminalKeys.cursors[name] {
+      cursor(suffix)
+    } else if let text = TerminalKeys.sequences[name] {
+      input(text)
+    }
+  }
   var cols: UInt32 = 80
   var rows: UInt32 = 24
   var status = "正在打开终端"
@@ -102,6 +139,7 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
       id < Int32.max
     {
       selected = id
+      nextID = id + 1
       ids = [id]
     }
   }
@@ -119,6 +157,7 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
   func select(_ id: Int32) {
     guard id > 0, id < Int32.max, ids.contains(id) || (!frozen && ids.count < 8) else { return }
     selected = id
+    nextID = max(nextID, id + 1)
     openError = nil
     if !ids.contains(id) { ids.append(id) }
     script("show(\(id))")
@@ -154,23 +193,32 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
   func userContentController(
     _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
   ) {
-    guard !frozen, message.frameInfo.isMainFrame, let body = message.body as? [String: Any] else {
+    guard !frozen, message.webView === web, message.frameInfo.isMainFrame,
+      let body = message.body as? [String: Any]
+    else {
       return
     }
     if let text = body["input"] as? String, body["id"] as? Int32 == selected { input(text) }
-    if let c = body["cols"] as? UInt32, let r = body["rows"] as? UInt32 {
-      cols = c
-      rows = r
-      if body["ready"] != nil {
-        select(selected)
-      } else {
-        action(
-          .with {
-            $0.resize.terminalID = selected
-            $0.resize.cols = c
-            $0.resize.rows = r
-          })
-      }
+    if let c = body["cols"] as? UInt32, let r = body["rows"] as? UInt32,
+      let id = body["id"] as? Int32
+    {
+      resize(id, columns: c, lines: r, initial: body["ready"] as? Bool == true)
+    }
+  }
+  func resize(_ id: Int32, columns: UInt32, lines: UInt32, initial: Bool) {
+    guard !frozen, selected > 0, initial || id == selected else { return }
+    cols = max(10, min(columns, 500))
+    rows = max(2, min(lines, 300))
+    if initial {
+      script("size(\(font))")
+      select(selected)
+    } else if active.contains(id) || opening.contains(id) {
+      action(
+        .with {
+          $0.resize.terminalID = id
+          $0.resize.cols = cols
+          $0.resize.rows = rows
+        })
     }
   }
   func handle(_ r: Hbb_TerminalResponse) throws {
@@ -218,6 +266,7 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
       for id in o.persistentSessions where id > 0 && id < Int32.max && !ids.contains(id) {
         guard ids.count < 8 else { break }
         ids.append(id)
+        nextID = max(nextID, id + 1)
         opening.insert(id)
         action(
           .with {
@@ -234,7 +283,7 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
     case .closed(let c):
       guard ids.contains(c.terminalID) else { return }
       remove(c.terminalID)
-      status = "终端已关闭 · \(c.exitCode)"
+      status = "会话 \(c.terminalID) 已退出 · \(c.exitCode)"
     case .error(let e):
       status = e.message
       if active.isEmpty { openError = status }

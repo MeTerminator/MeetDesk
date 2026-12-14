@@ -3,7 +3,7 @@
 <link rel="stylesheet" href="xterm.css"><style>body{margin:4px;background:#14212b}</style>
 <script src="xterm.js"></script><body><script>
 const replaying=new WeakSet(),terms=new Map(),send=x=>webkit.messageHandlers.bridge.postMessage(x)
-let active, font=14, frozen=false
+let active, activeId=0, font=14, frozen=false, initialized=false
 function freezeSessions(){
  frozen=true
  terms.forEach(t=>{t.options.disableStdin=true;t.blur()})
@@ -17,14 +17,16 @@ function get(id){
  }
  return terms.get(id)
 }
-function fit(ready=false){
+function fit(){
  if(!active)return
  const m=active._core._renderService.dimensions.css.cell
  if(!m.width||!m.height)return
  const cols=Math.max(10,Math.floor((innerWidth-10)/m.width)),rows=Math.max(2,Math.floor((innerHeight-10)/m.height))
- active.resize(cols,rows);send(ready?{ready,cols,rows}:{cols,rows})
+ active.resize(cols,rows)
+ if(!frozen)send({id:activeId,ready:!initialized,cols,rows})
+ initialized=true
 }
-function show(id){if(active)active.element.parentElement.hidden=true;active=get(id);active.element.parentElement.hidden=false;fit();if(!frozen)active.focus()}
+function show(id){if(active)active.element.parentElement.hidden=true;activeId=id;active=get(id);active.element.parentElement.hidden=false;fit();if(!frozen)active.focus()}
 function out(id,s,replay=false){
  const term=get(id),bytes=Uint8Array.from(atob(s),c=>c.charCodeAt(0))
  if(!replay){term.write(bytes);return}
@@ -88,5 +90,5 @@ function searchBuffer(query,direction){
  }
  active.clearSelection()
 }
-onresize=()=>fit();show(1);requestAnimationFrame(()=>fit(true))
+onresize=()=>fit();show(1);requestAnimationFrame(()=>fit())
 </script>

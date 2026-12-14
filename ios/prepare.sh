@@ -19,7 +19,6 @@ fetch opus.tgz 65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1 
 fetch vpx.tgz 26fcd3db88045dee380e581862a6ef106f49b74b6396ee95c2993a260b4636aa https://codeload.github.com/webmproject/libvpx/tar.gz/refs/tags/v1.15.2 libvpx-1.15.2
 fetch xterm.jar cd465633695ab527bb95f29cbc46e597edd849ecc28240d6b29a1d3c1d927c6a https://repo.maven.apache.org/maven2/org/webjars/npm/xterm__xterm/5.5.0/xterm__xterm-5.5.0.jar terminal
 unzip -jo xterm.jar '*/lib/xterm.js' '*/css/xterm.css' '*/LICENSE' -d terminal
-cp "$root/ios/console.html" terminal/
 mkdir -p Notices
 cp libsodium-1.0.20/LICENSE Notices/libsodium.txt
 cp opus-1.5.2/COPYING Notices/Opus.txt
