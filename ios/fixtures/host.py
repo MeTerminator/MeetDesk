@@ -315,7 +315,11 @@ def relay(read, send):
         if msg.terminal_action.HasField("data"):
             pasted.append(msg.terminal_action.data.data.decode())
             if len(pasted) == 3:
-                assert pasted == ["\x1b[200~测试\r粘贴\x1b[201~", "\x1b[200~发送\x1b[201~", "\r"], repr(pasted)
+                if pasted[0] == "abc":
+                    assert pasted == ["abc", "abc", "\r"], repr(pasted)
+                    print("TERMINAL paste, recall and enter verified", flush=True)
+                else:
+                    assert pasted == ["\x1b[200~测试\r粘贴\x1b[201~", "\x1b[200~发送\x1b[201~", "\r"], repr(pasted)
                 put(m.Message(terminal_response=m.TerminalResponse(data=m.TerminalData(
                     terminal_id=1, data=b"\r\nPASTE OK"))))
         if msg.terminal_action.HasField("open"):

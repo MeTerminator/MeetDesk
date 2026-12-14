@@ -2890,6 +2890,32 @@ extension ClientTests {
     XCTAssertNil(TerminalKeys.sequences["Ctrl+V"])
   }
 
+  @MainActor func testTerminalPromptsCannotFollowSelectionAfterProcessExit() throws {
+    let session = try padSession(.terminal)
+    session.ready = true
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    session.writer = gate
+    defer { session.finish(); gate.cancel() }
+    let t = session.terminal
+    t.owner = session
+    t.ids = [1, 2]
+    t.active = [1, 2]
+    let target = t.selected
+    try t.handle(.with { $0.closed.terminalID = target })
+    XCTAssertEqual(t.selected, 2)
+    t.rename("stale", in: target)
+    XCTAssertEqual(t.title(2), "会话 2")
+    t.endProcess(target)
+    XCTAssertEqual(session.writer, gate)
+    t.rename("开发", in: 2)
+    XCTAssertEqual(t.title(2), "开发")
+    t.endProcess(2)
+    XCTAssertNotEqual(session.writer, gate)
+    t.freeze()
+    t.rename("frozen", in: 2)
+    XCTAssertEqual(t.title(2), "开发")
+  }
+
   @MainActor func testTerminalIgnoresLateResizeAndClosedTab() throws {
     let t = Terminal()
     t.resize(1, columns: 0, lines: 1, initial: true)

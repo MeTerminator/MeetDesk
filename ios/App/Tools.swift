@@ -124,7 +124,15 @@ enum TerminalKeys {
     web?.endEditing(true)
     script("freezeSessions()")
   }
-  func rename(_ name: String) {
+  func accepts(_ id: Int32) -> Bool {
+    !frozen && selected == id && active.contains(id)
+  }
+  func endProcess(_ id: Int32) {
+    guard accepts(id) else { return }
+    action(.with { $0.close.terminalID = id })
+  }
+  func rename(_ name: String, in id: Int32) {
+    guard accepts(id) else { return }
     let value = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
     titles[selected] = value.isEmpty ? nil : value
     if resumable, let pid = pids[selected], pid != 0 {
@@ -175,12 +183,13 @@ enum TerminalKeys {
         $0.open.rows = rows
       })
   }
-  func paste(_ text: String, enter: Bool) {
-    guard !frozen, active.contains(selected), text.utf16.count <= 1_048_576 else { return }
-    web?.callAsyncJavaScript(
+  @discardableResult func paste(_ text: String, enter: Bool, to id: Int32) -> Bool {
+    guard accepts(id), text.utf16.count <= 1_048_576, let web else { return false }
+    web.callAsyncJavaScript(
       "pasteText(id,text,enter)",
-      arguments: ["id": selected, "text": text, "enter": enter], in: nil, in: .page,
+      arguments: ["id": id, "text": text, "enter": enter], in: nil, in: .page,
       completionHandler: nil)
+    return true
   }
   func input(_ text: String) {
     guard !frozen, active.contains(selected) else { return }

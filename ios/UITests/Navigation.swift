@@ -395,6 +395,25 @@ final class Navigation: XCTestCase {
       XCTAssertTrue(app.buttons["桌面"].waitForExistence(timeout: 15))
       XCTAssertTrue(app.buttons["保留会话并断开"].waitForExistence(timeout: 10))
       snap("terminal")
+      tap("输入行")
+      let draft = app.descendants(matching: .any).matching(identifier: "terminal.draft").firstMatch
+      XCTAssertTrue(draft.waitForExistence(timeout: 5))
+      draft.typeText("abc")
+      XCUIDevice.shared.orientation = .landscapeLeft
+      let pasteOnly = app.buttons["仅粘贴"]
+      let rotated = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        app.frame.width > app.frame.height && pasteOnly.isHittable
+          && app.frame.contains(pasteOnly.frame) && app.frame.contains(draft.frame)
+      }, object: pasteOnly)
+      XCTAssertEqual(XCTWaiter.wait(for: [rotated], timeout: 5), .completed)
+      XCTAssertEqual(draft.value as? String, "abc")
+      snap("terminal-line-wide")
+      tap("仅粘贴")
+      XCUIDevice.shared.orientation = .portrait
+      tap("输入行")
+      tap("上一条命令")
+      XCTAssertEqual(draft.value as? String, "abc")
+      tap("发送")
       tap("桌面", 15)
       XCTAssertTrue(canvas.waitForExistence(timeout: 5))
       XCTAssertEqual(canvas.label, "远控画面")
@@ -416,12 +435,13 @@ final class Navigation: XCTestCase {
       let findOutput = app.textFields["查找终端输出"]
       XCTAssertTrue(findOutput.waitForExistence(timeout: 4))
       findOutput.tap()
+      // "Fixture terminal ready" has three matches, "PASTE OK" adds a fourth.
       findOutput.typeText("e")
-      XCTAssertTrue(app.staticTexts["1/3"].waitForExistence(timeout: 5))
+      XCTAssertTrue(app.staticTexts["1/4"].waitForExistence(timeout: 5))
       tap("上一处匹配")
-      XCTAssertTrue(app.staticTexts["3/3"].exists)
+      XCTAssertTrue(app.staticTexts["4/4"].exists)
       tap("下一处匹配")
-      XCTAssertTrue(app.staticTexts["1/3"].exists)
+      XCTAssertTrue(app.staticTexts["1/4"].exists)
       snap("terminal-output")
       tap("关闭")
       tap("重新连接终端")

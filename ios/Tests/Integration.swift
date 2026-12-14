@@ -192,8 +192,9 @@ final class Integration: XCTestCase {
             $0.data.terminalID = 1
             $0.data.data = Data("\u{1b}[?2004h".utf8)
           })
-        s.terminal.paste("测试\n粘贴", enter: false)
-        s.terminal.paste("发送", enter: true)
+        XCTAssertFalse(s.terminal.paste("stale", enter: true, to: 2))
+        XCTAssertTrue(s.terminal.paste("测试\n粘贴", enter: false, to: 1))
+        XCTAssertTrue(s.terminal.paste("发送", enter: true, to: 1))
         for _ in 0..<60 {
           let result = try await web.evaluateJavaScript("readableOutput(1).text")
           if (result as? String)?.hasSuffix("PASTE OK") == true { break }
@@ -333,7 +334,7 @@ extension Integration {
     let original = try open(42)
     defer { UserDefaults.standard.removeObject(forKey: original.selectedKey) }
     XCTAssertEqual(original.ids, Array(1...8))
-    original.rename("开发")
+    original.rename("开发", in: 1)
     let resumed = try open(42)
     XCTAssertEqual(resumed.title(1), "开发")
     resumed.freeze()

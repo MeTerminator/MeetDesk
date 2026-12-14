@@ -6,6 +6,45 @@ import XCTest
 @testable import MeetDesk
 
 final class Layout: XCTestCase {
+  @MainActor func testCompactTerminalComposer() async throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    defer { window.isHidden = true }
+    let text = "第一行\n第二行\n第三行\n第四行\n第五行"
+    for (width, height) in [(CGFloat(360), CGFloat(140)), (600, 104)] {
+      let composer = TerminalComposer(title: "测试会话", line: .constant(text),
+        previous: "previous", enabled: true, cancel: {}, submit: { _ in })
+      let scale: CGFloat = width > 400 ? 0.6 : 1
+      window.rootViewController = UIHostingController(rootView:
+        composer.frame(width: width, height: height).background(.white).clipped()
+          .scaleEffect(scale).frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea())
+      window.makeKeyAndVisible()
+      try await Task.sleep(for: .milliseconds(500))
+      func find(_ view: UIView) -> UITextView? {
+        if let editor = view as? UITextView, editor.isFirstResponder { return editor }
+        for child in view.subviews {
+          if let editor = find(child) { return editor }
+        }
+        return nil
+      }
+      let editor = try XCTUnwrap(find(window))
+      XCTAssertEqual(editor.text, text)
+      let frame = CGRect(x: window.bounds.midX - width * scale / 2,
+        y: window.bounds.midY - height * scale / 2, width: width * scale, height: height * scale)
+      let box = editor.convert(editor.bounds, to: window)
+      XCTAssertTrue(frame.insetBy(dx: -1, dy: -1).contains(box))
+      XCTAssertGreaterThanOrEqual(box.height, 19 * scale)
+      let photo = UIGraphicsImageRenderer(bounds: frame).image { _ in
+        window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+      }
+      let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+        path: "../../.build/ios")
+      if FileManager.default.isWritableFile(atPath: dir.path) {
+        try photo.pngData()?.write(to: dir.appending(path: "i-terminal-\(Int(width)).png"))
+      }
+    }
+  }
+
   @MainActor func testCompactRemoteKeyboard() async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)

@@ -473,6 +473,49 @@ struct TerminalWindow: View {
     }
   }
 }
+struct TerminalComposer: View {
+  let title: String
+  @Binding var line: String
+  let previous: String
+  let enabled: Bool
+  let cancel: () -> Void
+  let submit: (Bool) -> Void
+  @FocusState private var focused: Bool
+
+  var body: some View {
+    GeometryReader { geo in
+      let compact = geo.size.height < 240
+      let inline = geo.size.height < 120 && geo.size.width >= 480
+      let layout = inline ? AnyLayout(HStackLayout(spacing: 8))
+        : AnyLayout(VStackLayout(spacing: compact ? 4 : 12))
+      let tooLong = line.utf16.count > 1_048_576
+      VStack(spacing: compact ? 4 : 12) {
+        HStack {
+          Text("终端输入 · " + title).font(.headline).lineLimit(1).truncationMode(.middle)
+          if !previous.isEmpty {
+            Button("上一条命令") { line = previous; focused = true }.fixedSize()
+          }
+          if tooLong { Text("内容过长").foregroundStyle(.red).fixedSize() }
+        }
+        layout {
+          TextField("输入内容", text: $line, axis: .vertical)
+            .lineLimit(compact ? 1...3 : 2...8)
+            .textInputAutocapitalization(.never).autocorrectionDisabled()
+            .textFieldStyle(.roundedBorder).focused($focused)
+            .accessibilityIdentifier("terminal.draft")
+          HStack(spacing: 1) {
+            Button(action: cancel) { Text("取消").mdButton() }.keyboardShortcut(.cancelAction)
+            Button { submit(false) } label: { Text("仅粘贴").mdButton() }
+              .disabled(tooLong || !enabled)
+            Button { submit(true) } label: { Text("发送").mdButton() }
+              .disabled(tooLong || !enabled)
+          }.buttonStyle(.plain).frame(width: inline ? 200 : nil).layoutPriority(1)
+        }
+      }.padding(compact ? 6 : 16).frame(maxHeight: .infinity)
+    }.onAppear { focused = true }
+  }
+}
+
 struct ShellView: View {
   let t: Terminal
   var hide: (() -> Void)?
@@ -482,7 +525,13 @@ struct ShellView: View {
   @State var search = ""
   @State var line = ""
   @State var searching = false
-  @State var editing = false
+  private struct Target: Identifiable {
+    let id: Int32
+    let title: String
+  }
+  private var target: Target { Target(id: t.selected, title: sessionName) }
+  @State private var composer: Target?
+  @State private var prompt: Target?
   @State var title = ""
   @State var renaming = false
   @State var collapsed = false
@@ -491,10 +540,10 @@ struct ShellView: View {
   @State private var output: OutputSnapshot?
   @State private var emptyOutput = false
   @State private var chooseFont = false
-  func submit(_ enter: Bool) {
-    t.paste(line, enter: enter)
+  func submit(_ enter: Bool, to id: Int32) {
+    guard composer?.id == id, t.paste(line, enter: enter, to: id) else { return }
     previous = line
-    editing = false
+    composer = nil
   }
   func copyOutput() {
     let id = t.selected
@@ -516,7 +565,7 @@ struct ShellView: View {
   func sendKey(_ key: String) {
     guard running else { return }
     if key == "Ctrl+V" {
-      if let text = UIPasteboard.general.string { t.paste(text, enter: false) }
+      if let text = UIPasteboard.general.string { t.paste(text, enter: false, to: t.selected) }
     } else {
       t.key(key)
     }
@@ -528,9 +577,10 @@ struct ShellView: View {
       if running {
         Button("重命名会话") {
           title = t.title(t.selected)
+          prompt = target
           renaming = true
         }
-        Button("关闭当前会话", role: .destructive) { ending = true }
+        Button("关闭当前会话", role: .destructive) { prompt = target; ending = true }
       }
     }
   }
@@ -547,16 +597,16 @@ struct ShellView: View {
     }
     Button("字号") { chooseFont = true }
     Button("搜索输出") {
-      searching.toggle(); editing = false
+      searching.toggle(); composer = nil
     }
     if !t.frozen {
       Button("清屏") { t.script("if(active) active.clear()") }
-      Button("结束进程", role: .destructive) { ending = true }.disabled(!running)
+      Button("结束进程", role: .destructive) { prompt = target; ending = true }.disabled(!running)
     }
   }
   func compose() {
     line = ""
-    editing = true
+    composer = target
     searching = false
   }
   var header: some View {
@@ -691,9 +741,9 @@ struct ShellView: View {
               Button("关闭") { searching = false }
             }.frame(minHeight: 44)
           }
-          Console(terminal: t).alert("重命名会话", isPresented: $renaming) {
+          Console(terminal: t).alert("重命名会话", isPresented: $renaming, presenting: prompt) { item in
             TextField("名称", text: $title)
-            Button("保存") { t.rename(title) }
+            Button("保存") { t.rename(title, in: item.id) }
             Button("取消", role: .cancel) {}
           }
         }.frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -704,7 +754,7 @@ struct ShellView: View {
       .buttonStyle(.plain)
       .onChange(of: t.frozen) {
         if t.frozen {
-          editing = false
+          composer = nil
           ending = false
           renaming = false
         }
@@ -713,38 +763,15 @@ struct ShellView: View {
         output = nil
         ending = false
         renaming = false
-        editing = false
+        composer = nil
         line = ""
         previous = ""
       }
-      .sheet(isPresented: $editing) {
-        VStack(spacing: 12) {
-          Text("终端输入 · " + t.title(t.selected)).font(.headline)
-          TextField("输入内容", text: $line, axis: .vertical).lineLimit(2...8)
-            .textInputAutocapitalization(.never).autocorrectionDisabled().textFieldStyle(
-              .roundedBorder)
-          if !previous.isEmpty { Button("上一条命令") { line = previous } }
-          if line.utf16.count > 1_048_576 { Text("内容过长").foregroundStyle(.red) }
-          HStack(spacing: 1) {
-            Button {
-              editing = false
-            } label: {
-              Text("取消").mdButton()
-            }
-            Button {
-              submit(false)
-            } label: {
-              Text("仅粘贴").mdButton()
-            }
-            .disabled(line.utf16.count > 1_048_576)
-            Button {
-              submit(true)
-            } label: {
-              Text("发送").mdButton()
-            }
-            .disabled(line.utf16.count > 1_048_576)
-          }.buttonStyle(.plain)
-        }.padding().presentationDetents([.medium, .large]).preferredColorScheme(.light)
+      .sheet(item: $composer) { item in
+        TerminalComposer(title: item.title, line: $line, previous: previous,
+          enabled: t.accepts(item.id), cancel: { composer = nil },
+          submit: { submit($0, to: item.id) })
+          .presentationDetents([.medium, .large]).preferredColorScheme(.light)
       }
       .sheet(item: $output) { OutputPreview(snapshot: $0) }
       .alert("当前会话暂无可复制的输出", isPresented: $emptyOutput) {
@@ -756,9 +783,10 @@ struct ShellView: View {
         }
         Button("取消", role: .cancel) {}
       }
-      .alert("结束「\(sessionName)」中的终端进程？", isPresented: $ending) {
+      .alert("结束「\(prompt?.title ?? sessionName)」中的终端进程？",
+        isPresented: $ending, presenting: prompt) { item in
         Button("取消", role: .cancel) {}
-        Button("结束", role: .destructive) { t.action(.with { $0.close.terminalID = t.selected }) }
+        Button("结束", role: .destructive) { t.endProcess(item.id) }
       }
   }
 }
