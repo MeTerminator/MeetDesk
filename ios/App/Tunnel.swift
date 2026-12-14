@@ -105,24 +105,28 @@ struct TunnelWindow {
   func start(_ session: Session) throws {
     guard session.peer.features.portForwardMux else { throw Failure("远端不支持端口映射") }
     owner = session
-    guard valid, let port = NWEndpoint.Port(local) else { throw Failure("端口无效") }
+    guard valid, let number = UInt16(local), let port = NWEndpoint.Port(rawValue: number) else {
+      throw Failure("端口无效")
+    }
     let params = NWParameters.tcp
     params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: port)
     let server = try NWListener(using: params)
     listener = server
-    server.stateUpdateHandler = { [weak self] state in
+    server.stateUpdateHandler = { [weak self, weak server] state in
       Task { @MainActor in
-        guard self?.listener != nil else { return }
+        guard let self, let server, self.listener === server else { return }
         switch state {
-        case .ready: self?.bound = self?.listener?.port?.rawValue ?? 0
-        case .failed(let e): self?.owner?.finish(e.localizedDescription)
+        case .ready: self.bound = server.port?.rawValue ?? 0
+        case .failed(.posix(.EADDRINUSE)):
+          self.owner?.finish("本机端口 \(number) 已被占用，请更换端口或填 0 自动分配")
+        case .failed(let e): self.owner?.finish(e.localizedDescription)
         default: break
         }
       }
     }
-    server.newConnectionHandler = { [weak self] socket in
+    server.newConnectionHandler = { [weak self, weak server] socket in
       Task { @MainActor in
-        guard let self, self.listener != nil, self.channels.count < 32 else {
+        guard let self, let server, self.listener === server, self.channels.count < 32 else {
           socket.cancel()
           return
         }
@@ -189,6 +193,7 @@ struct TunnelWindow {
         owner?.status = o.message.isEmpty ? "无法连接目标端口" : o.message
         return
       }
+      owner?.status = "已连接"
       ch.window.open(o.window)
       pump(o.channelID)
     case .windowUpdate(let w):

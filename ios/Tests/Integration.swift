@@ -214,24 +214,63 @@ final class Integration: XCTestCase {
         XCTAssertEqual(text as? String, "Fixture terminal ready\nhello\nPASTE OK")
       case .tunnel:
         let first = try XCTUnwrap(s.addMapping())
+        s.tunnel.remote = "43808"
         let second = try XCTUnwrap(s.addMapping())
         try await wait { first.tunnel.bound > 0 && second.tunnel.bound > 0 }
         XCTAssertNotEqual(first.tunnel.bound, second.tunnel.bound)
+        let reserved = first.tunnel.bound
+        s.tunnel.local = String(reserved)
+        let conflict = try XCTUnwrap(s.addMapping())
+        try await wait { conflict.closed }
+        XCTAssertTrue(s.mappingError.contains("本机端口 \(reserved) 已被占用"), s.mappingError)
+        XCTAssertEqual(s.mappings.count, 2)
+        XCTAssertEqual(first.tunnel.bound, reserved)
         s.removeMapping(first)
         XCTAssertTrue(first.closed)
         XCTAssertEqual(s.mappings.count, 1)
+        let replacement = try XCTUnwrap(s.addMapping())
+        try await wait { replacement.closed || replacement.tunnel.bound == reserved }
+        XCTAssertEqual(replacement.tunnel.bound, reserved)
+        XCTAssertTrue(s.mappingError.isEmpty)
+        s.removeMapping(replacement)
+        XCTAssertTrue(second.ready)
+        let refused = NWConnection(
+          host: "127.0.0.1", port: try XCTUnwrap(NWEndpoint.Port(rawValue: second.tunnel.bound)), using: .tcp)
+        refused.start(queue: .global())
+        defer { refused.cancel() }
+        try await wait { second.status == "无法连接目标端口" }
+        XCTAssertTrue(second.tunnel.channels.isEmpty)
         XCTAssertTrue(second.ready)
         let socket = NWConnection(
           host: "127.0.0.1", port: NWEndpoint.Port(rawValue: second.tunnel.bound)!, using: .tcp)
         socket.start(queue: .global())
         defer { socket.cancel() }
-        let done = expectation(description: "echo")
-        socket.send(content: Data([42]), completion: .idempotent)
-        socket.receive(minimumIncompleteLength: 1, maximumLength: 1) { data, _, _, _ in
-          XCTAssertEqual(data, Data([42]))
+        // Exceed four flow-control windows, including an incomplete final frame.
+        var payload = Data()
+        for index in 0..<32 { payload.append(Data(repeating: UInt8(index), count: 32768)) }
+        payload.append(contentsOf: [0, 42, 255])
+        let expected = payload
+        let done = expectation(description: "multi-window echo")
+        socket.send(content: expected, completion: .idempotent)
+        socket.receive(minimumIncompleteLength: expected.count, maximumLength: expected.count) {
+          data, _, _, error in
+          XCTAssertNil(error)
+          XCTAssertEqual(data, expected)
           done.fulfill()
         }
-        await fulfillment(of: [done], timeout: 4)
+        await fulfillment(of: [done], timeout: 8)
+        XCTAssertEqual(second.status, "已连接")
+        XCTAssertEqual(s.mappings.count, 1)
+        let ended = expectation(description: "Disconnect closes the active client socket")
+        socket.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, eof, error in
+          XCTAssertTrue(eof || error != nil)
+          ended.fulfill()
+        }
+        s.finish()
+        await fulfillment(of: [ended], timeout: 4)
+        XCTAssertTrue(second.closed)
+        XCTAssertTrue(second.tunnel.channels.isEmpty)
+        XCTAssertEqual(second.tunnel.bound, 0)
       }
       if mode == .view {
         try await account.call("DELETE", XCTUnwrap(s.path))

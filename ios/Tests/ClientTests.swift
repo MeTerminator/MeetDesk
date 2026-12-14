@@ -3112,6 +3112,18 @@ extension ClientTests {
     XCTAssertTrue(sibling.closed)
   }
 
+  @MainActor func testCancelledMappingReleasesSlotWithoutAnError() throws {
+    let parent = try padSession(.tunnel)
+    let cancelled = try padSession(.tunnel)
+    parent.mappings = [cancelled]
+    cancelled.mappingParent = parent
+    cancelled.finish()
+    XCTAssertTrue(parent.mappings.isEmpty)
+    XCTAssertTrue(parent.mappingError.isEmpty)
+    XCTAssertFalse(parent.closed)
+    parent.finish()
+  }
+
   func testDisplayGestureAndPageKey() {
     XCTAssertEqual(DisplayGesture.resolve(CGSize(width: 8, height: -6)), .choose)
     XCTAssertNil(DisplayGesture.resolve(CGSize(width: 0, height: 27)))

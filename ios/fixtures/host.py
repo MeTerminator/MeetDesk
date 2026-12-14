@@ -338,18 +338,28 @@ def relay(read, send):
             put(m.Message(terminal_response=m.TerminalResponse(data=m.TerminalData(
                 terminal_id=tid, data=b"Fixture terminal ready\r\n"))))
         if msg.port_forward_channel.HasField("open"):
+            channel = msg.port_forward_channel.open
+            # Refuse just the first local connection, then echo the next one.
+            refused = channel.port == 43808 and channel.channel_id == 1
+            print("CHANNEL", channel.channel_id, "refused" if refused else "open", flush=True)
             put(
                 m.Message(
                     port_forward_channel=m.PortForwardChannel(
                         opened=m.PortForwardOpened(
-                            channel_id=msg.port_forward_channel.open.channel_id,
-                            success=True,
+                            channel_id=channel.channel_id,
+                            success=not refused,
+                            message="无法连接目标端口" if refused else "",
                             window=262144,
                         )
                     )
                 )
             )
         if msg.port_forward_channel.HasField("data"):
+            put(m.Message(port_forward_channel=msg.port_forward_channel))
+        if msg.port_forward_channel.HasField("window_update"):
+            # Echo is symmetric. Only replenish credit once the client has drained output.
+            update = msg.port_forward_channel.window_update
+            print("CREDIT", update.channel_id, update.add, flush=True)
             put(m.Message(port_forward_channel=msg.port_forward_channel))
 
 

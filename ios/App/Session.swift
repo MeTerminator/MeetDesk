@@ -502,8 +502,8 @@ private struct DesktopInputWrites {
     closed = true
     ready = false
     failure = reason
-    if let parent = mappingParent, !parent.closed, let reason {
-      parent.mappingError = tunnel.host + ":" + tunnel.remote + " · " + reason
+    if let parent = mappingParent, !parent.closed {
+      if let reason { parent.mappingError = tunnel.host + ":" + tunnel.remote + " · " + reason }
       parent.mappings.removeAll { $0 === self }
     }
     if mode == .terminal { terminal.freeze() }
