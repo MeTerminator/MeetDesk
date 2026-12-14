@@ -153,6 +153,42 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testManualDecoderChoicePersistsAndResetsOnlyOnChange() throws {
+    let key = "decoder-test." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
+    defer { defaults.removePersistentDomain(forName: key) }
+    for mode in [Mode.control, .view] {
+      let s = try padSession(mode)
+      defer { s.finish() }
+      s.ready = true
+      s.peer.meetdeskEmbeddedStream = true
+      s.stalledFrames = 59
+      let initial = s.video
+      s.selectDecoder(software: true, defaults: defaults)
+      XCTAssertTrue(defaults.bool(forKey: "software"))
+      XCTAssertEqual(s.options().supportedDecoding.prefer, .vp9)
+      XCTAssertEqual(s.options().supportedDecoding.abilityH264, 0)
+      XCTAssertEqual(s.stalledFrames, 0)
+      XCTAssertFalse(initial === s.video)
+      XCTAssertNil(s.streamPreparation)
+      let active = s.video
+      defaults.removeObject(forKey: "software")
+      s.selectDecoder(software: true, defaults: defaults)
+      XCTAssertTrue(defaults.bool(forKey: "software"))
+      XCTAssertTrue(active === s.video)
+      s.selectDecoder(software: false, defaults: defaults)
+      XCTAssertEqual(defaults.object(forKey: "software") as? Bool, false)
+      XCTAssertEqual(s.options().supportedDecoding.abilityH264, 1)
+      XCTAssertNotNil(s.streamPreparation)
+      let round = s.round
+      s.selectDecoder(software: false, defaults: defaults)
+      XCTAssertEqual(s.round, round)
+      s.finish()
+      s.selectDecoder(software: true, defaults: defaults)
+      XCTAssertFalse(defaults.bool(forKey: "software"))
+    }
+  }
+
   @MainActor func testStreamOfferRetryAndStaleReply() throws {
     let a = try Account("https://127.0.0.1", ca: nil)
     let d = Device(

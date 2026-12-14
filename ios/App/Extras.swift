@@ -511,10 +511,7 @@ struct DesktopOptions: View {
     case "解码方式":
       ForEach([false, true], id: \.self) { software in
         row(software ? "软件解码" : "自动选择", s.software == software) {
-          s.software = software
-          s.requestStream()
-          s.configure()
-          s.post(.with { $0.misc.refreshVideo = true })
+          s.selectDecoder(software: software)
           back()
         }
       }

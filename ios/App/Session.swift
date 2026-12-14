@@ -158,7 +158,8 @@ struct WindowsText: Sequence, IteratorProtocol {
   var screen = Hbb_DisplayInfo()
   var image: CGImage?
   var cursor: CGPoint?
-  let video = Video(), audio = AudioPlayer()
+  @ObservationIgnored private(set) var video = Video()
+  let audio = AudioPlayer()
   var muted = false
   var clipboard = false
   var autoLock = false
@@ -502,6 +503,20 @@ struct WindowsText: Sequence, IteratorProtocol {
       }
     }
   }
+  // Persist only an explicit selection. Automatic fallback is local to this session.
+  func selectDecoder(software enabled: Bool, defaults: UserDefaults = .standard) {
+    guard mode.desktop, ready, !closed, !commandOnly else { return }
+    defaults.set(enabled, forKey: "software")
+    guard software != enabled else { return }
+    software = enabled
+    stalledFrames = 0
+    video = Video()
+    if status == "已切换软件解码" { status = "已连接" }
+    requestStream()
+    configure()
+    post(.with { $0.misc.refreshVideo = true })
+  }
+
   func configure() {
     profile()
     let option = options()
@@ -646,10 +661,13 @@ struct WindowsText: Sequence, IteratorProtocol {
       case .videoFrame(let frame) where frame.display == index && !streaming:
         let start = ProcessInfo.processInfo.systemUptime
         let decoded: CGImage?
-        do { decoded = try await video.decode(frame) } catch AnnexDecoder.DecodeError.sessionLost {
+        let decoder = video
+        do { decoded = try await decoder.decode(frame) } catch AnnexDecoder.DecodeError.sessionLost {
+          guard decoder === video, !streaming, !closed else { return }
           if stalledFrames == 0 { post(.with { $0.misc.refreshVideo = true }) }
           decoded = nil
         } catch {
+          guard decoder === video, !streaming, !closed else { return }
           guard !software else { throw error }
           software = true
           status = "已切换软件解码"
@@ -657,7 +675,7 @@ struct WindowsText: Sequence, IteratorProtocol {
           post(.with { $0.misc.refreshVideo = true })
           return
         }
-        guard !streaming, !closed else { return }
+        guard decoder === video, !streaming, !closed else { return }
         let codec: String
         switch frame.union {
         case .vp8S: codec = "VP8"
