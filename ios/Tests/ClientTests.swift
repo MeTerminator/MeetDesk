@@ -2396,6 +2396,49 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testRemoteNamesPreserveDistinctUnicodeSpellings() throws {
+    let a = Hbb_FileEntry.with { $0.entryType = .file; $0.name = "\u{e9}.txt"; $0.size = 12 }
+    let b = Hbb_FileEntry.with { $0.entryType = .file; $0.name = "e\u{301}.txt"; $0.size = 12 }
+    XCTAssertEqual(a.name, b.name)
+    XCTAssertNotEqual(a.fileID, b.fileID)
+    let one = DownloadSelection(
+      entries: [a, b], selected: [a.fileID], query: b.name.uppercased(), selectedOnly: false)
+    XCTAssertEqual(one.visible.map(\.fileID), [b.fileID])
+    XCTAssertEqual(one.checked.map(\.fileID), [a.fileID])
+    XCTAssertEqual(one.bytes, 12)
+    XCTAssertEqual(one.toggleVisible(), [a.fileID, b.fileID])
+    let all = DownloadSelection(
+      entries: [a, b], selected: one.toggleVisible(), query: b.name, selectedOnly: false)
+    XCTAssertEqual(all.toggleVisible(), [a.fileID])
+
+    let files = Files()
+    let first = "/" + a.name
+    let second = "/" + b.name
+    try files.receiveDirectory(.with { $0.path = first; $0.entries = [a, b] })
+    files.selected = [a.fileID]
+    files.highlighted = a.name
+    try files.receiveDirectory(.with { $0.path = first; $0.entries = [b] })
+    XCTAssertTrue(files.selected.isEmpty)
+    XCTAssertNil(files.highlighted)
+    let serial = files.serial
+    files.removeEntry(a, at: first)
+    files.submitName("renamed", replacing: a, at: first)
+    XCTAssertEqual(files.serial, serial)
+    XCTAssertNil(files.editError(a.name, replacing: b.name))
+    files.selected = [b.fileID]
+    files.navigate(second)
+    try files.receiveDirectory(.with { $0.path = second; $0.entries = [b] })
+    XCTAssertTrue(files.selected.isEmpty)
+    XCTAssertEqual(files.browser.past.last.map { RemoteFileID($0.path) }, RemoteFileID(first))
+    XCTAssertEqual(RemoteFileID(files.browser.current.path), RemoteFileID(second))
+    files.downloads = [a]
+    let retry = Files()
+    retry.reconnect(from: files, choice: .downloads)
+    try retry.receiveDirectory(.with { $0.path = second; $0.entries = [b] })
+    XCTAssertTrue(retry.selected.isEmpty)
+    XCTAssertFalse(retry.selecting)
+  }
+
   func testDownloadSelectionKeepsFilteredItems() {
     let entries: [Hbb_FileEntry] = [
       .with {

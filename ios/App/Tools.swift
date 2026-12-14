@@ -337,7 +337,19 @@ struct Console: UIViewRepresentable {
   }
 }
 
+// Swift String equality merges canonically equivalent sequences. Remote filesystems
+// can store both, so row IDs and selections must use the spelling sent on the wire.
+struct RemoteFileID: Hashable, ExpressibleByStringLiteral, Sendable {
+  private let bytes: Data
+  init(_ value: String) { bytes = Data(value.utf8) }
+  init(stringLiteral value: String) { self.init(value) }
+}
+
 extension Hbb_FileEntry {
+  var fileID: RemoteFileID { RemoteFileID(name) }
+  func matchesName(_ term: String) -> Bool {
+    term.isEmpty || name.range(of: term, options: [.literal, .caseInsensitive]) != nil
+  }
   var isDirectory: Bool { entryType.rawValue < 4 }
   var canManage: Bool { entryType != .dirDrive }
   func metadata(path: String) -> String {
@@ -397,21 +409,21 @@ struct DownloadSelection {
   let visible: [Hbb_FileEntry]
   let checked: [Hbb_FileEntry]
   let bytes: UInt64
-  private let selected: Set<String>
+  private let selected: Set<RemoteFileID>
   private let filtered: Bool
   private var allVisible: Bool {
-    !visible.isEmpty && visible.allSatisfy { selected.contains($0.name) }
+    !visible.isEmpty && visible.allSatisfy { selected.contains($0.fileID) }
   }
-  init(entries: [Hbb_FileEntry], selected: Set<String>, query: String, selectedOnly: Bool) {
+  init(entries: [Hbb_FileEntry], selected: Set<RemoteFileID>, query: String, selectedOnly: Bool) {
     let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
     filtered = !needle.isEmpty
     let candidates = entries.filter(Self.eligible)
-    checked = candidates.filter { selected.contains($0.name) }
-    self.selected = Set(checked.map(\.name))
+    checked = candidates.filter { selected.contains($0.fileID) }
+    self.selected = Set(checked.map(\.fileID))
     visible =
       selectedOnly
       ? checked
-      : candidates.filter { needle.isEmpty || $0.name.localizedCaseInsensitiveContains(needle) }
+      : candidates.filter { $0.matchesName(needle) }
     bytes = checked.reduce(0) { total, entry in
       let (next, overflow) = total.addingReportingOverflow(entry.size)
       return overflow ? UInt64.max : next
@@ -421,8 +433,8 @@ struct DownloadSelection {
     if filtered { return allVisible ? "取消选中匹配项" : "全选匹配项" }
     return allVisible ? "取消全选" : "全选"
   }
-  func toggleVisible() -> Set<String> {
-    let names = visible.map(\.name)
+  func toggleVisible() -> Set<RemoteFileID> {
+    let names = visible.map(\.fileID)
     return allVisible ? selected.subtracting(names) : selected.union(names)
   }
 }
@@ -730,7 +742,7 @@ struct UploadVersion {
     let browsing: Bool
     let directory: Hbb_FileDirectory
     let browser: DirectoryNavigation
-    let selected: Set<String>
+    let selected: Set<RemoteFileID>
     let highlighted: String?
   }
   var historyVisit: HistoryVisit?
@@ -738,7 +750,7 @@ struct UploadVersion {
   var reveal: TransferRecord?
   var highlighted: String? {
     didSet {
-      if let oldValue, highlighted != oldValue, notice == "已定位 · " + oldValue { notice = "" }
+      if let oldValue, highlighted?.utf8.elementsEqual(oldValue.utf8) != true, notice == "已定位 · " + oldValue { notice = "" }
     }
   }
   var canLocate: Bool { !occupied && pendingCount == 0 && !loadingDirectory && restoreVisit == nil }
@@ -762,7 +774,7 @@ struct UploadVersion {
 
   var backVisitsDirectory: Bool {
     !loadingDirectory && !occupied && !browser.past.isEmpty
-      && historyVisit?.targetPath != directory.path
+      && historyVisit?.targetPath.utf8.elementsEqual(directory.path.utf8) != true
   }
 
   func returnToHistory() -> HistoryPosition? {
@@ -805,7 +817,7 @@ struct UploadVersion {
     uploads = sources
     next()
   }
-  var selected = Set<String>()
+  var selected = Set<RemoteFileID>()
   var selecting = false
   enum Retry { case browse, downloads, uploads }
   private var retry = Retry.browse
@@ -955,13 +967,13 @@ struct UploadVersion {
     recoveryTimeout?.cancel()
     d.entries.removeAll { $0.entryType != .dirDrive && Self.nameError($0.name, windows: false) != nil }
     guard confirmVisit(&d) else { return }
-    if let highlighted, !d.entries.contains(where: { $0.name == highlighted }) {
+    if let highlighted, !d.entries.contains(where: { $0.name.utf8.elementsEqual(highlighted.utf8) }) {
       self.highlighted = nil
     }
-    if directory.path != d.path {
+    if !directory.path.utf8.elementsEqual(d.path.utf8) {
       selected = []
     } else if !selected.isEmpty {
-      selected.formIntersection(d.entries.filter(DownloadSelection.eligible).map(\.name))
+      selected.formIntersection(d.entries.filter(DownloadSelection.eligible).map(\.fileID))
     }
     let first = directory.path.isEmpty
     directory = d
@@ -970,7 +982,7 @@ struct UploadVersion {
       historyVisit?.targetPath = d.path
       browser.current.query = ""
       browser.current.filterOpen = false
-      if d.entries.contains(where: { $0.name == reveal.name }) {
+      if d.entries.contains(where: { $0.name.utf8.elementsEqual(reveal.name.utf8) }) {
         highlighted = reveal.name
         notice = "已定位 · " + reveal.name
       } else {
@@ -982,10 +994,10 @@ struct UploadVersion {
     retry = .browse
     switch choice {
     case .downloads:
-      let wanted = Set(downloads.map(\.name))
+      let wanted = Set(downloads.map(\.fileID))
       downloads = []
       selected = Set(
-        d.entries.filter { DownloadSelection.eligible($0) && wanted.contains($0.name) }.map(\.name))
+        d.entries.filter { DownloadSelection.eligible($0) && wanted.contains($0.fileID) }.map(\.fileID))
       selecting = !selected.isEmpty
       notice = "已重选 \(selected.count) 项，\(wanted.count - selected.count) 项已不可用"
     case .uploads: next()
@@ -1111,8 +1123,9 @@ struct UploadVersion {
     let windows = separator == "\\"
     if let error = Self.nameError(name, windows: windows) { return error }
     if directory.entries.contains(where: {
-      $0.name != previous
-        && ($0.name == name || (windows && $0.name.caseInsensitiveCompare(name) == .orderedSame))
+      previous?.utf8.elementsEqual($0.name.utf8) != true
+        && ($0.name.utf8.elementsEqual(name.utf8)
+          || (windows && $0.name.compare(name, options: [.caseInsensitive, .literal]) == .orderedSame))
     }) {
       return "当前目录已有同名文件或文件夹"
     }
@@ -1571,7 +1584,7 @@ struct TransferRecord: Codable, Identifiable {
       of: "\\", with: "/")
     let dir = location.replacingOccurrences(of: "\\", with: "/")
     let full = dir + (dir.isEmpty || dir.hasSuffix("/") ? "" : "/") + name
-    return needle.isEmpty || full.lowercased().contains(needle.lowercased())
+    return needle.isEmpty || full.range(of: needle, options: [.literal, .caseInsensitive]) != nil
   }
   var url: URL? {
     if let bookmark {

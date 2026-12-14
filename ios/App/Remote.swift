@@ -775,7 +775,7 @@ struct Browser: View {
     query = ""
     selectedOnly = false
     choosing = purpose
-    if let path = files.receiveDirectoryPath, files.directory.path != path { go(path) }
+    if let path = files.receiveDirectoryPath, !files.directory.path.utf8.elementsEqual(path.utf8) { go(path) }
   }
   func sendFromPhone(_ purpose: Choose) {
     guard let path = files.receiveDirectoryPath else {
@@ -825,7 +825,7 @@ struct Browser: View {
     nonmutating set { files.browser.current.filterOpen = newValue }
   }
   @State var path = ""
-  var editingPath: Bool { !files.loadingDirectory && path != files.directory.path }
+  var editingPath: Bool { !files.loadingDirectory && !path.utf8.elementsEqual(files.directory.path.utf8) }
   var confirmed: Bool { !editingPath && !files.loadingDirectory && !files.directory.path.isEmpty }
   @FocusState private var searchFocused: Bool
   @FocusState private var pathFocused: Bool
@@ -907,8 +907,8 @@ struct Browser: View {
     let term = needle
     return files.directory.entries.filter {
       (choosing == nil || $0.isDirectory)
-        && (!selectedOnly || files.selected.contains($0.name))
-        && (term.isEmpty || $0.name.localizedCaseInsensitiveContains(term))
+        && (!selectedOnly || files.selected.contains($0.fileID))
+        && $0.matchesName(term)
     }
   }
   var navigation: some View {
@@ -976,7 +976,7 @@ struct Browser: View {
               Button("全选匹配项") {
                 files.selecting = true
                 files.selected.formUnion(
-                  matches.filter(DownloadSelection.eligible).map(\.name))
+                  matches.filter(DownloadSelection.eligible).map(\.fileID))
               }
               Button("取消全选") {
                 files.selected = []
@@ -1070,7 +1070,7 @@ struct Browser: View {
         Button("下载到手机") { files.download(e) }
         Button("另存为…") { saveElsewhere(e) }
         Button("多选") {
-          files.selected.insert(e.name)
+          files.selected.insert(e.fileID)
           files.selecting = true
         }
       }
@@ -1102,8 +1102,8 @@ struct Browser: View {
       ScrollViewReader { proxy in
         ScrollView {
           LazyVStack(spacing: 0) {
-            ForEach(rows, id: \.name) { e in
-              let located = files.highlighted == e.name
+            ForEach(rows, id: \.fileID) { e in
+              let located = files.highlighted?.utf8.elementsEqual(e.name.utf8) == true
               let manage = choosing == nil && e.canManage
               HStack {
                 Button {
@@ -1138,16 +1138,16 @@ struct Browser: View {
                   }.accessibilityLabel(e.name + " · 更多操作")
                 }
               }.padding(.horizontal, 10)
-                .background(files.highlighted == e.name ? Color.accentMD.opacity(0.14) : Color.clear)
-                .id(e.name)
+                .background(located ? Color.accentMD.opacity(0.14) : Color.clear)
+                .id(e.fileID)
                 .onGeometryChange(for: CGRect?.self) { geometry in
                   let frame = geometry.frame(in: .scrollView)
                   return frame.minY <= 0.5 && frame.maxY > 0.5 ? frame : nil
                 } action: { first in
-                  guard let first, folderPath == files.directory.path, !files.loadingDirectory else { return }
-                  if stored.top != e.name || !rows.indices.contains(stored.index)
-                    || rows[stored.index].name != e.name {
-                    guard let index = rows.firstIndex(where: { $0.name == e.name }) else { return }
+                  guard let first, folderPath.utf8.elementsEqual(files.directory.path.utf8), !files.loadingDirectory else { return }
+                  if stored.top?.utf8.elementsEqual(e.name.utf8) != true || !rows.indices.contains(stored.index)
+                    || !rows[stored.index].name.utf8.elementsEqual(e.name.utf8) {
+                    guard let index = rows.firstIndex(where: { $0.name.utf8.elementsEqual(e.name.utf8) }) else { return }
                     stored.top = e.name
                     stored.index = index
                   }
@@ -1158,21 +1158,21 @@ struct Browser: View {
           }
         }
         .onChange(of: files.browser.current.order) {
-          if let first = rows.first { proxy.scrollTo(first.name, anchor: .top) }
+          if let first = rows.first { proxy.scrollTo(first.fileID, anchor: .top) }
         }
-        .onChange(of: needle) {
-          if let name = files.highlighted, rows.contains(where: { $0.name == name }) {
-            proxy.scrollTo(name, anchor: .center)
-          } else if let first = rows.first { proxy.scrollTo(first.name, anchor: .top) }
+        .onChange(of: RemoteFileID(needle)) {
+          if let name = files.highlighted, rows.contains(where: { $0.name.utf8.elementsEqual(name.utf8) }) {
+            proxy.scrollTo(RemoteFileID(name), anchor: .center)
+          } else if let first = rows.first { proxy.scrollTo(first.fileID, anchor: .top) }
         }
-        .id(folderPath)
-          .onChange(of: folderPath, initial: true) {
+        .id(RemoteFileID(folderPath))
+          .onChange(of: RemoteFileID(folderPath), initial: true) {
             guard files.highlighted == nil, let name = top, !rows.isEmpty else { return }
-            let target = rows.contains(where: { $0.name == name }) ? name : rows[min(index, rows.count - 1)].name
+            let target = rows.contains(where: { $0.name.utf8.elementsEqual(name.utf8) }) ? name : rows[min(index, rows.count - 1)].name
             // SwiftUI aligns the same fractional point on the row and the viewport.
             let range = viewport.size.height - height
-            let y = target == name && range > 0 ? -clipped / range : 0
-            proxy.scrollTo(target, anchor: UnitPoint(x: 0.5, y: y))
+            let y = target.utf8.elementsEqual(name.utf8) && range > 0 ? -clipped / range : 0
+            proxy.scrollTo(RemoteFileID(target), anchor: UnitPoint(x: 0.5, y: y))
           }
           .disabled(files.occupied || !confirmed)
           .opacity(confirmed ? 1 : 0)
@@ -1191,13 +1191,13 @@ struct Browser: View {
               ).foregroundStyle(Color.muted)
             }
           }
-          .onChange(of: files.highlighted, initial: true) {
-            if let name = files.highlighted { proxy.scrollTo(name, anchor: .center) }
+          .onChange(of: files.highlighted.map { RemoteFileID($0) }, initial: true) {
+            if let name = files.highlighted { proxy.scrollTo(RemoteFileID(name), anchor: .center) }
           }
       }
     }
   }
-  var body: some View {
+  private var browserPage: some View {
     VStack(alignment: .leading, spacing: 6) {
       if !compactSearch && !compactPath {
         HStack {
@@ -1304,13 +1304,13 @@ struct Browser: View {
       } message: {
         Text("退出后，当前传输会中断，等待中的文件也会移出队列。")
       }
-      .onChange(of: files.highlighted) {
+      .onChange(of: files.highlighted.map { RemoteFileID($0) }) {
         if files.highlighted != nil { selectedOnly = false }
       }
       .onChange(of: files.selected.isEmpty) {
         if files.selected.isEmpty { selectedOnly = false }
       }
-      .onChange(of: files.directory.path, initial: true) {
+      .onChange(of: RemoteFileID(files.directory.path), initial: true) {
         selectedOnly = false
         path = files.directory.path
       }
@@ -1328,6 +1328,9 @@ struct Browser: View {
           records = false
         }
       }
+  }
+  var body: some View {
+    browserPage
       .photosPicker(
         isPresented: $pickMedia, selection: $media, maxSelectionCount: nil,
         selectionBehavior: .ordered, matching: .any(of: [.images, .videos])
@@ -1365,7 +1368,7 @@ struct Browser: View {
         TransferQueue(files: files, history: historyRestore?.fromQueue == true,
           sent: historyRestore?.fromQueue == true, restored: historyRestore)
       }
-      .onChange(of: files.directory.path) { details = false }
+      .onChange(of: RemoteFileID(files.directory.path)) { details = false }
       .sheet(isPresented: $records, onDismiss: { historyRestore = nil }) {
         HistoryView(files: files, upload: direction, restored: historyRestore)
       }
@@ -1381,7 +1384,7 @@ struct Browser: View {
       .alert(entry == nil ? "新建目录" : "重命名", isPresented: $editing) {
         TextField("名称", text: $name)
         Button("确定") {
-          guard name != entry?.name, entry?.canManage != false else { return }
+          guard entry?.name.utf8.elementsEqual(name.utf8) != true, entry?.canManage != false else { return }
           details = false
           files.submitName(name, replacing: entry, at: editPath)
         }.disabled(files.editError(name, replacing: entry?.name) != nil)
@@ -2504,14 +2507,14 @@ struct DownloadReview: View {
     ScrollViewReader { proxy in
       ScrollView {
         LazyVStack(spacing: 1) {
-          ForEach(entries, id: \.name) { entry in
+          ForEach(entries, id: \.fileID) { entry in
             Button {
-              if !files.selected.insert(entry.name).inserted { files.selected.remove(entry.name) }
+              if !files.selected.insert(entry.fileID).inserted { files.selected.remove(entry.fileID) }
               if files.selected.isEmpty { review.selectedOnly = false }
             } label: {
               HStack {
                 Image(
-                  systemName: files.selected.contains(entry.name)
+                  systemName: files.selected.contains(entry.fileID)
                     ? "checkmark.square.fill" : "square"
                 )
                 .foregroundStyle(Color.accentMD)
@@ -2519,14 +2522,14 @@ struct DownloadReview: View {
                 Spacer()
                 Text(fileAmount(entry.size)).font(.footnote).foregroundStyle(Color.muted)
               }.padding(.horizontal, 10).frame(minHeight: 54).contentShape(Rectangle())
-            }
+            }.accessibilityAddTraits(files.selected.contains(entry.fileID) ? .isSelected : [])
           }
         }
       }.frame(maxWidth: .infinity, maxHeight: .infinity).scrollDismissesKeyboard(.interactively).overlay {
         if entries.isEmpty { Text("没有匹配的文件") }
       }
       .onChange(of: query) {
-        if let first = entries.first { proxy.scrollTo(first.name, anchor: .top) }
+        if let first = entries.first { proxy.scrollTo(first.fileID, anchor: .top) }
       }
     }
   }

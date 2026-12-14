@@ -67,6 +67,23 @@ final class Integration: XCTestCase {
         s.files.send(url)
         try await wait { !s.files.busy }
         XCTAssertEqual(s.files.notice, "已上传")
+        try await wait { !s.files.loadingDirectory }
+        s.files.navigate("/unicode")
+        try await wait { s.files.directory.path == "/unicode" }
+        let entries = s.files.directory.entries
+        XCTAssertEqual(Set(entries.map(\.fileID)).count, 2)
+        let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let selection = DownloadSelection(
+          entries: entries, selected: [], query: "", selectedOnly: false)
+        let review = DownloadSelection(
+          entries: entries, selected: selection.toggleVisible(), query: "", selectedOnly: true)
+        s.files.enqueueDownloads(review.checked, to: DownloadTarget(folder: folder))
+        try await wait { s.files.batchSaved == 2 }
+        let saved = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+        XCTAssertEqual(saved.count, 2)
+        XCTAssertEqual(try Set(saved.map { try Data(contentsOf: $0) }), [Data("one".utf8), Data("two".utf8)])
       case .terminal:
         let ui = UIHostingController(rootView: Console(terminal: s.terminal))
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)

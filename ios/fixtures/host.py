@@ -10,6 +10,7 @@ from nacl.secret import SecretBox
 from websockets.sync.server import serve as ws_serve
 
 windows = "--windows" in sys.argv
+unicode_files = {"/unicode/\u00e9.txt": b"one", "/unicode/e\u0301.txt": b"two"}
 catalog = [
     {"id": f"{index:064x}", "name": name}
     for index, name in enumerate(["Alpha Editor", "Beta Viewer", "Gamma Notes"], 1)
@@ -234,24 +235,27 @@ def relay(read, send):
                 assert event.seq == "远程输入测试\nMeetDesk"
             put(m.Message(cursor_position=m.CursorPosition(x=64, y=48)))
         if msg.file_action.HasField("read_dir"):
+            distinct_names = msg.file_action.read_dir.path == "/unicode"
             put(
                 m.Message(
                     file_response=m.FileResponse(
                         dir=m.FileDirectory(
-                            path="/test",
+                            path="/unicode" if distinct_names else "/test",
                             entries=[
-                                m.FileEntry(name="test.txt", size=3, entry_type=4)
-                            ],
+                                m.FileEntry(name=path.split("/")[-1], size=len(data), entry_type=4)
+                                for path, data in unicode_files.items()
+                            ] if distinct_names else [m.FileEntry(name="test.txt", size=3, entry_type=4)],
                         )
                     )
                 )
             )
         if msg.file_action.HasField("send"):
             i = msg.file_action.send.id
+            data = unicode_files.get(msg.file_action.send.path, b"abc")
             put(
                 m.Message(
                     file_response=m.FileResponse(
-                        block=m.FileTransferBlock(id=i, data=b"abc")
+                        block=m.FileTransferBlock(id=i, data=data)
                     )
                 )
             )
