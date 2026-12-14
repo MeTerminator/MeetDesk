@@ -793,6 +793,59 @@ struct ShellView: View {
       }
   }
 }
+// Keep the native editor mounted while validation and keyboard geometry change.
+private struct RemoteNameField: UIViewRepresentable {
+  let name: String
+  let selection: NSRange?
+  let change: (String) -> Void
+  let submit: (String) -> Void
+
+  final class Field: UITextField, UITextFieldDelegate {
+    var editor: RemoteNameField?
+    private var initialized = false
+    override func didMoveToWindow() {
+      super.didMoveToWindow()
+      guard window != nil, !initialized else { return }
+      DispatchQueue.main.async { [weak self] in
+        guard let self, window != nil, !initialized, becomeFirstResponder() else { return }
+        initialized = true
+        if let range = editor?.selection,
+          let end = position(from: beginningOfDocument, offset: NSMaxRange(range)) {
+          selectedTextRange = textRange(from: beginningOfDocument, to: end)
+        }
+      }
+    }
+    @objc func changed() { editor?.change(text ?? "") }
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+      if markedTextRange == nil { editor?.submit(text ?? "") }
+      return false
+    }
+  }
+
+  func makeUIView(context: Context) -> Field {
+    let field = Field()
+    field.delegate = field
+    field.text = name
+    field.placeholder = "名称"
+    field.accessibilityLabel = "名称"
+    field.accessibilityIdentifier = "files.name"
+    field.autocorrectionType = .no
+    field.autocapitalizationType = .none
+    field.smartQuotesType = .no
+    field.smartDashesType = .no
+    field.returnKeyType = .done
+    field.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+    field.addTarget(field, action: #selector(Field.changed), for: .editingChanged)
+    return field
+  }
+
+  func updateUIView(_ field: Field, context: Context) { field.editor = self }
+  static func dismantleUIView(_ field: Field, coordinator: ()) {
+    field.editor = nil
+    field.resignFirstResponder()
+  }
+}
+
 struct Browser: View {
   @Bindable var files: Files
   @State var importing = false
@@ -826,6 +879,12 @@ struct Browser: View {
   @State var records = false
   @State private var historyRestore: HistoryPosition?
   @State var editing = false
+  @State private var copyNotice: UUID?
+  private func copyPath(_ path: String) {
+    UIPasteboard.general.string = files.hostPath(path)
+    copyNotice = UUID()
+    UIAccessibility.post(notification: .announcement, argument: "已复制路径")
+  }
   @State var editPath = ""
   @State var deleting = false
   @State var name = ""
@@ -1001,7 +1060,7 @@ struct Browser: View {
           Menu {
             Button("刷新目录") { files.refresh() }
             if files.canReceiveHere {
-              Button("复制当前目录路径") { UIPasteboard.general.string = files.directory.path }
+              Button("复制当前目录路径") { copyPath(files.directory.path) }
             }
             if choosing == nil {
               Button("全选匹配项") {
@@ -1075,7 +1134,7 @@ struct Browser: View {
             }
           }
           Button {
-            UIPasteboard.general.string = full
+            copyPath(full)
           } label: {
             Text("复制路径").mdButton()
           }
@@ -1105,7 +1164,7 @@ struct Browser: View {
           files.selecting = true
         }
       }
-      Button("复制路径") { UIPasteboard.general.string = files.child(e.name) }
+      Button("复制路径") { copyPath(files.child(e.name)) }
       Button(folder(e) ? "文件夹详情" : "文件详情") {
         entry = e
         details = true
@@ -1359,6 +1418,45 @@ struct Browser: View {
         }
       }
   }
+  private func submitName(_ value: String) {
+    guard editing, files.editError(value, replacing: entry?.name) == nil else { return }
+    editing = false
+    guard entry?.name.utf8.elementsEqual(value.utf8) != true, entry?.canManage != false else { return }
+    details = false
+    files.submitName(value, replacing: entry, at: editPath)
+  }
+
+  private var nameDialog: some View {
+    let problem = files.editError(name, replacing: entry?.name)
+    let title = entry == nil ? "新建目录" : "重命名"
+    return GeometryReader { geo in
+      let compact = geo.size.height < 210 && geo.size.width > 380
+      let layout = compact ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 8))
+      ZStack {
+        Color.black.opacity(0.42).ignoresSafeArea().onTapGesture { editing = false }
+        VStack(alignment: .leading, spacing: 4) {
+          if !compact { Text(title).font(.headline).accessibilityAddTraits(.isHeader) }
+          layout {
+            RemoteNameField(name: name, selection: entry?.renameSelection, change: { name = $0 },
+              submit: submitName)
+              .frame(height: 44).overlay(alignment: .bottom) { Color.accentMD.frame(height: 1) }
+            HStack(spacing: 8) {
+              if !compact { Spacer() }
+              Button("取消") { editing = false }.keyboardShortcut(.cancelAction)
+                .frame(minWidth: 48, minHeight: 44)
+              Button("确定") { submitName(name) }.disabled(problem != nil).opacity(problem == nil ? 1 : 0.45)
+                .frame(minWidth: 48, minHeight: 44)
+            }.foregroundStyle(Color.accentMD)
+          }
+          if !name.isEmpty, let problem {
+            Text(problem).font(.footnote).foregroundStyle(.red)
+          }
+        }.padding(.horizontal, 20).padding(.vertical, compact ? 6 : 16)
+          .frame(maxWidth: compact ? 600 : 360).tile(14).padding(.horizontal, 16)
+      }
+    }.accessibilityAction(.escape) { editing = false }
+  }
+
   private func restoreHistory(_ position: HistoryPosition) {
     historyRestore = position
     direction = position.upload
@@ -1419,17 +1517,18 @@ struct Browser: View {
         }
       }
       .overwritePrompt(files, enabled: !queue)
-      .alert(entry == nil ? "新建目录" : "重命名", isPresented: $editing) {
-        TextField("名称", text: $name)
-        Button("确定") {
-          guard entry?.name.utf8.elementsEqual(name.utf8) != true, entry?.canManage != false else { return }
-          details = false
-          files.submitName(name, replacing: entry, at: editPath)
-        }.disabled(files.editError(name, replacing: entry?.name) != nil)
-        Button("取消", role: .cancel) {}
-      } message: {
-        if !name.isEmpty, let error = files.editError(name, replacing: entry?.name) { Text(error) }
+      .disabled(editing).accessibilityHidden(editing)
+      .overlay(alignment: .bottom) {
+        if copyNotice != nil && !editing {
+          Text("已复制路径").foregroundStyle(.white).padding(12).tile(12, .black.opacity(0.8))
+            .padding().allowsHitTesting(false).task(id: copyNotice) {
+              do { try await Task.sleep(for: .seconds(2)) } catch { return }
+              copyNotice = nil
+            }
+        }
       }
+      .onChange(of: editing) { if editing { copyNotice = nil } }
+      .overlay { if editing { nameDialog } }
       .alert("删除 \(entry?.name ?? "")？", isPresented: $deleting) {
         Button("删除", role: .destructive) {
           guard let entry, entry.canManage else { return }

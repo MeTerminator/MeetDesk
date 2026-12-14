@@ -2333,6 +2333,32 @@ extension ClientTests {
     XCTAssertEqual(f.notice, "not a directory")
   }
 
+  @MainActor func testRenameSelectionAndNativeHostPaths() throws {
+    for (name, selected) in [
+      ("test.txt", "test"), ("文📦.tar.gz", "文📦.tar"), (".env", ".env"),
+      ("e\u{301}.txt", "e\u{301}"), ("name.", "name."), ("README", "README"),
+    ] {
+      var item = Hbb_FileEntry.with { $0.entryType = .file; $0.name = name }
+      XCTAssertEqual(item.renameSelection, NSRange(location: 0, length: selected.utf16.count))
+      item.entryType = .dir
+      XCTAssertEqual(item.renameSelection.length, name.utf16.count)
+    }
+    let owner = try padSession(.files)
+    defer { owner.finish() }
+    let f = owner.files
+    f.owner = owner
+    owner.peer.platform = "Windows"
+    f.directory.path = "C:/Users/Test/"
+    XCTAssertEqual(f.hostPath(f.directory.path), "C:\\Users\\Test\\")
+    XCTAssertEqual(f.child("文📦.txt"), "C:\\Users\\Test\\文📦.txt")
+    XCTAssertEqual(f.hostPath("//host/share/work"), "\\\\host\\share\\work")
+    XCTAssertEqual(f.hostPath("/"), "/")
+    let child = Hbb_FileEntry.with { $0.name = "Projects"; $0.entryType = .dir }
+    XCTAssertEqual(child.browsePath(in: f.directory.path, separator: "\\"), "C:\\Users\\Test\\Projects")
+    owner.peer.platform = "Linux"
+    XCTAssertEqual(f.child("doc", in: "/home/a"), "/home/a/doc")
+  }
+
   @MainActor func testExplorerPathNavigation() async {
     XCTAssertEqual(Files.enteredDirectory("  \"C:\\My Docs\"  ", windows: true), "C:\\My Docs")
     XCTAssertEqual(Files.enteredDirectory("\"/tmp\"", windows: false), "\"/tmp\"")

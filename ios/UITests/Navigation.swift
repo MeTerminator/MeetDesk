@@ -245,6 +245,30 @@ final class Navigation: XCTestCase {
       tap("后退")
       XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS 'test.txt'"))
         .firstMatch.waitForExistence(timeout: 5))
+      let renameField = app.textFields["files.name"]
+      for (original, stem) in [("test", "renamed"), ("renamed", "test")] {
+        tap(original + ".txt · 更多操作")
+        tap("重命名")
+        XCTAssertTrue(renameField.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        renameField.typeText(stem)
+        XCTAssertEqual(renameField.value as? String, stem + ".txt")
+        if original == "test" {
+          XCUIDevice.shared.orientation = .landscapeLeft
+          let compact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            app.frame.width > app.frame.height && renameField.isHittable && app.buttons["确定"].isHittable
+          }, object: renameField)
+          XCTAssertEqual(XCTWaiter.wait(for: [compact], timeout: 5), .completed)
+          XCTAssertEqual(renameField.value as? String, stem + ".txt")
+          snap("rename-landscape")
+          tap("确定")
+          XCUIDevice.shared.orientation = .portrait
+        } else {
+          renameField.typeText("\n")
+        }
+        XCTAssertTrue(renameField.waitForNonExistence(timeout: 5))
+        XCTAssertTrue(app.buttons[stem + ".txt · 更多操作"].waitForExistence(timeout: 6))
+      }
       let historyFilter = app.textFields["按文件名或路径筛选"]
       func checkHistoryReconnect(_ title: String) throws {
         XCTAssertTrue(historyFilter.waitForExistence(timeout: 5))

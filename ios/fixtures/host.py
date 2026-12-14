@@ -217,6 +217,7 @@ def relay(read, send):
     pasted = []
     mouse_masks = []
     clipboard_pause = None
+    listed_name = "test.txt"
     while True:
         msg = get()
         print(mode, msg.WhichOneof("union"), flush=True)
@@ -264,6 +265,13 @@ def relay(read, send):
             if event.seq and event.seq != "MeetDesk":
                 assert event.seq == "远程输入测试\nMeetDesk"
             put(m.Message(cursor_position=m.CursorPosition(x=64, y=48)))
+        if msg.file_action.HasField("rename"):
+            edit = msg.file_action.rename
+            assert edit.path == "/test/" + listed_name
+            assert edit.new_name in ("renamed.txt", "test.txt")
+            listed_name = edit.new_name
+            print("RENAMED", listed_name, flush=True)
+            put(m.Message(file_response=m.FileResponse(done=m.FileTransferDone(id=edit.id))))
         if msg.file_action.HasField("read_dir"):
             print("READ_DIR", repr(msg.file_action.read_dir.path), flush=True)
             distinct_names = msg.file_action.read_dir.path == "/unicode"
@@ -275,7 +283,7 @@ def relay(read, send):
                             entries=[
                                 m.FileEntry(name=path.split("/")[-1], size=len(data), entry_type=4)
                                 for path, data in unicode_files.items()
-                            ] if distinct_names else [m.FileEntry(name="test.txt", size=3, entry_type=4)],
+                            ] if distinct_names else [m.FileEntry(name=listed_name, size=3, entry_type=4)],
                         )
                     )
                 )

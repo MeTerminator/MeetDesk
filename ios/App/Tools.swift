@@ -391,9 +391,21 @@ extension Hbb_FileEntry {
     return lines.joined(separator: "\n")
   }
 
+  var renameSelection: NSRange {
+    let end: String.Index
+    if !isDirectory, let dot = name.lastIndex(of: "."), dot != name.startIndex,
+      name.index(after: dot) != name.endIndex {
+      end = dot
+    } else {
+      end = name.endIndex
+    }
+    return NSRange(name.startIndex..<end, in: name)
+  }
+
   func browsePath(in parent: String, separator: String) -> String {
     if entryType == .dirDrive { return name.hasSuffix(separator) ? name : name + separator }
-    return parent + (parent.hasSuffix(separator) ? "" : separator) + name
+    let base = separator == "\\" ? parent.replacingOccurrences(of: "/", with: "\\") : parent
+    return base + (base.hasSuffix(separator) ? "" : separator) + name
   }
 }
 
@@ -1207,8 +1219,11 @@ struct UploadVersion {
     refreshAfterLoad = false
     if !directory.path.isEmpty { list(directory.path) }
   }
+  func hostPath(_ path: String) -> String {
+    separator == "\\" && path != "/" ? path.replacingOccurrences(of: "/", with: "\\") : path
+  }
   func child(_ name: String, in folder: String? = nil) -> String {
-    let path = folder ?? directory.path
+    let path = hostPath(folder ?? directory.path)
     if separator == "\\", path == "/" { return name }
     return path + (path.hasSuffix(separator) ? "" : separator) + name
   }
