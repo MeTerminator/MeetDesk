@@ -17,7 +17,7 @@ CMVideoFormatDescriptionRef annexFormat(const uint8_t *sets, size_t vps,
 CVPixelBufferRef annexDecode(VTDecompressionSessionRef session,
                              CMVideoFormatDescriptionRef format,
                              const uint8_t *bytes,
-                             size_t size) CF_RETURNS_RETAINED;
+                             size_t size, OSStatus *result) CF_RETURNS_RETAINED;
 typedef int (^MDFrame)(const uint8_t *data, int len, int hevc, int tenBit, int fullChroma, int hdr);
 typedef void (^MDRumble)(uint16_t player, uint16_t low, uint16_t high);
 void mdRequestIDR(void);

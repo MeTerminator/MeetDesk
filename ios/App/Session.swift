@@ -517,7 +517,10 @@ struct WindowsText: Sequence, IteratorProtocol {
       case .videoFrame(let frame) where frame.display == index && !streaming:
         let start = ProcessInfo.processInfo.systemUptime
         let decoded: CGImage?
-        do { decoded = try await video.decode(frame) } catch {
+        do { decoded = try await video.decode(frame) } catch AnnexDecoder.DecodeError.sessionLost {
+          if stalledFrames == 0 { post(.with { $0.misc.refreshVideo = true }) }
+          decoded = nil
+        } catch {
           guard !software else { throw error }
           software = true
           status = "已切换软件解码"

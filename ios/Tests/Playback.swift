@@ -77,6 +77,11 @@ final class Playback: XCTestCase {
         XCTAssertThrowsError(try color.probe())
         continue
       }
+      let decoder = AnnexDecoder()
+      decoder.color = color
+      XCTAssertNotNil(try decoder.decode(packet, hevc: color == .main10))
+      XCTAssertThrowsError(try decoder.checkSession(kVTInvalidSessionErr))
+      XCTAssertNotNil(try decoder.decode(packet, hevc: color == .main10))
       let frame = try color.probe()
       XCTAssertEqual(CVPixelBufferGetPixelFormatType(frame), color.pixel)
       await video.setColor(color)
@@ -144,7 +149,8 @@ final class Playback: XCTestCase {
     }
     for tick in 0..<210 {
       if tick % 15 == 0 {
-        print("PIP CHECK", UIApplication.shared.applicationState.rawValue,
+        print(
+          "PIP CHECK", UIApplication.shared.applicationState.rawValue,
           window.windowScene?.activationState.rawValue ?? -1, picture.frameReady,
           picture.controller?.isPictureInPicturePossible == true, s.inPip, error ?? "")
       }

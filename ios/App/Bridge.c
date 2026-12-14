@@ -98,7 +98,8 @@ CMVideoFormatDescriptionRef annexFormat(const uint8_t *sets, size_t vps,
 }
 CVPixelBufferRef annexDecode(VTDecompressionSessionRef session,
                              CMVideoFormatDescriptionRef format,
-                             const uint8_t *bytes, size_t size) {
+                             const uint8_t *bytes, size_t size, OSStatus *result) {
+  *result = noErr;
   CMBlockBufferRef block = NULL;
   CMSampleBufferRef sample = NULL;
   __block CVPixelBufferRef output = NULL;
@@ -110,16 +111,18 @@ CVPixelBufferRef annexDecode(VTDecompressionSessionRef session,
                                  &sample)) {
     // Synchronous decode. Neither asynchronous decompression nor temporal
     // reordering is enabled.
-    VTDecompressionSessionDecodeFrameWithOutputHandler(
+    OSStatus submitted = VTDecompressionSessionDecodeFrameWithOutputHandler(
         session, sample, 0, NULL,
         ^(OSStatus status, VTDecodeInfoFlags flags, CVImageBufferRef image,
           CMTime pts, CMTime duration) {
+          *result = status;
           if (status == noErr && image) {
             if (output)
               CVPixelBufferRelease(output);
             output = CVPixelBufferRetain(image);
           }
         });
+    if (submitted != noErr) *result = submitted;
     CFRelease(sample);
   }
   CFRelease(block);

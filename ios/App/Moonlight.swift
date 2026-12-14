@@ -271,7 +271,13 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
           var f = Hbb_VideoFrame()
           let part = Hbb_EncodedVideoFrame.with { $0.data = data }
           if hevc { f.h265S.frames = [part] } else { f.h264S.frames = [part] }
-          let decoded = try await self.video.decode(f)
+          let decoded: CGImage?
+          do { decoded = try await self.video.decode(f) } catch AnnexDecoder.DecodeError.sessionLost
+          {
+            guard !self.stopped else { return }
+            if misses == 0 { mdRequestIDR() }
+            decoded = nil
+          }
           guard !self.stopped else { return }
           let detail = color.description(hevc: hevc, hostHDR: hdr)
           s.metrics.record(

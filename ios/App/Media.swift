@@ -107,6 +107,16 @@ final class AnnexDecoder {
   var color = StreamColor.standard {
     didSet { if oldValue != color { invalidate() } }
   }
+  enum DecodeError: Error { case sessionLost }
+  func checkSession(_ status: OSStatus) throws {
+    if status == kVTInvalidSessionErr || status == kVTVideoDecoderMalfunctionErr
+      || status == kVTSessionMalfunctionErr
+    {
+      // Retain parameter sets so the next IDR can rebuild VideoToolbox.
+      invalidate()
+      throw DecodeError.sessionLost
+    }
+  }
   private func invalidate() {
     if let session { VTDecompressionSessionInvalidate(session) }
     session = nil
@@ -180,8 +190,11 @@ final class AnnexDecoder {
       else { throw Failure("无法启动视频解码器") }
     }
     guard let session, let format, !sample.isEmpty else { return nil }
-    return sample.withUnsafeBytes {
-      annexDecode(session, format, $0.bindMemory(to: UInt8.self).baseAddress, $0.count)
+    var status: OSStatus = noErr
+    let picture = sample.withUnsafeBytes {
+      annexDecode(session, format, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, &status)
     }
+    try checkSession(status)
+    return picture
   }
 }
