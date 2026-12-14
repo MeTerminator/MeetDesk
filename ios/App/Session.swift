@@ -201,8 +201,9 @@ struct WindowsText: Sequence, IteratorProtocol {
   var curtain = false
   var privacy = false
   var owned: [String: Int32] = [:]
-  var apps: [WindowsApp] = []
-  var appNotice = ""
+  var menu = StartMenu()
+  var catalogOnly = false
+  var appTimeout: Task<Void, Never>?
   @ObservationIgnored var frameCount = 0
   @ObservationIgnored var frameBytes = 0
   @ObservationIgnored var sampleTime = ProcessInfo.processInfo.systemUptime
@@ -239,6 +240,7 @@ struct WindowsText: Sequence, IteratorProtocol {
   }
   func finish(_ reason: String? = nil) {
     guard !closed else { return }
+    cancelAppRequest()
     mapping.release()
     cancelText()
     closed = true
@@ -457,10 +459,9 @@ struct WindowsText: Sequence, IteratorProtocol {
       ready = true
       status = "已连接"
       if commandOnly {
-        if info.meetdeskStartMenuSupported && appNotice == "正在读取…" {
-          post(.with { $0.misc.meetdeskStartMenuRequest = "list" })
-        } else if !info.meetdeskStartMenuSupported {
-          appNotice = "此主机版本未提供应用目录"
+        if catalogOnly {
+          requestApps()
+          if !menu.state.pending { finish() }
         }
         return
       }
@@ -491,8 +492,8 @@ struct WindowsText: Sequence, IteratorProtocol {
                   $0.keyEvent.modifiers = [.meta]
                   $0.keyEvent.press = true
                 })
-            } else if info.meetdeskStartMenuSupported {
-              post(.with { $0.misc.meetdeskStartMenuRequest = id })
+            } else if let app = menu.pinned.first(where: { $0.id == id }) {
+              requestApps(app)
             }
           }
         }
@@ -585,9 +586,10 @@ struct WindowsText: Sequence, IteratorProtocol {
           secure = active
           requestStream()
         case .meetdeskStartMenuReply(let json):
-          if let reply = try? JSONDecoder().decode(AppList.self, from: Data(json.utf8)) {
-            if let entries = reply.apps { apps = entries }
-            appNotice = reply.error ?? (reply.launched == true ? "已启动" : "")
+          menu.receive(json)
+          if !menu.state.pending {
+            appTimeout?.cancel()
+            if catalogOnly { finish() }
           }
         case .permissionInfo(let info)
         where info.permission == .keyboard && peer.platform.lowercased() == "android":

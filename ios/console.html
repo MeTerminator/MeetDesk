@@ -2,7 +2,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'">
 <link rel="stylesheet" href="xterm.css"><style>body{margin:4px;background:#14212b}</style>
 <script src="xterm.js"></script><body><script>
-const terms=new Map(),send=x=>webkit.messageHandlers.bridge.postMessage(x)
+const replaying=new WeakSet(),terms=new Map(),send=x=>webkit.messageHandlers.bridge.postMessage(x)
 let active, font=14, frozen=false
 function freezeSessions(){
  frozen=true
@@ -12,7 +12,7 @@ function get(id){
  if(!terms.has(id)){
   const el=document.createElement('div');document.body.append(el)
   const term=new Terminal({disableStdin:frozen,fontSize:font,scrollback:5000,theme:{background:"#14212b"}})
-  term.open(el);term.onData(input=>{if(!frozen&&active===term)send({id,input})})
+  term.open(el);term.onData(input=>{if(!frozen&&!replaying.has(term)&&active===term)send({id,input})})
   terms.set(id,term);el.hidden=true
  }
  return terms.get(id)
@@ -25,7 +25,19 @@ function fit(ready=false){
  active.resize(cols,rows);send(ready?{ready,cols,rows}:{cols,rows})
 }
 function show(id){if(active)active.element.parentElement.hidden=true;active=get(id);active.element.parentElement.hidden=false;fit();if(!frozen)active.focus()}
-function out(id,s){get(id).write(Uint8Array.from(atob(s),c=>c.charCodeAt(0)))}
+function out(id,s,replay=false){
+ const term=get(id),bytes=Uint8Array.from(atob(s),c=>c.charCodeAt(0))
+ if(!replay){term.write(bytes);return}
+ replaying.add(term)
+ term.write(bytes,()=>replaying.delete(term))
+}
+function cursorKey(id,suffix){
+ const term=terms.get(id)
+ if(!term||term!==active||frozen||!['A','B','C','D','H','F'].includes(suffix))return
+ term.write('',()=>{
+   if(!frozen&&active===term)send({id,input:'\x1b'+(term.modes.applicationCursorKeysMode?'O':'[')+suffix})
+ })
+}
 function size(n){if(font===n)return;font=n;terms.forEach(t=>t.options.fontSize=n);fit()}
 function dispose(id){
  const t=terms.get(id)

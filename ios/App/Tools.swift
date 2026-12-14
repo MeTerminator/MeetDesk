@@ -34,6 +34,45 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
   private(set) var frozen = false
   private(set) var resumable = false
   private var pids: [Int32: UInt32] = [:]
+  private var states: [Int32: String] = [:]
+  private var opening = Set<Int32>()
+  private var replay = Set<Int32>()
+  func state(_ id: Int32) -> String {
+    let label = frozen ? "只读记录" : states[id] ?? "正在连接"
+    guard let pid = pids[id], pid > 0 else { return label }
+    return label + " · PID \(pid)"
+  }
+  func sessionLabel(_ id: Int32) -> String {
+    title(id) + (id == selected ? " · 当前" : "") + "\n" + state(id)
+  }
+  func cursor(_ suffix: String) {
+    guard !frozen, active.contains(selected), ["A", "B", "C", "D", "H", "F"].contains(suffix) else {
+      return
+    }
+    script("cursorKey(\(selected),'\(suffix)')")
+  }
+  private func remove(_ id: Int32) {
+    guard ids.contains(id) else { return }
+    opening.remove(id)
+    replay.remove(id)
+    states[id] = nil
+    active.remove(id)
+    if pids.removeValue(forKey: id) != nil {
+      UserDefaults.standard.removeObject(forKey: selectedKey + ".name.\(id)")
+      UserDefaults.standard.removeObject(forKey: selectedKey + ".pid.\(id)")
+    }
+    titles[id] = nil
+    ids.removeAll { $0 == id }
+    script("dispose(\(id))")
+    if selected == id {
+      if let first = ids.first {
+        select(first)
+      } else {
+        selected = 0
+        UserDefaults.standard.removeObject(forKey: selectedKey)
+      }
+    }
+  }
   var selectedKey: String {
     guard let owner else { return "terminal.detached" }
     return "terminal."
@@ -84,10 +123,12 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
     if !ids.contains(id) { ids.append(id) }
     script("show(\(id))")
     if frozen { return }
+    status = state(id)
     if active.contains(id) {
       if resumable { UserDefaults.standard.set(Int(id), forKey: selectedKey) }
       return
     }
+    guard opening.insert(id).inserted else { return }
     action(
       .with {
         $0.open.terminalID = id
@@ -137,9 +178,12 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
     switch r.union {
     case .opened(let o):
       guard ids.contains(o.terminalID) else { return }
+      opening.remove(o.terminalID)
       guard o.success else {
-        status = o.message.isEmpty ? "无法打开终端" : o.message
-        if selected == o.terminalID { openError = status }
+        let current = selected == o.terminalID
+        remove(o.terminalID)
+        status = o.message.isEmpty ? "主机未能打开终端" : o.message
+        if current { openError = status }
         return
       }
       if selected == o.terminalID { openError = nil }
@@ -150,6 +194,14 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
       let nameKey = selectedKey + ".name.\(id)"
       let pidKey = selectedKey + ".pid.\(id)"
       pids[id] = o.pid
+      if o.replayTerminalOutput { replay.insert(id) } else { replay.remove(id) }
+      if o.replayTerminalOutput || o.message.hasPrefix("Reconnected to existing terminal") {
+        states[id] = "已接回原进程"
+      } else if o.message.hasPrefix("Terminal opened") {
+        states[id] = "新建进程"
+      } else {
+        states[id] = "已连接"
+      }
       if resumable && o.pid != 0 && defaults.integer(forKey: pidKey) == Int(o.pid) {
         titles[id] = defaults.string(forKey: nameKey)
       } else {
@@ -162,10 +214,11 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
       } else if selected == id {
         defaults.set(Int(id), forKey: selectedKey)
       }
-      if selected == o.terminalID { status = "已连接 · PID \(o.pid)" }
+      if selected == id { status = state(id) }
       for id in o.persistentSessions where id > 0 && id < Int32.max && !ids.contains(id) {
         guard ids.count < 8 else { break }
         ids.append(id)
+        opening.insert(id)
         action(
           .with {
             $0.open.terminalID = id
@@ -176,16 +229,11 @@ func unpack(_ data: Data, _ compressed: Bool) throws -> Data {
     case .data(let d):
       guard ids.contains(d.terminalID) else { return }
       let base64 = try unpack(d.data, d.compressed).base64EncodedString()
-      script("out(\(d.terminalID),'\(base64)')")
+      let replaying = replay.remove(d.terminalID) != nil
+      script("out(\(d.terminalID),'\(base64)',\(replaying))")
     case .closed(let c):
-      active.remove(c.terminalID)
-      pids[c.terminalID] = nil
-      titles[c.terminalID] = nil
-      UserDefaults.standard.removeObject(forKey: selectedKey + ".name.\(c.terminalID)")
-      UserDefaults.standard.removeObject(forKey: selectedKey + ".pid.\(c.terminalID)")
-      ids.removeAll { $0 == c.terminalID }
-      script("dispose(\(c.terminalID))")
-      if selected == c.terminalID, let first = ids.first { select(first) }
+      guard ids.contains(c.terminalID) else { return }
+      remove(c.terminalID)
       status = "终端已关闭 · \(c.exitCode)"
     case .error(let e):
       status = e.message

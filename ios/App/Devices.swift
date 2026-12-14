@@ -375,90 +375,108 @@ struct MoreTools: View {
 }
 struct Launchers: View {
   let a: Account, d: Device, scope: String, launch: (String) -> Void
-  @State var selected = [String: String]()
-  @State var draft = [String: String]()
+  @State var selected = [WindowsApp]()
+  @State var draft = Set<String>()
   @State var editing = false
   @State var query = ""
   @State var catalog: Session?
-  let fixed = ["#e": "文件资源管理器", "#i": "设置", "#task": "任务管理器"]
+  func edit(_ fromHost: Bool) {
+    draft = Set(selected.map(\.id))
+    query = ""
+    if fromHost {
+      let s = Session(a, d, .control, false)
+      s.commandOnly = true
+      s.catalogOnly = true
+      s.menu.pinned = selected
+      catalog = s
+    }
+    editing = true
+  }
+  func save() {
+    if let catalog {
+      selected =
+        selected.filter { !$0.valid }
+        + catalog.menu.choices(editing: true).filter { draft.contains($0.id) }
+    } else {
+      selected = WindowsApp.shortcuts.filter { draft.contains($0.id) } + selected.filter(\.valid)
+    }
+    if let data = try? JSONEncoder().encode(selected) {
+      UserDefaults.standard.set(data, forKey: "apps." + scope)
+    }
+    editing = false
+  }
   var body: some View {
     VStack(spacing: 6) {
       HStack {
         Text("快速启动").font(.system(size: 18, weight: .bold))
         Spacer()
-        Button("编辑") {
-          draft = selected
-          editing = true
-        }.foregroundStyle(Color.accentMD)
+        Button("编辑") { edit(false) }.foregroundStyle(Color.accentMD).accessibilityLabel("编辑快速启动")
       }
-      ForEach(selected.keys.sorted(), id: \.self) { id in
+      ForEach(selected) { app in
         Button {
-          launch(id)
+          launch(app.id)
         } label: {
-          Text(selected[id] ?? id).mdButton()
+          Text(app.name).mdButton()
         }
       }
       Button {
-        draft = selected
-        let s = Session(a, d, .control, false)
-        s.commandOnly = true
-        s.appNotice = "正在读取…"
-        catalog = s
-        editing = true
+        edit(true)
       } label: {
         Text("＋   从主机添加应用").padding(.leading, 16).frame(
           maxWidth: .infinity, minHeight: 48, alignment: .leading
         ).tile(14)
       }
-    }.onAppear {
-      selected =
-        UserDefaults.standard.dictionary(forKey: "apps." + scope) as? [String: String] ?? [:]
-    }
-    .sheet(
-      isPresented: $editing,
-      onDismiss: {
-        catalog?.finish()
-        catalog = nil
-        query = ""
-      }
-    ) {
-      NavigationStack {
-        List {
+    }.onAppear { selected = WindowsApp.load(scope: scope) }
+      .sheet(
+        isPresented: $editing,
+        onDismiss: {
+          catalog?.finish()
+          catalog = nil
+        }
+      ) {
+        VStack(alignment: .leading, spacing: 10) {
+          Text(catalog == nil ? "选择 Windows 快捷应用" : "固定 Windows 应用").font(
+            .system(size: 20, weight: .medium))
           if let catalog {
-            if !catalog.ready || !catalog.appNotice.isEmpty {
-              Text(catalog.failure ?? (catalog.ready ? catalog.appNotice : catalog.status))
+            if catalog.menu.state == .loaded {
+              TextField("搜索主机应用", text: $query).mdField().autocorrectionDisabled()
+              entries(catalog.menu.choices(editing: true, query: query))
+            } else {
+              Text(
+                catalog.failure
+                  ?? (catalog.menu.state == .idle ? catalog.status : catalog.menu.state.message))
+              Spacer()
             }
-            TextField("搜索应用", text: $query)
-            ForEach(
-              catalog.apps.filter {
-                query.isEmpty || $0.name.localizedCaseInsensitiveContains(query)
-              }
-            ) { app in entry(app.id, app.name) }
           } else {
-            ForEach(["#e", "#i", "#task"], id: \.self) { id in entry(id, fixed[id]!) }
-            ForEach(selected.keys.filter { fixed[$0] == nil }.sorted(), id: \.self) { id in
-              entry(id, selected[id] ?? id)
-            }
+            entries(WindowsApp.shortcuts)
           }
-        }.navigationTitle(catalog == nil ? "选择 Windows 快捷应用" : "从主机添加应用")
-          .navigationBarTitleDisplayMode(.inline).toolbar {
-            ToolbarItem(placement: .cancellationAction) { Button("取消") { editing = false } }
-            ToolbarItem(placement: .confirmationAction) {
-              Button("保存") {
-                selected = draft
-                UserDefaults.standard.set(selected, forKey: "apps." + scope)
-                editing = false
-              }
-            }
-          }.task { await catalog?.run() }
+          HStack {
+            Spacer()
+            Button("取消") { editing = false }.padding()
+            Button("保存") { save() }.disabled(catalog != nil && catalog?.menu.state != .loaded)
+              .padding()
+          }.tint(Color(hex: 0x008577))
+        }.padding(22).task { await catalog?.run() }
+          .presentationDetents(catalog == nil ? [.height(330)] : [.large])
       }
-    }
   }
-  func entry(_ id: String, _ title: String) -> some View {
-    Button {
-      draft[id] = draft[id] == nil ? title : nil
-    } label: {
-      Label(title, systemImage: draft[id] == nil ? "square" : "checkmark.square.fill")
-    }
+  func entries(_ apps: [WindowsApp]) -> some View {
+    ScrollView {
+      LazyVStack {
+        ForEach(apps) { app in
+          Button {
+            if !draft.insert(app.id).inserted { draft.remove(app.id) }
+          } label: {
+            HStack {
+              Text(app.name).multilineTextAlignment(.leading)
+              Spacer()
+              Image(systemName: draft.contains(app.id) ? "checkmark.square.fill" : "square")
+                .foregroundStyle(Color.accentMD)
+            }.frame(minHeight: 48).contentShape(Rectangle())
+          }.buttonStyle(.plain)
+        }
+      }
+    }.scrollDismissesKeyboard(.interactively)
+      .overlay { if apps.isEmpty { Text("没有匹配的应用") } }
   }
 }

@@ -45,6 +45,7 @@ struct SessionView: View {
     if toggleRelay { old.finish() }
     let next = Session(
       old.account, old.device, old.mode, toggleRelay ? !old.forceRelay : old.forceRelay)
+    next.menu.pinned = old.menu.pinned
     next.viewport = old.viewport
     next.hdr = old.hdr
     next.software = old.software
@@ -387,7 +388,7 @@ struct ShellView: View {
   var controls: some View {
     HStack(spacing: 1) {
       Menu {
-        ForEach(t.ids, id: \.self) { id in Button(t.title(id)) { t.select(id) } }
+        ForEach(t.ids, id: \.self) { id in Button(t.sessionLabel(id)) { t.select(id) } }
         Button("新建会话") {
           if let id = (1...64).first(where: { !t.ids.contains(Int32($0)) }) { t.select(Int32(id)) }
         }
@@ -426,8 +427,12 @@ struct ShellView: View {
             ], id: \.self
           ) { key in
             Button(key) {
+              if key == "Home" || key == "End" {
+                t.cursor(key == "Home" ? "H" : "F")
+                return
+              }
               let codes = [
-                "Home": "\u{1b}[H", "End": "\u{1b}[F", "Page Up": "\u{1b}[5~",
+                "Page Up": "\u{1b}[5~",
                 "Page Down": "\u{1b}[6~", "Delete": "\u{1b}[3~",
               ]
               if let code = codes[key] {
@@ -461,7 +466,7 @@ struct ShellView: View {
       if t.frozen {
         Text("上次输出只读 · " + (retryError ?? t.owner?.failure ?? "连接已结束"))
           .font(.footnote).lineLimit(3)
-      } else if !t.status.contains("PID") {
+      } else if !t.status.isEmpty {
         Text(t.status).font(.footnote)
       }
       if searching {
@@ -480,7 +485,7 @@ struct ShellView: View {
       if t.frozen {
         HStack(spacing: 1) {
           Menu {
-            ForEach(t.ids, id: \.self) { id in Button(t.title(id)) { t.select(id) } }
+            ForEach(t.ids, id: \.self) { id in Button(t.sessionLabel(id)) { t.select(id) } }
           } label: {
             Text(t.title(t.selected)).lineLimit(1).mdButton()
           }
@@ -504,10 +509,11 @@ struct ShellView: View {
           ForEach(["↑", "↓", "→", "←", "Ctrl+C", "Ctrl+V", "Ctrl+Z"], id: \.self) { key in
             Button {
               let map = [
-                "↑": "\u{1b}[A", "↓": "\u{1b}[B", "←": "\u{1b}[D", "→": "\u{1b}[C",
                 "Ctrl+C": "\u{3}", "Ctrl+Z": "\u{1a}",
               ]
-              if let sequence = map[key] {
+              if let cursor = ["↑": "A", "↓": "B", "←": "D", "→": "C"][key] {
+                t.cursor(cursor)
+              } else if let sequence = map[key] {
                 t.input(sequence)
               } else if let text = UIPasteboard.general.string {
                 t.paste(text, enter: false)
@@ -1267,7 +1273,7 @@ struct Desktop: View {
       "pointer": trackpad ? "切换到屏幕触控" : "切换到鼠标指针", "peripherals": "外设", "security": "安全",
       "system": "系统快捷操作", "pad": shortcuts ? "隐藏屏幕按键" : "显示屏幕按键", "tools": "会话工具",
       "multi": nativeTouch ? "退出平板触控" : "平板多点触控", "auto": autoHide ? "保持工具栏展开" : "自动隐藏工具栏",
-      "mapping": s.mapping.enabled ? "停用手柄键盘映射" : "启用手柄键盘映射", "guide": "手势指南", "layout": "屏幕按键布局",
+      "mapping": s.mapping.enabled ? "关闭手柄键盘映射" : "启用手柄键盘映射", "guide": "手势指南", "layout": "屏幕按键布局",
       "direction": s.mapping.screen.eight ? "切换为四枚方向键" : "切换为八向方向盘", "shortcuts": "屏幕快捷键",
       "profiles": "屏幕按键方案", "apps": "启动 Windows 应用",
     ]

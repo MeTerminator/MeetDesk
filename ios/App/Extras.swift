@@ -2,13 +2,149 @@ import AVFoundation
 import GameController
 import SwiftUI
 
-struct WindowsApp: Decodable, Identifiable { let id, name: String }
-struct AppList: Decodable {
-  let apps: [WindowsApp]?
-  let error: String?
-  let launched: Bool?
+struct WindowsApp: Codable, Identifiable, Equatable {
+  let id, name: String
+  static let shortcuts = [
+    Self(id: "#e", name: "文件资源管理器"), Self(id: "#i", name: "设置"), Self(id: "#task", name: "任务管理器"),
+  ]
+  var valid: Bool {
+    !name.isEmpty && id.utf8.count == 64
+      && id.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+  }
+  static func unique(_ entries: [Self]) -> [Self] {
+    var positions = [String: Int]()
+    var result = [Self]()
+    for entry in entries where entry.valid {
+      if let i = positions[entry.id] {
+        result[i] = entry
+      } else {
+        positions[entry.id] = result.count
+        result.append(entry)
+      }
+    }
+    return result
+  }
+  static func load(scope: String, defaults: UserDefaults = .standard) -> [Self] {
+    let key = "apps." + scope
+    let items: [Self]
+    if let data = defaults.data(forKey: key),
+      let value = try? JSONDecoder().decode([Self].self, from: data)
+    {
+      items = value
+    } else {
+      let old = defaults.dictionary(forKey: key) as? [String: String] ?? [:]
+      items = old.keys.sorted().compactMap { id in old[id].map { Self(id: id, name: $0) } }
+    }
+    let ids = Set(items.map(\.id))
+    return shortcuts.filter { ids.contains($0.id) } + unique(items)
+  }
+}
+
+struct StartMenu {
+  enum State: Equatable {
+    case idle, listing, loaded
+    case launching(String)
+    case launched
+    case failed(String)
+    var pending: Bool {
+      switch self {
+      case .listing, .launching: true
+      default: false
+      }
+    }
+    var message: String {
+      switch self {
+      case .listing: "正在读取主机开始菜单…"
+      case .launching(let name): "正在启动 " + name + "…"
+      case .failed(let reason): reason
+      default: ""
+      }
+    }
+  }
+  private struct Reply: Decodable {
+    let apps: [WindowsApp]?
+    let error: String?
+    let launched: Bool?
+  }
+  var state = State.idle
+  var pinned = [WindowsApp]()
+  private(set) var apps = [WindowsApp]()
+  mutating func receive(_ json: String) {
+    guard state.pending else { return }
+    guard let reply = try? JSONDecoder().decode(Reply.self, from: Data(json.utf8)) else {
+      state = .failed("无法读取主机回复")
+      return
+    }
+    if let error = reply.error, !error.isEmpty {
+      state = .failed(error)
+      return
+    }
+    switch state {
+    case .listing:
+      guard let items = reply.apps else {
+        if reply.launched != true { state = .failed("无法读取主机应用目录") }
+        return
+      }
+      apps = WindowsApp.unique(items)
+      state = .loaded
+    case .launching:
+      if reply.launched == true {
+        state = .launched
+      } else if reply.apps == nil {
+        state = .failed("主机未确认启动应用")
+      }
+    default: break
+    }
+  }
+  mutating func timeout() {
+    switch state {
+    case .listing: state = .failed("主机未返回应用目录，请重试")
+    case .launching(let name): state = .failed("主机未确认启动 " + name)
+    default: break
+    }
+  }
+  func choices(editing: Bool, query: String = "") -> [WindowsApp] {
+    let pins = WindowsApp.unique(pinned)
+    let ordered: [WindowsApp]
+    if editing {
+      let ids = Set(apps.map(\.id))
+      ordered = apps + pins.filter { !ids.contains($0.id) }
+    } else {
+      let byID = Dictionary(uniqueKeysWithValues: apps.map { ($0.id, $0) })
+      let ids = Set(pins.map(\.id))
+      ordered = pins.compactMap { byID[$0.id] } + apps.filter { !ids.contains($0.id) }
+    }
+    let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+    return text.isEmpty
+      ? ordered : ordered.filter { $0.name.localizedCaseInsensitiveContains(text) }
+  }
 }
 extension Session {
+  func cancelAppRequest() {
+    appTimeout?.cancel()
+    appTimeout = nil
+    if menu.state.pending { menu.state = .idle }
+  }
+  func requestApps(_ app: WindowsApp? = nil) {
+    guard mode == .control, ready, !closed, !menu.state.pending else { return }
+    guard peer.meetdeskStartMenuSupported else {
+      menu.state = .failed("此主机版本未提供应用目录")
+      return
+    }
+    if let app {
+      guard !commandOnly, app.valid, acceptsInput else { return }
+      menu.state = .launching(app.name)
+    } else {
+      menu.state = .listing
+    }
+    post(.with { $0.misc.meetdeskStartMenuRequest = app?.id ?? "list" })
+    appTimeout?.cancel()
+    appTimeout = Task { [weak self] in
+      do { try await Task.sleep(for: .seconds(22)) } catch { return }
+      self?.menu.timeout()
+      if self?.catalogOnly == true { self?.finish() }
+    }
+  }
   var streamSize: (Int32, Int32) {
     let w = Double(max(2, screen.width))
     let h = Double(max(2, screen.height))
@@ -323,10 +459,14 @@ struct DesktopOptions: View {
       row(s.voiceID == 0 ? "开启麦克风" : "关闭麦克风") { Task { await s.voice(s.voiceID == 0) } }
       Text(s.status).font(.footnote).foregroundStyle(Color.muted)
     case "启动 Windows 应用":
-      TextField("搜索应用", text: $query).mdField()
-      Text(s.appNotice)
-      ForEach(s.apps.filter { query.isEmpty || $0.name.localizedCaseInsensitiveContains(query) }) {
-        app in row(app.name) { s.post(.with { $0.misc.meetdeskStartMenuRequest = app.id }) }
+      if s.menu.state == .loaded {
+        TextField("搜索主机应用", text: $query).mdField().autocorrectionDisabled()
+        let apps = s.menu.choices(editing: false, query: query)
+        if apps.isEmpty { Text("没有匹配的应用").padding(.vertical, 18) }
+        ForEach(apps) { app in row(app.name) { s.requestApps(app) } }
+      } else {
+        Text(s.menu.state.message)
+        if case .failed = s.menu.state { row("重新读取应用目录") { s.requestApps() } }
       }
     default: EmptyView()
     }
@@ -370,7 +510,7 @@ struct DesktopOptions: View {
         Button(s.forceRelay ? "恢复自动连接" : "本次仅使用中继") { toggleRelay() }
       }
       Spacer()
-      Button("返回") { back() }
+      Button(page == "启动 Windows 应用" ? (s.menu.state == .listing ? "取消" : "返回桌面") : "返回") { back() }
       if page == "网络状态" {
         if s.peer.meetdeskEmbeddedStream && !s.streaming && s.moon == nil && s.preferStream
           && !s.software && !s.secure
@@ -412,10 +552,11 @@ struct DesktopOptions: View {
         GamepadSettings(pad: s.mapping).toolbar { Button("完成") { showMapping = false } }
       }.preferredColorScheme(.light)
     }.onAppear {
-      if root == "启动 Windows 应用" {
-        s.appNotice = "正在读取…"
-        s.post(.with { $0.misc.meetdeskStartMenuRequest = "list" })
-      }
+      if root == "启动 Windows 应用" { s.requestApps() }
+    }.onChange(of: s.menu.state) {
+      if root == "启动 Windows 应用", s.menu.state == .launched { close() }
+    }.onDisappear {
+      if root == "启动 Windows 应用" { s.cancelAppRequest() }
     }
   }
 }

@@ -531,6 +531,20 @@ struct RemoteInput: UIViewRepresentable {
   var current = "默认方案"
   var bindings = defaults
   var touches = [String: Set<String>]()
+  var profileNames: [String] { ["默认方案"] + profiles.keys.filter { $0 != "默认方案" }.sorted() }
+  func profileError(_ raw: String) -> String? {
+    let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    if name.isEmpty { return "请输入方案名称" }
+    return name == "默认方案" || profiles[name] != nil ? "该名称已使用" : nil
+  }
+  func copyProfile(_ raw: String) {
+    guard profileError(raw) == nil else { return }
+    physical = []
+    clearScreen()
+    current = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    saveScreen()
+    saveProfile()
+  }
   func saveProfile() {
     profiles[current] = bindings
     UserDefaults.standard.set(profiles, forKey: "pad.profiles")
@@ -635,7 +649,7 @@ struct GamepadSettings: View {
       }
       Section("屏幕按键方案") {
         Picker("当前方案", selection: Binding(get: { pad.current }, set: { pad.choose($0) })) {
-          ForEach(pad.profiles.keys.sorted(), id: \.self) { Text($0) }
+          ForEach(pad.profileNames, id: \.self) { Text($0) }
         }
         Button("复制为新方案") {
           title = ""
@@ -656,7 +670,7 @@ struct GamepadSettings: View {
                 pad.saveProfile()
               })
           ) {
-            ForEach(PadMapping.choices, id: \.self) { Text($0) }
+            ForEach(PadMapping.choices, id: \.self) { Text($0 == "无" ? "不映射" : $0).tag($0) }
           }
         }
         Button("恢复默认") {
@@ -667,18 +681,13 @@ struct GamepadSettings: View {
         }
       }
     }.navigationTitle("屏幕按键方案").navigationBarTitleDisplayMode(.inline)
-      .alert("复制为新方案", isPresented: $naming) {
+      .alert("复制「\(pad.current)」", isPresented: $naming) {
         TextField("方案名称", text: $title)
-        Button("保存") {
-          pad.clearScreen()
-          pad.current = title
-          pad.saveScreen()
-          pad.saveProfile()
-        }.disabled(
-          title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || pad.profiles[title] != nil)
+        Button("保存") { pad.copyProfile(title) }.disabled(pad.profileError(title) != nil)
         Button("取消", role: .cancel) {}
-      }.alert("删除当前方案并切换到默认方案？", isPresented: $removing) {
+      } message: {
+        if let error = pad.profileError(title) { Text(error) }
+      }.alert("删除「\(pad.current)」并切换到默认方案？", isPresented: $removing) {
         Button("删除", role: .destructive) {
           UserDefaults.standard.removeObject(forKey: "pad.screen." + pad.current)
           pad.profiles.removeValue(forKey: pad.current)

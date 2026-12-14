@@ -713,3 +713,91 @@ extension ClientTests {
     XCTAssertEqual(again.pendingCount, 0)
   }
 }
+
+extension ClientTests {
+  func testStartMenuPinOrderAndMigration() throws {
+    let scope = UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: scope))
+    defer { defaults.removePersistentDomain(forName: scope) }
+    let a = WindowsApp(id: String(repeating: "a", count: 64), name: "A")
+    let b = WindowsApp(id: String(repeating: "b", count: 64), name: "Beta")
+    let old = WindowsApp(id: String(repeating: "c", count: 64), name: "Removed")
+    let invalid = WindowsApp(id: "list", name: "invalid")
+    defaults.set(["#i": "设置", b.id: "B", invalid.id: "invalid"], forKey: "apps." + scope)
+    XCTAssertEqual(WindowsApp.load(scope: scope, defaults: defaults).map(\.id), ["#i", b.id])
+    defaults.set(try JSONEncoder().encode([old, b, a]), forKey: "apps." + scope)
+    var menu = StartMenu()
+    menu.pinned = WindowsApp.load(scope: scope, defaults: defaults)
+    menu.state = .listing
+    let data = try JSONEncoder().encode(["apps": [a, invalid, b, a]])
+    menu.receive(String(decoding: data, as: UTF8.self))
+    XCTAssertEqual(menu.choices(editing: false), [b, a])
+    XCTAssertEqual(menu.choices(editing: true), [a, b, old])
+    XCTAssertEqual(menu.choices(editing: false, query: " BET "), [b])
+    XCTAssertTrue(menu.choices(editing: false, query: "removed").isEmpty)
+  }
+  func testStartMenuReplyLifecycle() {
+    var menu = StartMenu()
+    menu.state = .listing
+    menu.receive("invalid")
+    XCTAssertEqual(menu.state, .failed("无法读取主机回复"))
+    menu.state = .launching("Demo")
+    menu.receive(#"{"apps":[]}"#)
+    XCTAssertTrue(menu.state.pending)
+    menu.timeout()
+    menu.receive(#"{"launched":true}"#)
+    XCTAssertEqual(menu.state, .failed("主机未确认启动 Demo"))
+    menu.state = .launching("Demo")
+    menu.receive(#"{"launched":true}"#)
+    XCTAssertEqual(menu.state, .launched)
+    menu.state = .listing
+    menu.receive(#"{"error":"Unavailable"}"#)
+    XCTAssertEqual(menu.state, .failed("Unavailable"))
+    menu.state = .listing
+    menu.timeout()
+    XCTAssertEqual(menu.state, .failed("主机未返回应用目录，请重试"))
+  }
+  @MainActor func testTerminalSessionStatesAndReplay() async throws {
+    let t = Terminal()
+    try t.handle(
+      .with {
+        $0.opened.success = true
+        $0.opened.terminalID = 1
+        $0.opened.message = "Terminal opened"
+        $0.opened.pid = 44
+        $0.opened.persistentSessions = [2, 3]
+      })
+    try t.handle(
+      .with {
+        $0.opened.success = true
+        $0.opened.terminalID = 2
+        $0.opened.pid = 55
+        $0.opened.replayTerminalOutput = true
+      })
+    XCTAssertEqual(t.state(1), "新建进程 · PID 44")
+    XCTAssertEqual(t.state(2), "已接回原进程 · PID 55")
+    t.select(2)
+    XCTAssertEqual(t.status, t.state(2))
+    XCTAssertTrue(t.sessionLabel(2).contains("当前"))
+    try t.handle(
+      .with {
+        $0.opened.terminalID = 3
+        $0.opened.success = false
+      })
+    XCTAssertEqual(t.ids, [1, 2])
+    XCTAssertNil(t.openError)
+    try t.handle(.with { $0.closed.terminalID = 1 })
+    XCTAssertEqual(t.ids, [2])
+    t.freeze()
+    XCTAssertEqual(t.state(2), "只读记录 · PID 55")
+  }
+  @MainActor func testProfileNameValidation() {
+    let pad = PadMapping()
+    pad.profiles = ["测试": PadMapping.defaults, "默认方案": PadMapping.defaults]
+    XCTAssertEqual(pad.profileNames, ["默认方案", "测试"])
+    XCTAssertNotNil(pad.profileError(" 默认方案 "))
+    XCTAssertNotNil(pad.profileError(" 测试\n"))
+    XCTAssertNotNil(pad.profileError("  "))
+    XCTAssertNil(pad.profileError(" 新方案 "))
+  }
+}

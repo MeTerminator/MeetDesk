@@ -285,6 +285,8 @@ struct Home: View {
             s.hdr = UserDefaults.standard.bool(forKey: "sunshineHdr")
             s.chroma444 = UserDefaults.standard.bool(forKey: "sunshineTrueColor")
             Preset.get(fps).apply(s)
+            s.menu.pinned = WindowsApp.load(
+              scope: a.base.absoluteString + "|" + login.user + "|" + d.id)
             s.launchID = launch
             session = s
           }.pageStyle()
