@@ -13,6 +13,7 @@
 		14AF269E499D3EBC4F6D53DA /* ClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CF9F53CA8FD2D68B12F009B /* ClientTests.swift */; };
 		1B52C40B2B8E6585D576F9EE /* SwiftProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = 359CE3367CD05FADD95BC82C /* SwiftProtobuf */; };
 		1DAB3F78DEB6421AA16ECAE7 /* Integration.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAFEEE3C08B00604743C642D /* Integration.swift */; };
+		1F9D408EE2FECF6689A58557 /* ClipboardTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = ECB3C643B198364498F766A3 /* ClipboardTests.swift */; };
 		300F1F493441F4521D0F5346 /* message.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDA0C3528D137699C0AF43C5 /* message.pb.swift */; };
 		3670C24325EE5ED0057B7F7A /* SessionGrants.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCD441F2554F8C0CE2BEBDEC /* SessionGrants.swift */; };
 		37AB030A0C01462B53D4962E /* VideoMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C403E5647B9AF118118D61C /* VideoMetrics.swift */; };
@@ -25,6 +26,7 @@
 		59E005547CA83821BD18DC87 /* xterm.js in CopyFiles */ = {isa = PBXBuildFile; fileRef = 9DD34A6A122C766AA1F1ACB2 /* xterm.js */; };
 		5C5CD13EB3BB5454E7C916B0 /* Moonlight.swift in Sources */ = {isa = PBXBuildFile; fileRef = D352700E5F3AF6E0E563D0BE /* Moonlight.swift */; };
 		5E8193452BAB7D76CA57BA0B /* desktop-cover.jpg in Resources */ = {isa = PBXBuildFile; fileRef = 8DF48E8ACDF725090EFD63AF /* desktop-cover.jpg */; };
+		61B9415B5EED5D32DC776609 /* Clipboard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51920738172D0C045517690F /* Clipboard.swift */; };
 		64282F2C478E3E58054DD9B3 /* MeetDesk.swift in Sources */ = {isa = PBXBuildFile; fileRef = C3B241120E4FB54D1CD480FE /* MeetDesk.swift */; };
 		6614DE5E5C5E74579A5A06EC /* StreamColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D53CA805C27C6B32846180FB /* StreamColor.swift */; };
 		6772E607C9C8C52EDE90E867 /* HostControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5F25BA284A22D0D34D91611D /* HostControls.swift */; };
@@ -102,6 +104,7 @@
 		393EB54C56AE50214CBAAB0A /* Tools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tools.swift; sourceTree = "<group>"; };
 		3CF9F53CA8FD2D68B12F009B /* ClientTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientTests.swift; sourceTree = "<group>"; };
 		4E8E992E69E07BA7679ADC42 /* Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Session.swift; sourceTree = "<group>"; };
+		51920738172D0C045517690F /* Clipboard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Clipboard.swift; sourceTree = "<group>"; };
 		5F25BA284A22D0D34D91611D /* HostControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = HostControls.swift; sourceTree = "<group>"; };
 		66C8E2964D0890C2C47AF57D /* Tunnel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tunnel.swift; sourceTree = "<group>"; };
 		73494CD9B215D82F75106AB7 /* StreamHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamHealth.swift; sourceTree = "<group>"; };
@@ -134,6 +137,7 @@
 		E81523D43EAF943F1EC46BCE /* MeetDesk.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = MeetDesk.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		EAFEEE3C08B00604743C642D /* Integration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Integration.swift; sourceTree = "<group>"; };
 		EC0B7AE5C863E1AAE4DAF03C /* rendezvous.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = rendezvous.pb.swift; sourceTree = "<group>"; };
+		ECB3C643B198364498F766A3 /* ClipboardTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClipboardTests.swift; sourceTree = "<group>"; };
 		F01D6290EB420CEE94AB341D /* NavigationTests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = NavigationTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		F1B591EB7D980525E922FF04 /* console.html */ = {isa = PBXFileReference; lastKnownFileType = text.html; path = console.html; sourceTree = "<group>"; };
 		F260EF0A3DDB09AA99C5ADE9 /* Account.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Account.swift; sourceTree = "<group>"; };
@@ -207,6 +211,7 @@
 				D8B5A08840EBD2ABFB153808 /* Assets.xcassets */,
 				B552FB4366282A6AC5501674 /* Bridge.c */,
 				F9EF4E0489506B7C5702EE5E /* Bridge.h */,
+				51920738172D0C045517690F /* Clipboard.swift */,
 				FD9ED0DBF15A529086FB6A95 /* ControllerSlots.swift */,
 				898CAC169A1BDF071B415A61 /* DevicePresentation.swift */,
 				1AABD6E86BC83F64F5DE3BBF /* Devices.swift */,
@@ -244,6 +249,7 @@
 			isa = PBXGroup;
 			children = (
 				3CF9F53CA8FD2D68B12F009B /* ClientTests.swift */,
+				ECB3C643B198364498F766A3 /* ClipboardTests.swift */,
 				EAFEEE3C08B00604743C642D /* Integration.swift */,
 				03134B5D4BD356272CDBE5E3 /* Layout.swift */,
 				8338AA35C6452ED2356ACD5C /* Playback.swift */,
@@ -399,6 +405,7 @@
 			files = (
 				CDAEFEFEBE829F81BF62E434 /* Account.swift in Sources */,
 				9BAF1CCE1574CA3394C70CEC /* Bridge.c in Sources */,
+				61B9415B5EED5D32DC776609 /* Clipboard.swift in Sources */,
 				6D7CB15762F279570FFEF7DC /* ControllerSlots.swift in Sources */,
 				C2AD6F9C272A0A67192DD242 /* DevicePresentation.swift in Sources */,
 				3DEDA4D7E39FF160FADB782B /* Devices.swift in Sources */,
@@ -436,6 +443,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				14AF269E499D3EBC4F6D53DA /* ClientTests.swift in Sources */,
+				1F9D408EE2FECF6689A58557 /* ClipboardTests.swift in Sources */,
 				1DAB3F78DEB6421AA16ECAE7 /* Integration.swift in Sources */,
 				09D8A2B525194BCFA9B734B3 /* Layout.swift in Sources */,
 				BAC5962B3AA2C6015116AFF0 /* Playback.swift in Sources */,
@@ -567,7 +575,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 32;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;
@@ -680,7 +688,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 31;
+				CURRENT_PROJECT_VERSION = 32;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;

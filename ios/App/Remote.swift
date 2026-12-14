@@ -143,7 +143,8 @@ struct SessionView: View {
       tools.finish()
       session.finish()
     }
-    .onChange(of: phase) { _, value in
+    .onChange(of: phase, initial: true) { _, value in
+      session.clipboardForeground = value == .active
       if value == .background && !session.inPip { session.finish("应用已进入后台") }
     }
   }
@@ -2178,20 +2179,7 @@ struct Desktop: View {
         }
       }
       Menu("系统快捷操作") { systemActions }
-      Button(s.clipboard ? "停止接收剪贴板" : "接收远端剪贴板") {
-        s.lastPaste = UIPasteboard.general.changeCount
-        s.clipboard.toggle()
-        s.configure()
-      }
-      Button("发送剪贴板文字") {
-        if let str = UIPasteboard.general.string {
-          s.post(
-            .with {
-              $0.clipboard.content = Data(str.utf8)
-              $0.clipboard.format = .text
-            })
-        }
-      }
+      Button(s.clipboard ? "关闭文字剪贴板同步" : "同步文字剪贴板") { s.toggleClipboard() }
       if let muted = s.hostControls.muted {
         Button(muted ? "恢复被控端声音" : "被控端静音") { s.toggleHostMute() }
       }

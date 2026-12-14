@@ -68,7 +68,10 @@ struct WindowsText: Sequence, IteratorProtocol {
   var ready = false
   var stalledFrames = 0
   var inputAllowed = true {
-    didSet { if !inputAllowed { cancelText() } }
+    didSet {
+      if !inputAllowed { cancelText() }
+      if clipboard && oldValue != inputAllowed { clipSync.reset(active: canSyncClipboard) }
+    }
   }
   var viewport = Viewport()
   private var pendingText = 0
@@ -160,7 +163,12 @@ struct WindowsText: Sequence, IteratorProtocol {
   var clipboard = false
   var autoLock = false
   var blocked = false
-  var lastPaste = 0
+  @ObservationIgnored var clipSync = ClipboardSync()
+  var clipboardForeground = true {
+    didSet {
+      if clipboard && oldValue != clipboardForeground { clipSync.reset(active: canSyncClipboard) }
+    }
+  }
   var canUnlock: Bool {
     let parts = peer.version.split(whereSeparator: { $0 == "." || $0 == "-" }).prefix(3).compactMap
     { Int($0) }
@@ -172,17 +180,6 @@ struct WindowsText: Sequence, IteratorProtocol {
       + Files.digest(
         [account.base.absoluteString, account.welcome?.deviceId ?? "", device.id].joined(
           separator: "|"))
-  }
-  func pasteChanged() {
-    let board = UIPasteboard.general
-    guard mode == .control, clipboard, board.changeCount != lastPaste else { return }
-    lastPaste = board.changeCount
-    guard let string = board.string, string.utf8.count <= 1_048_576 else { return }
-    post(
-      .with {
-        $0.clipboard.content = Data(string.utf8)
-        $0.clipboard.format = .text
-      })
   }
   var hostControls = HostControls()
   func toggleHostMute() {
@@ -242,6 +239,7 @@ struct WindowsText: Sequence, IteratorProtocol {
       moon?.detachControllers()
     }
     inPip = active
+    if clipboard { clipSync.reset(active: canSyncClipboard) }
     if !active && acceptsInput {
       if mapping.enabled { mapping.attach() } else { moon?.attachController() }
     }
@@ -320,6 +318,8 @@ struct WindowsText: Sequence, IteratorProtocol {
   func finish(_ reason: String? = nil) {
     guard !closed else { return }
     cancelAppRequest()
+    clipboard = false
+    clipSync.reset(active: false)
     clearDisplayRequest()
     mapping.release()
     cancelText()
@@ -540,10 +540,18 @@ struct WindowsText: Sequence, IteratorProtocol {
       default: return
       }
     }
+    let clipGeneration: UInt64?
+    switch msg.union {
+    case .clipboard, .multiClipboards:
+      guard canSyncClipboard else { return }
+      clipGeneration = clipSync.generation
+    default: clipGeneration = nil
+    }
     let previous = writer
     writer = Task {
       await previous?.value
       guard !closed else { return }
+      if let clipGeneration, !canSyncClipboard || clipSync.generation != clipGeneration { return }
       if let voiceRequest, voiceRequest != voiceID { return }
       do {
         try await wire.send(msg)
@@ -740,18 +748,11 @@ struct WindowsText: Sequence, IteratorProtocol {
           screen = info.displays[index]
           if videoPlan != previous { updateVideo(previous) }
         }
-      case .clipboard(let c): try receive(c)
-      case .multiClipboards(let clips):
-        if let c = clips.clipboards.first(where: { $0.format == .text }) { try receive(c) }
+      case .clipboard(let c) where canSyncClipboard: clipSync.receive(c)
+      case .multiClipboards(let clips) where canSyncClipboard:
+        if let c = clips.clipboards.first(where: { $0.format == .text }) { clipSync.receive(c) }
       default: break
       }
-    }
-  }
-  func receive(_ clip: Hbb_Clipboard) throws {
-    if mode == .control, clipboard, clip.format == .text {
-      UIPasteboard.general.string = String(
-        data: try unpack(clip.content, clip.compress), encoding: .utf8)
-      lastPaste = UIPasteboard.general.changeCount
     }
   }
 }

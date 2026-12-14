@@ -635,9 +635,7 @@ struct DesktopOptions: View {
   }
   @ViewBuilder var security: some View {
     row(s.clipboard ? "关闭文字剪贴板同步" : "同步文字剪贴板") {
-      s.lastPaste = UIPasteboard.general.changeCount
-      s.clipboard.toggle()
-      s.configure()
+      s.toggleClipboard()
     }
     row(s.autoLock ? "关闭断开后锁屏" : "断开后锁屏") {
       s.autoLock.toggle()
