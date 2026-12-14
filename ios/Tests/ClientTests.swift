@@ -52,8 +52,71 @@ final class ClientTests: XCTestCase {
 }
 
 extension ClientTests {
+  func testUploadVersionIdentifiesContentAcrossExports() {
+    let now: UInt64 = 2_000_000
+    let first = UploadVersion(hash: "a", previous: nil, now: now, original: 120)
+    XCTAssertFalse(first.matching)
+    let exported = UploadVersion(hash: "a", previous: first.value, now: now + 10, original: 999)
+    XCTAssertTrue(exported.matching)
+    XCTAssertEqual(exported.modified, now)
+    let edited = UploadVersion(hash: "b", previous: first.value, now: now, original: 120)
+    XCTAssertFalse(edited.matching)
+    XCTAssertEqual(edited.modified, now + 1)
+    let old = UploadVersion(hash: "a", previous: first.value, now: now + 172800, original: 120)
+    XCTAssertFalse(old.matching)
+    let legacy = UploadVersion(hash: "a", previous: "a", now: now, original: 120)
+    XCTAssertTrue(legacy.matching)
+    XCTAssertEqual(legacy.modified, 120)
+  }
+
+  @MainActor func testTransferResumeCapabilitiesAndOldHostFallback() throws {
+    let session = try padSession(.files)
+    defer { session.finish() }
+    let f = session.files
+    f.owner = session
+    for platform in ["Windows", "Linux", "macOS", "Android"] {
+      session.peer.platform = platform
+      for version in ["1.4.1", "1.4.2", "1.5.0-beta"] {
+        session.peer.version = version
+        let supported = platform != "Android" && version != "1.4.1"
+        XCTAssertEqual(session.supportsUploadResume, supported)
+        XCTAssertEqual(session.supportsDownloadResume, supported)
+      }
+    }
+    f.download(.with { $0.name = UUID().uuidString; $0.size = 5 })
+    try f.handle(.with {
+      $0.fileResponse.digest.id = f.job
+      $0.fileResponse.digest.fileSize = 5
+      $0.fileResponse.digest.lastModified = 100
+    })
+    XCTAssertNil(f.checkpoint)
+    try f.handle(.with {
+      $0.fileResponse.block.id = f.job
+      $0.fileResponse.block.data = Data([1, 2])
+    })
+    XCTAssertFalse(f.resumableProgress)
+    f.pauseQueue()
+    XCTAssertFalse(f.resumableProgress)
+    f.cancel()
+    session.peer.platformAdditions = #"{"meetdesk_download_offsets":true}"#
+    XCTAssertTrue(session.supportsDownloadResume)
+    XCTAssertFalse(session.supportsUploadResume)
+    f.download(.with { $0.name = "invalid"; $0.size = 5 })
+    try f.handle(.with {
+      $0.fileResponse.digest.id = f.job
+      $0.fileResponse.digest.fileNum = 2
+    })
+    XCTAssertFalse(f.busy)
+    XCTAssertEqual(f.failures.first?.reason, "文件序号无效")
+  }
+
   @MainActor func testInterruptedDownload() throws {
+    let owner = try padSession(.files)
+    defer { owner.finish() }
+    owner.peer.platform = "Android"
+    owner.peer.platformAdditions = #"{"meetdesk_download_offsets":true}"#
     let f = Files()
+    f.owner = owner
     let file = Hbb_FileEntry.with {
       $0.name = UUID().uuidString
       $0.size = 6
@@ -77,6 +140,13 @@ extension ClientTests {
     f.stop()
     try begin()
     XCTAssertEqual(f.progress, 3)
+    XCTAssertTrue(f.resumableProgress)
+    XCTAssertTrue(f.notice.contains("已恢复下载"))
+    try f.handle(.with {
+      $0.fileResponse.digest.id = f.job
+      $0.fileResponse.digest.fileSize = 1
+    })
+    XCTAssertEqual(f.size, 6)
     try f.handle(
       .with {
         $0.fileResponse.block.id = f.job

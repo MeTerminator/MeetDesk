@@ -222,6 +222,15 @@ struct WindowsText: Sequence, IteratorProtocol {
     { Int($0) }
     return parts.count == 3 && !parts.lexicographicallyPrecedes(minimum)
   }
+  var supportsUploadResume: Bool {
+    ["windows", "linux", "macos"].contains(peer.platform.lowercased()) && peerAtLeast([1, 4, 2])
+  }
+  var supportsDownloadResume: Bool {
+    if supportsUploadResume { return true }
+    guard let flags = try? JSONSerialization.jsonObject(with: Data(peer.platformAdditions.utf8))
+      as? [String: Any], let value = flags["meetdesk_download_offsets"] else { return false }
+    return (value as? Bool) == true || (value as? String)?.lowercased() == "true"
+  }
   var canUnlock: Bool {
     mode == .control && peer.platform.lowercased() == "windows" && peerAtLeast([1, 5, 1])
   }

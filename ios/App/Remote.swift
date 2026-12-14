@@ -2717,9 +2717,9 @@ struct TransferQueue: View {
         Text("\(state) · \(fileAmount(files.progress))")
       }
       if pausedDownload {
-        Text(files.progress > 0 ? "继续时核对文件并续传" : "继续时重新传输此文件")
+        Text(files.resumableProgress ? "继续时核对文件并续传" : "继续时重新传输此文件")
       }
-      if files.progress > 0 {
+      if files.resumableProgress {
         Text(files.upload ? "断线后，在同一远端目录重新选择原文件，可从主机保留的位置继续发送。" : "断线后，重新连接此设备并下载同一文件可继续传输。")
           .font(.footnote).foregroundStyle(.secondary)
       }

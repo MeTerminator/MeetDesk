@@ -471,6 +471,33 @@ struct DownloadTarget: Sendable {
   }
 }
 
+// The host identifies a staged upload by size and whole seconds. Keep its timestamp
+// for a re-export of the same bytes, but distinguish edits made within one second.
+struct UploadVersion {
+  let modified: UInt64
+  let matching: Bool
+  let value: String
+
+  init(hash: String, previous: String?, now: UInt64, original: UInt64) {
+    var stamp = now
+    var same = false
+    if let previous, let split = previous.lastIndex(of: ":"),
+      let time = UInt64(previous[previous.index(after: split)...]),
+      time > now - min(now, 172800), time < now + 86400
+    {
+      same = previous[..<split] == hash
+      stamp = same ? time : max(now, time + 1)
+    } else if previous == hash, original > 0 {
+      // Earlier iOS releases stored only the hash and sent the source timestamp.
+      same = true
+      stamp = original
+    }
+    modified = stamp
+    matching = same
+    value = hash + ":" + String(stamp)
+  }
+}
+
 @MainActor @Observable final class Files {
   weak var owner: Session?
   var initial = ""
@@ -782,6 +809,17 @@ struct DownloadTarget: Sendable {
   var filename = ""
   var history: [TransferRecord] = []
   var resumeKey = ""
+  private var resumeValue = ""
+  private var receivedDigest = false
+  var resumableProgress: Bool {
+    guard progress > 0, progress <= UInt64(UInt32.max) else { return false }
+    if upload { return !resumeKey.isEmpty }
+    if paused && !busy {
+      guard let pausedPart else { return false }
+      return inode(pausedPart.url) == pausedPart.inode
+    }
+    return checkpoint != nil && !saving
+  }
   var matching = false
   var offset: UInt32 = 0
   var modified: UInt64 = 0
@@ -927,8 +965,11 @@ struct DownloadTarget: Sendable {
   }
   private func forgetUpload() {
     if upload && !resumeKey.isEmpty {
-      UserDefaults.standard.removeObject(forKey: resumeKey)
+      if UserDefaults.standard.string(forKey: resumeKey) == resumeValue {
+        UserDefaults.standard.removeObject(forKey: resumeKey)
+      }
       resumeKey = ""
+      resumeValue = ""
     }
   }
 
@@ -972,6 +1013,8 @@ struct DownloadTarget: Sendable {
     serial += 1
     job = serial
     resumeKey = ""
+    resumeValue = ""
+    receivedDigest = false
     upload = up
     size = length
     progress = 0
@@ -1011,7 +1054,10 @@ struct DownloadTarget: Sendable {
     let id = job
     preparing = Task {
       do {
-        let worker = Task.detached(priority: .utility) { try Self.copySource(url, copy) }
+        let resume = owner?.supportsUploadResume == true
+        let worker = Task.detached(priority: .utility) {
+          try Self.copySource(url, copy, fingerprint: resume)
+        }
         let hash = try await withTaskCancellationHandler(
           operation: { try await worker.value }, onCancel: { worker.cancel() })
         try Task.checkCancellation()
@@ -1024,10 +1070,17 @@ struct DownloadTarget: Sendable {
           throw Failure("请选择普通文件")
         }
         size = UInt64(length)
-        modified = UInt64(max(0, (attrs.contentModificationDate ?? Date()).timeIntervalSince1970))
-        resumeKey = "upload." + Self.digest(scope + "\0" + child(filename, in: transferPath))
-        matching = UserDefaults.standard.string(forKey: resumeKey) == hash
-        UserDefaults.standard.set(hash, forKey: resumeKey)
+        let now = UInt64(Date().timeIntervalSince1970)
+        modified = now
+        if let hash {
+          resumeKey = "upload." + Self.digest(scope + "\0" + child(filename, in: transferPath))
+          let version = UploadVersion(hash: hash, previous: UserDefaults.standard.string(forKey: resumeKey),
+            now: now, original: UInt64(max(0, attrs.contentModificationDate?.timeIntervalSince1970 ?? 0)))
+          modified = version.modified
+          matching = version.matching
+          resumeValue = version.value
+          UserDefaults.standard.set(resumeValue, forKey: resumeKey)
+        }
         file = try FileHandle(forReadingFrom: copy)
         let entry = Hbb_FileEntry.with {
           $0.name = filename
@@ -1133,6 +1186,12 @@ struct DownloadTarget: Sendable {
         }
         overwrite = true
       } else {
+        guard !receivedDigest, progress == 0 else { return }
+        guard d.fileNum == 0 else {
+          failed("文件序号无效", cancelRemote: true)
+          return
+        }
+        receivedDigest = true
         size = d.fileSize
         do { try restore(d) } catch {
           failed(error.localizedDescription, cancelRemote: true)
@@ -1292,7 +1351,8 @@ extension Files {
     UserDefaults.standard.set(try? JSONEncoder().encode(history), forKey: "history." + scope)
   }
   func restore(_ digest: Hbb_FileTransferDigest) throws {
-    guard digest.fileNum == 0, progress == 0, let temp, digest.lastModified > 0 else { return }
+    guard owner?.supportsDownloadResume == true, digest.fileNum == 0, progress == 0,
+      let temp, digest.lastModified > 0 else { return }
     let folder = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appending(
       path: "MeetDeskParts")
     try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -1312,6 +1372,7 @@ extension Files {
     try FileManager.default.moveItem(at: slot, to: temp)
     file = try FileHandle(forWritingTo: temp)
     progress = try file?.seekToEnd() ?? 0
+    notice = "已恢复下载 · " + filename + " · " + String(progress) + " 字节"
   }
   func storePart(_ temp: URL, _ slot: URL) {
     let fm = FileManager.default
@@ -1342,13 +1403,14 @@ extension Files {
       try? fm.removeItem(at: item.0)
     }
   }
-  nonisolated static func copySource(_ url: URL, _ destination: URL) throws -> String {
+  nonisolated static func copySource(_ url: URL, _ destination: URL, fingerprint: Bool) throws -> String? {
     let scoped = url.startAccessingSecurityScopedResource()
     defer { if scoped { url.stopAccessingSecurityScopedResource() } }
     guard try url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
       throw Failure("请选择普通文件")
     }
     try FileManager.default.copyItem(at: url, to: destination)
+    guard fingerprint else { return nil }
     let input = try FileHandle(forReadingFrom: destination)
     defer { try? input.close() }
     var sha = SHA256()
