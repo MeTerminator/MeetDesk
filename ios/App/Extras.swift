@@ -683,10 +683,10 @@ struct DesktopOptions: View {
       }
     }.buttonStyle(.plain).foregroundStyle(Color.ink).font(.system(size: 16)).environment(
       \.colorScheme, .light
-    ).sheet(isPresented: $showMapping) {
-      NavigationStack {
-        GamepadSettings(pad: s.mapping).toolbar { Button("完成") { showMapping = false } }
-      }.preferredColorScheme(.light)
+    ).overlay {
+      if showMapping {
+        GamepadSettings(pad: s.mapping, dismiss: { showMapping = false })
+      }
     }.onAppear {
       if root == "启动 Windows 应用" { s.requestApps() }
     }.onChange(of: s.menu.state) {

@@ -1,4 +1,5 @@
 import CryptoKit
+import GameController
 import ImageIO
 import Network
 import UniformTypeIdentifiers
@@ -290,7 +291,139 @@ extension ClientTests {
 }
 
 extension ClientTests {
-  @MainActor func testPadDirectionsAndSharedHolds() {
+  @MainActor private func padSession(_ mode: Mode = .control) throws -> Session {
+    Session(
+      try Account("https://localhost", ca: nil),
+      Device(id: "x", name: "x", platform: "windows", arch: "x64", online: true, sharing: true),
+      mode, false)
+  }
+
+  @MainActor func testPadChordsAndModifierRelease() {
+    let keys: Set<String> = ["Ctrl", "Shift", "A"]
+    let down = PadMapping.events(from: [], to: keys)
+    XCTAssertEqual(down.count, 3)
+    XCTAssertEqual(down.first?.controlKey, .control)
+    XCTAssertEqual(down.map(\.modifiers), [[], [.control], [.control, .shift]])
+    XCTAssertEqual(down.last?.chr, 97)
+    XCTAssertTrue(down.allSatisfy(\.down))
+    let up = PadMapping.events(from: keys, to: [])
+    XCTAssertEqual(up.first?.chr, 97)
+    XCTAssertEqual(up.map(\.modifiers), [[.control, .shift], [.shift], []])
+    XCTAssertFalse(up.contains(where: \.down))
+    let swap = PadMapping.events(from: ["Ctrl", "A"], to: ["Ctrl", "B"])
+    XCTAssertEqual(swap.map(\.chr), [97, 98])
+    XCTAssertEqual(swap.map(\.modifiers), [[.control], [.control]])
+    XCTAssertTrue(PadMapping.events(from: keys, to: keys).isEmpty)
+    XCTAssertTrue(PadMapping.events(from: [], to: ["无"]).isEmpty)
+  }
+
+  @MainActor func testPerDevicePadHoldsAndStaleCallback() async throws {
+    let s = try padSession()
+    let p = s.mapping
+    p.session = s
+    p.enabled = true
+    defer { s.finish() }
+    let a = GCController.withExtendedGamepad()
+    let b = GCController.withExtendedGamepad()
+    let first = try XCTUnwrap(a.extendedGamepad)
+    let second = try XCTUnwrap(b.extendedGamepad)
+    first.buttonA.setValue(1)
+    first.buttonX.setValue(1)
+    second.buttonA.setValue(1)
+    second.buttonY.setValue(1)
+    p.attach([first, second])
+    XCTAssertEqual(p.connectedCount, 2)
+    XCTAssertEqual(p.pressed, ["空格", "E", "R"])
+    p.press("modifier", ["Alt"])
+    let old = try XCTUnwrap(first.valueChangedHandler)
+    p.attach([second])
+    XCTAssertNil(first.valueChangedHandler)
+    XCTAssertEqual(p.pressed, ["空格", "R", "Alt"])
+    first.buttonX.setValue(0)
+    p.attach([second, first])
+    p.attach([first])
+    XCTAssertEqual(p.pressed, ["空格", "Alt"])
+    first.valueChangedHandler = nil
+    first.buttonB.setValue(1)
+    old(first, first.buttonB)
+    await Task.yield()
+    XCTAssertEqual(p.pressed, ["空格", "Alt"])
+    p.attach([])
+    XCTAssertEqual(p.pressed, ["Alt"])
+    s.setPictureMode(true)
+    XCTAssertTrue(p.pressed.isEmpty)
+    p.attach([first])
+    XCTAssertEqual(p.connectedCount, 0)
+    let viewer = try padSession(.view)
+    defer { viewer.finish() }
+    viewer.mapping.session = viewer
+    viewer.mapping.enabled = true
+    viewer.mapping.attach([first])
+    XCTAssertEqual(viewer.mapping.connectedCount, 0)
+  }
+
+  @MainActor func testPadCallbacksAndThresholds() async throws {
+    let s = try padSession()
+    let p = s.mapping
+    p.session = s
+    p.enabled = true
+    defer { s.finish() }
+    let controller = GCController.withExtendedGamepad()
+    let pad = try XCTUnwrap(controller.extendedGamepad)
+    p.bindings[16] = "E"
+    p.attach([pad])
+    pad.leftTrigger.setValue(0.49)
+    pad.leftThumbstick.xAxis.setValue(0.44)
+    XCTAssertTrue(PadMapping.activeSlots(pad).isEmpty)
+    pad.leftTrigger.setValue(0.51)
+    pad.leftThumbstick.xAxis.setValue(0.46)
+    XCTAssertEqual(PadMapping.activeSlots(pad), [15, 16])
+    // Snapshot setters mutate state without generating hardware events.
+    let callback = try XCTUnwrap(pad.valueChangedHandler)
+    callback(pad, pad.leftTrigger)
+    await Task.yield()
+    XCTAssertEqual(p.pressed, ["D", "E"])
+    pad.leftTrigger.setValue(0)
+    pad.leftThumbstick.xAxis.setValue(0)
+    callback(pad, pad.leftThumbstick)
+    await Task.yield()
+    XCTAssertTrue(p.pressed.isEmpty)
+  }
+
+  @MainActor func testSavedPadKeysAndKeyboardMode() throws {
+    let suite = UUID().uuidString
+    let prefs = try XCTUnwrap(UserDefaults(suiteName: suite))
+    defer { prefs.removePersistentDomain(forName: suite) }
+    let s = try padSession(.view)
+    defer { s.finish() }
+    let p = PadMapping(preferences: prefs)
+    p.start(s)
+    XCTAssertFalse(p.enabled)
+    XCTAssertEqual(PadMapping.labels.count, 25)
+    XCTAssertEqual(PadMapping.choices.count, 63)
+    XCTAssertEqual(p.bindings[3], "R")
+    p.copyProfile("布局一")
+    p.changeBinding(3, to: "Q")
+    p.choose("默认方案")
+    XCTAssertEqual(p.bindings[3], "Q")
+    p.choose("布局一")
+    p.set(true)
+    let next = PadMapping(preferences: prefs)
+    next.start(s)
+    XCTAssertTrue(next.enabled)
+    XCTAssertEqual(next.bindings[3], "Q")
+    next.resetBindings()
+    XCTAssertEqual(next.bindings[3], "R")
+    next.removeProfile()
+    XCTAssertEqual(next.current, "默认方案")
+    XCTAssertEqual(next.profileNames, ["默认方案"])
+    XCTAssertEqual(next.bindings[3], "R")
+    XCTAssertNil(prefs.data(forKey: "pad.screen.布局一"))
+    next.set(false)
+    XCTAssertFalse(prefs.bool(forKey: "pad.enabled"))
+  }
+
+  @MainActor func testPadDirectionsAndSharedHolds() throws {
     let p = PadMapping()
     XCTAssertTrue(PadProfile.directions(0.1, 0.1).isEmpty)
     for (i, expected) in [[15], [13, 15], [13], [13, 14], [14], [12, 14], [12], [12, 15]]
@@ -302,14 +435,20 @@ extension ClientTests {
       p.touch("pad", slots, true)
       XCTAssertEqual(p.pressed, Set(expected.map { p.bindings[$0] }))
     }
-    p.physical = ["W", "Ctrl"]
-    p.reconcile()
+    let s = try padSession()
+    defer { s.finish() }
+    p.session = s
+    p.enabled = true
+    let controller = GCController.withExtendedGamepad()
+    let gamepad = try XCTUnwrap(controller.extendedGamepad)
+    gamepad.rightShoulder.setValue(1)
+    gamepad.leftThumbstick.yAxis.setValue(1)
+    p.attach([gamepad])
     XCTAssertEqual(p.pressed, ["W", "D", "Ctrl"])
     p.clearScreen()
     XCTAssertEqual(p.pressed, ["W", "Ctrl"])
     p.touch("up", [12], true)
-    p.physical = []
-    p.reconcile()
+    p.attach([])
     XCTAssertEqual(p.pressed, ["W"])
     p.release()
     XCTAssertTrue(p.pressed.isEmpty)
@@ -916,13 +1055,13 @@ extension ClientTests {
     XCTAssertNil(next.launchID)
     XCTAssertNil(next.failure)
     XCTAssertFalse(next.closed || next.ready)
-    XCTAssertEqual(DesktopConnecting(session: next, cancel: {}).message, "正在连接远控桌面")
+    XCTAssertEqual(DesktopConnecting.message(next), "正在连接远控桌面")
     let watch = next.replacement(mode: .view)
     XCTAssertEqual(watch.viewport, original.viewport)
     XCTAssertEqual(watch.menu.pinned, original.menu.pinned)
-    XCTAssertEqual(DesktopConnecting(session: watch, cancel: {}).message, "正在连接观看会话")
+    XCTAssertEqual(DesktopConnecting.message(watch), "正在连接观看会话")
     watch.ready = true
-    XCTAssertEqual(DesktopConnecting(session: watch, cancel: {}).message, "已连接，正在等待首帧")
+    XCTAssertEqual(DesktopConnecting.message(watch), "已连接，正在等待首帧")
     next.finish()
     watch.finish()
   }

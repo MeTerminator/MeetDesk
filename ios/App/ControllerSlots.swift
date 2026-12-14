@@ -1,5 +1,6 @@
 import CoreHaptics
 import GameController
+import UIKit
 
 /// Keep a connected player's index across hot-plug events, even when a lower slot is vacated.
 struct ControllerSlots<ID: Hashable> {
@@ -97,7 +98,7 @@ extension Moonlight {
     slots = ControllerSlots()
   }
   func attachController() {
-    guard canForward else { return }
+    guard canForward, UIApplication.shared.applicationState == .active else { return }
     let devices = GCController.controllers().compactMap(\.extendedGamepad)
     let oldMask = slots.mask
     let changes = slots.reconcile(devices.map(ObjectIdentifier.init))
@@ -134,8 +135,14 @@ struct PadState {
   let buttons: Int32
   let lt, rt: UInt8
   let lx, ly, rx, ry: Int16
-  static func axis(_ v: Float) -> Int16 { v.isFinite ? Int16(max(-1, min(1, v)) * 32767) : 0 }
-  static func trigger(_ v: Float) -> UInt8 { v.isFinite ? UInt8(max(0, min(1, v)) * 255) : 0 }
+  // Android uses Math.round(float), including ties toward positive infinity.
+  static func axis(_ v: Float) -> Int16 {
+    guard v.isFinite else { return 0 }
+    return Int16(floor(Double(max(-1, min(1, v)) * 32767) + 0.5))
+  }
+  static func trigger(_ v: Float) -> UInt8 {
+    v.isFinite ? UInt8((max(0, min(1, v)) * 255).rounded()) : 0
+  }
   init(_ p: GCExtendedGamepad) {
     let keys: [GCControllerButtonInput?] = [
       p.dpad.up, p.dpad.down, p.dpad.left, p.dpad.right, p.buttonMenu, p.buttonOptions,

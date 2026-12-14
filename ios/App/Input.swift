@@ -501,22 +501,44 @@ struct RemoteInput: UIViewRepresentable {
     "左摇杆左", "左摇杆右", "LT", "RT", "左摇杆按下", "右摇杆按下", "右摇杆上", "右摇杆下", "右摇杆左", "右摇杆右", "Guide",
   ]
   static let defaults = [
-    "空格", "Esc", "E", "Q", "Shift", "Ctrl", "回车", "Tab", "↑", "↓", "←", "→", "W", "S", "A", "D",
+    "空格", "Esc", "E", "R", "Shift", "Ctrl", "回车", "Tab", "↑", "↓", "←", "→", "W", "S", "A", "D",
     "无", "无", "无", "无", "无", "无", "无", "无", "无",
   ]
   static let special = KeyboardState.codes.merging(KeyboardState.modifierCodes) { a, _ in a }
     .merging(["Delete": Hbb_ControlKey.delete]) { a, _ in a }
   var screen = PadProfile()
-  var physical = Set<String>()
+  private var sources = [ObjectIdentifier: Set<String>]()
+  private var pads = [ObjectIdentifier: GCExtendedGamepad]()
+  private var generations = [ObjectIdentifier: UUID]()
+  var connectedCount: Int { pads.count }
+  var physical: Set<String> { Set(sources.values.joined()) }
+  private func clearMapped() {
+    sources.removeAll()
+    clearScreen()
+  }
+  func changeBinding(_ index: Int, to key: String) {
+    guard bindings.indices.contains(index), Self.choices.contains(key) else { return }
+    clearMapped()
+    bindings[index] = key
+    // Layouts from earlier iOS builds may contain distinct bindings. Keep untouched slots.
+    for name in profiles.keys { profiles[name]?[index] = key }
+    saveProfile()
+  }
+  func resetBindings() {
+    clearMapped()
+    bindings = Self.defaults
+    for name in profiles.keys { profiles[name] = Self.defaults }
+    saveProfile()
+  }
   var mouseDown = Set<String>()
   func saveScreen() {
     if let data = try? JSONEncoder().encode(screen) {
-      UserDefaults.standard.set(data, forKey: "pad.screen." + current)
+      preferences.set(data, forKey: "pad.screen." + current)
     }
   }
   func loadScreen() {
     screen =
-      UserDefaults.standard.data(forKey: "pad.screen." + current).flatMap {
+      preferences.data(forKey: "pad.screen." + current).flatMap {
         try? JSONDecoder().decode(PadProfile.self, from: $0)
       } ?? PadProfile()
   }
@@ -560,8 +582,18 @@ struct RemoteInput: UIViewRepresentable {
     touches[name] = keys.isEmpty ? nil : keys
     reconcile()
   }
-  static let choices =
-    ["无"] + special.keys.sorted() + Array("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789").map(String.init)
+  static let choices: [String] = {
+    var keys = [
+      "空格", "Esc", "回车", "Tab", "Shift", "Ctrl", "↑", "↓", "←", "→", "W", "A", "S", "D", "E", "Q",
+      "R", "F",
+    ]
+    for c in "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789" where !keys.contains(String(c)) {
+      keys.append(String(c))
+    }
+    keys += (1...12).map { "F" + String($0) }
+    keys += ["Alt", "Meta", "退格", "Delete", "无"]
+    return keys
+  }()
   var profiles = [String: [String]]()
   var current = "默认方案"
   var bindings = defaults
@@ -572,9 +604,14 @@ struct RemoteInput: UIViewRepresentable {
     if name.isEmpty { return "请输入方案名称" }
     return name == "默认方案" || profiles[name] != nil ? "该名称已使用" : nil
   }
+  func removeProfile() {
+    guard current != "默认方案" else { return }
+    preferences.removeObject(forKey: "pad.screen." + current)
+    profiles.removeValue(forKey: current)
+    choose("默认方案")
+  }
   func copyProfile(_ raw: String) {
     guard profileError(raw) == nil else { return }
-    physical = []
     clearScreen()
     current = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     saveScreen()
@@ -582,16 +619,15 @@ struct RemoteInput: UIViewRepresentable {
   }
   func saveProfile() {
     profiles[current] = bindings
-    UserDefaults.standard.set(profiles, forKey: "pad.profiles")
-    UserDefaults.standard.set(current, forKey: "pad.current")
+    preferences.set(profiles, forKey: "pad.profiles")
+    preferences.set(current, forKey: "pad.current")
   }
   func choose(_ name: String) {
-    clearScreen()
-    physical = []
-    update([])
+    guard let saved = profiles[name] else { return }
+    if saved != bindings { clearMapped() } else { clearScreen() }
     current = name
     loadScreen()
-    bindings = profiles[name] ?? Self.defaults
+    bindings = saved
     saveProfile()
   }
   func touch(_ name: String, _ indices: [Int], _ active: Bool) {
@@ -600,25 +636,29 @@ struct RemoteInput: UIViewRepresentable {
   var enabled = false
   var pressed = Set<String>()
   weak var session: Session?
-  var pad: GCExtendedGamepad?
+  private let preferences: UserDefaults
+  init(preferences: UserDefaults = .standard) { self.preferences = preferences }
   func start(_ owner: Session) {
     session = owner
     profiles =
-      (UserDefaults.standard.dictionary(forKey: "pad.profiles") as? [String: [String]] ?? [:])
+      (preferences.dictionary(forKey: "pad.profiles") as? [String: [String]] ?? [:])
       .filter { $0.value.count == Self.labels.count }
-    if let saved = UserDefaults.standard.stringArray(forKey: "pad.keys"),
+    if let saved = preferences.stringArray(forKey: "pad.keys"),
       saved.count == Self.labels.count
     {
       bindings = saved
     }
     if profiles["默认方案"] == nil { profiles["默认方案"] = bindings }
-    current = UserDefaults.standard.string(forKey: "pad.current") ?? "默认方案"
+    current = preferences.string(forKey: "pad.current") ?? "默认方案"
     bindings = profiles[current] ?? bindings
     loadScreen()
+    enabled = preferences.bool(forKey: "pad.enabled")
+    if enabled { attach() }
   }
   func set(_ flag: Bool) {
     release()
     enabled = flag
+    preferences.set(flag, forKey: "pad.enabled")
     if flag { session?.moon?.detachControllers() }
     guard flag else {
       session?.moon?.attachController()
@@ -627,106 +667,204 @@ struct RemoteInput: UIViewRepresentable {
     attach()
   }
   func attach() {
-    guard enabled, session?.mode == .control, session?.acceptsInput == true else { return }
-    release()
-    pad = GCController.controllers().first?.extendedGamepad
-    pad?.valueChangedHandler = { [weak self] p, _ in
-      let values = [
-        p.buttonA, p.buttonB, p.buttonX, p.buttonY, p.leftShoulder, p.rightShoulder, p.buttonMenu,
-        p.buttonOptions, p.dpad.up, p.dpad.down, p.dpad.left, p.dpad.right, p.leftThumbstick.up,
-        p.leftThumbstick.down, p.leftThumbstick.left, p.leftThumbstick.right, p.leftTrigger,
-        p.rightTrigger, p.leftThumbstickButton, p.rightThumbstickButton, p.rightThumbstick.up,
-        p.rightThumbstick.down, p.rightThumbstick.left, p.rightThumbstick.right, p.buttonHome,
-      ].map { ($0?.value ?? 0) > 0.45 }
-      Task { @MainActor in
-        guard let self, self.pad === p, self.enabled else { return }
-        let keys = Set(zip(self.bindings, values).compactMap { $0.1 && $0.0 != "无" ? $0.0 : nil })
-        self.physical = keys
-        self.reconcile()
+    guard UIApplication.shared.applicationState == .active else { return }
+    attach(GCController.controllers().compactMap(\.extendedGamepad))
+  }
+
+  // A device may reconnect while callbacks from its previous attachment are still queued.
+  func attach(_ connected: [GCExtendedGamepad]) {
+    guard enabled, session?.acceptsInput == true else { return }
+    let alive = Set(connected.map(ObjectIdentifier.init))
+    for (id, pad) in pads where !alive.contains(id) {
+      pad.valueChangedHandler = nil
+      pads[id] = nil
+      generations[id] = nil
+      sources[id] = nil
+    }
+    for pad in connected {
+      let id = ObjectIdentifier(pad)
+      guard pads[id] == nil else { continue }
+      let token = UUID()
+      generations[id] = token
+      pads[id] = pad
+      pad.valueChangedHandler = { [weak self] p, _ in
+        let slots = Self.activeSlots(p)
+        Task { @MainActor in
+          guard let self, self.generations[id] == token, self.enabled,
+            self.session?.acceptsInput == true
+          else { return }
+          self.sources[id] = self.targets(slots)
+          self.reconcile()
+        }
+      }
+      sources[id] = targets(Self.activeSlots(pad))
+    }
+    reconcile()
+  }
+  private func targets(_ slots: [Int]) -> Set<String> {
+    Set(slots.map { bindings[$0] }).subtracting(["无"])
+  }
+  nonisolated static func activeSlots(_ p: GCExtendedGamepad) -> [Int] {
+    let buttons: [GCControllerButtonInput?] = [
+      p.buttonA, p.buttonB, p.buttonX, p.buttonY, p.leftShoulder, p.rightShoulder, p.buttonMenu,
+      p.buttonOptions, p.dpad.up, p.dpad.down, p.dpad.left, p.dpad.right, p.leftThumbstick.up,
+      p.leftThumbstick.down, p.leftThumbstick.left, p.leftThumbstick.right, p.leftTrigger,
+      p.rightTrigger, p.leftThumbstickButton, p.rightThumbstickButton, p.rightThumbstick.up,
+      p.rightThumbstick.down, p.rightThumbstick.left, p.rightThumbstick.right, p.buttonHome,
+    ]
+    return buttons.enumerated().compactMap { i, button in
+      guard let button else { return nil }
+      switch i {
+      case 12...15, 20...23: return button.value > 0.45 ? i : nil
+      case 16, 17: return PadState.trigger(button.value) > 127 ? i : nil
+      case 8...11: return button.value > 0.5 ? i : nil
+      default: return button.isPressed ? i : nil
       }
     }
   }
-  func update(_ keys: Set<String>) {
-    for k in pressed.subtracting(keys).sorted() + keys.subtracting(pressed).sorted() {
+  static func events(from previous: Set<String>, to keys: Set<String>) -> [Hbb_KeyEvent] {
+    let modifiers = ["Ctrl", "Alt", "Meta", "Shift"]
+    let released = previous.subtracting(keys)
+    let added = keys.subtracting(previous)
+    let ups = released.subtracting(modifiers).sorted() + modifiers.filter(released.contains)
+    let downs = modifiers.filter(added.contains) + added.subtracting(modifiers).sorted()
+    var held = previous
+    return (ups + downs).compactMap { k in
+      guard k != "无" else { return nil }
       var event = Hbb_KeyEvent()
-      if let code = Self.special[k] {
+      if let code = special[k] {
         event.controlKey = code
-      } else if let c = k.lowercased().unicodeScalars.first {
+      } else if k.count == 1, let c = k.lowercased().unicodeScalars.first {
         event.chr = c.value
       } else {
-        continue
+        return nil
       }
       event.down = keys.contains(k)
+      if event.down { held.insert(k) } else { held.remove(k) }
+      event.modifiers = modifiers.compactMap {
+        $0 != k && held.contains($0) ? KeyboardState.modifierCodes[$0] : nil
+      }
+      return event
+    }
+  }
+  func update(_ keys: Set<String>) {
+    guard keys != pressed else { return }
+    for event in Self.events(from: pressed, to: keys) {
       session?.post(.with { $0.keyEvent = event })
     }
     pressed = keys
   }
   func release() {
-    physical = []
-    clearScreen()
-    pad?.valueChangedHandler = nil
-    pad = nil
+    for pad in pads.values { pad.valueChangedHandler = nil }
+    generations.removeAll()
+    pads.removeAll()
+    clearMapped()
   }
 }
 struct GamepadSettings: View {
   let pad: PadMapping
+  var profilesOnly = false
+  var dismiss: () -> Void
+  var applied: () -> Void = {}
+  @State var slot: Int?
   @State var naming = false
   @State var removing = false
   @State var title = ""
+  private var heading: String {
+    if let slot { return PadMapping.labels[slot] }
+    return profilesOnly ? "屏幕按键方案" : "手柄键盘映射"
+  }
+  private func back() {
+    if slot != nil { slot = nil } else { dismiss() }
+  }
+  private func label(_ key: String) -> String { key == "无" ? "不映射" : key }
+  private func row(_ text: String, selected: Bool? = nil, action: @escaping () -> Void) -> some View
+  {
+    Button(action: action) {
+      HStack(spacing: 18) {
+        if let selected {
+          Image(systemName: selected ? "largecircle.fill.circle" : "circle")
+            .foregroundStyle(selected ? Color(hex: 0x008577) : Color.gray)
+        }
+        Text(text).multilineTextAlignment(.leading)
+        Spacer()
+      }.padding(.horizontal, 24).frame(minHeight: 48).contentShape(Rectangle())
+    }.accessibilityAddTraits(selected == true ? .isSelected : [])
+  }
+  @ViewBuilder private var rows: some View {
+    if let slot {
+      let current = pad.bindings[slot]
+      let choices = PadMapping.choices + (PadMapping.choices.contains(current) ? [] : [current])
+      ForEach(choices, id: \.self) { key in
+        row(label(key), selected: current == key) {
+          if key != current { pad.changeBinding(slot, to: key) }
+          self.slot = nil
+        }.id(key)
+      }
+    } else if profilesOnly {
+      ForEach(pad.profileNames, id: \.self) { name in
+        row(name, selected: name == pad.current) {
+          pad.choose(name)
+          applied()
+          dismiss()
+        }.id(name)
+      }
+    } else {
+      row(pad.enabled ? "关闭手柄键盘映射" : "启用手柄键盘映射") { pad.set(!pad.enabled) }
+      ForEach(PadMapping.labels.indices, id: \.self) { i in
+        row(PadMapping.labels[i] + "  →  " + label(pad.bindings[i])) { slot = i }
+      }
+    }
+  }
   var body: some View {
-    Form {
-      Section {
-        Toggle("映射为键盘", isOn: Binding(get: { pad.enabled }, set: { pad.set($0) }))
-      } footer: {
-        Text(
-          pad.enabled
-            ? (pad.pad == nil ? "请先连接手柄" : "已连接手柄，按键映射保存在本机。") : "在支持手柄的 Sunshine 会话中直接转发手柄输入。")
-      }
-      Section("屏幕按键方案") {
-        Picker("当前方案", selection: Binding(get: { pad.current }, set: { pad.choose($0) })) {
-          ForEach(pad.profileNames, id: \.self) { Text($0) }
-        }
-        Button("复制为新方案") {
-          title = ""
-          naming = true
-        }
-        if pad.current != "默认方案" { Button("删除当前方案", role: .destructive) { removing = true } }
-      }
-      Section("手柄键盘映射") {
-        ForEach(PadMapping.labels.indices, id: \.self) { i in
-          Picker(
-            PadMapping.labels[i],
-            selection: Binding(
-              get: { pad.bindings[i] },
-              set: {
-                pad.physical = []
-                pad.clearScreen()
-                pad.bindings[i] = $0
-                pad.saveProfile()
-              })
-          ) {
-            ForEach(PadMapping.choices, id: \.self) { Text($0 == "无" ? "不映射" : $0).tag($0) }
+    ZStack {
+      Color.black.opacity(0.55).ignoresSafeArea().onTapGesture(perform: back)
+      VStack(alignment: .leading, spacing: 0) {
+        Text(heading).font(.system(size: 20, weight: .medium)).padding(.horizontal, 24).frame(
+          height: 56)
+        ScrollViewReader { proxy in
+          ScrollView {
+            VStack(spacing: 0) { rows }
+          }.onAppear {
+            if let slot {
+              proxy.scrollTo(pad.bindings[slot], anchor: .center)
+            } else if profilesOnly {
+              proxy.scrollTo(pad.current, anchor: .center)
+            }
           }
-        }
-        Button("恢复默认") {
-          pad.physical = []
-          pad.clearScreen()
-          pad.bindings = PadMapping.defaults
-          pad.saveProfile()
-        }
-      }
-    }.navigationTitle("屏幕按键方案").navigationBarTitleDisplayMode(.inline)
+        }.id(slot).frame(maxHeight: profilesOnly ? CGFloat(pad.profileNames.count) * 48 : nil)
+        HStack(spacing: 14) {
+          if profilesOnly && pad.current != "默认方案" {
+            Button("删除当前方案", role: .destructive) { removing = true }
+          }
+          Spacer(minLength: 0)
+          if !profilesOnly && slot == nil { Button("恢复默认") { pad.resetBindings() } }
+          Button(slot == nil ? "关闭" : "返回", action: back)
+          if profilesOnly {
+            Button("复制为新方案") {
+              title = ""; naming = true
+            }
+          }
+        }.frame(minHeight: 52).padding(.horizontal, 18).font(.system(size: 14, weight: .medium))
+          .foregroundStyle(Color(hex: 0x008577))
+      }.font(.system(size: 16)).buttonStyle(.plain).foregroundStyle(Color.ink)
+        .frame(maxWidth: 360).tile(4).padding(.horizontal, 24).padding(.vertical, 12)
+    }.environment(\.colorScheme, .light).accessibilityAction(.escape, back)
       .alert("复制「\(pad.current)」", isPresented: $naming) {
         TextField("方案名称", text: $title)
-        Button("保存") { pad.copyProfile(title) }.disabled(pad.profileError(title) != nil)
+        Button("保存") {
+          pad.copyProfile(title)
+          applied()
+          dismiss()
+        }.disabled(pad.profileError(title) != nil)
         Button("取消", role: .cancel) {}
       } message: {
         if let error = pad.profileError(title) { Text(error) }
       }.alert("删除「\(pad.current)」并切换到默认方案？", isPresented: $removing) {
         Button("删除", role: .destructive) {
-          UserDefaults.standard.removeObject(forKey: "pad.screen." + pad.current)
-          pad.profiles.removeValue(forKey: pad.current)
-          pad.choose("默认方案")
+          pad.removeProfile()
+          applied()
+          dismiss()
         }
         Button("取消", role: .cancel) {}
       }

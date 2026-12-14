@@ -170,7 +170,8 @@ struct DesktopConnecting: View {
   let session: Session
   let cancel: () -> Void
   @State private var cancelling = false
-  var message: String {
+  var message: String { Self.message(session, cancelling: cancelling) }
+  static func message(_ session: Session, cancelling: Bool = false) -> String {
     if cancelling { return "正在取消连接" }
     if session.ready { return "已连接，正在等待首帧" }
     return session.mode == .control ? "正在连接远控桌面" : "正在连接观看会话"
@@ -1994,10 +1995,12 @@ struct Desktop: View {
           }, dismiss: { pickShortcuts = false })
       }
     }
-    .sheet(isPresented: $padOptions) {
-      NavigationStack {
-        GamepadSettings(pad: s.mapping).toolbar { Button("完成") { padOptions = false } }
-      }.preferredColorScheme(.light)
+    .overlay {
+      if padOptions {
+        GamepadSettings(
+          pad: s.mapping, profilesOnly: true, dismiss: { padOptions = false },
+          applied: { shortcuts = true })
+      }
     }
     .alert("手势指南", isPresented: $guidance) {
       Button("关闭") {}

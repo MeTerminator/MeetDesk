@@ -109,6 +109,10 @@ final class Layout: XCTestCase {
     session.peer.meetdeskEmbeddedStream = false
     session.streamIssue = ""
     session.streamFailed = false
+    try await capture("pad-mapping", GamepadSettings(pad: session.mapping, dismiss: {}))
+    try await capture(
+      "pad-profiles", GamepadSettings(pad: session.mapping, profilesOnly: true, dismiss: {}))
+    try await capture("pad-choice", GamepadSettings(pad: session.mapping, dismiss: {}, slot: 3))
     try await capture("desktop", Desktop(s: session, exit: {}, switchRole: {}))
     try await capture("keyboard", Desktop(s: session, exit: {}, switchRole: {}, keyboard: true))
     try await capture("ops", Desktop(s: session, exit: {}, switchRole: {}, panel: true))
