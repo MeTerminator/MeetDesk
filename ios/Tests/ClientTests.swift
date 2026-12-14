@@ -343,6 +343,114 @@ extension ClientTests {
     XCTAssertFalse(watch.available("keyboard"))
   }
 
+  // One blue 128 x 96 VP9 keyframe from the ffmpeg fixture in test.sh, without the IVF header.
+  private func blueFrame(display: Int32) throws -> Hbb_Message {
+    let data = try XCTUnwrap(Data(base64Encoded: "gkmDQgAH8AX2ADgkHBhKAAAwYAAAZz///v9O/////9R2H////V8dRUjNOA=="))
+    return .with {
+      $0.videoFrame.display = display
+      $0.videoFrame.vp9S.frames = [.with { $0.key = true; $0.data = data }]
+    }
+  }
+
+  @MainActor func testSameSizeMonitorChangeStartsIndependentDecoder() async throws {
+    let s = try padSession(.view)
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    s.ready = true
+    s.preferStream = false
+    s.screen.width = 128
+    s.screen.height = 96
+    s.peer.displays = [s.screen, s.screen]
+    s.peer.resolutions.resolutions = [.with { $0.width = 1920; $0.height = 1080 }]
+    try await s.handle(blueFrame(display: 0))
+    XCTAssertEqual(s.image?.width, 128)
+    let original = s.video
+    s.stalledFrames = 59
+    s.cursor = CGPoint(x: 0.4, y: 0.3)
+    let switched = Hbb_Message.with {
+      $0.misc.switchDisplay.display = 1
+      $0.misc.switchDisplay.width = 128
+      $0.misc.switchDisplay.height = 96
+      $0.misc.switchDisplay.x = 128
+    }
+    try await s.handle(switched)
+    XCTAssertFalse(original === s.video)
+    XCTAssertNil(s.image)
+    XCTAssertNil(s.cursor)
+    XCTAssertEqual(s.stalledFrames, 0)
+    XCTAssertTrue(s.metrics.codec.isEmpty)
+    XCTAssertTrue(s.peer.resolutions.resolutions.isEmpty)
+    try await s.handle(blueFrame(display: 0))
+    XCTAssertNil(s.image)
+    try await s.handle(blueFrame(display: 1))
+    XCTAssertEqual(s.image?.height, 96)
+    let next = s.video
+    try await s.handle(switched)
+    XCTAssertTrue(next === s.video)
+    XCTAssertEqual(s.image?.width, 128)
+    var screens = s.peer.displays
+    screens[1].width = 1920
+    screens[1].height = 1080
+    try await s.handle(.with { $0.peerInfo.displays = screens })
+    XCTAssertFalse(next === s.video)
+    XCTAssertEqual(s.screen.width, 1920)
+  }
+
+  @MainActor func testSoftwareFallbackIgnoresLateHardwareFramesAndRecoversVP9() async throws {
+    let s = try padSession()
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.streamPreparation = Task { try? await Task.sleep(for: .seconds(10)) }
+    s.stalledFrames = 59
+    let original = s.video
+    let avc = Hbb_Message.with { $0.videoFrame.h264S.frames = [.init()] }
+    let hevc = Hbb_Message.with { $0.videoFrame.h265S.frames = [.init()] }
+    try await s.handle(avc)
+    XCTAssertTrue(s.software)
+    XCTAssertFalse(original === s.video)
+    XCTAssertFalse(s.streamStarting)
+    XCTAssertEqual(s.stalledFrames, 0)
+    let decoder = s.video
+    for _ in 0..<35 {
+      try await s.handle(avc)
+      try await s.handle(hevc)
+    }
+    XCTAssertTrue(decoder === s.video)
+    XCTAssertEqual(s.stalledFrames, 0)
+    XCTAssertTrue(s.videoSummary(at: 0).contains("VP9"))
+    XCTAssertTrue(s.diagnostics(at: 0).contains("软件解码不支持"))
+    XCTAssertTrue(s.metrics.codec.isEmpty)
+    try await s.handle(blueFrame(display: 0))
+    XCTAssertEqual(s.image?.width, 128)
+    XCTAssertEqual(s.metrics.codec, "VP9")
+    XCTAssertTrue(s.decoderNotice.isEmpty)
+    XCTAssertFalse(s.closed)
+  }
+
+  @MainActor func testInvalidMonitorReplyDoesNotReplaceDesktop() async throws {
+    let s = try padSession(.view)
+    s.ready = true
+    defer { s.finish() }
+    let decoder = s.video
+    for (id, width, height): (Int32, Int32, Int32) in [(-1, 128, 96), (1, 0, 96), (1, 128, 16385)] {
+      do {
+        try await s.handle(.with {
+          $0.misc.switchDisplay.display = id
+          $0.misc.switchDisplay.width = width
+          $0.misc.switchDisplay.height = height
+        })
+        XCTFail("Invalid display accepted")
+      } catch is Failure {}
+      XCTAssertEqual(s.index, 0)
+      XCTAssertTrue(decoder === s.video)
+      XCTAssertNil(s.writer)
+    }
+  }
+
   @MainActor func testManualDecoderChoicePersistsAndResetsOnlyOnChange() throws {
     let key = "decoder-test." + UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
@@ -426,7 +534,11 @@ extension ClientTests {
     })
     XCTAssertEqual(s.round, round)
     XCTAssertTrue(s.screen.cursorEmbedded)
-    try await s.handle(.with { $0.misc.switchDisplay.display = 1 })
+    try await s.handle(.with {
+      $0.misc.switchDisplay.display = 1
+      $0.misc.switchDisplay.width = 1920
+      $0.misc.switchDisplay.height = 1080
+    })
     XCTAssertEqual(s.round, round + 1)
     s.selectKernel(false)
     XCTAssertFalse(s.streamStarting)

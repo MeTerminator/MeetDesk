@@ -119,6 +119,7 @@ struct VideoMetrics {
 
 extension Session {
   func videoSummary(at now: Double) -> String {
+    if !streaming && !decoderNotice.isEmpty { return decoderNotice }
     let kernel = streaming ? "Sunshine" : "RustDesk"
     let size = image.map { "\($0.width) × \($0.height)" } ?? "等待画面尺寸"
     guard metrics.path == kernel else { return "\(route) · \(size) · \(kernel)" }
@@ -168,6 +169,7 @@ extension Session {
         String(format: "最近 %d 帧均值 · 解码至画面提交 %.1f ms", metrics.recent.count, metrics.average))
       lines.append("解码器 " + decoder)
     }
+    if !streaming && !decoderNotice.isEmpty { lines.append(decoderNotice) }
     if delay > 0 { lines.append("控制连接往返延迟 \(delay) ms") }
     if !streamIssue.isEmpty { lines.append(streamIssue) }
     if !streamNote.isEmpty { lines.append(streamNote) }

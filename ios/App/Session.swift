@@ -92,6 +92,7 @@ struct WindowsText: Sequence, IteratorProtocol {
   var failure: String?
   var ready = false
   var stalledFrames = 0
+  private(set) var decoderNotice = ""
   var inputAllowed = true {
     didSet {
       if !inputAllowed { cancelText() }
@@ -580,14 +581,37 @@ struct WindowsText: Sequence, IteratorProtocol {
       }
     }
   }
+  // Frames on a different display can have the same dimensions and codec but
+  // reference a different picture. Never carry decoder state between them.
+  func resetDesktopDecoder() {
+    video = Video()
+    stalledFrames = 0
+    decoderNotice = ""
+    metrics = VideoMetrics()
+  }
+
+  private func fallBackToSoftware() {
+    software = true
+    status = "已切换软件解码"
+    if streamStarting { stopStream() }
+    resetDesktopDecoder()
+    configure()
+    post(.with { $0.misc.refreshVideo = true })
+  }
+
+  private func validateDesktopSize(_ width: Int32, _ height: Int32) throws {
+    guard (1...16384).contains(width), (1...16384).contains(height) else {
+      throw Failure("不支持的屏幕尺寸")
+    }
+  }
+
   // Persist only an explicit selection. Automatic fallback is local to this session.
   func selectDecoder(software enabled: Bool, defaults: UserDefaults = .standard) {
     guard mode.desktop, ready, !closed, !commandOnly else { return }
     defaults.set(enabled, forKey: "software")
     guard software != enabled else { return }
     software = enabled
-    stalledFrames = 0
-    video = Video()
+    if !streaming { resetDesktopDecoder() }
     if status == "已切换软件解码" { status = "已连接" }
     requestStream()
     configure()
@@ -686,6 +710,7 @@ struct WindowsText: Sequence, IteratorProtocol {
       case .view, .control:
         guard peer.displays.indices.contains(index) else { throw Failure("主机没有可用显示器") }
         screen = peer.displays[index]
+        try validateDesktopSize(screen.width, screen.height)
         if mode == .control {
           mapping.start(self)
           if canUnlock, let data = Vault.get(unlockKey),
@@ -736,6 +761,23 @@ struct WindowsText: Sequence, IteratorProtocol {
     default:
       switch msg.union {
       case .videoFrame(let frame) where frame.display == index && !streaming:
+        let codec: String
+        let requiresVideoToolbox: Bool
+        switch frame.union {
+        case .vp8S: (codec, requiresVideoToolbox) = ("VP8", false)
+        case .vp9S: (codec, requiresVideoToolbox) = ("VP9", false)
+        case .h264S: (codec, requiresVideoToolbox) = ("H.264", true)
+        case .h265S: (codec, requiresVideoToolbox) = ("HEVC", true)
+        default: throw Failure("主机未提供支持的视频格式")
+        }
+        // H.26x frames already in flight can arrive after requesting libvpx.
+        // They must not restart VideoToolbox or exhaust the VPx stall counter.
+        if software && requiresVideoToolbox {
+          if decoderNotice.isEmpty {
+            decoderNotice = "软件解码不支持当前 \(codec) 码流，等待 VP8 或 VP9，可切换自动解码"
+          }
+          return
+        }
         let start = ProcessInfo.processInfo.systemUptime
         let decoded: CGImage?
         let decoder = video
@@ -746,20 +788,10 @@ struct WindowsText: Sequence, IteratorProtocol {
         } catch {
           guard decoder === video, !streaming, !closed else { return }
           guard !software else { throw error }
-          software = true
-          status = "已切换软件解码"
-          configure()
-          post(.with { $0.misc.refreshVideo = true })
+          fallBackToSoftware()
           return
         }
         guard decoder === video, !streaming, !closed else { return }
-        let codec: String
-        switch frame.union {
-        case .vp8S: codec = "VP8"
-        case .vp9S: codec = "VP9"
-        case .h264S: codec = "H.264"
-        default: codec = "HEVC"
-        }
         let bytes =
           (frame.vp8S.frames + frame.vp9S.frames + frame.h264S.frames + frame.h265S.frames).reduce(
             0
@@ -769,6 +801,7 @@ struct WindowsText: Sequence, IteratorProtocol {
           now: ProcessInfo.processInfo.systemUptime, delivered: decoded != nil)
         if let next = decoded {
           stalledFrames = 0
+          if !decoderNotice.isEmpty { decoderNotice = "" }
           display(next)
         }
         if decoded == nil {
@@ -776,10 +809,7 @@ struct WindowsText: Sequence, IteratorProtocol {
           if stalledFrames == 10 { post(.with { $0.misc.refreshVideo = true }) }
           if stalledFrames >= 60 {
             guard !software else { throw Failure("无法解码主机画面") }
-            stalledFrames = 0
-            software = true
-            configure()
-            post(.with { $0.misc.refreshVideo = true })
+            fallBackToSoftware()
           }
         }
       case .audioFrame(let f) where !muted: audio.play(f.data)
@@ -833,12 +863,20 @@ struct WindowsText: Sequence, IteratorProtocol {
           }
         case .audioFormat(let f): audio.configure(f)
         case .switchDisplay(let d):
-          let changed = index != Int(d.display) || screen.width != d.width || screen.height != d.height
+          guard d.display >= 0 else { throw Failure("显示屏编号无效") }
+          try validateDesktopSize(d.width, d.height)
+          let switched = index != Int(d.display)
+          if switched {
+            surface?.releaseAll()
+            image = nil
+          }
+          let changed = switched || screen.width != d.width || screen.height != d.height
           index = Int(d.display)
           if pendingDisplay == index { clearDisplayRequest() }
           screen.x = d.x
           screen.y = d.y
           if d.hasResolutions { peer.resolutions = d.resolutions }
+          else if switched { peer.clearResolutions() }
           if peer.displays.indices.contains(index) {
             screen = peer.displays[index]
             screen.x = d.x
@@ -849,6 +887,11 @@ struct WindowsText: Sequence, IteratorProtocol {
           screen.cursorEmbedded = d.cursorEmbedded
           if changed {
             cursor = nil
+            // An active Sunshine stream already requests a fresh frame on stop.
+            if !streaming {
+              resetDesktopDecoder()
+              post(.with { $0.misc.refreshVideo = true })
+            }
             requestStream()
           }
           configure()
@@ -859,8 +902,15 @@ struct WindowsText: Sequence, IteratorProtocol {
         peer.displays = info.displays
         if info.displays.indices.contains(index) {
           let previous = videoPlan
-          screen = info.displays[index]
-          if videoPlan != previous { updateVideo(previous) }
+          let next = info.displays[index]
+          try validateDesktopSize(next.width, next.height)
+          let resized = screen.width != next.width || screen.height != next.height
+          screen = next
+          if resized && !streaming {
+            resetDesktopDecoder()
+            post(.with { $0.misc.refreshVideo = true })
+          }
+          if resized || videoPlan != previous { updateVideo(previous) }
         }
       case .clipboard(let c) where canSyncClipboard: clipSync.receive(c)
       case .multiClipboards(let clips) where canSyncClipboard:

@@ -394,6 +394,7 @@ extension Session {
     if streaming {
       if status == "Sunshine" { status = "已连接" }
       streaming = false
+      if !closed { resetDesktopDecoder() }
       post(.with { $0.misc.meetdeskEmbeddedActive = 0 })
       post(.with { $0.misc.refreshVideo = true })
     }
