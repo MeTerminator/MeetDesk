@@ -26,7 +26,6 @@ final class DeviceTools extends GridLayout {
         VIEW("观看模式", R.drawable.device_tool_view),
         TERMINAL("终端", R.drawable.device_tool_terminal),
         TUNNEL("端口映射", R.drawable.device_tool_tunnel),
-        WAKE("远程开机", R.drawable.device_tool_wake),
         RESTART("重启电脑", R.drawable.device_tool_restart),
         SHUTDOWN("关机", R.drawable.device_tool_shutdown);
         final String title;

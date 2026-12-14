@@ -1,6 +1,5 @@
 import AVFoundation
 import GameController
-import Network
 import SwiftUI
 
 struct WindowsApp: Decodable, Identifiable { let id, name: String }
@@ -576,104 +575,5 @@ extension Session {
       await voice(false)
       status = error.localizedDescription
     }
-  }
-}
-struct WakeView: View {
-  let account: Account, target: Device, others: [Device]
-  @State var mac = ""
-  @State var sender = ""
-  @State var result = ""
-  @State var pending: Session?
-  @State var address = ""
-  var close: () -> Void
-  var key: String {
-    "wake."
-      + Files.digest(
-        [account.base.absoluteString, account.welcome?.deviceId ?? "", target.id].joined(
-          separator: "|"))
-  }
-  var body: some View {
-    ZStack {
-      Color.black.opacity(0.46).ignoresSafeArea().onTapGesture { close() }
-      VStack(alignment: .leading, spacing: 8) {
-        Text("远程开机 · " + target.name).font(.system(size: 20, weight: .medium))
-        Text("目标电脑需启用网络唤醒。请选择与它处于同一局域网的发送设备。").font(.system(size: 15)).fixedSize(
-          horizontal: false, vertical: true)
-        TextField("00:11:22:33:44:55", text: $mac).autocorrectionDisabled()
-          .textInputAutocapitalization(.characters).mdField()
-        Text("从哪台设备发送").font(.system(size: 14, weight: .bold))
-        Picker("从哪台设备发送", selection: $sender) {
-          Text("本手机").tag("")
-          ForEach(others.filter { $0.id != target.id && $0.sharing && $0.online }) { d in
-            Text(d.name + " · " + d.id.suffix(6)).tag(d.id)
-          }
-        }.pickerStyle(.menu)
-        if sender.isEmpty && !WakePacket.broadcastEnabled {
-          TextField("目标局域网 IPv4 地址", text: $address).keyboardType(.decimalPad).mdField()
-        }
-        if !result.isEmpty { Text(result).font(.footnote) }
-        HStack(spacing: 22) {
-          Spacer()
-          Button("关闭", action: close)
-          Button("发送唤醒包") { Task { await send() } }.disabled(pending != nil)
-        }.frame(height: 40).foregroundStyle(Color.accentMD)
-      }.padding(22).tile(5).frame(maxWidth: 480).padding(18)
-    }.onAppear {
-      mac = UserDefaults.standard.string(forKey: key) ?? ""
-      address = UserDefaults.standard.string(forKey: key + ".ip") ?? ""
-    }.onDisappear { pending?.finish() }
-  }
-  static func parse(_ value: String) throws -> Data {
-    let hex = value.trimmingCharacters(in: .whitespacesAndNewlines).filter {
-      $0 != ":" && $0 != "-"
-    }
-    guard hex.count == 12, hex.allSatisfy({ $0.isHexDigit }) else { throw Failure("MAC 地址无效") }
-    let data = Data(
-      stride(from: 0, to: 12, by: 2).compactMap { UInt8(hex.dropFirst($0).prefix(2), radix: 16) })
-    guard data.count == 6, data[0] & 1 == 0, data.contains(where: { $0 != 0 }) else {
-      throw Failure("MAC 地址无效")
-    }
-    return data
-  }
-  func send() async {
-    do {
-      let bytes = try Self.parse(mac)
-      UserDefaults.standard.set(mac, forKey: key)
-      if let peer = others.first(where: { $0.id == sender }) {
-        let s = Session(account, peer, .control, false)
-        pending = s
-        s.wake = bytes
-        defer { pending = nil }
-        result = "正在连接代发设备"
-        let timeout = Task {
-          try await Task.sleep(for: .seconds(25))
-          s.finish("代发设备未响应")
-        }
-        defer { timeout.cancel() }
-        await s.run()
-        result = s.failure ?? s.status
-      } else if WakePacket.broadcastEnabled {
-        try WakePacket.broadcast(bytes)
-        result = "已发出唤醒包，请等待设备上线"
-      } else {
-        guard let ip = IPv4Address(address), Wire.local(ip) else {
-          throw Failure("请填写目标局域网 IPv4 地址，也可选择在线设备代发")
-        }
-        UserDefaults.standard.set(address, forKey: key + ".ip")
-        let packet = try WakePacket.magic(bytes)
-        let c = NWConnection(host: .ipv4(ip), port: 9, using: .udp)
-        c.start(queue: .global())
-        defer { c.cancel() }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 5) { c.cancel() }
-        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
-          c.send(
-            content: packet,
-            completion: .contentProcessed { err in
-              if let err { cont.resume(throwing: err) } else { cont.resume() }
-            })
-        }
-        result = "已发出唤醒包，请等待设备上线"
-      }
-    } catch { result = error.localizedDescription }
   }
 }

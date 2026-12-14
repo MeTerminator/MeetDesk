@@ -60,9 +60,9 @@ struct Card: View {
         ).font(.system(size: 13)).foregroundStyle(d.online ? Color(hex: 0xe4edf9) : .muted)
       }.padding(.leading, d.online ? 18 : 0).padding(.vertical, 10)
       Spacer()
-      if !d.online || d.sharing {
-        icon("file_page_next", 16, d.online ? .white : nil).padding(d.online ? 8 : 0).tile(
-          18, d.online ? Color(hex: 0x314259).opacity(0.44) : .clear
+      if d.online && d.sharing {
+        icon("file_page_next", 16, .white).padding(8).tile(
+          18, Color(hex: 0x314259).opacity(0.44)
         ).padding(.trailing, 12)
       }
     }.frame(maxWidth: .infinity, minHeight: d.online ? 122 : 70).background {
@@ -81,10 +81,10 @@ struct Card: View {
   }
 }
 enum Tool: String, CaseIterable, Identifiable {
-  case files, view, terminal, tunnel, wake, restart, shutdown
+  case files, view, terminal, tunnel, restart, shutdown
   var id: String { rawValue }
   var title: String {
-    Mode(rawValue: id)?.title ?? (self == .wake ? "远程开机" : self == .restart ? "重启电脑" : "关机")
+    Mode(rawValue: id)?.title ?? (self == .restart ? "重启电脑" : "关机")
   }
   var asset: String { "device_tool_" + id }
   static func order(_ value: String) -> [Tool] {
@@ -95,7 +95,7 @@ enum Tool: String, CaseIterable, Identifiable {
   }
 }
 struct DeviceDetails: View {
-  let account: Account, d: Device, others: [Device], user: String
+  let account: Account, d: Device, user: String
   let refresh: () async -> Void
   let start: (Mode, String?) -> Void
   @State var order = Tool.allCases
@@ -104,16 +104,13 @@ struct DeviceDetails: View {
   @State var rename = false
   @State var remove = false
   @State var more = false
-  @State var wake = false
   @State var power: Tool?
   @State var command: Session?
   @Environment(\.dismiss) var dismiss
   var scope: String { account.base.absoluteString + "|" + user + "|" + d.id }
   func open(_ t: Tool) {
     more = false
-    if t == .wake {
-      wake = true
-    } else if let mode = Mode(rawValue: t.id) {
+    if let mode = Mode(rawValue: t.id) {
       start(mode, nil)
     } else {
       power = t
@@ -181,29 +178,14 @@ struct DeviceDetails: View {
                 }
               }
             }
-          } else {
-            Button {
-              wake = true
-            } label: {
-              Text("远程开机").mdButton(true)
-            }
           }
         }.padding(18)
       }.refreshable { await refresh() }
     }.onAppear {
       order = Tool.order(UserDefaults.standard.string(forKey: "tools." + scope) ?? "")
-      if !d.online { wake = true }
     }
     .navigationDestination(isPresented: $more) {
       MoreTools(order: $order, scope: scope, open: open).pageStyle()
-    }
-    .overlay {
-      if wake {
-        WakeView(account: account, target: d, others: others) {
-          wake = false
-          if !d.online { dismiss() }
-        }
-      }
     }
     .overlay {
       if let power, let command {
@@ -323,7 +305,8 @@ struct MoreTools: View {
             Text(top ? "设备详情快捷工具" : "其他工具").font(.system(size: 15, weight: .bold)).foregroundStyle(
               Color(hex: 0x35485f)
             ).padding(.top, 6)
-            let items = Array((editing ? draft : order)[top ? 0..<3 : 3..<7])
+            let tools = editing ? draft : order
+            let items = Array(top ? tools.prefix(3) : tools.dropFirst(3))
             if top && !editing {
               HStack(spacing: 6) {
                 ForEach(items) { t in

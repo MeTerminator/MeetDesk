@@ -124,7 +124,6 @@ enum Mode: String, CaseIterable, Identifiable {
   }
   var commandOnly = false
   var launchID: String?
-  var wake: Data?
   var voiceID: Int64 = 0
   var mic: Microphone?
   var virtual = false
@@ -384,11 +383,6 @@ enum Mode: String, CaseIterable, Identifiable {
         }
         return
       }
-      if let wake {
-        guard info.meetdeskWakeSupported else { throw Failure("该设备不支持代发唤醒包") }
-        post(.with { $0.misc.meetdeskWakeMac = wake })
-        return
-      }
       switch mode {
       case .view, .control:
         guard peer.displays.indices.contains(index) else { throw Failure("主机没有可用显示器") }
@@ -430,13 +424,6 @@ enum Mode: String, CaseIterable, Identifiable {
       case .files: files.start(self)
       case .terminal: terminal.start(self)
       case .tunnel: try tunnel.start(self)
-      }
-      return
-    }
-    if wake != nil {
-      if case .meetdeskWakeSent(let ok) = msg.misc.union {
-        status = ok ? "已代发唤醒包，请等待设备上线" : "代发失败"
-        finish()
       }
       return
     }

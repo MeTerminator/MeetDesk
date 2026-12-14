@@ -795,10 +795,6 @@ final class DesktopSession implements AutoCloseable {
                     if (control) ui.status(hostInputEnabled ? "被控端已允许输入" : "被控端已关闭远端输入");
                 }
             }
-            if (tool instanceof WakeRelay && misc.hasMeetdeskWakeSent()) {
-                tool.handle(msg);
-                return;
-            }
             if (misc.hasMeetdeskStartMenuReply()) {
                 ui.startMenu(misc.getMeetdeskStartMenuReply());
                 return;

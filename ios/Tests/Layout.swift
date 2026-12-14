@@ -45,7 +45,7 @@ final class Layout: XCTestCase {
       "detail",
       NavigationStack {
         DeviceDetails(
-          account: a, d: d, others: list, user: "fixture", refresh: {}, start: { _, _ in }
+          account: a, d: d, user: "fixture", refresh: {}, start: { _, _ in }
         ).pageStyle()
       })
     try await capture(
@@ -88,7 +88,9 @@ final class Layout: XCTestCase {
     session.finish()
   }
   func testOrderAndPresets() {
-    XCTAssertEqual(Tool.order("wake,wake,invalid,terminal").prefix(3), [.wake, .terminal, .files])
+    XCTAssertEqual(
+      Tool.order("wake,wake,invalid,terminal"),
+      [.terminal, .files, .view, .tunnel, .restart, .shutdown])
     XCTAssertEqual(Preset.all.map(\.id), [10, 15, 20, 30, 60, 90, 120, 144, 165, 180, 240, 0])
   }
 }

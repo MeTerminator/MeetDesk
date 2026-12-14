@@ -121,7 +121,7 @@ public final class MainActivity extends Activity {
     private final java.util.Set<String> pendingWallpapers = new java.util.HashSet<>();
     private DeviceWallpaper detailsCover;
     private String detailsDevice, coverVersion;
-    private JSONArray wakeDevices = new JSONArray();
+    private JSONArray listedDevices = new JSONArray();
     private boolean onlineExpanded = true, offlineExpanded = true;
     private boolean foreground, loading;
     private static final int INK = Color.rgb(27, 31, 37), TEAL = Color.rgb(39, 94, 223);
@@ -686,7 +686,7 @@ public final class MainActivity extends Activity {
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         profilePage = false;
         devicesShown = null;
-        wakeDevices = new JSONArray();
+        listedDevices = new JSONArray();
         page("可控设备");
         note.setText("正在读取设备…");
         TextView heading = (TextView) page.getChildAt(0);
@@ -790,8 +790,8 @@ public final class MainActivity extends Activity {
             public boolean onQueryTextChange(String query) {
                 savedDeviceFocus = null;
                 deviceQuery = query.trim().toLowerCase(java.util.Locale.ROOT);
-                if (account != null && (devicesShown != null || wakeDevices.length() > 0))
-                    showDeviceGroups(account, wakeDevices);
+                if (account != null && (devicesShown != null || listedDevices.length() > 0))
+                    showDeviceGroups(account, listedDevices);
                 return true;
             }
         });
@@ -1060,11 +1060,11 @@ public final class MainActivity extends Activity {
     private void filterDevices(boolean onlyOnline) {
         onlineOnly = onlyOnline;
         availability.setText(onlyOnline ? "在线设备" : "全部设备");
-        if (devicesShown != null || wakeDevices.length() > 0) showDeviceGroups(account, wakeDevices);
+        if (devicesShown != null || listedDevices.length() > 0) showDeviceGroups(account, listedDevices);
     }
 
     private void showDeviceGroups(Account current, JSONArray devices) {
-        wakeDevices = devices;
+        listedDevices = devices;
         if (retryAvailability != null) retryAvailability.accept(devices);
         java.util.List<JSONObject> online = new java.util.ArrayList<>();
         java.util.List<JSONObject> offline = new java.util.ArrayList<>();
@@ -1501,15 +1501,13 @@ public final class MainActivity extends Activity {
         String description = name + "，" + state.getText() + "，" + detail.getText();
         if (online && shared) description += "，已开启共享";
         box.setContentDescription(description);
-        if (!online || shared) {
+        if (online && shared) {
             ImageView arrow = new ImageView(this);
             arrow.setImageResource(R.drawable.file_page_next);
-            if (online) {
-                arrow.setColorFilter(Color.WHITE);
-                arrow.setPadding(dp(8), dp(8), dp(8), dp(8));
-                arrow.setBackground(rounded(0x70314259, 18));
-            }
-            int edge = dp(online ? 32 : 16);
+            arrow.setColorFilter(Color.WHITE);
+            arrow.setPadding(dp(8), dp(8), dp(8), dp(8));
+            arrow.setBackground(rounded(0x70314259, 18));
+            int edge = dp(32);
             FrameLayout.LayoutParams end = new FrameLayout.LayoutParams(edge, edge, Gravity.END | Gravity.CENTER_VERTICAL);
             end.setMarginEnd(dp(12));
             box.addView(arrow, end);
@@ -1521,13 +1519,12 @@ public final class MainActivity extends Activity {
                     super.onInitializeAccessibilityNodeInfo(host, info);
                     info.addAction(new android.view.accessibility.AccessibilityNodeInfo.AccessibilityAction(
                             android.view.accessibility.AccessibilityNodeInfo.ACTION_CLICK,
-                            online ? "打开设备操作" : "打开唤醒设置"));
+                            "打开设备操作"));
                 }
             });
             box.setTag(id);
             box.setFocusable(true);
-            if (online) box.setOnClickListener(v -> deviceActions(device));
-            else box.setOnClickListener(v -> wakeDevice(id, name));
+            box.setOnClickListener(v -> deviceActions(device));
         }
     }
 
@@ -1597,88 +1594,6 @@ public final class MainActivity extends Activity {
                     detailsCover.setWallpaper(image);
             });
         });
-    }
-
-    private void wakeDevice(String id, String name) {
-        String key = "wake:" + account.base + "|" + prefs.getString("user", "") + "|" + id;
-        EditText address = new EditText(this);
-        address.setSingleLine();
-        address.setHint("00:11:22:33:44:55");
-        address.setText(prefs.getString(key, ""));
-        Account current = account;
-        java.util.ArrayList<String> names = new java.util.ArrayList<>(), ids = new java.util.ArrayList<>();
-        names.add("本手机");
-        ids.add("");
-        for (int i = 0; i < wakeDevices.length(); i++) {
-            JSONObject device = wakeDevices.optJSONObject(i);
-            if (device == null || !device.optBoolean("online") || !device.optBoolean("sharing")) continue;
-            String senderId = device.optString("id");
-            if (senderId.isEmpty() || senderId.equals(id) || senderId.equals(current.device)) continue;
-            ids.add(senderId);
-            names.add(device.optString("name") + " · " + senderId.substring(Math.max(0, senderId.length() - 6)));
-        }
-        Spinner sender = new Spinner(this);
-        ArrayAdapter<String> adapter = new ArrayAdapter<>(this, android.R.layout.simple_spinner_item, names);
-        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        sender.setAdapter(adapter);
-        LinearLayout fields = new LinearLayout(this);
-        fields.setOrientation(LinearLayout.VERTICAL);
-        fields.setPadding(dp(22), 0, dp(22), 0);
-        fields.addView(address);
-        fields.addView(label("从哪台设备发送", 14, true));
-        fields.addView(sender);
-        TextView status = label("", 14, false);
-        fields.addView(status);
-        AlertDialog dialog = new AlertDialog.Builder(this)
-                .setTitle("远程开机 · " + name)
-                .setMessage("目标电脑需启用网络唤醒。请选择与它处于同一局域网的发送设备。")
-                .setView(fields)
-                .setNegativeButton("关闭", null)
-                .setPositiveButton("发送唤醒包", null)
-                .create();
-        WakeRelay[] relay = new WakeRelay[1];
-        dialog.setOnDismissListener(d -> { if (relay[0] != null) relay[0].cancel(); });
-        dialog.setOnShowListener(d -> {
-            Button send = dialog.getButton(AlertDialog.BUTTON_POSITIVE);
-            send.setOnClickListener(v -> {
-                String mac = address.getText().toString().trim();
-                byte[] bytes;
-                try {
-                    bytes = WakeOnLan.macAddress(mac);
-                } catch (IllegalArgumentException invalid) {
-                    address.setError(invalid.getMessage());
-                    return;
-                }
-                prefs.edit().putString(key, mac).apply();
-                int choice = sender.getSelectedItemPosition();
-                send.setEnabled(false);
-                sender.setEnabled(false);
-                address.setEnabled(false);
-                status.setText(choice == 0 ? "正在发送…" : "正在连接代发设备…");
-                java.util.function.Consumer<String> done = message -> {
-                    if (!dialog.isShowing()) return;
-                    relay[0] = null;
-                    status.setText(message);
-                    send.setEnabled(true);
-                    sender.setEnabled(true);
-                    address.setEnabled(true);
-                };
-                if (choice != 0) {
-                    relay[0] = new WakeRelay(current, ids.get(choice), bytes, done);
-                    relay[0].start();
-                    return;
-                }
-                io.execute(() -> {
-                    try {
-                        WakeOnLan.wake(WakeOnLan.packet(bytes));
-                        main.post(() -> done.accept("本手机已发送唤醒包，等待目标上线"));
-                    } catch (IOException | RuntimeException error) {
-                        main.post(() -> done.accept("发送失败 · " + error.getMessage()));
-                    }
-                });
-            });
-        });
-        dialog.show();
     }
 
     private void leaveDesktop(DesktopSession active) {
@@ -1761,10 +1676,6 @@ public final class MainActivity extends Activity {
                 });
         String deviceKey = account.base + "|" + prefs.getString("user", "") + "|" + id;
         DeviceTools shortcuts = new DeviceTools(this, deviceKey, action -> {
-            if (action == DeviceTools.Tool.WAKE) {
-                wakeDevice(id, name);
-                return;
-            }
             if (action == DeviceTools.Tool.RESTART || action == DeviceTools.Tool.SHUTDOWN) {
                 devicePower(sheet, id, name, action);
                 return;

@@ -48,10 +48,10 @@ public class InteroperabilityTest {
     }
 
     @Test
-    public void existingDeviceShortcutsKeepTheirOrderWhenPowerToolsAreAdded() {
+    public void legacyDeviceShortcutsIgnoreRemovedToolsAndKeepTheirOrder() {
         java.util.List<DeviceTools.Tool> tools = DeviceTools.readOrder("TUNNEL,VIEW,FILES,WAKE,TERMINAL");
         assertEquals(java.util.Arrays.asList(DeviceTools.Tool.TUNNEL, DeviceTools.Tool.VIEW, DeviceTools.Tool.FILES,
-                DeviceTools.Tool.WAKE, DeviceTools.Tool.TERMINAL, DeviceTools.Tool.RESTART, DeviceTools.Tool.SHUTDOWN), tools);
+                DeviceTools.Tool.TERMINAL, DeviceTools.Tool.RESTART, DeviceTools.Tool.SHUTDOWN), tools);
         assertTrue(DesktopSession.powerRequest(false).getMisc().getRestartRemoteDevice());
         assertTrue(DesktopSession.powerRequest(true).getMisc().getMeetdeskShutdown());
     }
@@ -161,20 +161,6 @@ public class InteroperabilityTest {
         assertFalse(DesktopSession.sameSubnet(InetAddress.getByName("169.254.4.92").getAddress(), phone, 24));
         assertFalse(DesktopSession.sameSubnet(host, phone, 0));
         assertFalse(DesktopSession.sameSubnet(new byte[16], phone, 24));
-    }
-
-    @Test
-    public void wakePacketRepeatsOnlyTheSelectedDeviceAddress() {
-        byte[] packet = WakeOnLan.packet("02:11:22:33:44:55");
-        assertEquals(102, packet.length);
-        assertArrayEquals(packet, WakeOnLan.packet(WakeOnLan.macAddress("02-11-22-33-44-55")));
-        assertThrows(IllegalArgumentException.class, () -> WakeOnLan.packet(new byte[5]));
-        assertThrows(IllegalArgumentException.class, () -> WakeOnLan.packet(new byte[6]));
-        assertThrows(IllegalArgumentException.class, () -> WakeOnLan.packet(new byte[]{1, 2, 3, 4, 5, 6}));
-        for (int i = 0; i < 6; i++) assertEquals((byte) 0xff, packet[i]);
-        byte[] address = {2, 17, 34, 51, 68, 85};
-        for (int i = 6; i < packet.length; i++) assertEquals(address[(i-6) % 6], packet[i]);
-        assertThrows(IllegalArgumentException.class, () -> WakeOnLan.packet("ff:ff:ff:ff:ff:ff"));
     }
 
     @Test

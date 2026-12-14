@@ -419,7 +419,6 @@ final class HostTransport implements AutoCloseable {
                     PeerInfo.newBuilder()
                             .setPlatform("Android")
                             .setPlatformAdditions(additions)
-                            .setMeetdeskWakeSupported(control)
                             .setHostname(android.os.Build.MODEL)
                             .setUsername("Android")
                             .setVersion("1.4.7")
@@ -511,21 +510,10 @@ final class HostTransport implements AutoCloseable {
                     HostedTerminal terminal =
                             scope.equals("terminal") ? new HostedTerminal(context, wire) : null) {
                 if (files != null) files.initial(login.getFileTransfer().getDir());
-                boolean wakeAttempted = false;
                 while (live(leaseId)) {
                     Message m = Message.parseFrom(wire.read());
                     if (!live(leaseId)) break;
                     if (m.hasTestDelay() && m.getTestDelay().getFromClient()) wire.send(m);
-                    if (control && !wakeAttempted && m.hasMisc() && m.getMisc().hasMeetdeskWakeMac()) {
-                        wakeAttempted = true;
-                        boolean sent = false;
-                        try {
-                            byte[] mac = m.getMisc().getMeetdeskWakeMac().toByteArray();
-                            WakeOnLan.wake(WakeOnLan.packet(mac));
-                            sent = true;
-                        } catch (IOException | IllegalArgumentException ignored) {}
-                        wire.send(Message.newBuilder().setMisc(Misc.newBuilder().setMeetdeskWakeSent(sent)).build());
-                    }
                     if (input && screen.acceptsInput()) {
                         if (m.hasKeyEvent()) screen.key(m.getKeyEvent());
                         if (m.hasMouseEvent()) screen.pointer(m.getMouseEvent());

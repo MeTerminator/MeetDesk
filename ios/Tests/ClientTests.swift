@@ -93,12 +93,6 @@ extension ClientTests {
     XCTAssertThrowsError(try unpack(Data(repeating: 0, count: 4_194_305), false))
     XCTAssertThrowsError(try unpack(Data([1, 2, 3]), true))
   }
-  @MainActor func testWakeAddress() throws {
-    XCTAssertEqual(try WakeView.parse("02:10:20:30:40:50"), Data([2, 16, 32, 48, 64, 80]))
-    for invalid in ["FF:FF:FF:FF:FF:FF", "00-00-00-00-00-00", "123"] {
-      XCTAssertThrowsError(try WakeView.parse(invalid))
-    }
-  }
   @MainActor func testInputScaling() throws {
     XCTAssertTrue(Wire.local(IPv4Address("192.168.0.4")!))
     XCTAssertFalse(Wire.local(IPv4Address("127.0.0.1")!))
@@ -206,19 +200,6 @@ extension ClientTests {
     s.setPictureMode(false)
     XCTAssertTrue(s.acceptsInput)
     s.finish()
-  }
-}
-extension ClientTests {
-  @MainActor func testWakePacketAndBroadcast() throws {
-    let address = try WakeView.parse("  02:12:34:56:78:9A ")
-    let bytes = try WakePacket.magic(address)
-    XCTAssertEqual(bytes.count, 102)
-    XCTAssertEqual(bytes.prefix(6), Data(repeating: 255, count: 6))
-    for i in 1...16 { XCTAssertEqual(bytes.subdata(in: i * 6..<i * 6 + 6), address) }
-    XCTAssertNil(WakePacket.broadcastAddress(0x0a00_0001, mask: 0xffff_ffff))
-    XCTAssertNil(WakePacket.broadcastAddress(0x0a00_0001, mask: 0xffff_00ff))
-    XCTAssertEqual(WakePacket.broadcastAddress(0x0a00_0101, mask: 0xffff_fe00), 0x0a00_01ff)
-    XCTAssertEqual(WakePacket.broadcastAddress(0xc0a8_010a, mask: 0xffff_ff00), 0xc0a8_01ff)
   }
 }
 

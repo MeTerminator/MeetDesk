@@ -218,7 +218,7 @@ struct Home: View {
       .navigationDestination(for: String.self) { id in
         if let d = devices.first(where: { $0.id == id }) {
           DeviceDetails(
-            account: a, d: d, others: devices, user: login.user, refresh: { await refresh(a) }
+            account: a, d: d, user: login.user, refresh: { await refresh(a) }
           ) { mode, launch in
             let s = Session(a, d, mode, relay)
             if mode == .tunnel { s.tunnel.remote = "" }
@@ -297,9 +297,11 @@ struct Home: View {
               }
               if !folded.contains(online) || !query.isEmpty {
                 ForEach(group) { d in
-                  NavigationLink(value: d.id) {
-                    Card(a: a, d: d, duplicate: devices.filter { $0.name == d.name }.count > 1)
-                  }.disabled(online && !d.sharing).padding(.bottom, 8)
+                  let card = Card(
+                    a: a, d: d, duplicate: devices.filter { $0.name == d.name }.count > 1)
+                  Group {
+                    if d.online && d.sharing { NavigationLink(value: d.id) { card } } else { card }
+                  }.padding(.bottom, 8)
                 }
               }
             }

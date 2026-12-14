@@ -13,7 +13,6 @@
 		14AF269E499D3EBC4F6D53DA /* ClientTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3CF9F53CA8FD2D68B12F009B /* ClientTests.swift */; };
 		1B52C40B2B8E6585D576F9EE /* SwiftProtobuf in Frameworks */ = {isa = PBXBuildFile; productRef = 359CE3367CD05FADD95BC82C /* SwiftProtobuf */; };
 		1DAB3F78DEB6421AA16ECAE7 /* Integration.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAFEEE3C08B00604743C642D /* Integration.swift */; };
-		1DEBB57B535C5A1EE6B6C75E /* WakePacket.swift in Sources */ = {isa = PBXBuildFile; fileRef = C61EC7FDA99A35C92547B3C2 /* WakePacket.swift */; };
 		300F1F493441F4521D0F5346 /* message.pb.swift in Sources */ = {isa = PBXBuildFile; fileRef = BDA0C3528D137699C0AF43C5 /* message.pb.swift */; };
 		37AB030A0C01462B53D4962E /* VideoMetrics.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2C403E5647B9AF118118D61C /* VideoMetrics.swift */; };
 		3DEDA4D7E39FF160FADB782B /* Devices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1AABD6E86BC83F64F5DE3BBF /* Devices.swift */; };
@@ -87,7 +86,6 @@
 		BDA0C3528D137699C0AF43C5 /* message.pb.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = message.pb.swift; sourceTree = "<group>"; };
 		C3B241120E4FB54D1CD480FE /* MeetDesk.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MeetDesk.swift; sourceTree = "<group>"; };
 		C45F2E2FA998B1ACDD0B0494 /* Input.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Input.swift; sourceTree = "<group>"; };
-		C61EC7FDA99A35C92547B3C2 /* WakePacket.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WakePacket.swift; sourceTree = "<group>"; };
 		CD2D5876CFE41CB7C64E0D4A /* Viewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Viewport.swift; sourceTree = "<group>"; };
 		D352700E5F3AF6E0E563D0BE /* Moonlight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Moonlight.swift; sourceTree = "<group>"; };
 		D35F9ACB52695F9C2B9069E4 /* Media.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Media.swift; sourceTree = "<group>"; };
@@ -177,7 +175,6 @@
 				66C8E2964D0890C2C47AF57D /* Tunnel.swift */,
 				2C403E5647B9AF118118D61C /* VideoMetrics.swift */,
 				CD2D5876CFE41CB7C64E0D4A /* Viewport.swift */,
-				C61EC7FDA99A35C92547B3C2 /* WakePacket.swift */,
 				81DF3E58BAB84B3411E86134 /* Wire.swift */,
 			);
 			path = App;
@@ -359,7 +356,6 @@
 				F5C7CE5C0F46891A54927B8E /* Tunnel.swift in Sources */,
 				37AB030A0C01462B53D4962E /* VideoMetrics.swift in Sources */,
 				708277B9A76CA2376F174803 /* Viewport.swift in Sources */,
-				1DEBB57B535C5A1EE6B6C75E /* WakePacket.swift in Sources */,
 				F95FB378A661D138ABC4D492 /* Wire.swift in Sources */,
 				300F1F493441F4521D0F5346 /* message.pb.swift in Sources */,
 				E831A9368BA0FDDD0B1731C9 /* rendezvous.pb.swift in Sources */,
@@ -501,7 +497,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;
@@ -614,7 +610,7 @@
 				ARCHS = arm64;
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 7;
+				CURRENT_PROJECT_VERSION = 8;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;
