@@ -4,6 +4,7 @@ import ImageIO
 import Network
 import UniformTypeIdentifiers
 import XCTest
+import os
 
 @testable import MeetDesk
 
@@ -96,6 +97,51 @@ extension ClientTests {
     XCTAssertThrowsError(try unpack(Data(repeating: 0, count: 4_194_305), false))
     XCTAssertThrowsError(try unpack(Data([1, 2, 3]), true))
   }
+  @MainActor func testLANCandidatesRankBeforeApplyingAttemptLimit() {
+    let subnet = LANSubnet(
+      address: IPv4Address("192.168.19.23")!, mask: IPv4Address("255.255.252.0")!)
+    let other = ["10.1.1.1:1", "192.168.20.1:2", "172.16.1.1:3", "192.168.15.1:4"]
+    let nearby = ["192.168.16.1:5", "192.168.18.1:6"]
+    let invalid = [
+      "127.0.0.1:1", "host:2", "8.8.8.8:3", "10.0.0.1:0", "10.0.0.1:65536", "10.0.0.1",
+    ]
+    let all = invalid + other + nearby
+    XCTAssertEqual(Wire.lanCandidates(all, networks: [subnet]), nearby + other.prefix(2))
+    XCTAssertEqual(Wire.lanCandidates(all, networks: []), other)
+    let zero = LANSubnet(address: subnet.address, mask: IPv4Address("0.0.0.0")!)
+    XCTAssertFalse(zero.contains(subnet.address))
+  }
+
+  @MainActor func testLocalDialDeadlineEndsBeforeSlowHandshake() async throws {
+    let params = NWParameters.tcp
+    params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: params)
+    let ready = expectation(description: "local endpoint ready")
+    let accepted = expectation(description: "local connection accepted")
+    let peer = OSAllocatedUnfairLock<NWConnection?>(initialState: nil)
+    let client = Wire()
+    defer {
+      client.close()
+      peer.withLock { $0 }?.cancel()
+      listener.cancel()
+    }
+    listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+    listener.newConnectionHandler = { connection in
+      peer.withLock { $0 = connection }
+      connection.start(queue: .main)
+      accepted.fulfill()
+    }
+    listener.start(queue: .main)
+    await fulfillment(of: [ready], timeout: 3)
+    try client.connect("127.0.0.1", XCTUnwrap(listener.port).rawValue, .shared)
+    await fulfillment(of: [accepted], timeout: 3)
+    let server = try XCTUnwrap(peer.withLock { $0 })
+    try await Task.sleep(for: .milliseconds(4250))
+    server.send(content: Wire.frame(Data([42])), completion: .idempotent)
+    let reply = try await client.read()
+    XCTAssertEqual(reply, Data([42]))
+  }
+
   @MainActor func testInputScaling() throws {
     XCTAssertTrue(Wire.local(IPv4Address("192.168.0.4")!))
     XCTAssertFalse(Wire.local(IPv4Address("127.0.0.1")!))

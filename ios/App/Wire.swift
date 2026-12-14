@@ -1,7 +1,41 @@
 import CryptoKit
+import Darwin
 import Foundation
 import Network
 import SwiftProtobuf
+
+struct LANSubnet {
+  let address: IPv4Address
+  let mask: IPv4Address
+
+  func contains(_ peer: IPv4Address) -> Bool {
+    let bits = mask.rawValue
+    guard bits.contains(where: { $0 != 0 }) else { return false }
+    let local = address.rawValue, remote = peer.rawValue
+    return bits.indices.allSatisfy { (local[$0] ^ remote[$0]) & bits[$0] == 0 }
+  }
+
+  static func active() -> [LANSubnet] {
+    var head: UnsafeMutablePointer<ifaddrs>?
+    guard getifaddrs(&head) == 0, let first = head else { return [] }
+    defer { freeifaddrs(first) }
+    func ipv4(_ pointer: UnsafeMutablePointer<sockaddr>?) -> IPv4Address? {
+      guard let pointer, pointer.pointee.sa_family == AF_INET else { return nil }
+      return pointer.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+        withUnsafeBytes(of: $0.pointee.sin_addr) { IPv4Address(Data($0)) }
+      }
+    }
+    var result = [LANSubnet]()
+    for item in sequence(first: first, next: { $0.pointee.ifa_next }) {
+      let entry = item.pointee
+      guard entry.ifa_flags & UInt32(IFF_UP | IFF_LOOPBACK) == UInt32(IFF_UP),
+        let address = ipv4(entry.ifa_addr), let mask = ipv4(entry.ifa_netmask)
+      else { continue }
+      result.append(LANSubnet(address: address, mask: mask))
+    }
+    return result
+  }
+}
 
 @MainActor final class Wire {
   private var tcp: NWConnection?
@@ -10,20 +44,44 @@ import SwiftProtobuf
   private var sent: UInt64 = 0, received: UInt64 = 0
   private var stopped = false
   private var rendezvous: Wire?
+  private var dialTimeout: Task<Void, Never>?
   private var timeout: Task<Void, Never>?
   func close() {
     stopped = true
     rendezvous?.close()
     rendezvous = nil
+    dialTimeout?.cancel()
     timeout?.cancel()
     tcp?.cancel()
     ws?.cancel(with: .goingAway, reason: nil)
   }
-  func connected() { timeout?.cancel() }
+  func connected() {
+    dialTimeout?.cancel()
+    timeout?.cancel()
+  }
   static func local(_ ip: IPv4Address) -> Bool {
     let b = [UInt8](ip.rawValue)
     return b[0] == 10 || (b[0] == 172 && (16...31).contains(b[1])) || (b[0] == 192 && b[1] == 168)
   }
+  static func lanCandidates(_ endpoints: [String], networks: [LANSubnet] = LANSubnet.active())
+    -> [String]
+  {
+    var nearby = [String](), other = [String]()
+    for endpoint in endpoints {
+      let parts = endpoint.split(separator: ":", omittingEmptySubsequences: false)
+      guard parts.count == 2, let ip = IPv4Address(String(parts[0])), local(ip),
+        let port = UInt16(parts[1]), port > 0
+      else { continue }
+      if networks.contains(where: { $0.contains(ip) }) {
+        nearby.append(endpoint)
+      } else {
+        other.append(endpoint)
+      }
+      if nearby.count == 4 { break }
+    }
+    return Array((nearby + other).prefix(4))
+  }
+
   func connect(
     _ addr: String, _ port: UInt16, _ http: URLSession, seconds: Double = 8, lan: Bool = false
   ) throws {
@@ -54,6 +112,16 @@ import SwiftProtobuf
     let c = NWConnection(
       host: NWEndpoint.Host(host.trimmingCharacters(in: CharacterSet(charactersIn: "[]"))), port: p,
       using: config)
+    let dialLimit: Duration = lan ? .milliseconds(750) : .seconds(4)
+    // Bound the TCP dial separately from host authentication.
+    let deadline = Task { [weak self] in
+      try? await Task.sleep(for: dialLimit)
+      if !Task.isCancelled { self?.close() }
+    }
+    dialTimeout = deadline
+    c.stateUpdateHandler = { state in
+      if case .ready = state { deadline.cancel() }
+    }
     tcp = c
     c.start(queue: .global(qos: .userInitiated))
   }

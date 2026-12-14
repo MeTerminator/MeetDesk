@@ -412,11 +412,11 @@ struct WindowsText: Sequence, IteratorProtocol {
           let offer = try? JSONDecoder().decode(Offer.self, from: raw),
           let key = Data(base64Encoded: offer.key)
         {
-          for addr in offer.lan.prefix(4) {
+          for addr in Wire.lanCandidates(offer.lan) {
             try check()
             wire = Wire()
             do {
-              try wire.connect(addr, 0, account.http, seconds: 2, lan: true)
+              try wire.connect(addr, 0, account.http, seconds: 12, lan: true)
               try await wire.handshake(grant.target, key)
               route = "局域网直连"
               break
