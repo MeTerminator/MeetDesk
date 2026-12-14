@@ -55,6 +55,20 @@ extension Preset {
     s.preset = self
   }
 }
+struct DeviceSearchLayout {
+  let compact: Bool
+  let searchWidth: CGFloat?
+
+  init(size: CGSize, searching: Bool) {
+    compact = searching && size.height < 300
+    searchWidth = compact && size.width >= 600 ? (size.width - 32) / 3 : nil
+  }
+}
+
+enum DeviceFocus: Hashable {
+  case search, heading(Bool), card(String)
+}
+
 struct DeviceGroups {
   let search: String
   private(set) var online = [Device]()
@@ -78,6 +92,25 @@ struct DeviceGroups {
         offline.append(device)
       }
       names[device.name, default: 0] += 1
+    }
+  }
+  func firstCard(collapsed: Set<Bool>) -> DeviceFocus? {
+    guard !collapsed.contains(true), let device = online.first(where: { $0.sharing }) else {
+      return nil
+    }
+    return .card(device.id)
+  }
+  // If a host disappears, Return must not activate its replacement.
+  func restored(_ focus: DeviceFocus?, collapsed: Set<Bool>) -> DeviceFocus? {
+    switch focus {
+    case .card(let id)
+    where !collapsed.contains(true) && online.contains(where: { $0.id == id && $0.sharing }):
+      return focus
+    case .heading(let connected) where !(connected ? online : offline).isEmpty:
+      return focus
+    case .card, .heading:
+      return empty ? nil : .heading(!online.isEmpty)
+    default: return focus
     }
   }
   func duplicate(_ device: Device) -> Bool { names[device.name, default: 0] > 1 }
@@ -111,7 +144,9 @@ struct Home: View {
   @State private var searchFolded = Set<Bool>()
   @State private var path = [String]()
   @State private var deviceNotice = ""
-  @FocusState private var searching: Bool
+  @FocusState private var deviceFocus: DeviceFocus?
+  @Environment(\.layoutDirection) private var direction
+  @State var choosingDevices = false
   @AppStorage("initialFPS") var fps = 60
   @AppStorage("software") var software = false
   @AppStorage("hardware") var hardware = false
@@ -321,7 +356,14 @@ struct Home: View {
       guard !Task.isCancelled, self.account === account, refreshID == id, session == nil,
         phase == .active
       else { return }
-      devices = list.filter { $0.id != account.welcome?.deviceId }
+      let visible = list.filter { $0.id != account.welcome?.deviceId }
+      if path.isEmpty, !profile, let focus = deviceFocus {
+        let groups = DeviceGroups(visible, query: query, onlyOnline: onlyOnline)
+        let target = groups.restored(
+          focus, collapsed: groups.search.isEmpty ? folded : searchFolded)
+        if focus != target { deviceFocus = target }
+      }
+      devices = visible
       if session == nil, let id = path.first, let reason = DeviceGroups.unavailable(id, in: devices)
       {
         path.removeAll()
@@ -337,99 +379,182 @@ struct Home: View {
     }
   }
   func dashboard(_ a: Account) -> some View {
-    VStack(spacing: 0) {
-      if profile { mine(a) } else { list(a) }
-      HStack(spacing: 0) {
-        ForEach([false, true], id: \.self) { me in
+    GeometryReader { geo in
+      let layout = DeviceSearchLayout(size: geo.size, searching: !profile && deviceFocus == .search)
+      VStack(spacing: 0) {
+        if profile { mine(a) } else { list(a, layout) }
+        if !layout.compact {
+          HStack(spacing: 0) {
+            ForEach([false, true], id: \.self) { me in
+              Button {
+                profile = me
+              } label: {
+                let tint: Color = profile == me ? .accentMD : .muted
+                VStack(spacing: 2) {
+                  icon(me ? "navigation_profile" : "desktop_device", 21, tint)
+                  Text(me ? "我的" : "我的设备").font(.system(size: 13)).foregroundStyle(tint)
+                }.frame(maxWidth: .infinity, minHeight: 48).tile(
+                  20, profile == me ? Color(hex: 0xeaf0ff) : .clear)
+              }
+            }
+          }.padding(.horizontal, 5).padding(.vertical, 4).tile(24).padding(.bottom, 10).padding(
+            .top, 6)
+        }
+      }.padding(.horizontal, 16).padding(.top, layout.compact ? 2 : 18)
+        .padding(.bottom, layout.compact ? 2 : 0)
+        .disabled(choosingDevices).accessibilityHidden(choosingDevices)
+    }.overlay {
+      if choosingDevices {
+        ZStack(alignment: .bottom) {
           Button {
-            profile = me
+            choosingDevices = false
           } label: {
-            let tint: Color = profile == me ? .accentMD : .muted
-            VStack(spacing: 2) {
-              icon(me ? "navigation_profile" : "desktop_device", 21, tint)
-              Text(me ? "我的" : "我的设备").font(.system(size: 13)).foregroundStyle(tint)
-            }.frame(maxWidth: .infinity, minHeight: 48).tile(
-              20, profile == me ? Color(hex: 0xeaf0ff) : .clear)
-          }
-        }
-      }.padding(.horizontal, 5).padding(.vertical, 4).tile(24).padding(.bottom, 10).padding(.top, 6)
-    }.padding(.horizontal, 16).padding(.top, 18)
-      .navigationDestination(for: String.self) { id in
-        if let d = devices.first(where: { $0.id == id }) {
-          DeviceDetails(
-            account: a, d: d, user: login.user, refresh: { await refresh(a, afterEdit: true) }
-          ) { mode, launch in
-            let s = Session(a, d, mode, relay)
-            if mode == .tunnel { s.tunnel.remote = "" }
-            s.preferStream = sunshine
-            s.software = software
-            s.hdr = UserDefaults.standard.bool(forKey: "sunshineHdr")
-            s.chroma444 = UserDefaults.standard.bool(forKey: "sunshineTrueColor")
-            Preset.get(fps).apply(s)
-            s.menu.pinned = WindowsApp.load(
-              scope: a.base.absoluteString + "|" + login.user + "|" + d.id)
-            s.launchID = launch
-            session = s
-          }.pageStyle()
-        } else {
-          VStack {
-            Back()
-            Text("设备已移除")
-          }.pageStyle()
-        }
+            Color.black.opacity(0.36).ignoresSafeArea()
+          }.accessibilityLabel("取消").keyboardShortcut(.cancelAction)
+          VStack(alignment: .leading, spacing: 0) {
+            Text("显示设备").font(.system(size: 20, weight: .medium))
+              .padding(.horizontal, 24).padding(.top, 18).padding(.bottom, 8)
+            ForEach([false, true], id: \.self) { online in
+              Button {
+                onlyOnline = online
+                choosingDevices = false
+              } label: {
+                Text(online ? "在线设备" : "全部设备").font(.system(size: 16))
+                  .padding(.horizontal, 24).frame(
+                    maxWidth: .infinity, minHeight: 48, alignment: .leading
+                  )
+                  .contentShape(Rectangle())
+              }.accessibilityAddTraits(online == onlyOnline ? .isSelected : [])
+            }
+          }.padding(.bottom, 12).tile(20).frame(maxWidth: 430).padding(.horizontal, 16)
+            .padding(.bottom, 10)
+        }.accessibilityAction(.escape) { choosingDevices = false }
       }
+    }
+    .navigationDestination(for: String.self) { id in
+      if let d = devices.first(where: { $0.id == id }) {
+        DeviceDetails(
+          account: a, d: d, user: login.user, refresh: { await refresh(a, afterEdit: true) }
+        ) { mode, launch in
+          let s = Session(a, d, mode, relay)
+          if mode == .tunnel { s.tunnel.remote = "" }
+          s.preferStream = sunshine
+          s.software = software
+          s.hdr = UserDefaults.standard.bool(forKey: "sunshineHdr")
+          s.chroma444 = UserDefaults.standard.bool(forKey: "sunshineTrueColor")
+          Preset.get(fps).apply(s)
+          s.menu.pinned = WindowsApp.load(
+            scope: a.base.absoluteString + "|" + login.user + "|" + d.id)
+          s.launchID = launch
+          session = s
+        }.pageStyle()
+      } else {
+        VStack {
+          Back()
+          Text("设备已移除")
+        }.pageStyle()
+      }
+    }
   }
-  func list(_ a: Account) -> some View {
-    let groups = DeviceGroups(devices, query: query, onlyOnline: onlyOnline)
-    let normal = groups.search.isEmpty
-    let collapsed = normal ? $folded : $searchFolded
-    return VStack(spacing: 0) {
+  func deviceHeading(_ a: Account) -> some View {
+    ViewThatFits(in: .horizontal) {
       HStack(spacing: 6) {
-        Text("可控设备").font(.system(size: 26, weight: .bold))
-        Spacer()
-        Button {
-          onlyOnline.toggle()
-        } label: {
-          Text(onlyOnline ? "在线设备" : "全部设备").font(.system(size: 14)).foregroundStyle(Color.muted)
-            .frame(width: 88, height: 48).tile(24, .pill)
-        }
-        Button {
-          Task { await refresh(a) }
-        } label: {
-          icon("device_refresh", 22).frame(width: 48, height: 48).tile(24)
-        }.accessibilityLabel("刷新设备列表").disabled(refreshID != nil)
+        Text("可控设备").font(.system(size: 26, weight: .bold)).fixedSize()
+        Spacer(minLength: 0)
+        deviceFilters(a)
       }
-      HStack(spacing: 14) {
-        Button {
-          searching = true
-          DispatchQueue.main.async {
-            guard searching, path.isEmpty, session == nil, !profile else { return }
-            UIApplication.shared.sendAction(
-              #selector(UIResponderStandardEditActions.selectAll(_:)), to: nil, from: nil, for: nil)
-          }
-        } label: {
-          Image(systemName: "magnifyingglass").font(.system(size: 18, weight: .medium))
-            .foregroundStyle(.secondary).frame(height: 44).contentShape(Rectangle())
-        }.accessibilityLabel("查找设备").keyboardShortcut("f", modifiers: .control)
-          .disabled(!path.isEmpty || session != nil)
-        TextField(
-          "查找设备名称或 ID", text: $query, prompt: Text("查找设备名称或 ID").foregroundColor(.secondary)
-        ).font(.system(size: 18)).autocorrectionDisabled().textInputAutocapitalization(.never)
-          .focused($searching).submitLabel(.search).onSubmit { searching = false }
-          .onKeyPress(.escape, phases: .down) { event in
-            guard event.modifiers.isEmpty, !query.isEmpty else { return .ignored }
-            query = ""
-            return .handled
-          }
-        if !query.isEmpty {
-          Button {
-            query = ""
-          } label: {
-            Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
-              .frame(width: 32, height: 44).contentShape(Rectangle())
-          }.accessibilityLabel("清空设备搜索")
+      VStack(alignment: .leading, spacing: 4) {
+        Text("可控设备").font(.system(size: 26, weight: .bold))
+        deviceFilters(a)
+      }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+  }
+  func deviceFilters(_ a: Account) -> some View {
+    HStack(spacing: 6) {
+      Button {
+        deviceFocus = nil
+        choosingDevices = true
+      } label: {
+        Text(onlyOnline ? "在线设备" : "全部设备").font(.system(size: 14)).foregroundStyle(Color.muted)
+          .frame(width: 88, height: 48).tile(24, .pill)
+      }
+      Button {
+        Task { await refresh(a) }
+      } label: {
+        icon("device_refresh", 22).frame(width: 48, height: 48).tile(24)
+      }.accessibilityLabel("刷新设备列表").disabled(refreshID != nil)
+    }
+  }
+  func searchBar(_ groups: DeviceGroups, collapsed: Set<Bool>) -> some View {
+    HStack(spacing: 14) {
+      Button {
+        deviceFocus = .search
+        DispatchQueue.main.async {
+          guard deviceFocus == .search, path.isEmpty, session == nil, !profile else { return }
+          UIApplication.shared.sendAction(
+            #selector(UIResponderStandardEditActions.selectAll(_:)), to: nil, from: nil, for: nil)
         }
-      }.padding(.horizontal, 22).frame(height: 48).tile().padding(.top, 8)
+      } label: {
+        Image(systemName: "magnifyingglass").font(.system(size: 18, weight: .medium))
+          .foregroundStyle(.secondary).frame(height: 44).contentShape(Rectangle())
+      }.accessibilityLabel("查找设备").keyboardShortcut("f", modifiers: .control)
+        .disabled(!path.isEmpty || session != nil)
+      TextField(
+        "查找设备名称或 ID", text: $query, prompt: Text("查找设备名称或 ID").foregroundColor(.secondary)
+      ).font(.system(size: 18)).autocorrectionDisabled().textInputAutocapitalization(.never)
+        .focused($deviceFocus, equals: .search).submitLabel(.search).onSubmit {
+          if let target = groups.firstCard(collapsed: collapsed) {
+            deviceFocus = target
+          } else {
+            DispatchQueue.main.async { deviceFocus = .search }
+          }
+        }
+        .onKeyPress(.escape, phases: .down) { event in
+          guard event.modifiers.isEmpty, !query.isEmpty else { return .ignored }
+          query = ""
+          return .handled
+        }
+      if !query.isEmpty {
+        Button {
+          query = ""
+        } label: {
+          Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+            .frame(width: 32, height: 44).contentShape(Rectangle())
+        }.accessibilityLabel("清空设备搜索")
+      }
+    }.padding(.horizontal, 22).frame(height: 48).tile()
+  }
+  func list(_ a: Account, _ layout: DeviceSearchLayout) -> some View {
+    let groups = DeviceGroups(devices, query: query, onlyOnline: onlyOnline)
+    let collapsed = groups.search.isEmpty ? $folded : $searchFolded
+    let stack =
+      layout.searchWidth == nil
+      ? AnyLayout(VStackLayout(spacing: 0)) : AnyLayout(HStackLayout(alignment: .top, spacing: 0))
+    return VStack(spacing: 0) {
+      if !layout.compact { deviceHeading(a).padding(.bottom, 8) }
+      stack {
+        searchBar(groups, collapsed: collapsed.wrappedValue).frame(width: layout.searchWidth)
+        ScrollViewReader { reader in
+          results(a, groups, collapsed).onChange(of: deviceFocus) {
+            if let target = deviceFocus, target != .search { reader.scrollTo(target) }
+          }
+        }
+      }
+    }.onChange(of: groups.search) {
+      searchFolded.removeAll()
+    }.overlay(alignment: .bottom) {
+      if !deviceNotice.isEmpty {
+        Text(deviceNotice).foregroundStyle(.white).padding(12).tile(12, .black.opacity(0.8))
+          .task(id: deviceNotice) {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled { deviceNotice = "" }
+          }
+      }
+    }
+  }
+  func results(_ a: Account, _ groups: DeviceGroups, _ collapsed: Binding<Set<Bool>>) -> some View {
+    let normal = groups.search.isEmpty
+    return
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 0) {
           if !error.isEmpty { Text(error).foregroundStyle(.red) }
@@ -448,12 +573,39 @@ struct Home: View {
                 ).contentShape(Rectangle())
               }
               .accessibilityValue(closed ? "已收起" : "已展开")
+              .focusable().focused($deviceFocus, equals: .heading(online))
+              .id(DeviceFocus.heading(online))
+              .onKeyPress(keys: [.leftArrow, .rightArrow], phases: .down) { key in
+                guard key.modifiers.isEmpty else { return .ignored }
+                let forward = key.key == (direction == .rightToLeft ? .leftArrow : .rightArrow)
+                if forward == closed {
+                  collapsed.wrappedValue.formSymmetricDifference([online])
+                } else if forward, online,
+                  let target = groups.firstCard(collapsed: collapsed.wrappedValue)
+                {
+                  deviceFocus = target
+                }
+                return .handled
+              }
               if !closed {
                 ForEach(group) { d in
                   let card = Card(
                     a: a, d: d, duplicate: groups.duplicate(d))
                   Group {
-                    if d.online && d.sharing { NavigationLink(value: d.id) { card } } else { card }
+                    if d.online && d.sharing {
+                      NavigationLink(value: d.id) { card }
+                        .focusable().focused($deviceFocus, equals: .card(d.id))
+                        .id(DeviceFocus.card(d.id))
+                        .onKeyPress(
+                          direction == .rightToLeft ? .rightArrow : .leftArrow, phases: .down
+                        ) { key in
+                          guard key.modifiers.isEmpty else { return .ignored }
+                          deviceFocus = .heading(true)
+                          return .handled
+                        }
+                    } else {
+                      card
+                    }
                   }.padding(.bottom, 8)
                 }
               }
@@ -474,7 +626,7 @@ struct Home: View {
                 Text("可以输入部分设备名称或 ID。").font(.system(size: 14)).foregroundStyle(Color.muted)
                 Button {
                   query = ""
-                  searching = true
+                  deviceFocus = .search
                 } label: {
                   Text("清除搜索").font(.system(size: 15)).foregroundStyle(Color.accentMD).frame(
                     maxWidth: .infinity, minHeight: 48
@@ -488,17 +640,6 @@ struct Home: View {
           }
         }
       }.refreshable { await refresh(a) }.scrollDismissesKeyboard(.interactively)
-    }.onChange(of: groups.search) {
-      searchFolded.removeAll()
-    }.overlay(alignment: .bottom) {
-      if !deviceNotice.isEmpty {
-        Text(deviceNotice).foregroundStyle(.white).padding(12).tile(12, .black.opacity(0.8))
-          .task(id: deviceNotice) {
-            try? await Task.sleep(for: .seconds(3))
-            if !Task.isCancelled { deviceNotice = "" }
-          }
-      }
-    }
   }
   func mine(_ a: Account) -> some View {
     ScrollView {

@@ -9,11 +9,25 @@ final class Layout: XCTestCase {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)
     defer { window.isHidden = true }
-    func capture<V: View>(_ name: String, _ content: V) async throws {
+    func capture<V: View>(_ name: String, _ content: V, focusSearch: Bool = false) async throws {
       let controller = UIHostingController(rootView: content.preferredColorScheme(.light))
       window.rootViewController = controller
       window.makeKeyAndVisible()
       try await Task.sleep(for: .milliseconds(350))
+      if focusSearch {
+        func findSearch(_ view: UIView) -> UITextField? {
+          if let field = view as? UITextField { return field }
+          for child in view.subviews {
+            if let field = findSearch(child) { return field }
+          }
+          return nil
+        }
+        let field = try XCTUnwrap(findSearch(controller.view))
+        XCTAssertTrue(field.becomeFirstResponder())
+        try await Task.sleep(for: .milliseconds(450))
+        XCTAssertTrue(field.isFirstResponder)
+        XCTAssertTrue(field.bounds.width < 240)
+      }
       let frame = window.bounds
       XCTAssertGreaterThan(frame.width, 300)
       let photo = UIGraphicsImageRenderer(bounds: frame).image { _ in
@@ -47,6 +61,16 @@ final class Layout: XCTestCase {
         login: Login(server: "https://127.0.0.1:43781", user: "fixture"), remember: true,
         retrySaved: true, error: "无法连接到服务器。", restore: false))
     try await capture("devices", Home(account: a, devices: list, restore: false))
+    try await capture(
+      "device-compact",
+      Home(account: a, query: "Fix", devices: list, restore: false)
+        .frame(width: 720, height: 220).scaleEffect(0.5)
+        .frame(width: 360, height: 110).frame(maxHeight: .infinity, alignment: .top),
+      focusSearch: true)
+    try await capture(
+      "device-filter", Home(account: a, devices: list, choosingDevices: true, restore: false))
+    try await capture(
+      "device-empty", Home(account: a, query: "missing", devices: list, restore: false))
     try await capture(
       "profile",
       Home(

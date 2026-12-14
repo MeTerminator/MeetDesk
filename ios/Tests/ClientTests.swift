@@ -609,6 +609,16 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  func testDeviceSearchLayoutWithKeyboard() {
+    let wide = CGSize(width: 632, height: 299)
+    XCTAssertEqual(DeviceSearchLayout(size: wide, searching: true).searchWidth, 200)
+    XCTAssertFalse(DeviceSearchLayout(size: wide, searching: false).compact)
+    XCTAssertFalse(DeviceSearchLayout(size: CGSize(width: 720, height: 300), searching: true).compact)
+    let narrow = DeviceSearchLayout(size: CGSize(width: 599, height: 230), searching: true)
+    XCTAssertTrue(narrow.compact)
+    XCTAssertNil(narrow.searchWidth)
+  }
+
   func testDeviceGroupsAndDetailAvailability() {
     func device(_ id: String, online: Bool, sharing: Bool) -> Device {
       Device(
@@ -619,6 +629,16 @@ extension ClientTests {
     let b = device("workDEF", online: false, sharing: true)
     let c = device("offXYZ", online: true, sharing: false)
     let all = DeviceGroups([a, b], query: "  dESk ", onlyOnline: false)
+    let results = DeviceGroups([c, b, a], query: "desk", onlyOnline: false)
+    XCTAssertEqual(results.firstCard(collapsed: []), .card(a.id))
+    XCTAssertNil(results.firstCard(collapsed: [true]))
+    XCTAssertEqual(results.restored(.card(a.id), collapsed: []), .card(a.id))
+    XCTAssertEqual(results.restored(.card(c.id), collapsed: []), .heading(true))
+    XCTAssertEqual(results.restored(.card("gone"), collapsed: []), .heading(true))
+    let offline = DeviceGroups([b], query: "", onlyOnline: false)
+    XCTAssertNil(offline.firstCard(collapsed: []))
+    XCTAssertEqual(offline.restored(.card(a.id), collapsed: []), .heading(false))
+    XCTAssertNil(DeviceGroups([], query: "", onlyOnline: false).restored(.card(a.id), collapsed: []))
     XCTAssertTrue(all.duplicate(a))
     XCTAssertEqual(all.online, [a])
     XCTAssertEqual(all.offline, [b])
