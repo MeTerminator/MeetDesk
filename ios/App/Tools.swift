@@ -291,12 +291,33 @@ enum TerminalKeys {
     }
   }
 }
+// WebKit can coalesce or delay its window resize during a SwiftUI layout change.
+// Send the final native viewport even if it changed while xterm was loading.
+private final class ConsoleWebView: WKWebView, WKNavigationDelegate {
+  private var reported = CGSize.zero
+  override func layoutSubviews() {
+    super.layoutSubviews()
+    reportViewport()
+  }
+  func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    reported = .zero
+    reportViewport()
+  }
+  private func reportViewport() {
+    let size = bounds.size
+    guard !isLoading, size.width > 0, size.height > 0, size != reported else { return }
+    reported = size
+    evaluateJavaScript("window.nativeViewport?.(\(size.width),\(size.height))")
+  }
+}
+
 struct Console: UIViewRepresentable {
   let terminal: Terminal
   func makeUIView(context: Context) -> WKWebView {
     let config = WKWebViewConfiguration()
     config.userContentController.add(terminal, name: "bridge")
-    let web = WKWebView(frame: .zero, configuration: config)
+    let web = ConsoleWebView(frame: .zero, configuration: config)
+    web.navigationDelegate = web
     web.scrollView.isScrollEnabled = false
     web.isOpaque = false
     web.backgroundColor = UIColor(Color(hex: 0x14212b))

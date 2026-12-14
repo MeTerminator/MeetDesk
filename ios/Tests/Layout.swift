@@ -411,6 +411,18 @@ final class Layout: XCTestCase {
     XCTAssertTrue(t.web === web)
     XCTAssertEqual(web.bounds.width, 580, accuracy: 2)
     XCTAssertGreaterThan(t.cols, normal)
+    let wide = t.cols
+    for _ in 0..<3 {
+      for (size, expected) in [(CGSize(width: 350, height: 540), normal), (CGSize(width: 780, height: 190), wide)] {
+        panel.size = size
+        for _ in 0..<40 {
+          if t.cols == expected { break }
+          try await Task.sleep(for: .milliseconds(50))
+        }
+        XCTAssertEqual(t.cols, expected)
+        XCTAssertTrue(t.web === web)
+      }
+    }
     let photo = UIGraphicsImageRenderer(bounds: window.bounds).image { _ in
       window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
     }

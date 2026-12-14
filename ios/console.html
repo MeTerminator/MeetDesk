@@ -17,11 +17,17 @@ function get(id){
  }
  return terms.get(id)
 }
+let viewport
+function nativeViewport(width,height){
+ viewport={width,height}
+ fit()
+}
 function fit(){
  if(!active)return
  const m=active._core._renderService.dimensions.css.cell
  if(!m.width||!m.height)return
- const cols=Math.max(10,Math.floor((innerWidth-10)/m.width)),rows=Math.max(2,Math.floor((innerHeight-10)/m.height))
+ const {width,height}=viewport||{width:innerWidth,height:innerHeight}
+ const cols=Math.max(10,Math.floor((width-10)/m.width)),rows=Math.max(2,Math.floor((height-10)/m.height))
  active.resize(cols,rows)
  if(!frozen)send({id:activeId,ready:!initialized,cols,rows})
  initialized=true
