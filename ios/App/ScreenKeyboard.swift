@@ -242,46 +242,86 @@ struct ScreenKeyboard: View {
       .accessibilityIdentifier("remote.key." + value).accessibilityAddTraits(
       latched ? .isSelected : [])
   }
-  var composer: some View {
-    VStack(alignment: .leading, spacing: 14) {
-      Text(session.acceptsInput ? "发送到远程桌面" : "远程输入已关闭")
-        .font(.system(size: 20, weight: .medium)).accessibilityIdentifier("remote.text.title")
+  func composer(_ size: CGSize) -> some View {
+    let compact = size.height < 280
+    let inline = size.height < 100
+    let title = session.acceptsInput ? "发送到远程桌面" : "远程输入已关闭"
+    let layout = inline ? AnyLayout(HStackLayout(spacing: 8))
+      : AnyLayout(VStackLayout(alignment: .leading, spacing: compact ? 4 : 14))
+    return layout {
+      if !compact {
+        Text(title).font(.system(size: 20, weight: .medium))
+          .accessibilityIdentifier("remote.text.title")
+      }
       TextField(physical ? "Enter 换行，Ctrl + Enter 发送" : "输入要发送的文字",
         text: $draft.text, axis: .vertical)
-        .lineLimit(1...5).focused($active).accessibilityIdentifier("remote.text.draft")
-        .textInputAutocapitalization(.never).autocorrectionDisabled().padding(8).tile(6, .page)
-      HStack(spacing: 24) {
-        Spacer()
-        Button("取消", action: cancel).keyboardShortcut(.cancelAction)
-        Button("发送", action: send).keyboardShortcut(.return, modifiers: .control).disabled(
-          !draft.canSend(to: session)).accessibilityIdentifier("remote.text.send")
+        .lineLimit(1...(compact ? min(5, max(1, Int((size.height - 68) / 24))) : 5))
+        .focused($active).accessibilityIdentifier("remote.text.draft").accessibilityLabel(title)
+        .textInputAutocapitalization(.never).autocorrectionDisabled()
+        .padding(compact ? 6 : 8).tile(6, .page)
+      HStack(spacing: compact ? 12 : 24) {
+        if compact && !inline {
+          Text(title).font(.system(size: 15, weight: .medium)).foregroundStyle(Color.ink)
+            .accessibilityIdentifier("remote.text.title")
+        }
+        if !inline { Spacer(minLength: 0) }
+        Button(action: cancel) { Text("取消").frame(minWidth: 44, minHeight: compact ? 40 : 24) }
+          .keyboardShortcut(.cancelAction)
+        Button(action: send) { Text("发送").frame(minWidth: 44, minHeight: compact ? 40 : 24) }
+          .keyboardShortcut(.return, modifiers: .control).disabled(!draft.canSend(to: session))
+          .accessibilityIdentifier("remote.text.send")
       }
-      .foregroundStyle(Color.accentMD)
-    }.padding(20).tile(6).foregroundStyle(Color.ink).frame(maxWidth: 460).padding(20).environment(
-      \.colorScheme, .light
-    ).onAppear { active = true }
+      .lineLimit(1).foregroundStyle(Color.accentMD)
+    }
+    .padding(.horizontal, compact ? 12 : 20).padding(.vertical, compact ? 4 : 20)
+    .tile(6).foregroundStyle(Color.ink).frame(maxWidth: compact ? 620 : 460)
+    .padding(compact ? 4 : 20).environment(\.colorScheme, .light)
+    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    .onAppear { active = true }
+  }
+  func keyRow(_ row: [String], width: CGFloat, height: CGFloat) -> some View {
+    let unit = (width - 4) / CGFloat(row.count + (row.contains("空格") ? 1 : 0))
+    return HStack(spacing: 0) {
+      ForEach(row, id: \.self) { v in key(v, unit * (v == "空格" ? 2 : 1), height) }
+    }
   }
   var body: some View {
     GeometryReader { geo in
       let wide = geo.size.width >= 560 && geo.size.width > geo.size.height
       let rows = state.rows(wide: wide, mac: platform.lowercased().contains("mac"))
-      let height = min(48, max(28, floor(geo.size.height * 0.75 / CGFloat(rows.count))))
+      let count = CGFloat(rows.count)
+      let visibleRows = min(count, max(2, floor((geo.size.height - 6) / 28)))
+      let overflow = visibleRows < count
+      let height = overflow ? max(28, floor((geo.size.height - 6) / visibleRows))
+        : min(48, max(28, floor(geo.size.height * 0.75 / count)))
       let bg = Color(hex: 0x101925)
       ZStack(alignment: .bottom) {
         Color.black.opacity(0.46).ignoresSafeArea().onTapGesture {
           if draft.composing { cancel() } else { close() }
         }
         if draft.composing {
-          composer.frame(maxHeight: .infinity)
+          composer(geo.size).frame(maxHeight: .infinity)
         } else {
           VStack(spacing: 0) {
-            ForEach(rows.indices, id: \.self) { i in
-              let row = rows[i]
-              let width = (geo.size.width - 4) / CGFloat(row.count + (row.contains("空格") ? 1 : 0))
-              HStack(spacing: 0) {
-                ForEach(row, id: \.self) { v in key(v, width * (v == "空格" ? 2 : 1), height) }
+            // Keep page switching and dismissal reachable while the upper rows scroll.
+            ScrollViewReader { proxy in
+              ScrollView {
+                VStack(spacing: 0) {
+                  ForEach(0..<(rows.count - 1), id: \.self) { i in
+                    keyRow(rows[i], width: geo.size.width, height: height).id(i)
+                  }
+                }
+              }
+              .scrollDisabled(!overflow)
+              .frame(height: min(max(0, geo.size.height - height - 6), (visibleRows - 1) * height))
+              .onChange(of: state.page) { proxy.scrollTo(0, anchor: .top) }
+              .onChange(of: focused) {
+                if let focused, let row = rows.dropLast().firstIndex(where: { $0.contains(focused) }) {
+                  proxy.scrollTo(row, anchor: .center)
+                }
               }
             }
+            if let last = rows.last { keyRow(last, width: geo.size.width, height: height) }
           }.padding(.vertical, 3).frame(width: geo.size.width).background(
             bg.ignoresSafeArea(edges: .bottom))
         }

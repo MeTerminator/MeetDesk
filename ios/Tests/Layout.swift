@@ -6,6 +6,77 @@ import XCTest
 @testable import MeetDesk
 
 final class Layout: XCTestCase {
+  @MainActor func testCompactRemoteKeyboard() async throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    let account = try Account("https://localhost", ca: nil)
+    let device = Device(id: "typing", name: "Test", platform: "windows", arch: "x64",
+      online: true, sharing: true)
+    let s = Session(account, device, .control, false)
+    s.ready = true
+    defer { window.isHidden = true; s.finish() }
+    let text = "第一行\n第二行\n第三行\n第四行\n第五行\n最后一行"
+    func mount(_ name: String, height: CGFloat, composing: Bool) async throws {
+      let width: CGFloat = 360
+      let keyboard = ScreenKeyboard(session: s, close: {}, state: KeyboardState(page: .function),
+        draft: .constant(RemoteTextDraft(text: text, composing: composing)))
+      func content(_ height: CGFloat) -> some View {
+        keyboard.frame(width: width, height: height).clipped()
+          .frame(maxWidth: .infinity, maxHeight: .infinity).ignoresSafeArea()
+      }
+      let controller = UIHostingController(rootView: content(height))
+      window.rootViewController = controller
+      window.makeKeyAndVisible()
+      try await Task.sleep(for: .milliseconds(550))
+      let frame = CGRect(x: window.bounds.midX - width / 2, y: window.bounds.midY - height / 2,
+        width: width, height: height)
+      let photo = UIGraphicsImageRenderer(bounds: frame).image { _ in
+        window.drawHierarchy(in: window.bounds, afterScreenUpdates: true)
+      }
+      let dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+        path: "../../.build/ios")
+      if FileManager.default.isWritableFile(atPath: dir.path) {
+        try photo.pngData()?.write(to: dir.appending(path: "i-" + name + ".png"))
+      }
+      func find(_ view: UIView) -> UIScrollView? {
+        if let scroll = view as? UIScrollView,
+          composing ? scroll.isFirstResponder : scroll.contentSize.height > height { return scroll }
+        for child in view.subviews {
+          if let child = find(child) { return child }
+        }
+        return nil
+      }
+      guard let view = find(window) else { XCTFail("Missing scrollable \(name)"); return }
+      let box = view.convert(view.bounds, to: window)
+      XCTAssertTrue(frame.insetBy(dx: -1, dy: -1).contains(box), "\(box) outside \(frame)")
+      if composing {
+        let editor = try XCTUnwrap(view as? UITextView)
+        XCTAssertEqual(editor.text, text)
+        let line = try XCTUnwrap(editor.font).lineHeight
+        XCTAssertGreaterThanOrEqual(box.height, floor(line))
+        editor.selectedRange = NSRange(location: 2, length: 0)
+        for h: CGFloat in [76, 350, 104] {
+          controller.rootView = content(h)
+          try await Task.sleep(for: .milliseconds(250))
+          XCTAssertTrue(editor.isFirstResponder)
+          XCTAssertEqual(editor.text, text)
+          XCTAssertEqual(editor.selectedRange.location, 2)
+          let box = editor.convert(editor.bounds, to: window)
+          XCTAssertGreaterThanOrEqual(box.minY, window.bounds.midY - h / 2)
+          XCTAssertLessThanOrEqual(box.maxY, window.bounds.midY + h / 2)
+        }
+      } else {
+        XCTAssertTrue(view.isScrollEnabled)
+        XCTAssertEqual(view.contentSize.height, 6 * 30, accuracy: 1)
+        XCTAssertEqual(view.bounds.height, 4 * 30, accuracy: 1)
+        view.setContentOffset(CGPoint(x: 0, y: 60), animated: false)
+        XCTAssertEqual(view.bounds.maxY, view.contentSize.height, accuracy: 1)
+      }
+    }
+    try await mount("compact-fn", height: 160, composing: false)
+    try await mount("compact-composer", height: 104, composing: true)
+  }
+
   @MainActor func testCompactDesktopRail() async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)

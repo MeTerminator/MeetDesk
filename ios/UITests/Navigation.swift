@@ -275,8 +275,16 @@ final class Navigation: XCTestCase {
         app.textViews.firstMatch.waitForExistence(timeout: 2)
         ? app.textViews.firstMatch : app.textFields.firstMatch
       XCTAssertTrue(editor.waitForExistence(timeout: 5))
-      editor.typeText("MeetDesk")
+      editor.typeText("Meet")
+      XCUIDevice.shared.orientation = .landscapeLeft
+      XCTAssertTrue(editor.waitForExistence(timeout: 5))
+      XCTAssertEqual(editor.value as? String, "Meet")
+      editor.typeText("Desk")
+      XCTAssertEqual(editor.value as? String, "MeetDesk")
+      XCTAssertTrue(app.buttons["remote.text.send"].isHittable)
+      snap("composer-landscape")
       tap("发送")
+      XCUIDevice.shared.orientation = .portrait
       tap("操作", 15)
       snap("ops")
       tap("编辑快捷栏")
