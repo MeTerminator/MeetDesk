@@ -913,8 +913,8 @@ struct SelectedTextField: UIViewRepresentable {
 struct Browser: View {
   @Bindable var files: Files
   @State var importing = false
-  enum Choose { case directory, media, documents }
-  @State var choosing: Choose?
+  typealias Choose = Files.DestinationChoice
+  var choosing: Choose? { files.destinationChoice }
   @State var pickMedia = false
   @State var uploadPath = ""
   func choose(_ purpose: Choose) {
@@ -922,7 +922,7 @@ struct Browser: View {
     filter = false
     query = ""
     selectedOnly = false
-    choosing = purpose
+    files.destinationChoice = purpose
     if let path = files.receiveDirectoryPath, !files.directory.path.utf8.elementsEqual(path.utf8) { go(path) }
   }
   func sendFromPhone(_ purpose: Choose) {
@@ -937,7 +937,6 @@ struct Browser: View {
     guard let purpose = choosing, files.canReceiveHere else { return }
     files.receiveDirectoryPath = files.directory.path
     files.browsing = false
-    choosing = nil
     if purpose != .directory { sendFromPhone(purpose) }
   }
   @State var records = false
@@ -1370,7 +1369,6 @@ struct Browser: View {
               restoreHistory(position)
             } else if files.browsing {
               files.browsing = false
-              choosing = nil
               query = ""
               filter = false
               files.selected = []

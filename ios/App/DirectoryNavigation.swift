@@ -179,40 +179,41 @@ extension Files {
     drainRefresh()
   }
 
+  func sameBrowserPath(_ a: String, _ b: String) -> Bool {
+    // The Windows drive list ("/") is distinct from a volume root.
+    guard separator == "\\", a != "/", b != "/" else { return a.utf8.elementsEqual(b.utf8) }
+    return hostPath(a).compare(hostPath(b), options: [.literal, .caseInsensitive]) == .orderedSame
+  }
+
   // An absolute file path can produce an error first. Only a file in its confirmed
   // parent may turn that error into a successful navigation.
   func confirmVisit(_ reply: inout Hbb_FileDirectory) -> Bool {
     guard let request = browser.pending else { return true }
     let windows = separator == "\\"
-    func same(_ a: String, _ b: String) -> Bool {
-      if !windows { return a.utf8.elementsEqual(b.utf8) }
-      return a.replacingOccurrences(of: "/", with: "\\").compare(
-        b.replacingOccurrences(of: "/", with: "\\"), options: [.literal, .caseInsensitive]) == .orderedSame
-    }
     var located: Hbb_FileEntry?
     if let error = request.readError, let filename = request.filename {
       let parent = Self.parentDirectory(request.target, windows: windows)
-      guard same(reply.path, parent) else {
+      guard sameBrowserPath(reply.path, parent) else {
         directoryError(error)
         return false
       }
       let files = reply.entries.filter(DownloadSelection.eligible)
       located =
         files.first { $0.name.utf8.elementsEqual(filename.utf8) }
-        ?? files.first { same($0.name, filename) }
+        ?? files.first { sameBrowserPath($0.name, filename) }
       guard located != nil else {
         directoryError(error)
         return false
       }
     } else if (request.direction != .open || reveal != nil || request.edit != nil)
-      && !same(reply.path, request.target) {
+      && !sameBrowserPath(reply.path, request.target) {
       directoryError("无法确认目标目录")
       return false
     }
-    if !same(directory.path, reply.path) { highlighted = nil }
+    if !sameBrowserPath(directory.path, reply.path) { highlighted = nil }
     browser.commit(reply.path)
     if let edit = request.edit, browsing, browser.current.query.utf8.elementsEqual(edit.query.utf8) {
-      guard let entry = reply.entries.first(where: { same($0.name, edit.name) }) else {
+      guard let entry = reply.entries.first(where: { sameBrowserPath($0.name, edit.name) }) else {
         notice = "电脑目录中找不到原文件 · " + edit.name
         return true
       }

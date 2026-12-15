@@ -713,7 +713,9 @@ final class Layout: XCTestCase {
         $0.name = "Documents"
         $0.entryType = .dir
       })
-    try await capture("file-receive", Browser(files: session.files, choosing: .directory))
+    session.files.destinationChoice = .directory
+    try await capture("file-receive", Browser(files: session.files))
+    session.files.destinationChoice = nil
     session.files.browser.current.query = " test "
     session.files.browser.current.filterOpen = true
     try await capture("file-filter", Browser(files: session.files))

@@ -3390,6 +3390,28 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testWindowsUploadStillRequiresExactDirectoryOnRetry() throws {
+    let s = try padSession(.files)
+    defer { s.finish() }
+    s.peer.platform = "Windows"
+    let previous = Files()
+    previous.directory.path = "C:\\Work"
+    let file = URL.temporaryDirectory.appending(path: "waiting")
+    previous.uploads = [file]
+    let f = s.files
+    f.reconnect(from: previous, choice: .uploads)
+    f.start(s)
+    try f.receiveDirectory(.with { $0.path = "C:\\work" })
+    XCTAssertTrue(f.loadingDirectory && f.recovering)
+    XCTAssertNil(f.activeUpload)
+    XCTAssertEqual(f.uploads, [file])
+    s.ready = true
+    try f.receiveDirectory(.with { $0.path = previous.directory.path })
+    XCTAssertEqual(f.activeUpload, file)
+    XCTAssertEqual(f.transferPath, previous.directory.path)
+    f.cancel()
+  }
+
   @MainActor func testUploadWaitsForOriginalDirectoryAfterHomeListing() throws {
     let owner = try padSession(.files)
     defer { owner.finish() }
@@ -4466,6 +4488,54 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testEarlyDestinationPickerOnlyCommitsOnConfirmation() throws {
+    for purpose in [Files.DestinationChoice.directory, .media, .documents] {
+      let f = Files()
+      let page = Browser(files: f)
+      page.choose(purpose)
+      XCTAssertTrue(f.browsing)
+      try f.receiveDirectory(.with { $0.path = "/home" })
+      XCTAssertNil(f.receiveDirectoryPath)
+      f.browsing = false
+      XCTAssertNil(f.destinationChoice)
+      XCTAssertNil(f.receiveDirectoryPath)
+      page.choose(.directory)
+      f.navigate("/chosen")
+      page.useFolder()
+      XCTAssertNil(f.receiveDirectoryPath)
+      try f.receiveDirectory(.with { $0.path = "/chosen" })
+      page.useFolder()
+      XCTAssertFalse(f.browsing)
+      XCTAssertNil(f.destinationChoice)
+      XCTAssertEqual(f.receiveDirectoryPath, "/chosen")
+    }
+  }
+
+  @MainActor func testBrowseReconnectAcceptsWindowsSpellingOnlyForSameFolder() throws {
+    for platform in ["Windows", "Linux"] {
+      let s = try padSession(.files)
+      defer { s.finish() }
+      s.peer.platform = platform
+      let f = s.files
+      f.initial = platform == "Windows" ? "c:/Work" : "/Work"
+      f.start(s)
+      try f.receiveDirectory(.with { $0.path = "C:\\Home" })
+      XCTAssertTrue(f.loadingDirectory)
+      XCTAssertNil(f.receiveDirectoryPath)
+      XCTAssertFalse(f.sameBrowserPath("/", "\\"))
+      if platform == "Windows" {
+        try f.receiveDirectory(.with { $0.path = "C:\\work" })
+        XCTAssertEqual(f.directory.path, "C:\\work")
+      } else {
+        try f.receiveDirectory(.with { $0.path = "/work" })
+        XCTAssertTrue(f.loadingDirectory)
+        try f.receiveDirectory(.with { $0.path = "/Work" })
+        XCTAssertEqual(f.directory.path, "/Work")
+      }
+      XCTAssertFalse(f.loadingDirectory)
+    }
+  }
+
   @MainActor func testReceiveDirectorySurvivesBrowsingAndReconnect() async throws {
     let f = Files()
     try f.receiveDirectory(.with { $0.path = "/inbox" })

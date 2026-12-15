@@ -1044,8 +1044,15 @@ struct UploadVersion {
     if browsing && !directory.path.isEmpty { refresh() }
   }
 
+  enum DestinationChoice { case directory, media, documents }
+  var destinationChoice: DestinationChoice?
   var browsing = false {
-    didSet { if !browsing { highlighted = nil } }
+    didSet {
+      if !browsing {
+        highlighted = nil
+        destinationChoice = nil
+      }
+    }
   }
   var receiveDirectoryPath: String?
   private var uploadFolder: String?
@@ -1264,7 +1271,11 @@ struct UploadVersion {
     var d = reply
     // Some hosts send their home directory before the reply to our explicit ReadDir.
     if awaitingInitialDirectory {
-      guard initial.utf8.elementsEqual(d.path.utf8) else { return }
+      // Windows may normalize the spelling of a browse request. Never
+      // relax the directory match for queued transfers or saved selections.
+      guard initial.utf8.elementsEqual(d.path.utf8)
+        || (!recovering && interruptedDraft == nil && sameBrowserPath(initial, d.path))
+      else { return }
       awaitingInitialDirectory = false
     }
     // A fallback directory must never become the destination of a retried upload.
@@ -1287,10 +1298,14 @@ struct UploadVersion {
     }
     let first = directory.path.isEmpty
     directory = d
-    if first && receiveDirectoryPath == nil && canReceiveHere { receiveDirectoryPath = d.path }
+    // Opening the picker before the login listing arrives must not commit
+    // a destination if the user backs out without confirming.
+    if first && destinationChoice == nil && receiveDirectoryPath == nil && canReceiveHere {
+      receiveDirectoryPath = d.path
+    }
     if first, let name = pendingHighlight {
       pendingHighlight = nil
-      if initial.utf8.elementsEqual(d.path.utf8),
+      if sameBrowserPath(initial, d.path),
         d.entries.contains(where: { $0.name.utf8.elementsEqual(name.utf8) }) {
         highlighted = name
         notice = "已定位 · " + name
