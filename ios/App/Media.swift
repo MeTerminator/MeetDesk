@@ -242,44 +242,56 @@ final class AnnexDecoder {
   private var format: CMVideoFormatDescription?
   deinit { invalidate() }
 
-  static func units(_ bytes: Data) -> [Data] {
-    let raw = [UInt8](bytes)
-    var result: [Data] = []
-    var start: Int?
-    var zeros = 0
-    for (i, b) in raw.enumerated() {
-      if b == 0 {
-        zeros += 1
-        continue
+  // The input may be a Data slice. Offsets are relative to its borrowed bytes.
+  static func forEachUnit(_ data: Data, _ visit: (UnsafeRawBufferPointer) -> Void) {
+    data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+      guard let base = raw.baseAddress, raw.count >= 3 else { return }
+      var start: Int?
+      var cursor = 2
+      while cursor < raw.count,
+        let marker = memchr(base + cursor, 1, raw.count - cursor)
+      {
+        let end = UnsafeRawPointer(marker) - base
+        cursor = end + 1
+        guard raw[end - 1] == 0, raw[end - 2] == 0 else { continue }
+        if let start {
+          var limit = end - 2
+          while limit > start && raw[limit - 1] == 0 { limit -= 1 }
+          if limit > start { visit(UnsafeRawBufferPointer(rebasing: raw[start..<limit])) }
+        }
+        start = cursor
       }
-      if b == 1 && zeros >= 2 {
-        if let start, i - zeros > start { result.append(Data(raw[start..<(i - zeros)])) }
-        start = i + 1
+      if let start, start < raw.count {
+        visit(UnsafeRawBufferPointer(rebasing: raw[start...]))
       }
-      zeros = 0
     }
-    if let start, start < raw.count { result.append(Data(raw[start...])) }
-    return result
   }
+
+  func makeSample(_ data: Data, hevc: Bool) -> Data {
+    var sample = Data()
+    Self.forEachUnit(data) { unit in
+      let kind = Int(hevc ? (unit[0] >> 1) & 63 : unit[0] & 31)
+      if hevc ? (32...34).contains(kind) : (7...8).contains(kind) {
+        if sets[kind]?.elementsEqual(unit) != true {
+          sets[kind] = Data(unit)
+          invalidate()
+        }
+      } else {
+        if sample.isEmpty { sample.reserveCapacity(data.count + 1) }
+        var len = UInt32(unit.count).bigEndian
+        withUnsafeBytes(of: &len) { sample.append(contentsOf: $0) }
+        sample.append(contentsOf: unit)
+      }
+    }
+    return sample
+  }
+
   func decode(_ data: Data, hevc: Bool) throws -> CVPixelBuffer? {
     if self.hevc != hevc {
       reset()
       self.hevc = hevc
     }
-    var sample = Data()
-    for unit in Self.units(data) {
-      let kind = Int(hevc ? (unit[0] >> 1) & 63 : unit[0] & 31)
-      if hevc ? (32...34).contains(kind) : (7...8).contains(kind) {
-        if sets[kind] != unit {
-          sets[kind] = unit
-          invalidate()
-        }
-      } else {
-        var len = UInt32(unit.count).bigEndian
-        withUnsafeBytes(of: &len) { sample.append(contentsOf: $0) }
-        sample.append(unit)
-      }
-    }
+    let sample = makeSample(data, hevc: hevc)
     if session == nil {
       let vps = sets[32] ?? Data()
       guard !hevc || !vps.isEmpty, let sps = sets[hevc ? 33 : 7], let pps = sets[hevc ? 34 : 8]

@@ -84,6 +84,22 @@ final class Playback: XCTestCase {
     XCTAssertEqual(
       StreamColor.main10.description(hevc: true, hostHDR: true), "HEVC Main10 · 主机 HDR")
   }
+  func testAnnexBLengthPrefixesAndParameterSets() {
+    let decoder = AnnexDecoder()
+    // Preamble, empty unit, both prefix lengths, SPS/PPS, escaped 00 00 03 01,
+    // extra inter-unit padding, a second slice, and a trailing zero.
+    let frame = Data([99, 12, 0, 0, 1, 0, 0, 0, 1, 0x67, 9, 0, 0, 1, 0x68, 5,
+      0, 0, 1, 0x65, 0, 0, 3, 1, 0, 0, 0, 0, 1, 0x41, 0])
+    XCTAssertEqual(decoder.makeSample(frame.dropFirst(), hevc: false),
+      Data([0, 0, 0, 5, 0x65, 0, 0, 3, 1, 0, 0, 0, 2, 0x41, 0]))
+    let hevc = Data([0, 0, 1, 64, 1, 0, 0, 1, 66, 1, 0, 0, 1, 68, 1,
+      0, 0, 1, 38, 1, 5, 0, 0, 1])
+    XCTAssertEqual(decoder.makeSample(hevc, hevc: true), Data([0, 0, 0, 3, 38, 1, 5]))
+    for bytes: [UInt8] in [[], [0], [0, 0], [0, 0, 1], [1, 1, 1], [0, 0, 3, 1]] {
+      XCTAssertTrue(decoder.makeSample(Data(bytes), hevc: false).isEmpty)
+    }
+  }
+
   func testProfileFrames() async throws {
     let video = Video()
     for color in [StreamColor.main10, .high444] {

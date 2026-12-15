@@ -643,8 +643,11 @@ extension Integration {
     }
     // Switch both ways between VideoToolbox and libvpx. A parameterless
     // keyframe after a switch must not reuse the previous stream's SPS/PPS.
-    let units = AnnexDecoder.units(frames[0].h264S.frames[0].data)
-    let idr = try XCTUnwrap(units.first { $0.first.map { $0 & 31 == 5 } == true })
+    var firstIDR: Data?
+    AnnexDecoder.forEachUnit(frames[0].h264S.frames[0].data) { unit in
+      if firstIDR == nil && unit[0] & 31 == 5 { firstIDR = Data(unit) }
+    }
+    let idr = try XCTUnwrap(firstIDR)
     let bare = Hbb_VideoFrame.with {
       $0.h264S.frames = [.with { $0.data = Data([0, 0, 0, 1]) + idr }]
     }
