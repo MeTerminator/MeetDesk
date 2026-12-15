@@ -6,6 +6,14 @@ import XCTest
 @testable import MeetDesk
 
 final class Layout: XCTestCase {
+  func testShortcutStripSharesOnlySpareWidth() {
+    let mixed: [CGFloat] = [56, 32, 44, 56, 92]
+    XCTAssertEqual(ShortcutStrip.widths(mixed, in: 368), [64, 64, 64, 64, 96])
+    XCTAssertEqual(ShortcutStrip.widths(mixed, in: 300), [60, 60, 60, 60, 92])
+    XCTAssertEqual(ShortcutStrip.widths([20], in: 320), [320])
+    XCTAssertEqual(ShortcutStrip.widths([], in: 320), [])
+  }
+
   @MainActor func testDesktopCursorPixelsAndHotspot() throws {
     // Two RGBA pixels (opaque red, transparent), with the hotspot on the second.
     let bitmap = try XCTUnwrap(CursorBitmap(.with {

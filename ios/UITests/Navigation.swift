@@ -221,8 +221,17 @@ final class Navigation: XCTestCase {
         tap("返回")
         tap("操作方式")
         tap("编辑快捷栏")
+        select("choice.rotate")
         select("choice.pointer")
         tap("保存")
+        let shortcut = app.buttons["pin.pointer"]
+        XCTAssertTrue(shortcut.waitForExistence(timeout: 5))
+        let firstPin = app.buttons["pin.exit"]
+        let available = app.frame.width - 2 * (firstPin.frame.minX - app.frame.minX)
+        if available >= 360 {
+          XCTAssertLessThanOrEqual(shortcut.frame.maxX, firstPin.frame.minX + available + 1)
+        }
+        snap("shortcut-width")
         select("pin.pointer")
         XCTAssertTrue(hint.waitForExistence(timeout: 2))
         XCTAssertEqual(hint.label, "单指移动指针，双指滚动")
@@ -548,6 +557,10 @@ final class Navigation: XCTestCase {
       snap("mouse")
       left.press(forDuration: 0.4)
       tap("操作")
+      let dock = app.descendants(matching: .any).matching(identifier: "toggle.dock").firstMatch
+      let mouseToggle = app.descendants(matching: .any).matching(identifier: "toggle.mouse").firstMatch
+      XCTAssertTrue(dock.waitForExistence(timeout: 4))
+      XCTAssertLessThan(dock.frame.midY, mouseToggle.frame.midY)
       select("toggle.dock")
       app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
       XCTAssertLessThan(left.frame.midX, app.frame.midX)

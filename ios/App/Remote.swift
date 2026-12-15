@@ -1635,6 +1635,38 @@ struct FloatingTools: View {
   }
 }
 
+// Match Android's wrap_content + equal weight. Only scroll when the intrinsic
+// widths (including each button's minimum tap area) exceed the viewport.
+struct ShortcutStrip: SwiftUI.Layout {
+  let viewport: CGFloat
+  static let gap: CGFloat = 4
+
+  static func widths(_ measured: [CGFloat], in viewport: CGFloat) -> [CGFloat] {
+    guard !measured.isEmpty else { return [] }
+    let minimums = measured.map { max(60, $0) }
+    let occupied = minimums.reduce(0, +) + gap * CGFloat(measured.count - 1)
+    let extra = max(0, viewport - occupied) / CGFloat(measured.count)
+    return minimums.map { $0 + extra }
+  }
+
+  private func widths(_ views: Subviews) -> [CGFloat] {
+    Self.widths(views.map { $0.sizeThatFits(.unspecified).width }, in: viewport)
+  }
+
+  func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    let sizes = widths(subviews)
+    return CGSize(width: sizes.reduce(0, +) + Self.gap * CGFloat(max(0, sizes.count - 1)), height: 60)
+  }
+
+  func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    var x = bounds.minX
+    for (view, width) in zip(subviews, widths(subviews)) {
+      view.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: 60))
+      x += width + Self.gap
+    }
+  }
+}
+
 enum OperationGroup: Int {
   case method, settings, tools
 
@@ -2133,7 +2165,7 @@ struct Desktop: View {
     if id == "multi" && !nativeTouch { return touchTitle }
     return labels[id] ?? id
   }
-  @ViewBuilder func shortcutLabel(_ id: String, width: CGFloat) -> some View {
+  @ViewBuilder func shortcutLabel(_ id: String) -> some View {
     let on = id == "sound" && !s.muted
     let title = pinnedTitle(id)
     VStack(spacing: 6) {
@@ -2145,9 +2177,9 @@ struct Desktop: View {
       }
       Text(title).font(.system(size: 12)).lineLimit(1).fixedSize().foregroundStyle(
         on ? Color.white : Color.ink)
-    }.padding(.horizontal, 4).frame(minWidth: width, minHeight: 60).tile(8, on ? .accentMD : .page)
+    }.padding(.horizontal, 4).frame(minWidth: 60, maxWidth: .infinity, minHeight: 60).tile(8, on ? .accentMD : .page)
   }
-  @ViewBuilder func menuButton(_ id: String, pinnedWidth: CGFloat? = nil) -> some View {
+  @ViewBuilder func menuButton(_ id: String, pinned: Bool = false) -> some View {
     Menu {
       if id == "system" {
         systemActions
@@ -2157,8 +2189,8 @@ struct Desktop: View {
         }
       }
     } label: {
-      if let width = pinnedWidth {
-        shortcutLabel(id, width: width)
+      if pinned {
+        shortcutLabel(id)
       } else {
         HStack(spacing: 12) {
           icon(id == "system" ? "toolbar_keyboard" : "device_tool_more", 21, .muted)
@@ -2174,15 +2206,14 @@ struct Desktop: View {
     }
     if !shown.isEmpty {
       GeometryReader { box in
-        let width = max(60, (box.size.width + 4) / CGFloat(shown.count) - 4)
         ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 4) {
+          ShortcutStrip(viewport: box.size.width) {
             ForEach(shown, id: \.self) { id in
               if id == "system" || id == "tools" {
-                menuButton(id, pinnedWidth: width)
+                menuButton(id, pinned: true)
               } else {
                 Button(action: menuAction(id)) {
-                  shortcutLabel(id, width: width)
+                  shortcutLabel(id)
                 }
                 .disabled(!available(id)).opacity(available(id) ? 1 : 0.55)
                 .accessibilityLabel(id == "sound" ? (s.muted ? "声音已关闭，点按开启" : "声音已开启，点按静音") : id == "multi" ? pinnedTitle(id) : labels[id] ?? id)
@@ -2249,12 +2280,12 @@ struct Desktop: View {
           set: { s.pointerMode = $0 ? .tablet : .screen })
       ).font(.system(size: 13)).frame(minHeight: 48).disabled(!available("multi"))
     }
+    if virtualMouse && control {
+      Toggle("虚拟鼠标靠左显示", isOn: $mouseLeft).frame(height: 48).accessibilityIdentifier("toggle.dock")
+    }
     if !pins.contains("mouse") {
       Toggle("虚拟鼠标", isOn: $virtualMouse).frame(minHeight: 48).accessibilityIdentifier(
         "toggle.mouse").disabled(!control)
-    }
-    if virtualMouse && control {
-      Toggle("虚拟鼠标靠左显示", isOn: $mouseLeft).frame(height: 48).accessibilityIdentifier("toggle.dock")
     }
     options(["mapping", "direction", "shortcuts"])
   }
