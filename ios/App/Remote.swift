@@ -583,6 +583,8 @@ struct ShellView: View {
           prompt = target
           renaming = true
         }
+      }
+      if t.canClose(t.selected) {
         Button("关闭当前会话", role: .destructive) { prompt = target; ending = true }
       }
     }

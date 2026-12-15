@@ -3269,6 +3269,34 @@ extension ClientTests {
     XCTAssertEqual(t.title(2), "开发")
   }
 
+  @MainActor func testTerminalCanCloseOnlySelectedOpeningSession() throws {
+    let session = try padSession(.terminal)
+    session.ready = true
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    defer { session.finish(); gate.cancel() }
+    let t = session.terminal
+    t.owner = session
+    XCTAssertFalse(t.canClose(1))
+    t.active = [1]
+    t.create()
+    let pending = t.selected
+    XCTAssertTrue(t.canClose(pending))
+    XCTAssertFalse(t.accepts(pending))
+    t.select(1)
+    session.writer = gate
+    t.endProcess(pending)
+    XCTAssertEqual(session.writer, gate)
+    t.select(pending)
+    t.endProcess(pending)
+    XCTAssertNotEqual(session.writer, gate)
+    try t.handle(.with { $0.closed.terminalID = pending })
+    XCTAssertEqual(t.selected, 1)
+    XCTAssertFalse(t.canClose(pending))
+    t.create()
+    t.freeze()
+    XCTAssertFalse(t.canClose(t.selected))
+  }
+
   @MainActor func testTerminalIgnoresLateResizeAndClosedTab() throws {
     let t = Terminal()
     t.resize(1, columns: 0, lines: 1, initial: true)

@@ -133,8 +133,11 @@ enum TerminalKeys {
   func accepts(_ id: Int32) -> Bool {
     !frozen && selected == id && active.contains(id)
   }
+  func canClose(_ id: Int32) -> Bool {
+    !frozen && selected == id && (active.contains(id) || opening.contains(id))
+  }
   func endProcess(_ id: Int32) {
-    guard accepts(id) else { return }
+    guard canClose(id) else { return }
     action(.with { $0.close.terminalID = id })
   }
   func rename(_ name: String, in id: Int32) {
