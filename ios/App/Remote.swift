@@ -575,7 +575,7 @@ struct ShellView: View {
     }
   }
   static func compact(_ size: CGSize) -> Bool { size.width > 420 && size.height < 230 }
-  var running: Bool { !t.frozen && t.active.contains(t.selected) }
+  var running: Bool { t.accepts(t.selected) }
   var sessionName: String { t.ids.isEmpty ? "新建会话" : t.title(t.selected) }
   func sendKey(_ key: String) {
     guard running else { return }
@@ -784,7 +784,17 @@ struct ShellView: View {
               Button("关闭") { searching = false }
             }.frame(minHeight: 44)
           }
-          Console(terminal: t).alert("重命名会话", isPresented: $renaming, presenting: prompt) { item in
+          Console(terminal: t).overlay(alignment: .top) {
+            if !t.frozen && !t.notice.isEmpty {
+              Text(t.notice).font(.footnote).lineLimit(2).foregroundStyle(.white)
+                .padding(10).tile(10, .black.opacity(0.85)).padding(6)
+                .allowsHitTesting(false).accessibilityIdentifier("terminal.notice")
+                .task(id: t.notice) {
+                  do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                  t.notice = ""
+                }
+            }
+          }.alert("重命名会话", isPresented: $renaming, presenting: prompt) { item in
             TextField("名称", text: $title)
             Button("保存") { t.rename(title, in: item.id) }
             Button("取消", role: .cancel) {}

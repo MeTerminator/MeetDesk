@@ -2942,6 +2942,32 @@ extension ClientTests {
     XCTAssertEqual(next.terminal.selected, 7)
   }
 
+  @MainActor func testReconnectDoesNotSubstituteRestoredBackgroundShell() throws {
+    for early in [true, false] {
+      let session = try padSession(.terminal)
+      defer { session.finish() }
+      let t = session.terminal
+      t.pendingReconnect = true
+      try t.handle(.with {
+        $0.opened.terminalID = 1
+        $0.opened.success = true
+        $0.opened.persistentSessions = [2]
+      })
+      let background = Hbb_TerminalResponse.with {
+        $0.opened.terminalID = 2
+        $0.opened.success = true
+      }
+      if early { try t.handle(background) }
+      try t.handle(.with { $0.closed.terminalID = 1; $0.closed.exitCode = 9 })
+      if !early { try t.handle(background) }
+      t.select(2)
+      t.activateReconnect()
+      XCTAssertEqual(session.terminalRetry, .failed("会话 1 已退出 · 9"))
+      XCTAssertTrue(t.pendingReconnect)
+      XCTAssertFalse(t.accepts(2))
+      XCTAssertFalse(t.canClose(2))
+    }
+  }
   @MainActor func testRetryDisconnectBeforeTranscriptSwap() throws {
     for transportEnded in [false, true] {
       let session = try padSession(.terminal)
@@ -4285,6 +4311,7 @@ extension ClientTests {
     t.endProcess(target)
     XCTAssertEqual(session.writer, gate)
     t.rename("开发", in: 2)
+    t.rename("  ", in: 2)
     XCTAssertEqual(t.title(2), "开发")
     t.endProcess(2)
     XCTAssertNotEqual(session.writer, gate)
@@ -4385,6 +4412,9 @@ extension ClientTests {
     t.select(2)
     XCTAssertEqual(t.status, t.state(2))
     XCTAssertTrue(t.sessionLabel(2).contains("当前"))
+    try t.handle(.with { $0.error.terminalID = 1; $0.error.message = "后台错误" })
+    XCTAssertEqual(t.notice, "会话 1 · 后台错误")
+    XCTAssertEqual(t.status, t.state(2))
     try t.handle(
       .with {
         $0.opened.terminalID = 3
@@ -4392,7 +4422,11 @@ extension ClientTests {
       })
     XCTAssertEqual(t.ids, [1, 2])
     XCTAssertNil(t.openError)
+    XCTAssertEqual(t.notice, "会话 3 · 主机未能打开终端")
+    XCTAssertEqual(t.status, t.state(2))
     try t.handle(.with { $0.closed.terminalID = 1 })
+    XCTAssertEqual(t.notice, "会话 1 已退出 · 0")
+    XCTAssertEqual(t.status, t.state(2))
     XCTAssertEqual(t.ids, [2])
     t.freeze()
     XCTAssertEqual(t.state(2), "只读记录 · PID 55")

@@ -65,6 +65,12 @@ enum TerminalKeys {
   var cols: UInt32 = 80
   var rows: UInt32 = 24
   var status = "正在打开终端"
+  var notice = ""
+  private struct Grid: Equatable {
+    let cols: UInt32
+    let rows: UInt32
+  }
+  @ObservationIgnored private var sentGrid = [Int32: Grid]()
   private(set) var openError: String?
   static let fontSizes = [12, 14, 16, 18, 20, 24]
   var font = UserDefaults.standard.object(forKey: "terminal.fontSize") as? Int ?? 14 {
@@ -73,7 +79,7 @@ enum TerminalKeys {
   weak var web: WKWebView?
   var pendingReconnect = false
   func activateReconnect() {
-    guard pendingReconnect, !frozen, active.contains(selected) else { return }
+    guard pendingReconnect, !frozen, openError == nil, active.contains(selected) else { return }
     pendingReconnect = false
     rememberSelection()
     script("activateReconnect()")
@@ -114,6 +120,7 @@ enum TerminalKeys {
     opening.remove(id)
     replay.remove(id)
     states[id] = nil
+    sentGrid[id] = nil
     active.remove(id)
     if pids.removeValue(forKey: id) != nil {
       UserDefaults.standard.removeObject(forKey: selectedKey + ".name.\(id)")
@@ -123,12 +130,25 @@ enum TerminalKeys {
     ids.removeAll { $0 == id }
     script("dispose(\(id))")
     if selected == id {
-      if let first = ids.first {
+      if !pendingReconnect, let first = ids.first {
         select(first)
       } else {
         selected = 0
         rememberSelection()
       }
+    }
+  }
+  private func finished(_ id: Int32, reason: String) {
+    let current = selected == id
+    remove(id)
+    // A reconnect replaces the read-only transcript only when its original
+    // process is ready. A different restored tab must not complete the swap.
+    if current && pendingReconnect { openError = reason }
+    if selected == 0 {
+      status = reason
+      notice = ""
+    } else {
+      notice = reason
     }
   }
   var selectedKey: String {
@@ -146,10 +166,10 @@ enum TerminalKeys {
     script("freezeSessions()")
   }
   func accepts(_ id: Int32) -> Bool {
-    !frozen && selected == id && active.contains(id)
+    !pendingReconnect && !frozen && selected == id && active.contains(id)
   }
   func canClose(_ id: Int32) -> Bool {
-    !frozen && selected == id && (active.contains(id) || opening.contains(id))
+    !pendingReconnect && !frozen && selected == id && (active.contains(id) || opening.contains(id))
   }
   func endProcess(_ id: Int32) {
     guard canClose(id) else { return }
@@ -158,7 +178,8 @@ enum TerminalKeys {
   func rename(_ name: String, in id: Int32) {
     guard accepts(id) else { return }
     let value = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
-    titles[selected] = value.isEmpty ? nil : value
+    guard !value.isEmpty else { return }
+    titles[selected] = value
     if resumable, let pid = pids[selected], pid != 0 {
       UserDefaults.standard.set(titles[selected], forKey: selectedKey + ".name.\(selected)")
       UserDefaults.standard.set(Int(pid), forKey: selectedKey + ".pid.\(selected)")
@@ -183,7 +204,7 @@ enum TerminalKeys {
   }
   func script(_ js: String) { web?.evaluateJavaScript(js) }
   func canSend(_ action: Hbb_TerminalAction) -> Bool {
-    guard !frozen else { return false }
+    guard !frozen, !pendingReconnect || openError == nil else { return false }
     // Selection can change while a valid command waits for the writer.
     switch action.union {
     case .open(let o): return opening.contains(o.terminalID)
@@ -195,10 +216,20 @@ enum TerminalKeys {
   }
   func action(_ a: Hbb_TerminalAction) {
     guard !frozen else { return }
+    // WebKit reports the grid from layout, page load and tab focus. Each
+    // process retains its own last dimensions while another tab is visible.
+    switch a.union {
+    case .open(let o): sentGrid[o.terminalID] = Grid(cols: o.cols, rows: o.rows)
+    case .resize(let r):
+      let grid = Grid(cols: r.cols, rows: r.rows)
+      guard sentGrid[r.terminalID] != grid else { return }
+      sentGrid[r.terminalID] = grid
+    default: break
+    }
     owner?.post(.with { $0.terminalAction = a })
   }
   func select(_ id: Int32) {
-    guard ids.contains(id), frozen || active.contains(id) || opening.contains(id) else { return }
+    guard !pendingReconnect, ids.contains(id), frozen || active.contains(id) || opening.contains(id) else { return }
     show(id)
   }
   private func show(_ id: Int32) {
@@ -271,16 +302,14 @@ enum TerminalKeys {
     }
   }
   func handle(_ r: Hbb_TerminalResponse) throws {
-    guard !frozen else { return }
+    guard !frozen, !pendingReconnect || openError == nil else { return }
     switch r.union {
     case .opened(let o):
       guard ids.contains(o.terminalID) else { return }
       opening.remove(o.terminalID)
       guard o.success else {
-        let current = selected == o.terminalID
-        remove(o.terminalID)
-        status = o.message.isEmpty ? "主机未能打开终端" : o.message
-        if current { openError = status }
+        let reason = o.message.isEmpty ? "主机未能打开终端" : o.message
+        finished(o.terminalID, reason: ids.count > 1 ? title(o.terminalID) + " · " + reason : reason)
         return
       }
       if selected == o.terminalID { openError = nil }
@@ -329,12 +358,15 @@ enum TerminalKeys {
       script("out(\(d.terminalID),'\(base64)',\(replaying))")
     case .closed(let c):
       guard ids.contains(c.terminalID) else { return }
-      remove(c.terminalID)
-      status = "会话 \(c.terminalID) 已退出 · \(c.exitCode)"
+      finished(c.terminalID, reason: "\(title(c.terminalID)) 已退出 · \(c.exitCode)")
     case .error(let e):
       guard e.terminalID == 0 || ids.contains(e.terminalID) else { return }
-      status = e.message
-      if active.isEmpty { openError = status }
+      if e.terminalID != 0 && e.terminalID != selected {
+        notice = title(e.terminalID) + " · " + e.message
+      } else {
+        status = e.message
+        if active.isEmpty { openError = status }
+      }
     default: break
     }
   }

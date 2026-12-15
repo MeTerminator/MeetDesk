@@ -237,6 +237,45 @@ import os
     }
   }
 
+  func testTerminalGridChangesAreScopedToProcess() async throws {
+    let s = try makeSession(TestBoard(), mode: .terminal)
+    try await withLoopback(s) { _, receive in
+      let t = s.terminal
+      t.owner = s
+      t.resize(1, columns: 80, lines: 24, initial: true)
+      for id in [Int32(1), 2] {
+        try await receive(.with {
+          $0.terminalAction.open.terminalID = id
+          $0.terminalAction.open.cols = 80
+          $0.terminalAction.open.rows = 24
+        })
+        try t.handle(.with {
+          $0.opened.terminalID = id
+          $0.opened.success = true
+          if id == 1 { $0.opened.persistentSessions = [2] }
+        })
+      }
+      t.resize(1, columns: 80, lines: 24, initial: false)
+      for id in [Int32(1), 2] {
+        t.select(id)
+        if id == 2 { t.resize(1, columns: 100, lines: 30, initial: false) }
+        for _ in 0..<2 { t.resize(id, columns: 90, lines: 25, initial: false) }
+        try await receive(.with {
+          $0.terminalAction.resize.terminalID = id
+          $0.terminalAction.resize.cols = 90
+          $0.terminalAction.resize.rows = 25
+        })
+      }
+      t.select(1)
+      t.resize(1, columns: 90, lines: 25, initial: false)
+      t.input("ok")
+      try await receive(.with {
+        $0.terminalAction.data.terminalID = 1
+        $0.terminalAction.data.data = Data("ok".utf8)
+      })
+    }
+  }
+
   func testQueuedInputStaysWithOriginalLiveTerminal() async throws {
     let s = try makeSession(TestBoard(), mode: .terminal)
     try await withLoopback(s) { _, receive in
