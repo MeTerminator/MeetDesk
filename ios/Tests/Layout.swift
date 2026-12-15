@@ -6,6 +6,63 @@ import XCTest
 @testable import MeetDesk
 
 final class Layout: XCTestCase {
+  @MainActor func testDesktopCursorPixelsAndHotspot() throws {
+    // Two RGBA pixels (opaque red, transparent), with the hotspot on the second.
+    let bitmap = try XCTUnwrap(CursorBitmap(.with {
+      $0.width = 2
+      $0.height = 1
+      $0.hotx = 1
+      $0.colors = Data([40, 181, 47, 253, 32, 8, 65, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0])
+    }))
+    let cases: [(CGFloat, CGFloat, CursorBitmap?)] = [
+      (3, 0.2, nil), (2, 0.5, nil), (3, 1, nil), (3, 2, bitmap),
+    ]
+    for direction in [LayoutDirection.leftToRight, .rightToLeft] {
+      for (density, zoom, shape) in cases {
+        let imageSize = CGSize(width: 100, height: 100)
+        let blank = try XCTUnwrap(UIGraphicsImageRenderer(size: imageSize).image { _ in }.cgImage)
+        let screen = Hbb_DisplayInfo.with {
+          $0.width = Int32(imageSize.width / zoom)
+          $0.height = $0.width
+        }
+        // An off-center pan must use the same physical coordinates in RTL.
+        let content = DesktopPicture(image: blank, hdr: false, screen: screen,
+          cursor: CGPoint(x: 0.35, y: 0.4), shape: shape,
+          rect: CGRect(origin: CGPoint(x: -15, y: -10), size: imageSize),
+          size: CGSize(width: 80, height: 80))
+          .environment(\.displayScale, density).environment(\.layoutDirection, direction)
+        let renderer = ImageRenderer(content: content)
+        renderer.scale = density
+        let image = try XCTUnwrap(renderer.cgImage)
+        let w = image.width, h = image.height
+        let mask = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+          bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        mask.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let pixels = try XCTUnwrap(mask.data).assumingMemoryBound(to: UInt8.self)
+        var bounds = CGRect.null
+        for i in 0..<(w * h) where pixels[i * 4 + 3] > 64 {
+          bounds = bounds.union(CGRect(x: i % w, y: i / w, width: 1, height: 1))
+        }
+        let factor = max(1, density * zoom)
+        let tip = CGPoint(x: 20 * density, y: 30 * density)
+        XCTAssertFalse(bounds.isNull)
+        if shape != nil {
+          XCTAssertEqual(bounds.minX, tip.x - factor, accuracy: 1)
+          XCTAssertEqual(bounds.minY, tip.y, accuracy: 1)
+          XCTAssertEqual(bounds.width, factor, accuracy: 2)
+          XCTAssertEqual(bounds.height, factor, accuracy: 1)
+          continue
+        }
+        XCTAssertEqual(bounds.minX, tip.x, accuracy: factor)
+        XCTAssertEqual(bounds.minY, tip.y, accuracy: 2 * factor)
+        XCTAssertEqual(bounds.width, 13 * factor, accuracy: 2 * factor)
+        XCTAssertEqual(bounds.height, 18 * factor, accuracy: 3 * factor)
+        XCTAssertGreaterThan(pixels[(Int(tip.y + factor) * w + Int(tip.x)) * 4 + 3], 64)
+      }
+    }
+  }
+
   @MainActor func testCompactTerminalComposer() async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)

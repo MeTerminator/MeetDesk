@@ -1650,6 +1650,68 @@ enum OperationGroup: Int {
   }
 }
 
+private struct DesktopCursor: View {
+  let point: CGPoint
+  let scale: CGSize
+  let shape: CursorBitmap?
+
+  @Environment(\.displayScale) private var density
+
+  var body: some View {
+    if let shape {
+      let frame = shape.frame(at: point, scale: scale)
+      Image(decorative: shape.image, scale: 1).resizable()
+        .frame(width: frame.width, height: frame.height)
+        .position(x: frame.midX, y: frame.midY)
+    } else {
+      // Android draws this arrow in video pixels, with a one-device-pixel minimum.
+      let unit = max(1 / density, scale.width)
+      let arrow = Path { path in
+        path.move(to: .zero)
+        path.addLine(to: CGPoint(x: 0, y: 16))
+        path.addLine(to: CGPoint(x: 4, y: 12))
+        path.addLine(to: CGPoint(x: 7, y: 18))
+        path.addLine(to: CGPoint(x: 10, y: 17))
+        path.addLine(to: CGPoint(x: 7, y: 11))
+        path.addLine(to: CGPoint(x: 13, y: 11))
+        path.closeSubpath()
+      }.applying(CGAffineTransform(scaleX: unit, y: unit))
+      arrow.fill(.white).stroke(.black, style: StrokeStyle(lineWidth: unit, lineJoin: .round))
+        .frame(width: 13 * unit, height: 18 * unit)
+        .position(x: point.x + 6.5 * unit, y: point.y + 9 * unit)
+    }
+  }
+}
+
+struct DesktopPicture: View {
+  let image: CGImage
+  let hdr: Bool
+  let screen: Hbb_DisplayInfo
+  let cursor: CGPoint?
+  let shape: CursorBitmap?
+  let rect: CGRect
+  let size: CGSize
+
+  var body: some View {
+    ZStack {
+      Image(decorative: image, scale: 1).resizable().allowedDynamicRange(
+        hdr ? .high : .standard
+      )
+      .frame(width: rect.width, height: rect.height)
+      .overlay(alignment: .topLeading) {
+        if let cursor {
+          let point = CGPoint(x: rect.width * cursor.x, y: rect.height * cursor.y)
+          let scale = CGSize(width: rect.width / CGFloat(max(1, screen.width)),
+            height: rect.height / CGFloat(max(1, screen.height)))
+          DesktopCursor(point: point, scale: scale, shape: shape)
+        }
+      }.clipped().position(x: rect.midX, y: rect.midY)
+    }.frame(width: size.width, height: size.height).clipped().allowsHitTesting(false)
+    // Video and pointer coordinates always start at the physical left edge.
+    .environment(\.layoutDirection, .leftToRight)
+  }
+}
+
 struct Desktop: View {
   let s: Session
   var tools = DesktopTools()
@@ -1684,29 +1746,8 @@ struct Desktop: View {
     let picture = Viewport.fit(CGSize(width: image.width, height: image.height), in: size)
     let rect = viewport.frame(picture, in: size)
     let portraitPad = trackpad && control && !nativeTouch && size.height > size.width
-    return ZStack {
-      Image(decorative: image, scale: 1).resizable().allowedDynamicRange(
-        s.hostHDR ? .high : .standard
-      )
-      .frame(width: rect.width, height: rect.height)
-      .overlay(alignment: .topLeading) {
-        if let cursor = s.visibleCursor {
-          let point = CGPoint(x: rect.width * cursor.x, y: rect.height * cursor.y)
-          let scale = CGSize(width: rect.width / CGFloat(max(1, s.screen.width)),
-            height: rect.height / CGFloat(max(1, s.screen.height)))
-          if let shape = s.cursorShape {
-            let frame = shape.frame(at: point, scale: scale)
-            Image(decorative: shape.image, scale: 1).resizable()
-              .frame(width: frame.width, height: frame.height)
-              .offset(x: frame.minX, y: frame.minY)
-          } else {
-            Image(systemName: "cursorarrow").font(.system(size: 12))
-              .foregroundStyle(.white).shadow(color: .black, radius: 1)
-              .offset(x: point.x, y: point.y)
-          }
-        }
-      }.clipped().position(x: rect.midX, y: rect.midY)
-    }.frame(width: size.width, height: size.height).clipped().allowsHitTesting(false)
+    return DesktopPicture(image: image, hdr: s.hostHDR, screen: s.screen, cursor: s.visibleCursor,
+      shape: s.cursorShape, rect: rect, size: size)
     .overlay {
       // Relative input belongs to the viewport, including its letterbox bars.
       RemoteInput(
