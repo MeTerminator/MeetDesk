@@ -169,6 +169,74 @@ import os
     try await test(connection, receive)
   }
 
+  func testTCPRelayFrameBurst() async throws {
+    let s = try makeSession(TestBoard())
+    try await withLoopback(s) { connection, _ in
+      // Interleave short control packets, relay video fragments and empty keepalives.
+      let frames = (0..<1024).map { index in
+        Data(repeating: UInt8(truncatingIfNeeded: index), count: index % 8 == 0 ? 19 : 1400)
+      }
+      var burst = Data()
+      for (index, frame) in frames.enumerated() {
+        if index % 16 == 0 { burst.append(Wire.frame(Data())) }
+        burst.append(Wire.frame(frame))
+      }
+      let start = ContinuousClock.now
+      connection.send(content: burst, completion: .contentProcessed { XCTAssertNil($0) })
+      for expected in frames {
+        let decoded = try await s.wire.read()
+        XCTAssertEqual(decoded, expected)
+        XCTAssertEqual(decoded.startIndex, 0)
+      }
+      print("TCP relay 1024 frames", ContinuousClock.now - start)
+    }
+  }
+
+  func testTCPSplitHeaderAndEarlyEOF() async throws {
+    let s = try makeSession(TestBoard())
+    try await withLoopback(s) { connection, _ in
+      let frames = [63, 64, 16383, 16384, 4194304].map {
+        Data(repeating: UInt8(truncatingIfNeeded: $0 + 1), count: $0)
+      }
+      let sender = Task {
+        for frame in frames {
+          let packet = Wire.frame(frame)
+          let header = Int(packet[0] & 3) + 1
+          for byte in packet.prefix(header + 1) {
+            connection.send(content: Data([byte]), completion: .idempotent)
+            try await Task.sleep(for: .milliseconds(3))
+          }
+          connection.send(content: packet.dropFirst(header + 1), completion: .idempotent)
+        }
+        connection.send(content: Data([12, 1, 2]), contentContext: .finalMessage,
+          completion: .idempotent)
+      }
+      defer { sender.cancel() }
+      for expected in frames {
+        let decoded = try await s.wire.read()
+        XCTAssertEqual(decoded.count, expected.count)
+        XCTAssertTrue(decoded == expected)
+      }
+      try await sender.value
+      do {
+        _ = try await s.wire.read()
+        XCTFail("Incomplete body returned as a frame")
+      } catch { XCTAssertFalse(s.closed) }
+    }
+  }
+
+  func testTCPOversizedFrame() async throws {
+    let s = try makeSession(TestBoard())
+    try await withLoopback(s) { connection, _ in
+      // A four-byte little-endian length prefix for 16 MiB + 1.
+      connection.send(content: Data([7, 0, 0, 4]), completion: .idempotent)
+      do {
+        _ = try await s.wire.read()
+        XCTFail("Accepted an oversized frame")
+      } catch { XCTAssertEqual(error.localizedDescription, "数据帧过大") }
+    }
+  }
+
   func testQueuedInputStaysWithOriginalLiveTerminal() async throws {
     let s = try makeSession(TestBoard(), mode: .terminal)
     try await withLoopback(s) { _, receive in

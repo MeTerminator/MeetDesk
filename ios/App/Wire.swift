@@ -57,6 +57,7 @@ struct LANSubnet {
   private var timeout: Task<Void, Never>?
   func close() {
     stopped = true
+    buffered = Data()
     rendezvous?.close()
     rendezvous = nil
     dialTimeout?.cancel()
@@ -187,13 +188,18 @@ struct LANSubnet {
         })
     }
   }
-  private func take(_ n: Int) async throws -> Data {
-    guard let tcp, !stopped else { throw Failure("连接已结束") }
-    var result = Data()
-    while result.count < n {
-      let count = n - result.count
+  // TCP often delivers a batch of relay fragments. Read ahead without waiting
+  // for the batch to fill, and leave the next frame encrypted until read().
+  private var buffered = Data()
+  private var batchFrames = 0
+  private func fill(_ length: Int) async throws {
+    guard let tcp else { throw Failure("连接已结束") }
+    while buffered.count < length {
+      guard !stopped else { throw CancellationError() }
+      let needed = length - buffered.count
       let part: Data = try await withCheckedThrowingContinuation { c in
-        tcp.receive(minimumIncompleteLength: count, maximumLength: count) { data, _, _, error in
+        tcp.receive(minimumIncompleteLength: needed, maximumLength: max(needed, 65536)) {
+          data, _, _, error in
           if let data, !data.isEmpty {
             c.resume(returning: data)
           } else {
@@ -201,9 +207,30 @@ struct LANSubnet {
           }
         }
       }
-      result.append(part)
+      guard !stopped else { throw CancellationError() }
+      batchFrames = 0
+      if buffered.isEmpty { buffered = part } else { buffered.append(part) }
     }
-    return result
+  }
+  private func tcpFrame() async throws -> Data {
+    // A run of tiny frames should not monopolize the main actor.
+    if batchFrames >= 32 {
+      batchFrames = 0
+      await Task.yield()
+      try Task.checkCancellation()
+      guard !stopped else { throw CancellationError() }
+    }
+    if buffered.isEmpty { try await fill(1) }
+    let header = Int(buffered[buffered.startIndex] & 3) + 1
+    if buffered.count < header { try await fill(header) }
+    let count = buffered.prefix(header).reversed().reduce(0) { ($0 << 8) | Int($1) } >> 2
+    guard count <= 1 << 24 else { throw Failure("数据帧过大") }
+    buffered.removeFirst(header)
+    if buffered.count < count { try await fill(count) }
+    batchFrames += 1
+    let frame = Data(buffered.prefix(count))
+    if buffered.count == count { buffered = Data() } else { buffered.removeFirst(count) }
+    return frame
   }
   func read() async throws -> Data {
     while !stopped {
@@ -212,11 +239,7 @@ struct LANSubnet {
         guard case .data(let bytes) = try await ws.receive() else { throw Failure("无效的中继帧") }
         data = bytes
       } else {
-        var word = Int(try await take(1)[0])
-        let extra = word & 3
-        for i in 0..<extra { word |= Int(try await take(1)[0]) << (8 * (i + 1)) }
-        guard word >> 2 <= 1 << 24 else { throw Failure("数据帧过大") }
-        data = try await take(word >> 2)
+        data = try await tcpFrame()
       }
       if data.isEmpty { continue }
       if rx.isEmpty { return data }
