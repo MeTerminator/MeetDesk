@@ -266,7 +266,12 @@ Windows x64 便携包在 `display-driver/` 中附带签名的 Virtual Display Dr
 
 ## Windows 虚拟音频
 
-Windows 11 x64 被控端在「设置 → 音频」中安装 MeetDesk 音频驱动，再启用虚拟扬声器和麦克风，保存后重新连接。将需要传声的 Windows 应用的输出设为「扬声器 (MeetDesk Streaming Speakers)」，控制端即可听到该应用的声音。将应用的输入设为「麦克风 (MeetDesk Streaming Microphone)」，再打开远控标题栏的麦克风，即可把控制端语音送入该应用。两条路径可以同时使用。驱动源代码位于 native/windows/MeetDeskAudio，可在 x64 Visual Studio 开发者命令行中运行 tools/build-audio-windows.ps1 构建。标准 Windows 安装需要 Microsoft 生产签名。麦克风同名播放端点供 MeetDesk 写入远端语音。
+Windows 被控端使用 [VB-CABLE](https://vb-audio.com/Cable/) 接收控制端的麦克风。请从官网获取驱动，按厂商说明在被控机安装并重启。MeetDesk 不捆绑驱动，也不会更改 Windows 默认设备。在「设置 → 音频」选择模式，点击「检测设备」，保存并重新连接，再打开控制端远控标题栏的麦克风。
+
+- **VB-CABLE 标准版**：被控端应用使用原来的扬声器，麦克风选 CABLE Output。MeetDesk 采集桌面声音，将远端语音写到 CABLE Input。不要将 CABLE Input 设为系统默认扬声器，以免桌面声音混入麦克风。
+- **VB-CABLE A+B**：需要单独获取 A+B。被控端应用的扬声器选 CABLE-A Input，麦克风选 CABLE-B Output。MeetDesk 只采集 A 线播放的声音，将远端语音写到 B 线。
+
+旧版自研驱动的开关不会自动迁移。关闭虚拟麦克风后恢复普通音频路径。
 
 ## 客户端远程调试
 

@@ -105,6 +105,10 @@ pub(super) async fn run(panel: &Arc<Panel>, data: &Path) -> Result<()> {
     while let Some(line) = input.next_line().await? {
         let response = match serde_json::from_str(&line) {
             Ok(Request::Shutdown) => break,
+            Ok(request @ Request::Power { .. }) => {
+                let error = state.perform(panel, request).await.err().map(|e| e.to_string());
+                serde_json::to_vec(&serde_json::json!({"powerError":error}))?
+            }
             Ok(Request::Wallpaper { device, data }) => {
                 let result = wallpaper(panel, &device, data).await.unwrap_or_default();
                 serde_json::to_vec(&serde_json::json!({"wallpaperDevice":device,"data":result}))?
@@ -286,7 +290,7 @@ impl State {
                 if !matches!(target.platform.as_str(), "windows" | "macos" | "darwin" | "linux") {
                     bail!("该设备不支持远程电源操作。");
                 }
-                return panel.start_viewer(account, device, target.name.clone(), Mode::Terminal,
+                return panel.start_viewer(account, device, target.name.clone(), Mode::Control,
                     Some(operation), None,
                     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
                     None,

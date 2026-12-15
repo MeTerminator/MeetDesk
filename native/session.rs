@@ -35,17 +35,12 @@ static VIEWER_READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 const PRESENCE_TTL: Duration = Duration::from_secs(4);
 
 #[cfg(windows)]
-pub(crate) fn virtual_audio_host() -> bool {
-    std::env::args_os().nth(1).is_some_and(|role| role == "host")
-        && crate::meetdesk_debug::directory().is_some_and(|dir| dir.join("meetdesk-virtual-audio").is_file())
-}
+#[path = "vb_cable.rs"]
+pub(crate) mod vb_cable;
 
 #[cfg(windows)]
-pub(crate) fn virtual_audio_render(host: &cpal::Host, endpoint: &str) -> Option<cpal::Device> {
-    use cpal::traits::{DeviceTrait, HostTrait};
-    host.output_devices().ok()?.find(|device| {
-        device.name().is_ok_and(|name| name == endpoint || name.ends_with(&format!("({endpoint})")))
-    })
+pub(crate) fn virtual_audio_host() -> bool {
+    vb_cable::mode().is_some()
 }
 
 pub(crate) fn send_wake_packet(bytes: &[u8]) -> bool {
@@ -329,15 +324,7 @@ enum ViewerInput {
 pub fn run() -> ResultType<()> {
     #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--virtual-audio-status") {
-        use cpal::traits::{DeviceTrait, HostTrait};
-        let host = cpal::default_host();
-        let microphone = host.input_devices()?.any(|d| d.name().is_ok_and(|n|
-            n == "MeetDesk Streaming Microphone" || n.ends_with("(MeetDesk Streaming Microphone)")));
-        println!("{}", serde_json::json!({
-            "speaker": virtual_audio_render(&host, "MeetDesk Streaming Speakers").is_some(),
-            "microphoneRender": virtual_audio_render(&host, "MeetDesk Streaming Microphone").is_some(),
-            "microphoneCapture": microphone,
-        }));
+        println!("{}", vb_cable::status(&cpal::default_host()));
         return Ok(());
     }
     #[cfg(target_os = "macos")]
@@ -478,6 +465,16 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
             ViewerInput::Launch(launch) => launch.start_menu.clone(),
             _ => None,
         };
+        if let ViewerInput::Launch(launch) = &input {
+            if let Some(operation) = launch.power {
+                if tool != Mode::Control || start_menu.is_some() {
+                    bail!("invalid power session");
+                }
+                let target = target.clone();
+                std::thread::spawn(move || install_viewer(input));
+                return crate::meetdesk_qt_session::run_power(target, relay, operation);
+            }
+        }
         let controller = profile.id.clone();
         let target = target.clone();
         let name = name.clone();
@@ -516,7 +513,7 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
 fn install_viewer(input: ViewerInput) {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let accepts_activation =
-        matches!(&input, ViewerInput::Launch(launch) if launch.tool == Mode::Control);
+        matches!(&input, ViewerInput::Launch(launch) if launch.tool == Mode::Control && launch.power.is_none());
     let viewer = match input {
         ViewerInput::Launch(launch) => read_settings::<Result<Grant, String>>()
             .map_err(|error| error.to_string())

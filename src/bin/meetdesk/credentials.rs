@@ -3,13 +3,13 @@ use std::path::Path;
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize, PartialEq)]
 pub(super) struct LoginIdentity {
     pub server: String,
     pub username: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Deserialize, Serialize, PartialEq)]
 pub(super) struct SavedLogin {
     #[serde(flatten)]
     pub identity: LoginIdentity,
@@ -90,7 +90,10 @@ impl Credentials {
     }
 
     pub fn save(&self, login: &SavedLogin) -> Result<()> {
-        self.entry()?.set_password(&serde_json::to_string(login)?)?;
+        let value = serde_json::to_string(login)?;
+        self.entry()?.set_password(&value).map_err(|error| {
+            anyhow::anyhow!("系统凭据库写入失败（{error}）")
+        })?;
         Ok(())
     }
 
@@ -100,6 +103,28 @@ impl Credentials {
             Err(error) => Err(error.into()),
         }
     }
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn windows_login_round_trip() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Credentials::new(dir.path(), &dir.path().to_string_lossy());
+    let mut login = SavedLogin {
+        identity: LoginIdentity { server: "https://example.invalid".into(), username: "测试".into() },
+        password: "first".into(),
+    };
+    assert!(store.load()?.is_none());
+    store.save(&login)?;
+    let result = (|| -> Result<bool> {
+        let first = store.load()?.as_ref() == Some(&login);
+        login.password = "更新密码".into();
+        store.save(&login)?;
+        Ok(first && store.load()?.as_ref() == Some(&login))
+    })();
+    store.forget()?;
+    assert!(result? && store.load()?.is_none());
+    Ok(())
 }
 
 #[cfg(not(any(

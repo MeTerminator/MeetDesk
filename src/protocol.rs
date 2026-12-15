@@ -221,8 +221,17 @@ pub struct NativeAccount {
     pub token: String,
 }
 
+#[derive(Clone, Copy, Deserialize, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PowerOperation {
+    Restart,
+    Shutdown,
+}
+
 #[derive(Deserialize, Serialize)]
 pub struct NativeViewerLaunch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<PowerOperation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_menu: Option<String>,
     pub profile: NativeProfile,

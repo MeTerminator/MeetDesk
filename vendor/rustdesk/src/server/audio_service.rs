@@ -413,13 +413,8 @@ mod cpal_impl {
         // for the new scheduling risk, whose audible impact on Win7 is unmeasured.
         // https://learn.microsoft.com/en-us/windows/win32/coreaudio/loopback-recording
         // https://learn.microsoft.com/en-us/windows/win32/coreaudio/capturesharedeventdriven
-        let device = if crate::meetdesk_session::virtual_audio_host() {
-            crate::meetdesk_session::virtual_audio_render(&HOST, "MeetDesk Streaming Speakers")
-                .with_context(|| "Virtual speaker render endpoint is unavailable")?
-        } else {
-            HOST.default_output_device()
-            .with_context(|| "Failed to get default output device for loopback")?
-        };
+        let device = crate::meetdesk_session::vb_cable::loopback(&HOST)
+            .with_context(|| "No separate playback device available for loopback")?;
         log::info!(
             "Default output device: {}",
             device.name().unwrap_or("".to_owned())
@@ -482,7 +477,7 @@ mod cpal_impl {
         #[cfg(windows)]
         if std::env::args_os().nth(1).is_some_and(|role| role == "host")
             && super::get_audio_input().is_empty()
-            && !crate::meetdesk_session::virtual_audio_host()
+            && !crate::meetdesk_session::vb_cable::dual()
         {
             let config = audio_capture_queue::CaptureEncoderConfig {
                 sample_rate: 48000, encode_channel: Stereo, max_packet_samples: 960,

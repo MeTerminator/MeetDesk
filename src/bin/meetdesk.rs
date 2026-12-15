@@ -322,8 +322,12 @@ impl Panel {
                 identity: LoginIdentity { server, username },
                 password,
             };
-            self.credentials.save(&login).context("无法保存登录凭据")?;
-            *saved = Some(login);
+            // Automatic login reuses the credential we already loaded from the vault.
+            if saved.as_ref() != Some(&login) {
+                self.credentials.save(&login)
+                    .map_err(|error| anyhow::anyhow!("已登录，但无法保存登录凭据：{error}"))?;
+                *saved = Some(login);
+            }
         } else if cfg!(target_os = "macos") || saved.is_some() {
             self.credentials.forget().context("无法移除已保存的登录凭据")?;
             *saved = None;
@@ -350,7 +354,6 @@ impl Panel {
                 server: account.server.clone(),
                 token: account.welcome.token.clone(),
             },
-            None,
         ).await
     }
 
@@ -358,17 +361,9 @@ impl Panel {
         &self,
         role: &str,
         value: &impl serde::Serialize,
-        power: Option<PowerOperation>,
     ) -> Result<(Child, ChildStdin)> {
         use tokio::io::AsyncWriteExt;
         let mut command = tokio::process::Command::new(&self.engine);
-        command.env_remove("MEETDESK_POWER_OPERATION");
-        if let Some(operation) = power {
-            command.env("MEETDESK_POWER_OPERATION", match operation {
-                PowerOperation::Restart => "restart",
-                PowerOperation::Shutdown => "shutdown",
-            });
-        }
         #[cfg(windows)]
         {
             if let Some(data) = &self.portable_data {
@@ -475,6 +470,7 @@ impl Panel {
             .spawn(
                 "viewer",
                 &NativeViewerLaunch {
+                    power,
                     start_menu,
                     profile: self.profile(&user.welcome, &user.route),
                     target: format!("m{target_peer}"),
@@ -485,7 +481,6 @@ impl Panel {
                         token: user.welcome.token.clone(),
                     },
                 },
-                power,
             )
             .await?;
         let grant: Result<Grant> = async {
@@ -504,7 +499,7 @@ impl Panel {
             .as_ref()
             .ok()
             .map(|grant| format!("sessions/{}", grant.id));
-        if mode == Mode::Tunnel && grant.is_err() {
+        if (mode == Mode::Tunnel || power.is_some()) && grant.is_err() {
             return grant.map(|_| ());
         }
         let reply = grant.map_err(|error| error.to_string());
@@ -515,6 +510,22 @@ impl Panel {
                 let _ = self.api(&user, Method::DELETE, path).send().await;
             }
             return Err(error.into());
+        }
+        if power.is_some() {
+            // The viewer exits successfully only after the encrypted send completes.
+            let result = tokio::time::timeout(Duration::from_secs(15), child.wait()).await;
+            if result.is_err() {
+                let _ = child.kill().await;
+            }
+            drop(input);
+            if let Some(path) = path {
+                let _ = self.api(&user, Method::DELETE, &path).send().await;
+            }
+            let status = result.context("等待发送结果超时，请检查设备状态")??;
+            if !status.success() {
+                bail!("发送失败，请检查远端连接及电源操作权限");
+            }
+            return Ok(());
         }
         let panel = self.clone();
         tokio::spawn(async move {
@@ -637,13 +648,6 @@ struct Snapshot {
     saved_login: Option<LoginIdentity>,
     devices: Result<Vec<Device>>,
     expired: bool,
-}
-
-#[derive(Clone, Copy, serde::Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum PowerOperation {
-    Restart,
-    Shutdown,
 }
 
 enum Action {

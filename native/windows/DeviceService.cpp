@@ -1,7 +1,9 @@
 #define UNICODE
 #define _UNICODE
-#include "MeetDeskAudio/InstallDevices.h"
-#include <sddl.h>
+#include <windows.h>
+#include <setupapi.h>
+#include <filesystem>
+#include <string>
 #include <shlobj.h>
 #include <userenv.h>
 #include <wtsapi32.h>
@@ -12,7 +14,6 @@
 
 namespace {
 constexpr wchar_t serviceName[] = L"MeetDeskDevices";
-constexpr wchar_t pipeName[] = LR"(\\.\pipe\MeetDeskDevices.Audio.v1)";
 SERVICE_STATUS_HANDLE statusHandle;
 HANDLE stopEvent;
 HANDLE logonEvent;
@@ -163,17 +164,6 @@ DWORD serve() {
     const auto root = std::filesystem::path(programs) / L"MeetDesk";
     CoTaskMemFree(programs);
 
-    // Local interactive users can request only the two bundled audio devices.
-    PSECURITY_DESCRIPTOR sd = nullptr;
-    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            L"D:P(A;;GA;;;SY)(A;;GR;;;IU)", SDDL_REVISION_1, &sd, nullptr)) return GetLastError();
-    SECURITY_ATTRIBUTES security{sizeof(security), sd, FALSE};
-    HANDLE pipe = CreateNamedPipeW(pipeName, PIPE_ACCESS_OUTBOUND | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
-        PIPE_TYPE_MESSAGE | PIPE_READMODE_MESSAGE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-        1, sizeof(DWORD), 0, 0, &security);
-    DWORD error = pipe == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
-    LocalFree(sd);
-    if (error) return error;
     report(SERVICE_RUNNING);
     std::thread dashboards(logonWorker, root);
     SetupSetNonInteractiveMode(TRUE);
@@ -195,52 +185,7 @@ DWORD serve() {
         }
     }
 
-    HANDLE ready = CreateEventW(nullptr, TRUE, FALSE, nullptr);
-    if (!ready) error = GetLastError();
-    HANDLE events[] = {stopEvent, ready};
-    while (!error && WaitForSingleObject(stopEvent, 0) == WAIT_TIMEOUT) {
-        OVERLAPPED io{};
-        io.hEvent = ready;
-        ResetEvent(ready);
-        if (!ConnectNamedPipe(pipe, &io)) {
-            auto result = GetLastError();
-            if (result == ERROR_IO_PENDING) {
-                if (WaitForMultipleObjects(2, events, FALSE, INFINITE) != WAIT_OBJECT_0 + 1) {
-                    CancelIoEx(pipe, &io);
-                    DWORD ignored;
-                    GetOverlappedResult(pipe, &io, &ignored, TRUE);
-                    break;
-                }
-                DWORD ignored;
-                if (!GetOverlappedResult(pipe, &io, &ignored, FALSE)) {
-                    DisconnectNamedPipe(pipe);
-                    continue;
-                }
-            } else if (result != ERROR_PIPE_CONNECTED) {
-                error = result;
-                break;
-            }
-        }
-        bool reboot = false;
-        DWORD result = ERROR_SUCCESS;
-        for (auto name : {L"MeetDeskSpeakers", L"MeetDeskMicrophone"}) {
-            result = MeetDeskAudio::install(root / L"audio-driver", name, reboot);
-            if (result) { logError(L"Install audio device", result); break; }
-        }
-        if (!result && reboot) result = ERROR_SUCCESS_REBOOT_REQUIRED;
-        DWORD sent = 0;
-        ResetEvent(ready);
-        if (!WriteFile(pipe, &result, sizeof(result), &sent, &io) && GetLastError() == ERROR_IO_PENDING) {
-            if (WaitForMultipleObjects(2, events, FALSE, 5000) != WAIT_OBJECT_0 + 1)
-                CancelIoEx(pipe, &io);
-            GetOverlappedResult(pipe, &io, &sent, TRUE);
-        }
-        // A disconnect discards unread bytes. Give the waiting UI time to receive the reply.
-        WaitForSingleObject(stopEvent, 2000);
-        DisconnectNamedPipe(pipe);
-    }
-    if (ready) CloseHandle(ready);
-    CloseHandle(pipe);
+    const auto error = WaitForSingleObject(stopEvent, INFINITE) == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
     SetEvent(stopEvent);
     dashboards.join();
     return error;

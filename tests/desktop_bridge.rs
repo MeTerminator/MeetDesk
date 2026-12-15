@@ -58,8 +58,14 @@ else
     case "$config" in
         *'"start_menu":"list:'*) printf '%s\n' "$config" > "$(dirname "$0")/app-catalog"; exit 0 ;;
     esac
-    if [ -n "$MEETDESK_POWER_OPERATION" ]; then
-        printf '%s\n' "$grant" > "$(dirname "$0")/power-$MEETDESK_POWER_OPERATION"
+    case "$config" in
+        *'"power":"restart"'*) operation=restart ;;
+        *'"power":"shutdown"'*) operation=shutdown ;;
+        *) operation= ;;
+    esac
+    if [ -n "$operation" ]; then
+        if [ -f "$(dirname "$0")/power-fail" ]; then exit 1; fi
+        printf '%s\n' "$grant" > "$(dirname "$0")/power-$operation"
         exit 0
     fi
     while IFS= read -r command; do
@@ -243,7 +249,7 @@ cat >/dev/null
         let result = exchange(&mut input, &mut output, json!({
             "action":"power", "device":id, "operation":operation
         })).await?;
-        assert!(result["notice"].is_null());
+        assert_eq!(result.get("powerError"), Some(&Value::Null));
         let path = folder.path().join(format!("power-{operation}"));
         let reply: Value = timeout(Duration::from_secs(3), async {
             loop {
@@ -255,7 +261,7 @@ cat >/dev/null
                 sleep(Duration::from_millis(20)).await;
             }
         }).await?;
-        assert_eq!(reply["Ok"]["mode"], "terminal");
+        assert_eq!(reply["Ok"]["mode"], "control");
         assert_eq!(reply["Ok"]["target"], format!("m{}", &id[..23]));
         let grant_id = reply["Ok"]["id"].as_str().context("missing power grant")?;
         timeout(Duration::from_secs(3), async {
@@ -272,6 +278,12 @@ cat >/dev/null
             }
         }).await??;
     }
+
+    std::fs::write(folder.path().join("power-fail"), "")?;
+    let failed = exchange(&mut input, &mut output, json!({
+        "action":"power", "device":id, "operation":"restart"
+    })).await?;
+    assert!(failed["powerError"].as_str().is_some_and(|message| message.contains("发送失败")));
 
     // A long sleep expires device presence while the account token is still valid.
     let first_pid = std::fs::read_to_string(&host_pid)?;

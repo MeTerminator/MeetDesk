@@ -491,6 +491,13 @@ public:
             const auto details = QString::fromUtf8(core.readAllStandardError()).trimmed();
             disconnected(details.isEmpty() ? QStringLiteral("MeetDesk 核心已退出。请重新打开应用。") : details);
         });
+        powerToast->hide();
+        powerToast->setTextFormat(Qt::PlainText);
+        powerToast->setWordWrap(true);
+        powerToast->setAttribute(Qt::WA_TransparentForMouseEvents);
+        powerToast->setStyleSheet("background: #25394d; color: white; border: 1px solid #496780; border-radius: 9px; padding: 10px 16px;");
+        powerToastTimer.setSingleShot(true);
+        connect(&powerToastTimer, &QTimer::timeout, powerToast, &QWidget::hide);
         connect(&poll, &QTimer::timeout, this, [this] { refreshPresence(); });
         autoLoginTimer.setSingleShot(true);
         connect(&autoLoginTimer, &QTimer::timeout, this, [this] { startLogin(true); });
@@ -637,6 +644,17 @@ private:
         return {};
     }
 
+    void showPowerToast(const QString &message)
+    {
+        powerToast->setText(message);
+        powerToast->setMaximumWidth(qMax(180, width() - 48));
+        powerToast->adjustSize();
+        powerToast->move((width() - powerToast->width()) / 2, height() - powerToast->height() - 32);
+        powerToast->raise();
+        powerToast->show();
+        powerToastTimer.start(3500);
+    }
+
     void request(const QJsonObject &command)
     {
         if (busy || closing || core.state() != QProcess::Running)
@@ -666,6 +684,16 @@ private:
                 continue;
             }
             const auto reply = response.object();
+            if (reply.contains("powerError") && pendingAction == "power") {
+                busy = false;
+                pendingAction.clear();
+                render();
+                const auto error = value(reply, "powerError");
+                showPowerToast(error.isEmpty()
+                    ? QString("已向「%1」发送%2请求").arg(powerTarget, powerTitle)
+                    : QString("「%1」%2 · %3").arg(powerTarget, powerTitle, error));
+                continue;
+            }
             if (reply.contains("wallpaperDevice")) {
                 // Wallpaper transfers have their own replies and do not complete a UI action.
                 const auto data = QByteArray::fromBase64(value(reply, "data").toLatin1());
@@ -1292,8 +1320,15 @@ private:
                 auto *yes = confirm.addButton(title, QMessageBox::DestructiveRole);
                 confirm.setDefaultButton(confirm.addButton("取消", QMessageBox::RejectRole));
                 confirm.exec();
-                if (confirm.clickedButton() == yes && selected == target)
+                if (confirm.clickedButton() == yes && selected == target) {
+                    powerTarget = value(device(target), "name");
+                    powerTitle = title;
                     request({{"action", "power"}, {"device", target}, {"operation", id}});
+                    if (pendingAction == "power")
+                        showPowerToast(QString("正在向「%1」发送%2请求…").arg(powerTarget, title));
+                    else
+                        showPowerToast("请求未发送，请稍后重试");
+                }
                 return;
             }
 #ifdef Q_OS_WIN
@@ -1600,47 +1635,64 @@ private:
         misc->addWidget(debug);
 #ifdef Q_OS_WIN
         const auto audioDir = SessionDiagnostics::directory();
-        const auto audioFlag = audioDir.filePath("meetdesk-virtual-audio");
-        auto *audio = new QCheckBox("使用 MeetDesk 虚拟扬声器和麦克风");
-        audio->setChecked(QFile::exists(audioFlag));
+        const auto audioFlag = audioDir.filePath("meetdesk-vb-cable");
+        QFile audioPrefs(audioFlag);
+        const auto savedAudio = audioPrefs.open(QIODevice::ReadOnly) ? audioPrefs.readAll().trimmed() : QByteArray();
+        audioPrefs.close();
+        auto *audio = new QComboBox;
+        audio->addItem("关闭虚拟麦克风", "");
+        audio->addItem("VB-CABLE · 桌面声音和远程麦克风", "standard");
+        audio->addItem("VB-CABLE A+B · 独立应用声音和远程麦克风", "ab");
+        audio->setCurrentIndex(qMax(0, audio->findData(QString::fromLatin1(savedAudio))));
         auto *audioPage = new QWidget;
         tabs->insertTab(tabs->indexOf(miscPage), audioPage, bundledControlIcon("speaker.wave.2"), "音频");
         auto *audioLayout = new QVBoxLayout(audioPage);
         audioLayout->addWidget(audio);
-        const auto installer = QCoreApplication::applicationDirPath() + "/audio-driver/InstallAudio.exe";
-        auto *install = new QPushButton("安装 MeetDesk 音频驱动…");
-        audioLayout->addWidget(install);
-        install->setEnabled(QFile::exists(installer));
-        connect(install, &QPushButton::clicked, &dialog, [&, install, installer] {
-            if (DesktopStartup::installedClient()) {
-                install->setEnabled(false);
-                auto *watcher = new QFutureWatcher<DWORD>(&dialog);
-                connect(watcher, &QFutureWatcher<DWORD>::finished, &dialog, [watcher, install, &dialog] {
-                    const auto code = watcher->result();
-                    install->setEnabled(true);
-                    watcher->deleteLater();
-                    if (code == ERROR_SUCCESS || code == ERROR_SUCCESS_REBOOT_REQUIRED)
-                        QMessageBox::information(&dialog, "虚拟音频", code ? "请重启 Windows 完成驱动安装。" : "驱动已安装，请重新连接会话。");
-                    else QMessageBox::warning(&dialog, "虚拟音频", QString("设备服务请求失败。Windows 错误码 0x%1").arg(code, 8, 16, QChar('0')));
-                });
-                watcher->setFuture(QtConcurrent::run([]() -> DWORD {
-                    HANDLE pipe = CreateFileW(LR"(\\.\pipe\MeetDeskDevices.Audio.v1)", GENERIC_READ, 0,
-                        nullptr, OPEN_EXISTING, SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION, nullptr);
-                    if (pipe == INVALID_HANDLE_VALUE) return GetLastError();
-                    DWORD code = ERROR_INVALID_DATA, bytes = 0;
-                    if (!ReadFile(pipe, &code, sizeof(code), &bytes, nullptr)) code = GetLastError();
-                    else if (bytes != sizeof(code)) code = ERROR_INVALID_DATA;
-                    CloseHandle(pipe);
-                    return code;
-                }));
-                return;
-            }
-            if (!QDesktopServices::openUrl(QUrl::fromLocalFile(installer)))
-                QMessageBox::warning(&dialog, "虚拟音频", "未能启动驱动安装程序。");
-        });
-        auto *audioHelp = new QLabel("安装驱动后，将被控端应用的输出设为 MeetDesk Streaming Speakers，输入设为 MeetDesk Streaming Microphone。保存后重新连接。");
+        auto *audioHelp = new QLabel;
         audioHelp->setWordWrap(true);
         audioLayout->addWidget(audioHelp);
+        auto *audioStatus = plainLabel();
+        audioStatus->setWordWrap(true);
+        audioLayout->addWidget(audioStatus);
+        auto *audioActions = new QHBoxLayout;
+        auto *download = new QPushButton("打开 VB-CABLE 官网");
+        auto *detect = new QPushButton("检测设备");
+        audioActions->addWidget(download);
+        audioActions->addWidget(detect);
+        audioLayout->addLayout(audioActions);
+        connect(download, &QPushButton::clicked, &dialog, [&dialog] {
+            if (!QDesktopServices::openUrl(QUrl("https://vb-audio.com/Cable/")))
+                QMessageBox::warning(&dialog, "VB-CABLE", "请用浏览器打开 https://vb-audio.com/Cable/");
+        });
+        const auto describeAudio = [=] {
+            audioStatus->clear();
+            audioHelp->setText(audio->currentData() == "ab"
+                ? "被控端应用的输出选 CABLE-A Input，麦克风选 CABLE-B Output。保存并重新连接后，在控制端打开麦克风。"
+                : "在被控机安装 VB-CABLE 并重启。应用的麦克风选 CABLE Output，扬声器保持原设备。保存并重新连接后，在控制端打开麦克风。");
+        };
+        describeAudio();
+        connect(audio, &QComboBox::currentIndexChanged, &dialog, describeAudio);
+        const auto checkAudio = [=] {
+            QProcess probe;
+            auto engine = QCoreApplication::applicationDirPath() + "/meetdesk-rustdesk.exe";
+            if (!QFile::exists(engine)) engine = QCoreApplication::applicationDirPath() + "/meetdesk-native.exe";
+            probe.start(engine, {"--virtual-audio-status"});
+            if (!probe.waitForFinished(4000) || probe.exitStatus() != QProcess::NormalExit || probe.exitCode()) {
+                audioStatus->setText("无法检测音频设备，请稍后重试。");
+                return false;
+            }
+            const auto devices = QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
+            const bool dual = audio->currentData() == "ab";
+            const auto endpoints = devices[dual ? "ab" : "standard"].toObject();
+            QStringList missing;
+            if (dual && value(endpoints, "speaker").isEmpty()) missing << "CABLE-A Input";
+            if (value(endpoints, "input").isEmpty()) missing << (dual ? "CABLE-B Input" : "CABLE Input");
+            if (value(endpoints, "output").isEmpty()) missing << (dual ? "CABLE-B Output" : "CABLE Output");
+            audioStatus->setText(missing.isEmpty() ? QString("已检测到 %1").arg(value(endpoints, "output"))
+                                                  : QString("请安装或启用 %1").arg(missing.join("、")));
+            return missing.isEmpty();
+        };
+        connect(detect, &QPushButton::clicked, &dialog, checkAudio);
         audioLayout->addStretch();
 #endif
         auto *keyboard = new KeyboardPage;
@@ -1725,7 +1777,7 @@ private:
             bool changed = share->isChecked() != shared || prefs.mode != mode->currentData().toString()
                 || (mode->currentData() == "custom" && prefs.address != proxyAddress->text().trimmed());
 #ifdef Q_OS_WIN
-            changed |= audio->isChecked() != QFile::exists(audioFlag);
+            changed |= audio->currentData().toByteArray() != savedAudio;
 #endif
             changed |= initialKeyboard.mapping != keyboard->prefs.mapping
                 || initialKeyboard.localShortcuts != keyboard->prefs.localShortcuts;
@@ -1742,23 +1794,14 @@ private:
         connect(proxyAddress, &QLineEdit::textChanged, &dialog, updateSave);
         connect(share, &QCheckBox::toggled, &dialog, updateSave);
 #ifdef Q_OS_WIN
-        connect(audio, &QCheckBox::toggled, &dialog, updateSave);
+        connect(audio, &QComboBox::currentIndexChanged, &dialog, updateSave);
 #endif
         connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
 #ifdef Q_OS_WIN
-            if (audio->isChecked() && !QFile::exists(audioFlag)) {
-                QProcess probe;
-                auto engine = QCoreApplication::applicationDirPath() + "/meetdesk-rustdesk.exe";
-                if (!QFile::exists(engine)) engine = QCoreApplication::applicationDirPath() + "/meetdesk-native.exe";
-                probe.start(engine, {"--virtual-audio-status"});
-                const bool finished = probe.waitForFinished(4000) && probe.exitCode() == 0;
-                const auto endpoints = QJsonDocument::fromJson(probe.readAllStandardOutput()).object();
-                if (!finished || !endpoints["speaker"].toBool() || !endpoints["microphoneRender"].toBool()
-                    || !endpoints["microphoneCapture"].toBool()) {
-                    tabs->setCurrentWidget(audioPage);
-                    QMessageBox::warning(&dialog, "虚拟音频", "未检测到完整的 MeetDesk 音频设备，请先安装驱动。");
-                    return;
-                }
+            const auto audioMode = audio->currentData().toByteArray();
+            if (!audioMode.isEmpty() && audioMode != savedAudio && !checkAudio()) {
+                tabs->setCurrentWidget(audioPage);
+                return;
             }
 #endif
             const NetworkPreferences next{mode->currentData().toString(),
@@ -1778,10 +1821,12 @@ private:
                 return;
 #endif
 #ifdef Q_OS_WIN
-            if (audio->isChecked() != QFile::exists(audioFlag)) {
+            if (audioMode != savedAudio) {
                 QSaveFile file(audioFlag);
-                if (audio->isChecked() ? !(audioDir.mkpath(".") && file.open(QIODevice::WriteOnly) && file.commit())
-                                       : !QFile::remove(audioFlag)) {
+                const bool saved = audioMode.isEmpty() ? QFile::remove(audioFlag)
+                    : audioDir.mkpath(".") && file.open(QIODevice::WriteOnly)
+                        && file.write(audioMode) == audioMode.size() && file.commit();
+                if (!saved) {
                     QMessageBox::warning(&dialog, "虚拟音频", "无法保存虚拟音频设置，请检查目录权限。");
                     return;
                 }
@@ -1880,6 +1925,9 @@ private:
     int fastRefreshes = 0;
     int autoLoginDelay = 2000;
     QString pendingAction;
+    QString powerTarget, powerTitle;
+    QLabel *powerToast = new QLabel(this);
+    QTimer powerToastTimer;
     bool quitRequested = false;
     QProcess core;
     QTimer poll;
@@ -1991,7 +2039,7 @@ int main(int argc, char **argv)
             const auto status = QJsonDocument::fromJson(audioStatus.readAllStandardOutput());
             if (status.isObject()) report.insert("virtualAudioEndpoints", status.object());
         }
-        report.insert("virtualAudioEnabled", logs.exists("meetdesk-virtual-audio"));
+        report.insert("virtualAudioEnabled", logs.exists("meetdesk-vb-cable"));
         report.insert("driverFiles", QJsonArray::fromStringList(drivers.entryList(
             {"*.inf", "*.dll", "*.cat"}, QDir::Files)));
 #endif

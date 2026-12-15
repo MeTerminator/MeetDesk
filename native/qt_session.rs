@@ -33,6 +33,35 @@ const EXTRA_DISPLAY: u8 = 1;
 const SUPER_SCREEN: u8 = 2;
 const VIRTUAL_ONLY: u8 = 8;
 use crate::meetdesk_session::DISPLAY_PENDING;
+use crate::meetdesk_protocol::PowerOperation;
+
+// Each viewer is a separate process. A power viewer never creates a Qt child.
+static POWER: OnceLock<PowerOperation> = OnceLock::new();
+static POWER_SENT: OnceLock<bool> = OnceLock::new();
+
+pub(crate) fn run_power(target: String, relay: bool, operation: PowerOperation) -> ResultType<()> {
+    POWER.set(operation).map_err(|_| hbb_common::anyhow::anyhow!("duplicate power request"))?;
+    let session = Session::<QtUi>::default();
+    session.lc.write().unwrap().initialize(
+        target, ConnType::DEFAULT_CONN, None, relay, None, None, None, "",
+    );
+    session.reconnect(false);
+    let worker = session.thread.lock().unwrap().take().context("missing power worker")?;
+    worker.join().map_err(|_| hbb_common::anyhow::anyhow!("power worker stopped"))?;
+    if POWER_SENT.get() != Some(&true) {
+        bail!("power request not sent");
+    }
+    Ok(())
+}
+
+pub(crate) fn power_request() -> Option<PowerOperation> {
+    POWER.get().copied()
+}
+
+pub(crate) fn power_sent(sent: bool) {
+    let _ = POWER_SENT.set(sent);
+}
+
 const MAX_PACKET: usize = 128 * 1024 * 1024;
 static VIDEO: OnceLock<Output> = OnceLock::new();
 

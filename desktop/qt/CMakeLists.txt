@@ -73,7 +73,7 @@ else()
         add_executable(meetdesk-devices ../../native/windows/DeviceService.cpp)
         set_target_properties(meetdesk-devices PROPERTIES AUTOMOC OFF AUTOUIC OFF)
         target_compile_features(meetdesk-devices PRIVATE cxx_std_17)
-        target_link_libraries(meetdesk-devices PRIVATE shell32 ole32 advapi32 setupapi newdev uuid userenv wtsapi32)
+        target_link_libraries(meetdesk-devices PRIVATE shell32 ole32 advapi32 setupapi uuid userenv wtsapi32)
         add_library(meetdesk-maintenance SHARED ../../native/windows/InstallerActions.cpp)
         set_target_properties(meetdesk-maintenance PROPERTIES AUTOMOC OFF AUTOUIC OFF
             MSVC_RUNTIME_LIBRARY MultiThreaded)

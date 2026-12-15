@@ -64,6 +64,7 @@ replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-typ
 write("src/meetdesk_qt_session.rs", (root / "native/qt_session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_start_menu.ps1", (root / "native/windows/start_menu.ps1").read_text(encoding="utf-8"))
 write("src/grant_refresh.rs", (root / "native/grant_refresh.rs").read_text(encoding="utf-8"))
+write("src/vb_cable.rs", (root / "native/vb_cable.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_file_location_icons.rs", (root / "native/file_location_icons.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_file_locations.rs", (root / "native/file_locations.rs").read_text(encoding="utf-8"))
@@ -651,6 +652,32 @@ replace(
 )
 
 io_loop = "src/client/io_loop.rs"
+# Use the same authenticated control messages as the mobile clients. End the
+# one-shot connection before desktop video, clipboard or input are activated.
+replace(
+    io_loop,
+    "                    Some(login_response::Union::PeerInfo(pi)) => {",
+    """                    Some(login_response::Union::PeerInfo(pi)) => {
+                        #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+                        if let Some(operation) = crate::meetdesk_qt_session::power_request() {
+                            use crate::meetdesk_protocol::PowerOperation;
+                            if !peer.is_secured() || !crate::meetdesk_session::viewer()
+                                .is_some_and(|v| v.grant.mode == crate::meetdesk_protocol::Mode::Control) {
+                                return false;
+                            }
+                            let mut misc = Misc::new();
+                            match operation {
+                                PowerOperation::Restart => misc.set_restart_remote_device(true),
+                                PowerOperation::Shutdown if pi.meetdesk_shutdown_supported =>
+                                    misc.set_meetdesk_shutdown(true),
+                                PowerOperation::Shutdown => return false,
+                            }
+                            let mut request = Message::new();
+                            request.set_misc(misc);
+                            crate::meetdesk_qt_session::power_sent(peer.send(&request).await.is_ok());
+                            return false;
+                        }""",
+)
 replace(io_loop, "                    Some(misc::Union::ChatMessage(c)) => {",
     """                    Some(misc::Union::MeetdeskStartMenuReply(reply)) => {
                         #[cfg(any(windows, target_os = "macos", target_os = "linux"))]

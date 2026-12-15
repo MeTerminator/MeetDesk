@@ -2390,7 +2390,7 @@ impl AudioHandler {
     fn start_audio(&mut self, format0: AudioFormat) -> ResultType<()> {
         #[cfg(windows)]
         let output = if crate::meetdesk_session::virtual_audio_host() {
-            crate::meetdesk_session::virtual_audio_render(&AUDIO_HOST, "MeetDesk Streaming Microphone")
+            crate::meetdesk_session::vb_cable::microphone(&AUDIO_HOST)
                 .with_context(|| "Virtual microphone render endpoint is unavailable")?
         } else {
             AUDIO_HOST.default_output_device().with_context(|| "Failed to get default output device")?
