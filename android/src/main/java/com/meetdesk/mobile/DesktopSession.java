@@ -1187,6 +1187,11 @@ final class DesktopSession implements AutoCloseable {
 
         private final AtomicReference<Object> desktopRates = new AtomicReference<>();
 
+        static boolean needsInitialProfile(boolean covered, int launchFps, int launchKbps,
+                int currentFps, int currentKbps) {
+            return covered || launchFps != currentFps || launchKbps != currentKbps;
+        }
+
         java.util.function.BooleanSupplier enqueue() {
             return replace(queued);
         }
@@ -1358,7 +1363,6 @@ final class DesktopSession implements AutoCloseable {
                 clearResumeTimeout();
                 streaming = true;
                 ui.fps(surfaceFps());
-                if (videoCovered) updateCoveredStream();
                 ui.kernelChanged();
                 if (cursor != null) cursor.display(width, height, true);
                 streamIssue = "";
@@ -1366,6 +1370,8 @@ final class DesktopSession implements AutoCloseable {
                         Message.newBuilder()
                                 .setMisc(Misc.newBuilder().setMeetdeskEmbeddedActive(streamRound))
                                 .build());
+                if (StreamUpdates.needsInitialProfile(videoCovered, source.fps, source.bitrate,
+                        targetFps(), bitrateKbps())) updateLiveRates();
             }
             return true;
         } catch (Exception e) {
@@ -1866,10 +1872,10 @@ final class DesktopSession implements AutoCloseable {
         videoCovered = covered;
         ui.fps(surfaceFps());
         configureVideo();
-        updateCoveredStream();
+        updateLiveRates();
     }
 
-    private void updateCoveredStream() {
+    private void updateLiveRates() {
         // Keep the live connection. Older hosts can only change rates by reconnecting.
         if (streaming && sunshine != null && peerInfo.getMeetdeskLiveDisplay()
                 && bitrateKbps() >= sunshine.minLiveKbps) updateStreamProfile(false);
@@ -1877,11 +1883,13 @@ final class DesktopSession implements AutoCloseable {
 
     private void updateStreamProfile(boolean sizeChanged) {
         if (sunshine == null) return;
-        if (!streaming || !peerInfo.getMeetdeskLiveDisplay() || bitrateKbps() < sunshine.minLiveKbps
-                || (sizeChanged && (sunshine.stream444 || sunshine.stream10bit))) {
+        if (!peerInfo.getMeetdeskLiveDisplay() || bitrateKbps() < sunshine.minLiveKbps
+                || (sizeChanged && (!streaming || sunshine.stream444 || sunshine.stream10bit))) {
             requestStream();
             return;
         }
+        // The first frame reconciles rate edits with the launch snapshot.
+        if (!streaming) return;
         MeetdeskStreamProfile.Builder profile = MeetdeskStreamProfile.newBuilder()
                 .setId(streamRound).setFps(videoCovered ? 5 : targetFps())
                 .setBitrateKbps(videoCovered ? sunshine.minLiveKbps : bitrateKbps());

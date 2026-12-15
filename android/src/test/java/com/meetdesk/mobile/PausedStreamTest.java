@@ -15,6 +15,13 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class PausedStreamTest {
+    @Test public void firstFrameReconcilesOnlyOutstandingRateOrCoverChanges() {
+        assertFalse(DesktopSession.StreamUpdates.needsInitialProfile(false, 60, 8000, 60, 8000));
+        assertTrue(DesktopSession.StreamUpdates.needsInitialProfile(false, 60, 8000, 60, 6000));
+        assertTrue(DesktopSession.StreamUpdates.needsInitialProfile(false, 60, 8000, 90, 8000));
+        assertTrue(DesktopSession.StreamUpdates.needsInitialProfile(true, 60, 8000, 60, 8000));
+    }
+
     @Test public void switchDiscardsQueuedOfferAndObsoleteProfiles() {
         DesktopSession.StreamUpdates updates = new DesktopSession.StreamUpdates();
         BooleanSupplier cancelled = updates.enqueue();

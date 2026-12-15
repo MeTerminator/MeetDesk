@@ -454,7 +454,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
             if s.streamColor != detail { s.streamColor = detail }
             if s.activeColor != color { s.activeColor = color }
             if s.hostHDR != (color == .main10 && hdr) { s.hostHDR = color == .main10 && hdr }
-            if firstFrame && s.covered { s.profile() }
+            if firstFrame { s.reconcileStreamRates(launchFPS: fps, launchRate: rate) }
             self.pictures += 1
             s.display(image)
           case nil:

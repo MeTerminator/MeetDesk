@@ -793,6 +793,42 @@ import os
     }
   }
 
+  func testRateChangesDuringMoonlightLaunchKeepConnection() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let pem = try? String(contentsOf: path, encoding: .utf8) else { throw XCTSkip("未启动本地测试环境") }
+    let s = try makeSession(TestBoard(), mode: .view)
+    s.screen.width = 1920
+    s.screen.height = 1080
+    s.peer.meetdeskLiveDisplay = true
+    s.round = 7
+    let relay = try Moonlight(s, .with {
+      $0.id = 7
+      $0.token = String(repeating: "a", count: 64)
+      $0.certificate = pem
+      $0.port = 42100
+    })
+    s.moon = relay
+    try await withLoopback(s) { _, receive in
+      let fps = s.fps
+      s.setVideoRate(8000)
+      try await receive(.with { $0.misc.option = s.videoOptions() })
+      s.setVideoRate(6000)
+      try await receive(.with { $0.misc.option = s.videoOptions() })
+      XCTAssertTrue(s.moon === relay)
+      XCTAssertEqual(s.round, 7)
+      s.streaming = true
+      s.reconcileStreamRates(launchFPS: fps, launchRate: 6000)
+      s.configure()
+      try await receive(.with { $0.misc.option = s.options() })
+      s.reconcileStreamRates(launchFPS: fps, launchRate: 8000)
+      XCTAssertEqual(s.liveProfile.bitrateKbps, 6000)
+      XCTAssertEqual(s.liveProfile.width, 0)
+      try await receive(.with { $0.misc.meetdeskStreamProfile = s.liveProfile })
+      s.stopStream()
+    }
+  }
+
   func testKernelSwitchAndLiveProfileWireMessages() async throws {
     let s = try makeSession(TestBoard(), mode: .view)
     s.screen.width = 1920

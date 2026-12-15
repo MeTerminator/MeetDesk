@@ -228,8 +228,8 @@ extension Session {
     if displayFPS <= 60 { surface?.refresh.stop() }
     let resized = next.width != previous.width || next.height != previous.height
     if streaming || moon != nil {
-      if !streaming || !peer.meetdeskLiveDisplay || next.target < minLiveRate
-        || (resized && activeColor != .standard)
+      if !peer.meetdeskLiveDisplay || next.target < minLiveRate
+        || (resized && (!streaming || activeColor != .standard))
       {
         requestStream()
       } else if resized {
@@ -510,6 +510,11 @@ extension Session {
         $0.trueColor = activeColor == .high444
       }
     }
+  }
+  // Rates can change while launch/RTSP is in flight. Compare with this
+  // connection's snapshot so edits made before launch need no extra message.
+  func reconcileStreamRates(launchFPS: Int32, launchRate: Int32) {
+    if covered || fps != launchFPS || streamRate != launchRate { profile() }
   }
   func profile() {
     guard streaming, peer.meetdeskLiveDisplay, streamRate >= minLiveRate else { return }

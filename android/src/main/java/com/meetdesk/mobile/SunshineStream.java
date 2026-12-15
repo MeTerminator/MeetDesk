@@ -28,7 +28,8 @@ final class SunshineStream implements AutoCloseable {
     private final DesktopSession desktop;
     final MeetdeskStreamOffer offer;
     final StreamRelay relay;
-    private final int width, height, fps, bitrate;
+    private final int width, height;
+    final int fps, bitrate;
     private final boolean hevc;
     final String high444Decoder, hdrDecoder;
     volatile boolean stream10bit, hostHdr;
