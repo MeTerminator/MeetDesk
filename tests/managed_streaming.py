@@ -54,6 +54,7 @@ def test_sunshine(executable, live_500):
                     else:
                         raise AssertionError("Sunshine did not open its TLS listener")
 
+                    identity = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
                     context = ssl.create_default_context(cafile=str(cert))
                     context.check_hostname = False
 
@@ -91,6 +92,7 @@ def test_sunshine(executable, live_500):
                     try:
                         connection.connect()
                         original = connection.sock
+                        assert original.getpeercert(binary_form=True) == identity
                         for path, status in [("/serverinfo", 200), ("/applist", 200), ("/resume", 401)]:
                             headers = {"X-MeetDesk-Session": token} if status == 200 else {}
                             connection.request("GET", path, headers=headers)
@@ -137,6 +139,7 @@ def test_sunshine(executable, live_500):
                     assert request("/serverinfo?uniqueid=test", [token])[0] == 200
                     process.stdin.close()
                     assert process.wait(timeout=5) == 0, "Sunshine did not shut down cleanly"
+                    return identity
                 except BaseException:
                     process.kill()
                     process.wait()
@@ -148,6 +151,8 @@ def test_sunshine(executable, live_500):
 if __name__ == "__main__":
     if len(sys.argv) != 2:
         raise SystemExit("Usage: python3 tests/managed_streaming.py /path/to/Sunshine")
-    for live_500 in (False, True):
-        test_sunshine(Path(sys.argv[1]).resolve(), live_500)
+    executable = Path(sys.argv[1]).resolve()
+    first = test_sunshine(executable, False)
+    second = test_sunshine(executable, True)
+    assert first != second, "Sunshine reused a previous stream's TLS identity"
     print("Managed Sunshine authorization, profile updates and shutdown checks passed.")

@@ -11,22 +11,17 @@
 #include "network.h"
 #include "thread_safe.h"
 
+namespace crypto {
+  struct creds_t;
+}
+
 namespace http {
 
   /**
-   * @brief Initialize shared HTTP client state.
-   *
-   * @return 0 when HTTP state initializes successfully; nonzero on failure.
+   * @brief Install the TLS identity for this MeetDesk stream before opening listeners.
+   * @return Zero on success, nonzero if the credentials could not be installed.
    */
-  int init();
-  /**
-   * @brief Generate HTTPS credential files from the provided key and certificate paths.
-   *
-   * @param pkey Private key PEM data or private key file path.
-   * @param cert Certificate data or object used by the operation.
-   * @return Created creds object or status.
-   */
-  int create_creds(const std::string &pkey, const std::string &cert);
+  int init(const crypto::creds_t &creds);
   int save_user_creds(
     const std::string &file,
     const std::string &username,

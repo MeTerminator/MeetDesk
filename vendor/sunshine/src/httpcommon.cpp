@@ -50,14 +50,6 @@ namespace http {
   net::net_e origin_web_ui_allowed;  ///< Origin web ui allowed.
 
   /**
-   * @brief Initialize the TLS identity for the current MeetDesk stream.
-   */
-  int init() {
-    unique_id = uuid_util::uuid_t::generate().string();
-    return create_creds(config::nvhttp.pkey, config::nvhttp.cert);
-  }
-
-  /**
    * @brief Save user creds.
    *
    * @param file Credentials file path.
@@ -131,14 +123,15 @@ namespace http {
     return 0;
   }
 
-  /**
-   * @brief Generate HTTPS credential files from the provided key and certificate paths.
-   */
-  int create_creds(const std::string &pkey, const std::string &cert) {
+  int init(const crypto::creds_t &creds) {
+    if (creds.pkey.empty() || creds.x509.empty()) {
+      return -1;
+    }
+    unique_id = uuid_util::uuid_t::generate().string();
+    const auto &pkey = config::nvhttp.pkey;
+    const auto &cert = config::nvhttp.cert;
     fs::path pkey_path = pkey;
     fs::path cert_path = cert;
-
-    auto creds = crypto::gen_creds("Sunshine Gamestream Host"sv, 2048);
 
     auto pkey_dir = pkey_path;
     auto cert_dir = cert_path;

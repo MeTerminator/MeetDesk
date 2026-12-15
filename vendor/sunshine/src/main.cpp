@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <sstream>
 
@@ -36,6 +37,7 @@
 
 // local includes
 #include "confighttp.h"
+#include "crypto.h"
 #include "display_device.h"
 #include "entry_handler.h"
 #include "globals.h"
@@ -338,6 +340,13 @@ int main(int argc, char *argv[]) {
   }
 #endif
 
+  // Generate a fresh identity while the display and encoders initialize.
+  // Only the calling thread may publish the PEM files: the parent starts
+  // probing the listeners as soon as it sees the complete certificate.
+  auto stream_identity = std::async(std::launch::async | std::launch::deferred, [] {
+    return crypto::gen_creds("Sunshine Gamestream Host"sv, 2048);
+  });
+
   // Adding guard here first as it also performs recovery after crash,
   // otherwise people could theoretically end up without display output.
   // It also should be destroyed before forced shutdown to expedite the cleanup.
@@ -512,14 +521,9 @@ int main(int argc, char *argv[]) {
     BOOST_LOG(error) << "Video failed to find working encoder"sv;
   }
 
-  if (http::init()) {
+  if (http::init(stream_identity.get())) {
+    // The MeetDesk parent watches the child exit to fall back to RustDesk.
     BOOST_LOG(fatal) << "HTTP interface failed to initialize"sv;
-
-#ifdef _WIN32
-    BOOST_LOG(fatal) << "To relaunch Sunshine successfully, use the shortcut in the Start Menu. Do not run Sunshine.exe manually."sv;
-    std::this_thread::sleep_for(10s);
-#endif
-
     return -1;
   }
 
