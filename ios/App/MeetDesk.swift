@@ -655,16 +655,18 @@ struct Home: View {
             let group = online ? groups.online : groups.offline
             let closed = collapsed.wrappedValue.contains(online)
             if !group.isEmpty {
+              let title = "\(online ? "在线设备":"离线设备") · \(group.count)"
               Button {
                 collapsed.wrappedValue.formSymmetricDifference([online])
               } label: {
                 HStack(spacing: 6) {
-                  Text("\(online ? "在线设备":"离线设备") · \(group.count)").font(.system(size: 14))
+                  Text(title).font(.system(size: 14))
                   Text(closed ? "▸" : "▾").font(.system(size: 10))
                 }.foregroundStyle(Color.muted).padding(.leading, 2).frame(
                   maxWidth: .infinity, minHeight: 48, alignment: .leading
                 ).contentShape(Rectangle())
               }
+              .accessibilityLabel(title)
               .accessibilityValue(closed ? "已收起" : "已展开")
               .focusable().focused($deviceFocus, equals: .heading(online))
               .id(DeviceFocus.heading(online))
