@@ -4618,6 +4618,57 @@ extension ClientTests {
     }
   }
 
+  func testVaultDistinguishesMissingItemsFromReadFailures() throws {
+    XCTAssertFalse(try Vault.found(errSecItemNotFound))
+    XCTAssertTrue(try Vault.found(errSecSuccess))
+    for status in [errSecInteractionNotAllowed, errSecNotAvailable, errSecDecode] {
+      XCTAssertThrowsError(try Vault.found(status))
+    }
+    let key = "test." + UUID().uuidString
+    defer { try? Vault.save(key, nil) }
+    XCTAssertFalse(try Vault.contains(key))
+    XCTAssertNil(try Vault.get(key))
+    for value in [Data([1]), Data([2, 3])] {
+      try Vault.save(key, value)
+      XCTAssertTrue(try Vault.contains(key))
+      XCTAssertEqual(try Vault.get(key), value)
+    }
+    try Vault.save(key, nil)
+    XCTAssertFalse(try Vault.contains(key))
+  }
+
+  func testConcurrentLoginsReuseOneInstallationKey() async throws {
+    let key = "test." + UUID().uuidString
+    defer { try? Vault.save(key, nil) }
+    let values = try await withThrowingTaskGroup(of: Data.self) { group in
+      for _ in 0..<8 { group.addTask { try Vault.installationKey(key) } }
+      var values = Set<Data>()
+      for try await item in group { values.insert(item) }
+      return values
+    }
+    XCTAssertEqual(values.count, 1)
+    XCTAssertEqual(values.first?.count, 32)
+    XCTAssertTrue(values.contains(try Vault.installationKey(key)))
+  }
+
+  @MainActor func testUnreadableWindowsPasswordKeepsDesktopAvailable() async throws {
+    let device = Device(id: UUID().uuidString, name: "Fixture", platform: "windows", arch: "x64",
+      online: true, sharing: true)
+    let s = Session(try Account("https://localhost", ca: nil), device, .control, false)
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel(); try? Vault.save(s.unlockKey, nil) }
+    try Vault.save(s.unlockKey, Data([0xff]))
+    try await s.handle(.with {
+      $0.loginResponse.peerInfo.platform = "Windows"
+      $0.loginResponse.peerInfo.version = "1.5.1"
+      $0.loginResponse.peerInfo.displays = [.with { $0.width = 128; $0.height = 96 }]
+    })
+    XCTAssertTrue(s.ready && !s.closed)
+    XCTAssertTrue(s.hostControls.notice.contains("无法读取解锁密码"))
+    XCTAssertTrue(try Vault.contains(s.unlockKey))
+  }
+
   func testSavedLoginMatchesExactBrokerIdentity() throws {
     let saved = Login(server: "https://example.invalid/café", user: "café", password: "fixture")
     let data = try JSONEncoder().encode(saved)

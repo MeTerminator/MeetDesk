@@ -192,7 +192,14 @@ struct Home: View {
     }.task {
       guard restore, !restored, account == nil else { return }
       restored = true
-      guard let data = Vault.get("login") else { return }
+      let data: Data
+      do {
+        guard let saved = try Vault.get("login") else { return }
+        data = saved
+      } catch {
+        self.error = error.localizedDescription
+        return
+      }
       guard let saved = try? JSONDecoder().decode(Login.self, from: data) else {
         error = "请重新输入密码"
         return
@@ -354,7 +361,7 @@ struct Home: View {
 
   func forgetPassword() {
     do {
-      if let data = Vault.get("login"),
+      if let data = try Vault.get("login"),
         let saved = try? JSONDecoder().decode(Login.self, from: data)
       {
         try saved.persist(remember: false) { try Vault.save("login", $0) }

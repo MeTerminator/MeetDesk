@@ -195,6 +195,7 @@ def relay(read, send):
             login_response=m.LoginResponse(
                 peer_info=m.PeerInfo(
                     platform="Windows" if windows else "Android",
+                    version="1.5.1" if windows else "",
                     meetdesk_start_menu_supported=windows,
                     resolutions=m.SupportedResolutions(
                         resolutions=[m.Resolution(width=16*n, height=12*n) for n in range(20, 7, -1)]

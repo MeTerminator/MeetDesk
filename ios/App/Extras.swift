@@ -524,6 +524,7 @@ struct DesktopOptions: View {
   var returnToPanel: (() -> Void)?
   @State var selected = ""
   @State var password = ""
+  @State private var unlockSaved = false
   @State var notice = ""
   @State var rate = ""
   @FocusState private var enteringRate: Bool
@@ -716,18 +717,29 @@ struct DesktopOptions: View {
       }
     case "安全": security
     case "自动解锁":
-      SecureField("Windows 登录密码", text: $password).mdField()
+      Text("密码加密保存在本机。连接这台电脑的控制桌面时，Windows 主机会检查登录状态并尝试解锁。")
+        .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+        .onAppear {
+          do { unlockSaved = try Vault.contains(s.unlockKey) }
+          catch { notice = error.localizedDescription }
+        }
+      SecureField(unlockSaved ? "输入新的 Windows 密码" : "Windows 登录密码", text: $password)
+        .mdField().privacySensitive().submitLabel(.done)
+        .onDisappear { password = "" }
       row("保存并启用") {
         do {
           try Vault.save(s.unlockKey, Data(password.utf8))
           password = ""
+          unlockSaved = true
           notice = "已启用，下次连接控制桌面时生效"
         } catch { notice = error.localizedDescription }
       }.disabled(password.isEmpty)
-      if Vault.get(s.unlockKey) != nil {
+      if unlockSaved {
         row("关闭并清除") {
           do {
             try Vault.save(s.unlockKey, nil)
+            password = ""
+            unlockSaved = false
             notice = "已关闭自动解锁"
           } catch { notice = "清除解锁密码失败" }
         }

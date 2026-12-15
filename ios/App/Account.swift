@@ -32,12 +32,37 @@ enum Vault {
       kSecAttrService as String: "com.meetdesk.mobile", kSecAttrAccount as String: key,
     ]
   }
-  static func get(_ key: String) -> Data? {
+  static func found(_ status: OSStatus) throws -> Bool {
+    switch status {
+    case errSecSuccess: return true
+    case errSecItemNotFound: return false
+    default: throw Failure("无法读取本机钥匙串，请解锁设备后重试")
+    }
+  }
+  static func contains(_ key: String) throws -> Bool {
+    try found(SecItemCopyMatching(query(key) as CFDictionary, nil))
+  }
+  static func get(_ key: String) throws -> Data? {
     var q = query(key)
     var item: CFTypeRef?
     q[kSecReturnData as String] = true
-    guard SecItemCopyMatching(q as CFDictionary, &item) == errSecSuccess else { return nil }
-    return item as? Data
+    guard try found(SecItemCopyMatching(q as CFDictionary, &item)) else { return nil }
+    guard let data = item as? Data else { throw Failure("本机钥匙串数据无效") }
+    return data
+  }
+
+  // Concurrent sign-ins must agree on a single installation identity. Only an
+  // absent item allows creation, and a racing insert must never be overwritten.
+  static func installationKey(_ key: String = "install") throws -> Data {
+    if let existing = try get(key) { return existing }
+    let value = SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
+    var q = query(key)
+    q[kSecValueData as String] = value
+    q[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+    let status = SecItemAdd(q as CFDictionary, nil)
+    if status == errSecSuccess { return value }
+    if status == errSecDuplicateItem, let existing = try get(key) { return existing }
+    throw Failure("无法写入钥匙串")
   }
   static func save(_ key: String, _ value: Data?) throws {
     var q = query(key)
@@ -141,8 +166,7 @@ final class Account {
     }
   }
   func login(_ user: String, _ password: String, _ model: String) async throws {
-    let install = Vault.get("install") ?? SymmetricKey(size: .bits256).withUnsafeBytes { Data($0) }
-    try Vault.save("install", install)
+    let install = try Vault.installationKey()
     let data = try await call(
       "POST", "login",
       [

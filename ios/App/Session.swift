@@ -972,10 +972,17 @@ private struct DesktopInputWrites {
         try validateDesktopSize(screen.width, screen.height)
         if mode == .control {
           mapping.start(self)
-          if canUnlock, let data = Vault.get(unlockKey),
-            let secret = String(data: data, encoding: .utf8), !secret.isEmpty
-          {
-            post(.with { $0.osLogin.password = secret })
+          if canUnlock {
+            do {
+              if let data = try Vault.get(unlockKey) {
+                guard let secret = String(data: data, encoding: .utf8), !secret.isEmpty else {
+                  throw Failure("解锁密码无效")
+                }
+                post(.with { $0.osLogin.password = secret })
+              }
+            } catch {
+              hostControls.notice = "无法读取解锁密码，请在安全设置中重新保存"
+            }
           }
           if let id = launchID, info.platform.lowercased() == "windows" {
             launchID = nil
