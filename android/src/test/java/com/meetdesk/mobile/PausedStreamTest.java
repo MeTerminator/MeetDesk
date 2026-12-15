@@ -16,6 +16,20 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class PausedStreamTest {
+    @Test public void hostStartupFailureIsDistinctFromInvalidCredentials() throws Exception {
+        MeetdeskStreamOffer rejected = MeetdeskStreamOffer.newBuilder().setId(17).build();
+        MeetdeskStreamOffer reply = MeetdeskStreamOffer.parseFrom(rejected.toByteArray());
+        assertEquals("主机未能启动 Sunshine，继续使用 RustDesk", assertThrows(java.io.IOException.class,
+                () -> new SunshineStream.Handshake(reply)).getMessage());
+        for (MeetdeskStreamOffer invalid : new MeetdeskStreamOffer[]{
+                MeetdeskStreamOffer.getDefaultInstance(),
+                reply.toBuilder().setPort(41000).build(),
+                reply.toBuilder().setToken("invalid").build()}) {
+            assertEquals("串流授权无效", assertThrows(java.io.IOException.class,
+                    () -> new SunshineStream.Handshake(invalid)).getMessage());
+        }
+    }
+
     @Test public void streamDeadlineFiresOnceAndCancelsOnFirstFrameOrReplacement() {
         for (boolean resume : new boolean[]{true, false}) {
             AtomicInteger fired = new AtomicInteger();

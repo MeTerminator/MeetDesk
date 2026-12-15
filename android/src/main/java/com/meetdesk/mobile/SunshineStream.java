@@ -149,6 +149,10 @@ final class SunshineStream implements AutoCloseable {
 
         Handshake(MeetdeskStreamOffer offer) throws Exception {
             this.offer = offer;
+            // A reply containing just the request ID means host startup failed.
+            if (offer.getId() != 0 && offer.equals(MeetdeskStreamOffer.newBuilder()
+                    .setId(offer.getId()).build()))
+                throw new IOException("主机未能启动 Sunshine，继续使用 RustDesk");
             if (!offer.getToken().matches("[0-9A-Fa-f]{64}") || offer.getCertificate().length() > 4096)
                 throw new IOException("串流授权无效");
             X509Certificate cert =

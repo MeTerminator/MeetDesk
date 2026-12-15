@@ -497,6 +497,14 @@ extension Session {
     else { return }
     streamPreparation?.cancel()
     streamPreparation = nil
+    // An ID-only reply reports host startup failure. RustDesk is still
+    // decoding normally, so there is no need to force another keyframe.
+    if offer == Hbb_MeetdeskStreamOffer.with({ $0.id = round }) {
+      stopStream()
+      streamFailed = true
+      streamIssue = "主机未能启动 Sunshine，继续使用 RustDesk"
+      return
+    }
     startMoonlight(offer)
   }
   private func startMoonlight(

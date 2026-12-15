@@ -1496,6 +1496,44 @@ import os
     }
   }
 
+  func testRejectedSunshineStartupKeepsRustDeskAndAllowsFreshRetry() async throws {
+    for mode in [Mode.control, .view] {
+      let s = try makeSession(TestBoard(), mode: mode)
+      s.peer.meetdeskEmbeddedStream = true
+      try await withLoopback(s) { _, receive in
+        s.requestStream()
+        let first = s.round
+        for attempt in 0...1 {
+          try await receive(.with {
+            $0.misc.meetdeskEmbeddedRequest.id = s.round
+            $0.misc.meetdeskEmbeddedRequest.batchVideo = true
+            $0.misc.meetdeskEmbeddedRequest.h264Only444 = true
+            $0.misc.meetdeskEmbeddedRequest.gamepad = s.requestedGamepad
+            $0.misc.meetdeskEmbeddedRequest.touchscreen = mode == .control
+          })
+          try await s.receive(.with { $0.misc.meetdeskStreamOffer.id = first })
+          if attempt == 0 {
+            XCTAssertEqual(s.streamIssue, "主机未能启动 Sunshine，继续使用 RustDesk")
+            XCTAssertTrue(s.canRetryStream)
+            XCTAssertFalse(s.streamStarting)
+            XCTAssertNil(s.streamDeadline)
+            s.selectKernel(true)
+            XCTAssertEqual(s.round, first + 1)
+          } else {
+            XCTAssertTrue(s.streamStarting)
+            XCTAssertFalse(s.canRetryStream)
+            try await s.receive(.with {
+              $0.misc.meetdeskStreamOffer.id = s.round
+              $0.misc.meetdeskStreamOffer.port = 41000
+            })
+            XCTAssertEqual(s.streamIssue, "串流授权无效")
+            XCTAssertTrue(s.canRetryStream)
+          }
+        }
+      }
+    }
+  }
+
   func testUnexpectedStreamEndStillRequestsNewFrame() async throws {
     let s = try makeSession(TestBoard(), mode: .view)
     s.streaming = true
