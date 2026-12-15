@@ -464,6 +464,8 @@ extension Session {
     streamHDRPreference = false
     requestedHDR = false
     activeColor = .standard
+    // The selected input mode can survive a warm switch, its touch IDs cannot.
+    surface?.cancelNativeContacts()
     moon?.stop()
     moon = nil
     streamColor = ""

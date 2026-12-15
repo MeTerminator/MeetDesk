@@ -1770,7 +1770,8 @@ struct Desktop: View {
   @State var restart = false
   @State var child: Session?
   @State var shutdown = false
-  var nativeTouch: Bool { s.pointerMode == .tablet && canTouch }
+  var tabletSelected: Bool { s.pointerMode == .tablet }
+  var nativeTouch: Bool { tabletSelected && canTouch }
   func shortcut(_ key: Hbb_ControlKey, _ modifiers: [Hbb_ControlKey]) {
     s.post(
       .with {
@@ -1788,7 +1789,7 @@ struct Desktop: View {
     .overlay {
       // Relative input belongs to the viewport, including its letterbox bars.
       RemoteInput(
-        session: s, trackpad: trackpad && control, multitouch: nativeTouch && control,
+        session: s, trackpad: trackpad && control, multitouch: tabletSelected && control,
         forwardKeys: hardware,
         physicalKeys: !keyboard && !extra && child == nil
           && visible == nil && !panel && !pinEditor && !pickShortcuts && !padOptions && !s.inPip
@@ -1815,6 +1816,8 @@ struct Desktop: View {
     if !control {
       text =
         "双指张开或捏合可缩放画面。放大后，单指拖动画面即可查看其他区域。使用外接触控板时，用双指滑动。\n\n使用鼠标时，滚动滚轮可在指针位置缩放，按住左键拖动可平移画面。点「适应屏幕」恢复全景。\n\n键盘按 + 或 − 缩放，方向键移动视野，0 恢复全景。F6 进入工具栏，Esc 返回画面。"
+    } else if tabletSelected && !nativeTouch {
+      text = gestureHint
     } else if nativeTouch {
       text = "每个触点都会传给远端。用一根或多根手指操作，手势效果由远端应用决定。"
     } else if trackpad {
@@ -1877,6 +1880,15 @@ struct Desktop: View {
       pinStore.set(pins, forKey: pinKey)
     })
   }
+  func savePins(_ selected: Set<String>) -> [String] {
+    let choices = pinChoices
+    // The same control shortcuts follow the user between hosts. A hidden
+    // Windows launcher cannot be unchecked in another host's editor.
+    let saved = pinStore.stringArray(forKey: pinKey) ?? mainKeys
+    let next = choices.filter(selected.contains) + saved.filter { !choices.contains($0) }
+    pinStore.set(next, forKey: pinKey)
+    return next
+  }
   var pinKey: String { "pins." + s.mode.rawValue }
   var mainKeys: [String] { ["exit", "rotate", "sound", "watch", "pip"] }
   var pinChoices: [String] {
@@ -1897,23 +1909,26 @@ struct Desktop: View {
       "mouse": virtualMouse ? "隐藏虚拟鼠标" : "显示虚拟鼠标", "display": "显示", "refresh": "刷新画面",
       "pointer": trackpad ? "切换到屏幕触控" : "切换到鼠标指针", "peripherals": "外设", "security": "安全",
       "system": "系统快捷操作", "pad": shortcuts ? "隐藏屏幕按键" : "显示屏幕按键", "tools": "会话工具",
-      "multi": nativeTouch ? "退出平板触控" : "平板多点触控", "auto": autoHide ? "保持工具栏展开" : "自动隐藏工具栏",
+      "multi": tabletSelected ? "退出平板触控" : "平板多点触控", "auto": autoHide ? "保持工具栏展开" : "自动隐藏工具栏",
       "mapping": s.mapping.enabled ? "关闭手柄键盘映射" : "启用手柄键盘映射", "guide": "手势指南", "layout": "屏幕按键布局",
       "direction": s.mapping.screen.eight ? "切换为四枚方向键" : "切换为八向方向盘", "shortcuts": "屏幕快捷键",
       "profiles": "屏幕按键方案", "apps": "启动 Windows 应用",
     ]
   }
-  var canTouch: Bool { s.streaming && s.moon?.offer.touchscreen == true && mdTouchSupported() != 0 }
+  var canTouch: Bool { s.supportsNativeTouch }
   var touchTitle: String {
-    if inputRestricted || canTouch { return "平板多点触控" }
+    if inputRestricted || tabletSelected || canTouch { return "平板多点触控" }
     return s.streaming ? "平板多点触控（被控端未提供原生触控）" : "平板多点触控（需使用 Moonlight + Sunshine）"
   }
   var gestureHint: String {
     if !control { return "双指缩放，放大后可单指拖动画面。" }
-    return trackpad ? "轻点一下，紧接着按住第二下并滑动，拖动窗口。" : "按住窗口标题栏并滑动，即可拖动窗口。"
+    if tabletSelected {
+      return nativeTouch ? "多根手指可直接操作远端应用。" : "原生触控已中断，轻点画面可退出平板触控。"
+    }
+    return trackpad ? "拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。" : "按住窗口标题栏并滑动，即可拖动窗口。"
   }
   func available(_ id: String) -> Bool {
-    if id == "multi" { return control && canTouch }
+    if id == "multi" { return control && (tabletSelected || canTouch) }
     return control
       || ![
         "pointer", "system", "pad", "mouse", "mapping", "layout", "direction", "shortcuts",
@@ -2012,7 +2027,7 @@ struct Desktop: View {
     case "pointer": selectPointerMode(trackpad: !trackpad)
     case "pad": shortcuts.toggle()
     case "multi":
-      s.pointerMode = nativeTouch ? .screen : .tablet
+      s.pointerMode = tabletSelected ? .screen : .tablet
     case "auto": autoHide.toggle()
     case "mapping": s.mapping.set(!s.mapping.enabled)
     case "guide":
@@ -2161,7 +2176,7 @@ struct Desktop: View {
   func pinnedTitle(_ id: String) -> String {
     if id == "sound" { return "声音" }
     if id == "watch" && s.mode == .view { return "控制模式" }
-    if id == "multi" && !nativeTouch { return touchTitle }
+    if id == "multi" && !tabletSelected { return touchTitle }
     return labels[id] ?? id
   }
   @ViewBuilder func shortcutLabel(_ id: String) -> some View {
@@ -2261,7 +2276,7 @@ struct Desktop: View {
     choiceBar(
       ["屏幕触控", "鼠标指针"],
       Binding(
-        get: { nativeTouch ? -1 : trackpad ? 1 : 0 },
+        get: { tabletSelected ? -1 : trackpad ? 1 : 0 },
         set: { selectPointerMode(trackpad: $0 == 1) })).disabled(!control).opacity(control ? 1 : 0.55)
     HStack {
       Text(gestureHint).font(.system(size: 13))
@@ -2275,7 +2290,7 @@ struct Desktop: View {
       Toggle(
         touchTitle,
         isOn: Binding(
-          get: { nativeTouch },
+          get: { tabletSelected },
           set: { s.pointerMode = $0 ? .tablet : .screen })
       ).font(.system(size: 13)).frame(minHeight: 48).disabled(!available("multi"))
     }
@@ -2585,8 +2600,7 @@ struct Desktop: View {
         ChoiceDialog(
           title: "编辑快捷栏", items: pinChoices, labels: labels, initial: Set(pins),
           save: { selected in
-            pins = pinChoices.filter { selected.contains($0) }
-            pinStore.set(pins, forKey: pinKey)
+            pins = savePins(selected)
           }, dismiss: { pinEditor = false })
       }
     }

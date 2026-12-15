@@ -154,6 +154,9 @@ private struct DesktopInputWrites {
   // Tablet input is temporary. A new desktop starts with the saved two-way preference.
   enum PointerMode { case screen, trackpad, tablet }
   var pointerMode: PointerMode?
+  var supportsNativeTouch: Bool {
+    streaming && moon?.offer.touchscreen == true && mdTouchSupported() != 0
+  }
   var viewport = Viewport()
   private struct ViewingPosition {
     let index: Int

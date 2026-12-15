@@ -414,6 +414,58 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testEditingPinsPreservesHiddenHostActionsAndSeparateViewingChoices() throws {
+    let name = "pins-" + UUID().uuidString
+    let store = try XCTUnwrap(UserDefaults(suiteName: name))
+    defer { store.removePersistentDomain(forName: name) }
+    let s = try padSession()
+    let viewer = try padSession(.view)
+    defer { s.finish(); viewer.finish() }
+    let panel = Desktop(s: s, exit: {}, switchRole: {}, pinStore: store)
+    let watch = Desktop(s: viewer, exit: {}, switchRole: {}, pinStore: store)
+    s.peer.meetdeskStartMenuSupported = true
+    XCTAssertEqual(panel.savePins(["apps", "mic"]), ["mic", "apps"])
+    s.peer.meetdeskStartMenuSupported = false
+    XCTAssertFalse(panel.pinChoices.contains("apps"))
+    XCTAssertFalse(panel.toolItems.contains("apps"))
+    XCTAssertEqual(panel.savePins(["profiles"]), ["profiles", "apps"])
+    XCTAssertEqual(watch.savePins(["guide"]), ["guide"])
+    s.peer.meetdeskStartMenuSupported = true
+    XCTAssertEqual(store.stringArray(forKey: panel.pinKey), ["profiles", "apps"])
+    XCTAssertEqual(panel.savePins(["profiles"]), ["profiles"])
+    XCTAssertEqual(panel.savePins([]), [])
+    XCTAssertEqual(store.stringArray(forKey: watch.pinKey), ["guide"])
+  }
+
+  @MainActor func testInterruptedNativeTouchCanExitFromPinOrFirstContact() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    let panel = Desktop(s: s, exit: {}, switchRole: {})
+    s.pointerMode = .tablet
+    XCTAssertFalse(panel.nativeTouch)
+    XCTAssertTrue(panel.available("multi"))
+    XCTAssertEqual(panel.pinnedTitle("multi"), "退出平板触控")
+    XCTAssertTrue(panel.gestureGuide.contains("原生触控已中断"))
+    panel.perform("multi")
+    XCTAssertEqual(s.pointerMode, .screen)
+    XCTAssertFalse(panel.available("multi"))
+    panel.perform("multi")
+    XCTAssertEqual(s.pointerMode, .screen)
+    s.pointerMode = .tablet
+    let surface = RemoteInput.Surface()
+    surface.s = s
+    surface.multitouch = true
+    surface.watch = true
+    XCTAssertFalse(surface.exitInterruptedTablet())
+    XCTAssertEqual(s.pointerMode, .tablet)
+    surface.watch = false
+    XCTAssertTrue(surface.exitInterruptedTablet())
+    XCTAssertEqual(s.pointerMode, .screen)
+    XCTAssertFalse(surface.exitInterruptedTablet())
+    XCTAssertNil(s.writer)
+  }
+
   @MainActor func testOperationGroupsFollowPinsAndWindowsSupport() throws {
     let s = try padSession(.control)
     let viewer = try padSession(.view)

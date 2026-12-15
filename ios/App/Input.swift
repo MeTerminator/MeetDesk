@@ -507,10 +507,19 @@ struct RemoteInput: UIViewRepresentable {
       previous = center
       distance = span
     }
+    // Match Android's first touch after losing the native channel. Consume
+    // that contact so a tablet gesture never turns into a desktop click.
+    func exitInterruptedTablet() -> Bool {
+      guard multitouch, !watch, let s, s.acceptsInput, s.pointerMode == .tablet,
+        !s.supportsNativeTouch else { return false }
+      s.pointerMode = .screen
+      return true
+    }
     // Native multitouch applies to the screen. Keep UIKit mouse events on the pointer channel.
     func gestureTouches(_ touches: Set<UITouch>, kind: UInt8) -> Set<UITouch> {
       guard multitouch && !watch else { return touches }
       let pointers = touches.filter { $0.type == .indirectPointer }
+      if kind == 1 && touches.count > pointers.count && exitInterruptedTablet() { return pointers }
       touch(touches.subtracting(pointers), kind)
       return pointers
     }
@@ -520,7 +529,7 @@ struct RemoteInput: UIViewRepresentable {
       return true
     }
     func touch(_ set: Set<UITouch>, _ kind: UInt8) {
-      guard multitouch, s?.acceptsInput == true, s?.streaming == true else { return }
+      guard multitouch, s?.acceptsInput == true, s?.supportsNativeTouch == true else { return }
       for t in set {
         if kind == 1 {
           guard beginContact(t.location(in: self)) else { continue }
@@ -631,6 +640,10 @@ struct RemoteInput: UIViewRepresentable {
         $0.mouseEvent.modifiers = modifiers
       })
     }
+    func cancelNativeContacts() {
+      if !contacts.isEmpty, s?.streaming == true { mdTouch(7, 0, 0, 0, 0) }
+      contacts.removeAll()
+    }
     @objc func releaseAll() {
       stopCapture()
       if s?.surface === self { s?.mapping.clearMouse() }
@@ -638,8 +651,7 @@ struct RemoteInput: UIViewRepresentable {
       cancelTrackpad()
       wheel = WheelSteps()
       for event in buttons.releaseAll() { pointer(event, last) }
-      if !contacts.isEmpty, s?.streaming == true { mdTouch(7, 0, 0, 0, 0) }
-      contacts.removeAll()
+      cancelNativeContacts()
       releaseKeyboard()
       pointerFlags = []
     }

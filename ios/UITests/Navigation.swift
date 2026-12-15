@@ -232,6 +232,27 @@ final class Navigation: XCTestCase {
           XCTAssertLessThanOrEqual(shortcut.frame.maxX, firstPin.frame.minX + available + 1)
         }
         snap("shortcut-width")
+        func editLauncher(expected: String) {
+          tap("编辑快捷栏")
+          let launcher = app.buttons["choice.apps"]
+          XCTAssertTrue(launcher.waitForExistence(timeout: 4))
+          for _ in 0..<4 where !launcher.isHittable {
+            app.swipeUp()
+          }
+          XCTAssertTrue(launcher.isHittable)
+          XCTAssertEqual(launcher.value as? String, expected)
+          launcher.tap()
+        }
+        editLauncher(expected: "未选")
+        tap("保存")
+        let pinnedLauncher = app.buttons["pin.apps"]
+        XCTAssertTrue(pinnedLauncher.waitForExistence(timeout: 4))
+        editLauncher(expected: "已选")
+        tap("取消")
+        XCTAssertTrue(pinnedLauncher.waitForExistence(timeout: 4))
+        editLauncher(expected: "已选")
+        tap("保存")
+        XCTAssertTrue(pinnedLauncher.waitForNonExistence(timeout: 4))
         select("pin.pointer")
         XCTAssertTrue(hint.waitForExistence(timeout: 2))
         XCTAssertEqual(hint.label, "单指移动指针，双指滚动")

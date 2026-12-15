@@ -39,6 +39,16 @@ final class SessionMenu {
         return String.valueOf(index);
     }
 
+    // A host without Windows app support cannot edit the hidden app shortcut.
+    static Set<String> editedPins(Set<String> saved, boolean[] checks) {
+        Set<String> next = new HashSet<>(saved);
+        for (int i = 0; i < checks.length; i++) {
+            if (checks[i]) next.add(pinKey(i));
+            else next.remove(pinKey(i));
+        }
+        return next;
+    }
+
     static boolean microphonePinned(SharedPreferences prefs) {
         return prefs.getStringSet("controlMenuPins", defaultPins(true)).contains(String.valueOf(MICROPHONE));
     }
@@ -113,10 +123,7 @@ final class SessionMenu {
                                             .setPositiveButton(
                                                     "保存",
                                                     (d, w) -> {
-                                                        Set<String> next = new HashSet<>();
-                                                        for (int i = 0; i < checks.length; i++)
-                                                            if (checks[i])
-                                                                next.add(pinKey(i));
+                                                        Set<String> next = editedPins(pins, checks);
                                                         prefs.edit()
                                                                 .putStringSet(key, next)
                                                                 .apply();
