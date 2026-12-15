@@ -10,6 +10,14 @@ import os
 
 @testable import MeetDesk
 
+private extension Video {
+  // Hold the decoder actor while the simulated transport delivers control packets.
+  func stall(_ started: XCTestExpectation, until release: DispatchSemaphore) {
+    started.fulfill()
+    _ = release.wait(timeout: .now() + 0.5)
+  }
+}
+
 final class ClientTests: XCTestCase {
   @MainActor func testFraming() async throws {
     for count in [0, 1, 63, 64, 16383, 16384, 4_194_303, 4_194_304] {
@@ -368,6 +376,86 @@ extension ClientTests {
       $0.videoFrame.display = display
       $0.videoFrame.vp9S.frames = [.with { $0.key = true; $0.data = data }]
     }
+  }
+
+  @MainActor func testStreamOfferDuringRustDeskDecode() async throws {
+    let s = try padSession(.view)
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.screen.width = 128
+    s.screen.height = 96
+    let writer = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = writer
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal(); s.finish(); writer.cancel() }
+    s.requestStream()
+    let round = s.round
+    let started = expectation(description: "RustDesk decoder busy")
+    let stall = Task.detached { [decoder = s.video] in await decoder.stall(started, until: release) }
+    await fulfillment(of: [started], timeout: 2)
+    let start = ContinuousClock.now
+    try await s.receive(blueFrame(display: 0))
+    // A rejected offer must also reach the fallback path immediately.
+    try await s.receive(.with { $0.misc.meetdeskStreamOffer.id = round })
+    print("Stream offer while decoder busy", ContinuousClock.now - start)
+    XCTAssertTrue(s.streamFailed)
+    XCTAssertNil(s.image)
+    try await s.receive(.with { $0.cursorPosition.x = 63; $0.cursorPosition.y = 45 })
+    XCTAssertNotNil(s.cursor)
+    release.signal()
+    await stall.value
+    await s.pendingFrame?.value
+    XCTAssertEqual(s.image?.width, 128)
+  }
+
+  @MainActor func testQueuedDesktopFramesRespectOrderAndDisplayChanges() async throws {
+    let s = try padSession()
+    let writer = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = writer
+    defer { s.finish(); writer.cancel() }
+    s.ready = true
+    s.preferStream = false
+    s.screen.width = 128
+    s.screen.height = 96
+    s.peer.displays = [s.screen, s.screen]
+    for _ in 0..<12 { try await s.receive(blueFrame(display: 0)) }
+    await s.pendingFrame?.value
+    XCTAssertEqual(s.metrics.rates(at: ProcessInfo.processInfo.systemUptime).output, 12)
+
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal() }
+    let started = expectation(description: "old display decoding")
+    let stall = Task.detached { [decoder = s.video] in await decoder.stall(started, until: release) }
+    await fulfillment(of: [started], timeout: 2)
+    try await s.receive(blueFrame(display: 0))
+    let old = try XCTUnwrap(s.pendingFrame)
+    try await s.receive(.with {
+      $0.misc.switchDisplay.display = 1
+      $0.misc.switchDisplay.width = 128
+      $0.misc.switchDisplay.height = 96
+    })
+    XCTAssertTrue(old.isCancelled)
+    XCTAssertNil(s.pendingFrame)
+    XCTAssertNil(s.image)
+    try await s.receive(blueFrame(display: 0))
+    XCTAssertNil(s.pendingFrame)
+    try await s.receive(blueFrame(display: 1))
+    await s.pendingFrame?.value
+    release.signal()
+    await stall.value
+    await old.value
+    XCTAssertEqual(s.image?.width, 128)
+    XCTAssertEqual(s.metrics.rates(at: ProcessInfo.processInfo.systemUptime).output, 1)
+  }
+
+  @MainActor func testQueuedFrameErrorClosesOnlyCurrentDecoder() async throws {
+    let s = try padSession(.view)
+    s.ready = true
+    try await s.receive(.with { $0.videoFrame.display = 0 })
+    await s.pendingFrame?.value
+    XCTAssertTrue(s.closed)
+    XCTAssertEqual(s.failure, "主机未提供支持的视频格式")
+    XCTAssertNil(s.pendingFrame)
   }
 
   @MainActor func testNetworkReadoutCountsGroupedFramesAndKeepsActiveKernel() async throws {

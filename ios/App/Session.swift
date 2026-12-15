@@ -284,6 +284,7 @@ private struct DesktopInputWrites {
     return cache
   }()
   @ObservationIgnored private(set) var video = Video()
+  @ObservationIgnored private(set) var pendingFrame: Task<Void, Never>?
   let audio = AudioPlayer()
   var muted = false {
     didSet { if muted && !oldValue { audio.stop() } }
@@ -524,6 +525,8 @@ private struct DesktopInputWrites {
     watchdog?.cancel()
     lease?.cancel()
     writer?.cancel()
+    pendingFrame?.cancel()
+    pendingFrame = nil
     stopStream()
     wire.close()
     stopVoice(notify: false)
@@ -660,7 +663,7 @@ private struct DesktopInputWrites {
       while !closed {
         let msg = try await wire.message()
         try check()
-        try await handle(msg)
+        try await receive(msg)
       }
     } catch is CancellationError { finish() } catch { finish(error.localizedDescription) }
   }
@@ -695,6 +698,8 @@ private struct DesktopInputWrites {
   // Frames on a different display can have the same dimensions and codec but
   // reference a different picture. Never carry decoder state between them.
   func resetDesktopDecoder() {
+    pendingFrame?.cancel()
+    pendingFrame = nil
     video = Video()
     stalledFrames = 0
     decoderNotice = ""
@@ -850,6 +855,30 @@ private struct DesktopInputWrites {
       }
     }
   }
+  // Keep reading control and Moonlight relay messages during RustDesk decoding.
+  // Wait at the next video group so references stay ordered and memory is bounded.
+  func receive(_ msg: Hbb_Message) async throws {
+    guard ready, mode.desktop, !commandOnly, case .videoFrame(let frame) = msg.union else {
+      try await handle(msg)
+      return
+    }
+    guard !streaming, frame.display == index else { return }
+    let decoder = video
+    await pendingFrame?.value
+    try check()
+    guard !streaming, decoder === video else { return }
+    pendingFrame = Task {
+      guard !Task.isCancelled, !closed, !streaming, decoder === video else { return }
+      do {
+        try await handle(msg)
+      } catch {
+        if !Task.isCancelled && !closed && !streaming && decoder === video {
+          finish(error.localizedDescription)
+        }
+      }
+    }
+  }
+
   func handle(_ msg: Hbb_Message) async throws {
     if case .testDelay(let t) = msg.union, !t.fromClient {
       delay = t.lastDelay
