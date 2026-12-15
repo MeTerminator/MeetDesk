@@ -88,7 +88,7 @@ struct RemoteInput: UIViewRepresentable {
     private var wheel = WheelSteps()
     private var fingers = [UITouch: CGPoint]()
     private var start = CGPoint.zero, previous = CGPoint.zero
-    private var distance: CGFloat = 0
+    private var distance: CGFloat?
     private var scrollCancelled = false
     private var moved = false, consumed = false, second = false, relative = false,
       heldStroke = false, indirect = false
@@ -252,8 +252,21 @@ struct RemoteInput: UIViewRepresentable {
       viewport.move(picture, in: bounds.size, from: from, to: to, scale: scale)
       publishViewport()
     }
+    func fitDesktop() {
+      // Discard local pan/pinch contacts but keep remote clicks, drags and scrolling alive.
+      if watch || !trackpad {
+        distance = nil
+        if watch || fingers.count >= 2 {
+          fingers.removeAll()
+          consumed = true
+        }
+      }
+      viewport = Viewport()
+      publishViewport()
+    }
     func localKey(_ usage: Int) {
       guard watch else { return }
+      if usage == 39 || usage == 98 { return fitDesktop() }
       viewport.key(usage, picture: picture, in: bounds.size)
       publishViewport()
     }
@@ -476,14 +489,15 @@ struct RemoteInput: UIViewRepresentable {
     }
     func pair(_ points: [CGPoint], reset: Bool) {
       guard points.count == 2, !trackpad || watch || !scrollCancelled else {
-        distance = 0
+        distance = nil
         return
       }
+      guard reset || distance != nil else { return }
       let p = points[0]
       let q = points[1]
       let center = CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2)
       let span = hypot(p.x - q.x, p.y - q.y)
-      if !reset && distance > 0 && span > 0 {
+      if !reset, let distance, distance > 0, span > 0 {
         if trackpad && !watch {
           main.scroll(CGPoint(x: center.x - previous.x, y: center.y - previous.y))
         } else {

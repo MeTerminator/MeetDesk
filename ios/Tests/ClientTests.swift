@@ -1743,6 +1743,67 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testFitEndsLocalPinchAndPanUntilNextGesture() {
+    let f = RemoteInput.Surface()
+    f.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+    f.picture = f.bounds.size
+    f.watch = true
+    let center = CGPoint(x: 200, y: 150)
+    func pair(_ radius: CGFloat) -> [CGPoint] {
+      [CGPoint(x: 200 - radius, y: 150), CGPoint(x: 200 + radius, y: 150)]
+    }
+    for key in [39, 98] {
+      f.beginPair(pair(40), fresh: true)
+      f.pair(pair(80), reset: false)
+      XCTAssertEqual(f.viewport.zoom, 2)
+      f.localKey(key)
+      XCTAssertEqual(f.viewport, Viewport())
+      f.pair(pair(100), reset: false)
+      f.pair(pair(120), reset: false)
+      XCTAssertEqual(f.viewport, Viewport())
+      f.transform(center, center, 2)
+      f.begin(center, mouse: true)
+      f.localKey(key)
+      f.localKey(46)
+      let before = f.rect
+      f.stroke(CGPoint(x: 218, y: 152))
+      XCTAssertEqual(f.rect, before)
+      f.begin(center, mouse: true)
+      f.stroke(CGPoint(x: 218, y: 152))
+      XCTAssertEqual(f.rect.minX, before.minX + 18, accuracy: 0.001)
+      f.localKey(key)
+    }
+  }
+
+  @MainActor func testFitInControlEndsPinchButPreservesRemoteDrag() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    let f = RemoteInput.Surface()
+    f.s = s
+    f.frame = CGRect(x: 0, y: 0, width: 400, height: 300)
+    f.picture = f.bounds.size
+    f.changed = { s.viewport = $0 }
+    let pair = [CGPoint(x: 160, y: 150), CGPoint(x: 240, y: 150)]
+    let spread = [CGPoint(x: 120, y: 150), CGPoint(x: 280, y: 150)]
+    f.beginPair(pair, fresh: true)
+    f.pair(spread, reset: false)
+    XCTAssertEqual(s.viewport.zoom, 2)
+    f.fitDesktop()
+    f.pair([.zero, CGPoint(x: 400, y: 300)], reset: false)
+    XCTAssertEqual(s.viewport, Viewport())
+    f.beginPair(pair, fresh: true)
+    f.pair(spread, reset: false)
+    XCTAssertEqual(s.viewport.zoom, 2)
+    f.begin(pair[0], mouse: true)
+    XCTAssertTrue(f.buttonHeld)
+    f.fitDesktop()
+    XCTAssertTrue(f.buttonHeld)
+    f.stroke(pair[1])
+    XCTAssertEqual(s.cursor, CGPoint(x: 0.6, y: 0.5))
+    f.finishStroke(pair[1])
+    XCTAssertFalse(f.buttonHeld)
+  }
+
   @MainActor func testWatchMousePansOnlyOnPrimaryDrag() {
     let f = RemoteInput.Surface()
     f.frame = CGRect(x: 0, y: 0, width: 400, height: 300)

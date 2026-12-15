@@ -2411,7 +2411,9 @@ struct Desktop: View {
         .padding(6).background(.black.opacity(0.32)).allowsHitTesting(false)
     }.overlay(alignment: .bottomLeading) {
       if viewport.zoom > 1 && !s.inPip {
-        Button("\(Int((viewport.zoom*100).rounded()))% · 适应屏幕") { viewport = Viewport() }
+        Button("\(Int((viewport.zoom*100).rounded()))% · 适应屏幕") {
+          if let surface = s.surface { surface.fitDesktop() } else { viewport = Viewport() }
+        }
           .font(.system(size: 14)).foregroundStyle(.white).padding(.horizontal, 16).frame(
             height: 48
           ).tile(24, Color(hex: 0x34414f).opacity(0.9)).padding(8)
