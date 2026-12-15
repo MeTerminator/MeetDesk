@@ -5,6 +5,12 @@ ios/prepare.sh and ios/native.sh iphonesimulator first. Then run
 python3 tests/stream_resume/run.py <booted iOS simulator UDID>.
 Add --switch after running ios/test.sh to test the mobile kernel selector
 and loopback relay with an actual VP9 fallback frame and a Sunshine encoder.
+Both --switch and android.py accept these environment variables:
+MEETDESK_DEFER_RTSP_FIN=1 holds RTSP closes until control traffic starts.
+MEETDESK_SPLIT_RTSP=1 fragments replies across relay messages.
+MEETDESK_TRACE_RELAY=1 logs per-channel times without logging payloads.
+Leave the first two unset for normal switching measurements.
+
 Only the test host uses the pattern source. No desktop or audio is recorded.
 """
 

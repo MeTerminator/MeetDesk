@@ -1,5 +1,6 @@
 """Synthetic control peer, confined to a single local PatternHost."""
 from pathlib import Path
+import os
 import select
 import socket
 import struct
@@ -40,6 +41,13 @@ def run(conn, port, token, cert, picture):
     forwarded = set()
     offered = False
     stages = {}
+    trace = os.getenv("MEETDESK_TRACE_RELAY") == "1"
+    rtsp = set()
+    # Optionally withhold RTSP FIN until the first control packet. A client
+    # waiting for EOF instead of the encrypted record length will time out.
+    defer_fin = os.getenv("MEETDESK_DEFER_RTSP_FIN") == "1"
+    pending_fin = []
+    split_rtsp = os.getenv("MEETDESK_SPLIT_RTSP") == "1"
 
     def mark(stage):
         stages.setdefault(stage, time.monotonic())
@@ -90,7 +98,17 @@ def run(conn, port, token, cert, picture):
                     forwarded.add(-channel)
                     forward(4, 0, -channel, data)
                 else:
-                    forward(1 if data else 2, channel, 0, data)
+                    if trace and channel in rtsp:
+                        mark(f"{channel}-reply" if data else f"{channel}-eof")
+                    if defer_fin and channel in rtsp and not data and "control" not in stages:
+                        pending_fin.append(channel)
+                    else:
+                        if split_rtsp and channel in rtsp and len(data) > 24:
+                            # Split inside the length field and before the final byte.
+                            forward(1, channel, 0, data[:2])
+                            forward(1, channel, 0, data[2:-1])
+                            data = data[-1:]
+                        forward(1 if data else 2, channel, 0, data)
                     if not data:
                         close(channel)
                 continue
@@ -114,6 +132,7 @@ def run(conn, port, token, cert, picture):
                     print("pause", flush=True)  # stdout feeds PatternHost stdin
                     send(picture)
                     stages.clear()
+                    rtsp.clear()
                 else:
                     start = stages["https"]
                     print("Relay", len(transitions) // 2 + 1,
@@ -126,6 +145,10 @@ def run(conn, port, token, cert, picture):
                 data = raw[HEADER.size:]
                 if kind == 0 and offset in (-5, 21) and channel > 0 and len(channels) < 19:
                     mark("https" if offset == -5 else "rtsp")
+                    if offset == 21:
+                        rtsp.add(channel)
+                        if trace:
+                            mark(f"{channel}-open")
                     tcp = socket.create_connection((LOCAL, port + offset), timeout=3)
                     tcp.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     channels[channel] = tcp
@@ -133,6 +156,12 @@ def run(conn, port, token, cert, picture):
                     if "rtsp" not in stages:
                         continue
                     if offset == 10:
+                        if defer_fin and "control" not in stages:
+                            if not pending_fin:
+                                raise RuntimeError("No deferred RTSP close tested")
+                            for completed in pending_fin:
+                                forward(2, completed, 0)
+                            pending_fin.clear()
                         mark("control")
                     received.add(offset)
                     try:
@@ -141,6 +170,8 @@ def run(conn, port, token, cert, picture):
                         continue
                 elif channel > 0 and channel in channels:
                     if kind == 1:
+                        if trace and channel in rtsp:
+                            mark(f"{channel}-request")
                         channels[channel].sendall(data)
                     elif kind == 2:
                         channels[channel].shutdown(socket.SHUT_WR)

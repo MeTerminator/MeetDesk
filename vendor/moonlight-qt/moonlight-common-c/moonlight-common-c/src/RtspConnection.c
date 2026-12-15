@@ -445,7 +445,7 @@ static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response
         goto Exit;
     }
 
-    // Read the response until the server closes the connection
+    // Read one response per TCP connection.
     offset = 0;
     responseBufferSize = 0;
     for (;;) {
@@ -500,6 +500,17 @@ static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response
             }
       
             offset += err;
+
+            // The relay carries FIN separately, sometimes a delayed ACK later.
+            // A complete encrypted record already has an explicit size. Still
+            // authenticate and parse it below before accepting any response.
+            if (encryptedRtspEnabled && isMeetDeskRelay() && (size_t)offset >= sizeof(ENC_RTSP_HEADER)) {
+                uint32_t typeAndLen;
+                memcpy(&typeAndLen, responseBuffer, sizeof(typeAndLen));
+                if (BE32(typeAndLen) == (ENCRYPTED_RTSP_BIT | (uint32_t)(offset - sizeof(ENC_RTSP_HEADER)))) {
+                    break;
+                }
+            }
         }
     }
 
