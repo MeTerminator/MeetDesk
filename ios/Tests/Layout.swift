@@ -1142,6 +1142,45 @@ final class Layout: XCTestCase {
       .with {
         $0.data.terminalID = 1; $0.data.data = Data("terminal-26".utf8)
       })
+    let originalFont = t.font
+    defer { t.font = originalFont }
+    t.create()
+    try t.handle(.with { $0.opened.terminalID = 2; $0.opened.success = true })
+    let focus = try await web.evaluateJavaScript("""
+      (() => {
+        const focused = () => document.activeElement === active.textarea
+        show(1,true)
+        const hardware = focused()
+        show(2,false)
+        const touch = focused()
+        active.focus()
+        const tapped = focused()
+        show(2,false)
+        return [hardware,touch,tapped,focused()]
+      })()
+      """)
+    XCTAssertEqual(focus as? [Bool], [true, false, true, true])
+    // Font metrics in the hidden tab must match the visible one on first display.
+    for font in [24, 12, originalFont] {
+      t.font = font
+      for _ in 0..<60 {
+        let applied = try await web.evaluateJavaScript("active.options.fontSize")
+        if applied as? Int == font { break }
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      let visible = try await web.evaluateJavaScript("[active.options.fontSize,active.cols,active.rows]")
+      let grid = try XCTUnwrap(visible as? [Int])
+      XCTAssertEqual(grid.first, font)
+      t.select(t.selected == 1 ? 2 : 1)
+      let switched = try await web.evaluateJavaScript("[active.options.fontSize,active.cols,active.rows]")
+      XCTAssertEqual(switched as? [Int], grid)
+      for _ in 0..<40 {
+        if [font, Int(t.cols), Int(t.rows)] == grid { break }
+        try await Task.sleep(for: .milliseconds(25))
+      }
+      XCTAssertEqual([font, Int(t.cols), Int(t.rows)], grid)
+    }
+    t.select(1)
     let normal = t.cols
     panel.size = CGSize(width: 780, height: 190)
     for _ in 0..<40 {

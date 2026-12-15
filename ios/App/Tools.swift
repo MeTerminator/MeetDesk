@@ -1,4 +1,5 @@
 import CryptoKit
+import GameController
 import SwiftUI
 import WebKit
 
@@ -78,11 +79,14 @@ enum TerminalKeys {
   }
   weak var web: WKWebView?
   var pendingReconnect = false
+  private var shouldFocusKeyboard: Bool {
+    GCKeyboard.coalesced != nil && (web as? ConsoleWebView)?.softwareKeyboardVisible == false
+  }
   func activateReconnect() {
     guard pendingReconnect, !frozen, openError == nil, active.contains(selected) else { return }
     pendingReconnect = false
     rememberSelection()
-    script("activateReconnect()")
+    script("activateReconnect(\(shouldFocusKeyboard))")
   }
   private func rememberSelection() {
     // A failed retry or browsing the transcript must not change the next reconnect.
@@ -233,10 +237,12 @@ enum TerminalKeys {
     show(id)
   }
   private func show(_ id: Int32) {
+    let hardwareKeyboard = shouldFocusKeyboard
+    if selected != id && !hardwareKeyboard { web?.endEditing(true) }
     selected = id
     nextID = max(nextID, id + 1)
     openError = nil
-    script("show(\(id))")
+    script("show(\(id),\(hardwareKeyboard))")
     if frozen { return }
     status = state(id)
     if resumable { rememberSelection() }
@@ -375,6 +381,30 @@ enum TerminalKeys {
 // Send the final native viewport even if it changed while xterm was loading.
 private final class ConsoleWebView: WKWebView, WKNavigationDelegate {
   private var reported = CGSize.zero
+  private(set) var softwareKeyboardVisible = false
+  override func didMoveToWindow() {
+    super.didMoveToWindow()
+    let center = NotificationCenter.default
+    for event in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidHideNotification] {
+      center.removeObserver(self, name: event, object: nil)
+      if window != nil {
+        center.addObserver(self, selector: #selector(keyboardChanged), name: event, object: nil)
+      }
+    }
+  }
+  @objc private func keyboardChanged(_ note: Notification) {
+    // Physical and software keyboards may coexist. Keep the software keyboard
+    // with the process the user tapped, even while the menu changes focus.
+    guard note.name != UIResponder.keyboardDidHideNotification, let window,
+      let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+      let screen = window.windowScene?.screen
+    else {
+      softwareKeyboardVisible = false
+      return
+    }
+    let local = window.convert(frame, from: screen.coordinateSpace)
+    softwareKeyboardVisible = window.bounds.intersection(local).height > 100
+  }
   override func layoutSubviews() {
     super.layoutSubviews()
     reportViewport()

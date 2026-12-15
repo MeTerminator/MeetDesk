@@ -2,6 +2,12 @@ import XCTest
 
 final class Navigation: XCTestCase {
   @MainActor func testControllerFlow() throws {
+    try runFlow(terminalKeyboard: false)
+  }
+  @MainActor func testTerminalKeyboard() throws {
+    try runFlow(terminalKeyboard: true)
+  }
+  @MainActor private func runFlow(terminalKeyboard: Bool) throws {
     #if targetEnvironment(simulator)
       guard ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] == "MDParityUITests" else {
         throw XCTSkip("仅在装有本地测试 CA 的临时 MDParityUITests 模拟器运行")
@@ -93,6 +99,34 @@ final class Navigation: XCTestCase {
       let canSearch = XCTNSPredicateExpectation(
         predicate: NSPredicate { _, _ in search.isHittable }, object: search)
       XCTAssertEqual(XCTWaiter.wait(for: [canSearch], timeout: 6), .completed)
+      if terminalKeyboard {
+        tap("Fixture", 14)
+        tap("终端")
+        let keyboard = app.keyboards.firstMatch
+        let connected = app.buttons["保留会话并断开"]
+        XCTAssertTrue(connected.waitForExistence(timeout: 15))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
+        tap("会话 1")
+        tap("新建会话")
+        XCTAssertTrue(app.buttons["会话 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["已连接 · PID 42"].waitForExistence(timeout: 5))
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
+        snap("terminal-touch")
+        app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
+        XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
+        snap("terminal-keyboard")
+        tap("会话 2")
+        tap("会话 1")
+        XCTAssertTrue(app.buttons["会话 1"].waitForExistence(timeout: 5))
+        snap("terminal-switch")
+        XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+        tap("保留会话并断开")
+        tap("返回")
+        tap("我的")
+        tap("退出登录")
+        XCTAssertTrue(app.buttons["登录"].waitForExistence(timeout: 6))
+        return
+      }
       search.tap()
       search.typeText("nomatchzzz")
       tap("清除搜索")
