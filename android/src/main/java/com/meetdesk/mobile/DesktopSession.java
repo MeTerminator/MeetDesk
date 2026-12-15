@@ -83,6 +83,7 @@ final class DesktopSession implements AutoCloseable {
     }
     private final ScheduledExecutorService lease = Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService inputs = Executors.newSingleThreadExecutor();
+    private final DesktopWrites writes = new DesktopWrites(inputs);
     private volatile Wire wire;
     private volatile LanDial pendingDial;
     private volatile boolean ready;
@@ -2377,7 +2378,7 @@ final class DesktopSession implements AutoCloseable {
         int generation = inputGeneration;
         boolean release = isInputRelease(msg);
         if (!hostInputEnabled && !release) return;
-        transmit(() -> {
+        transmit(msg, generation, () -> {
             if (power && !supportsDesktopPower(peerInfo, shutdown)) return;
             if (hostPermission && (release || (generation == inputGeneration && hostInputEnabled)))
                 wire.send(msg);
@@ -2389,9 +2390,13 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private void transmit(WireWrite write) {
+        transmit(null, 0, write);
+    }
+
+    private void transmit(Message input, int generation, WireWrite write) {
         if (!ready || isClosed()) return;
         try {
-            inputs.execute(
+            writes.enqueue(input, generation,
                     () -> {
                         try {
                             write.run();

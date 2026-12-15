@@ -90,9 +90,29 @@ private struct DesktopInputWrites {
   private(set) var generation: UInt64 = 0
   private var keys = Set<Hbb_KeyEvent>()
   private var buttons: Int32 = 0
+  // The writer may not have reached the button-down yet. Preserve every
+  // sample in a drag, even when the entire gesture is queued behind a send.
+  private var queuedButtons: Int32 = 0
+  final class Motion {
+    var message: Hbb_Message
+    init(_ message: Hbb_Message) { self.message = message }
+  }
+  var tail: Motion?
+
+  mutating func canReplacePosition(_ message: Hbb_Message) -> Bool {
+    guard case .mouseEvent(let mouse) = message.union else { return false }
+    switch mouse.mask & 7 {
+    case 1: queuedButtons |= mouse.mask >> 3
+    case 2: queuedButtons &= ~(mouse.mask >> 3)
+    default: break
+    }
+    return mouse.mask == 0 && queuedButtons == 0 && mouse.modifiers.isEmpty
+  }
 
   mutating func invalidate(revoked: Bool) {
     generation &+= 1
+    tail = nil
+    queuedButtons = 0
     if revoked {
       keys.removeAll()
       buttons = 0
@@ -203,6 +223,7 @@ private struct DesktopInputWrites {
     }
     let generation = textGeneration
     let previous = writer
+    inputWrites.tail = nil
     pendingText += 1
     writer = Task {
       defer { if generation == textGeneration { pendingText -= 1 } }
@@ -984,9 +1005,22 @@ private struct DesktopInputWrites {
       guard let displayRequest else { return }
       switchRequest = displayRequest
     } else { switchRequest = nil }
+    // Only replace an adjacent absolute move that has not started writing.
+    // All other packets, including clicks and stream switches, are barriers.
+    let motion: DesktopInputWrites.Motion?
+    if inputWrites.canReplacePosition(msg) {
+      if let tail = inputWrites.tail {
+        tail.message = msg
+        return
+      }
+      motion = DesktopInputWrites.Motion(msg)
+    } else { motion = nil }
+    inputWrites.tail = motion
     let previous = writer
     writer = Task {
       await previous?.value
+      if let motion, inputWrites.tail === motion { inputWrites.tail = nil }
+      let msg = motion?.message ?? msg
       guard !closed else { return }
       if let switchRequest, displayRequest != switchRequest { return }
       if mode == .files {

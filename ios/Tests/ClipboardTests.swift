@@ -515,6 +515,34 @@ import os
     }
   }
 
+  func testBackloggedAbsoluteMovesRespectInputBoundaries() async throws {
+    let s = try makeSession(TestBoard())
+    try await withLoopback(s) { _, receive in
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      func mouse(_ x: Int32, _ mask: Int32 = 0) -> Hbb_Message {
+        .with { $0.mouseEvent.x = x; $0.mouseEvent.mask = mask }
+      }
+      for x in 1...500 { s.post(mouse(Int32(x))) }
+      let first = s.writer
+      s.post(mouse(501))
+      XCTAssertEqual(first, s.writer)
+      let barrier = Hbb_Message.with { $0.misc.meetdeskEmbeddedActive = 0 }
+      let packets = [mouse(501, 9), mouse(502), mouse(503), mouse(504, 10),
+        mouse(505), barrier, mouse(506), mouse(1, 5), mouse(2, 5), mouse(3, 4),
+        mouse(4, 4), mouse(507), Hbb_Message.with { $0.keyEvent.press = true; $0.keyEvent.chr = 97 },
+        mouse(508)]
+      for packet in packets { s.post(packet) }
+      gate.cancel()
+      try await receive(mouse(501))
+      for packet in packets { try await receive(packet) }
+      await s.writer?.value
+      s.post(mouse(509))
+      try await receive(mouse(509))
+    }
+  }
+
   func testTrackpadRepositionsBeforeClicksAndDrag() async throws {
     let s = try makeSession(TestBoard())
     s.screen.x = -1000
