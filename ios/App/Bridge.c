@@ -1,4 +1,5 @@
 #include "Bridge.h"
+#include <arm_neon.h>
 #include <sodium.h>
 #include <stdlib.h>
 #include <string.h>
@@ -68,15 +69,25 @@ CVPixelBufferRef vpDecode(void *ctx, const uint8_t *data, size_t len) {
     return NULL;
   }
   uint8_t *luma = CVPixelBufferGetBaseAddressOfPlane(buf, 0);
+  size_t yStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 0);
   for (size_t y = 0; y < img->d_h; y++)
-    memcpy(luma + y * CVPixelBufferGetBytesPerRowOfPlane(buf, 0),
-           img->planes[0] + y * img->stride[0], img->d_w);
+    memcpy(luma + y * yStride, img->planes[0] + y * img->stride[0], img->d_w);
   uint8_t *chroma = CVPixelBufferGetBaseAddressOfPlane(buf, 1);
+  size_t uvStride = CVPixelBufferGetBytesPerRowOfPlane(buf, 1);
+  size_t width = (img->d_w + 1) / 2;
   for (size_t y = 0; y < (img->d_h + 1) / 2; y++) {
-    uint8_t *uv = chroma + y * CVPixelBufferGetBytesPerRowOfPlane(buf, 1);
-    for (size_t x = 0; x < (img->d_w + 1) / 2; x++) {
-      uv[2 * x] = img->planes[1][y * img->stride[1] + x];
-      uv[2 * x + 1] = img->planes[2][y * img->stride[2] + x];
+    uint8_t *uv = chroma + y * uvStride;
+    const uint8_t *u = img->planes[1] + y * img->stride[1];
+    const uint8_t *v = img->planes[2] + y * img->stride[2];
+    // Interleave I420 into NV12 without reading past a partial final vector.
+    size_t x = 0;
+    for (; x + 16 <= width; x += 16) {
+      uint8x16x2_t pair = {{vld1q_u8(u + x), vld1q_u8(v + x)}};
+      vst2q_u8(uv + 2 * x, pair);
+    }
+    for (; x < width; x++) {
+      uv[2 * x] = u[x];
+      uv[2 * x + 1] = v[x];
     }
   }
   CVPixelBufferUnlockBaseAddress(buf, 0);

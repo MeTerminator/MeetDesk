@@ -26,9 +26,24 @@ if [ ! -f lib/libzstd.a ]; then
  (cd zstd; for f in "$base"/zstd-1.5.7/lib/{common,decompress}/*.c; do "$CC" $CFLAGS -DZSTD_DISABLE_ASM -c "$f"; done; ar rcs ../lib/libzstd.a *.o)
  cp ../zstd-1.5.7/lib/zstd*.h include
 fi
-if [ ! -f lib/libvpx.a ]; then
- mkdir -p vpx
- (cd vpx; "$base/libvpx-1.15.2/configure" --target=generic-gnu --prefix="$prefix" --disable-examples --disable-tools --disable-docs --disable-unit-tests --disable-vp8-encoder --disable-vp9-encoder --disable-runtime-cpu-detect --disable-webm-io; make -j6 install)
+# The old generic-gnu archive contains only scalar VP8/VP9 kernels. Rebuild
+# existing caches once, using only the SIMD extensions guaranteed on arm64.
+if [ ! -f lib/libvpx.a ] || [ ! -f lib/.vpx-1.15.2-arm64-neon ]; then
+  (
+    src="$base/libvpx-1.15.2"
+    build=$(mktemp -d "$prefix/vpx-neon.XXXXXX")
+    trap 'rm -rf "$build"' EXIT
+    cd "$build"
+    # libvpx's Darwin target defaults to the device SDK. Use its arm64
+    # configuration and compile the intrinsics with our exact SDK and triple.
+    env -u CFLAGS -u CXXFLAGS -u LDFLAGS "$src/configure" --target=arm64-darwin-gcc \
+      --disable-neon-asm --disable-neon-dotprod --disable-neon-i8mm --disable-sve --disable-sve2 \
+      --prefix="$prefix" --disable-examples --disable-tools --disable-docs --disable-unit-tests \
+      --disable-vp8-encoder --disable-vp9-encoder --disable-runtime-cpu-detect --disable-webm-io
+    grep -q '^#define HAVE_NEON 1$' vpx_config.h
+    make -j6 CFLAGS="$CFLAGS -DNDEBUG -O3 -fPIC -I. -I$src" install
+    touch "$prefix/lib/.vpx-1.15.2-arm64-neon"
+  )
 fi
 moon="$base/../../vendor/moonlight-qt/moonlight-common-c/moonlight-common-c"
 if [ ! -f lib/libcrypto.a ]; then

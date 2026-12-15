@@ -51,7 +51,7 @@ Windows、Linux 和 macOS 主机从 1.4.2 起支持上传和下载续传。其�
 
 如果使用已带依赖的工程压缩包，完整解压后直接打开 ios/MeetDesk.xcodeproj。请保留同级隐藏目录 .build 和 assets。选 MeetDesk scheme 和 iPhone 模拟器运行，真机自行构建时在 Signing & Capabilities 中选择自己的开发团队。
 
-从源码仓库首次构建需要 Xcode、XcodeGen、protoc、Perl、make、curl 和 unzip。已在 Apple silicon、Xcode 27.2 环境验证。在仓库根目录运行以下命令。脚本下载经 SHA-256 校验的依赖、生成 Swift 协议类并交叉编译原生静态库，缓存位于 .build/ios。
+从源码仓库首次构建需要 Xcode、XcodeGen、protoc、Perl、make、curl 和 unzip。已在 Apple silicon、Xcode 27.3 环境验证。在仓库根目录运行以下命令。脚本下载经 SHA-256 校验的依赖、生成 Swift 协议类并交叉编译原生静态库，缓存位于 .build/ios。VP8 和 VP9 使用 ARM64 NEON 优化。已有旧版通用 libvpx 缓存时，重新执行 prepare.sh 会自动重建对应平台的解码库。
 
 ```sh
 bash ios/prepare.sh

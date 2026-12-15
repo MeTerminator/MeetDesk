@@ -100,6 +100,38 @@ final class Playback: XCTestCase {
     }
   }
 
+  func testVPxChromaTail() async throws {
+    // 130x98 blue frame with a red stripe on the right. The 65th chroma
+    // sample falls outside the four complete 16-sample NEON vectors.
+    let video = Video()
+    for (nine, packet) in [
+      (false, "0AcAnQEqggBiAABHCIWFiIWEiAICAuzlC/gP4A6orwH8Af1VA3KRie8ZZd6j5DywECCr5YC11V8sF/Sq+WcIJVfNZMbUVkTg/v9NDxvP8Zn//4rcf/kQvs3ER4FQl3JyIT0A"),
+      (true, "gkmDQgAIEAYWADgkHBhCAAAwYAAAZz///zUzf////+xTB////+OnUcev7n///xrD///969/////uZgc8+/GUWwqDAA=="),
+    ] {
+      var frame = Hbb_VideoFrame()
+      let data = try XCTUnwrap(Data(base64Encoded: packet))
+      if nine { frame.vp9S.frames = [.with { $0.data = data }] }
+      else { frame.vp8S.frames = [.with { $0.data = data }] }
+      let decoded = try await video.decode(frame)
+      let image = try XCTUnwrap(decoded)
+      XCTAssertEqual(image.width, 130)
+      XCTAssertEqual(image.height, 98)
+      let canvas = try XCTUnwrap(CGContext(data: nil, width: 130, height: 98,
+        bitsPerComponent: 8, bytesPerRow: 520, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+      canvas.draw(image, in: CGRect(x: 0, y: 0, width: 130, height: 98))
+      let bytes = try XCTUnwrap(canvas.data).assumingMemoryBound(to: UInt8.self)
+      for row in [0, 48, 97] {
+        let left = row * 520
+        let right = left + 129 * 4
+        XCTAssertGreaterThan(bytes[left + 2], 200)
+        XCTAssertLessThan(bytes[left], 60)
+        XCTAssertGreaterThan(bytes[right], 200)
+        XCTAssertLessThan(bytes[right + 2], 60)
+      }
+    }
+  }
+
   func testStreamBurstPreservesReferencePictures() async throws {
     // Synthetic 128x96 moving bar. One H.264 IDR followed by seven dependent P frames.
     let packets = [
