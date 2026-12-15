@@ -51,6 +51,12 @@ enum StreamColor: Int32 {
     if !notes.isEmpty { notes.append("使用标准画质") }
     return (.standard, notes.joined(separator: " · "))
   }
+  func outputDescription(requested: StreamColor, pq: Bool) -> String {
+    if self == .main10 { return pq ? "解码输出 PQ" : "" }
+    if requested == .main10 { return "已请求 Main10，实际收到 8 位码流" }
+    if requested == .high444 && self != .high444 { return "已请求 4:4:4，实际收到 4:2:0" }
+    return ""
+  }
   func description(hevc: Bool, hostHDR: Bool) -> String {
     switch self {
     case .standard: return hevc ? "HEVC" : "H.264"

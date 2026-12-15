@@ -368,13 +368,10 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
         guard let self, !self.stopped else { return }
         do {
           let start = ProcessInfo.processInfo.systemUptime
-          await self.video.setColor(color)
-          var f = Hbb_VideoFrame()
-          let part = Hbb_EncodedVideoFrame.with { $0.data = data }
-          if hevc { f.h265S.frames = [part] } else { f.h264S.frames = [part] }
-          let decoded: CGImage?
-          do { decoded = try await self.video.decode(f) } catch AnnexDecoder.DecodeError.sessionLost
-          {
+          let decoded: (image: CGImage, pq: Bool)?
+          do {
+            decoded = try await self.video.decodeStream(data, hevc: hevc, color: color)
+          } catch AnnexDecoder.DecodeError.sessionLost {
             guard !self.stopped else { return }
             if misses == 0 { mdRequestIDR() }
             decoded = nil
@@ -395,11 +392,13 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
               self.attachController()
             }
             misses = 0
+            let output = color.outputDescription(requested: negotiated.color, pq: picture.pq)
+            if s.streamOutput != output { s.streamOutput = output }
             if s.streamColor != detail { s.streamColor = detail }
             if s.activeColor != color { s.activeColor = color }
             if s.hostHDR != (color == .main10 && hdr) { s.hostHDR = color == .main10 && hdr }
             if firstFrame && s.covered { s.profile() }
-            s.display(picture)
+            s.display(picture.image)
           } else if !self.stopped {
             misses += 1
             if misses == 5 { mdRequestIDR() }

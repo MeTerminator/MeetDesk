@@ -397,6 +397,22 @@ final class Integration: XCTestCase {
 }
 
 extension Integration {
+  func testMoonlightStandardVideo() async throws {
+    let base = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios")
+    let video = Video()
+    for ext in ["h264", "hevc", "h264"] {
+      guard let bytes = try? Data(contentsOf: base.appending(path: "test." + ext)) else {
+        throw XCTSkip("未生成测试视频")
+      }
+      let result = try await video.decodeStream(bytes, hevc: ext == "hevc", color: .standard)
+      let frame = try XCTUnwrap(result)
+      XCTAssertEqual(frame.image.width, 128)
+      XCTAssertEqual(frame.image.height, 96)
+      XCTAssertFalse(frame.pq)
+    }
+  }
+
   func testVideo() async throws {
     let base = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios")

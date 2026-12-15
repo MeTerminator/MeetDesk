@@ -33,7 +33,7 @@ struct VideoMetrics {
     }
     if delivered {
       recent.append(ms)
-      if recent.count > 120 { recent.removeFirst() }
+      if recent.count > 60 { recent.removeFirst() }
     }
   }
   // Keep startup samples separate while the RustDesk decoder is still presenting.
@@ -182,8 +182,9 @@ extension Session {
     if streaming {
       if let moon { lines.append(moon.frameSummary) }
       lines.append("Sunshine 码流色彩采样 " + (activeColor == .high444 ? "4:4:4" : "4:2:0"))
-      lines.append(
-        activeColor == .main10 ? (hostHDR ? "HDR10 · 主机 HDR" : "Main10 · 主机 SDR") : "标准（SDR）")
+      let range = activeColor == .main10
+        ? activeColor.description(hevc: true, hostHDR: hostHDR) : "码流 SDR · 8 位"
+      lines.append(streamOutput.isEmpty ? range : range + " · " + streamOutput)
     }
     if metrics.path == kernel && !metrics.recent.isEmpty {
       lines.append(

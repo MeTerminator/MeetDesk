@@ -104,17 +104,10 @@ final class Playback: XCTestCase {
       XCTAssertNotNil(try decoder.decode(packet, hevc: color == .main10))
       let frame = try color.probe()
       XCTAssertEqual(CVPixelBufferGetPixelFormatType(frame), color.pixel)
-      await video.setColor(color)
-      let group = Hbb_EncodedVideoFrames.with {
-        $0.frames = [
-          .with {
-            $0.data = packet
-            $0.key = true
-          }
-        ]
-      }
-      let cg = try await video.h26x(group, color == .main10)
-      let decoded = try XCTUnwrap(cg)
+      let picture = try await video.decodeStream(packet, hevc: color == .main10, color: color)
+      let result = try XCTUnwrap(picture)
+      XCTAssertEqual(result.pq, color == .main10)
+      let decoded = result.image
       XCTAssertEqual(decoded.width, 128)
       XCTAssertEqual(decoded.height, 96)
       if color == .main10 {
@@ -197,10 +190,10 @@ extension Playback {
     XCTAssertEqual(stats.rates(at: 2.51).input, 0)
     for index in 0..<200 {
       stats.record(
-        "HEVC", stream: true, bytes: 700, start: Double(index), now: Double(index) + 0.003,
+        "HEVC", stream: true, bytes: 700, start: Double(index), now: Double(index) + (index < 140 ? 0.012 : 0.003),
         delivered: true)
     }
-    XCTAssertEqual(stats.recent.count, 120)
+    XCTAssertEqual(stats.recent.count, 60)
     XCTAssertEqual(stats.average, 3, accuracy: 0.001)
     XCTAssertEqual(stats.path, "Sunshine")
   }

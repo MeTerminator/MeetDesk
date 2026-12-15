@@ -12,7 +12,16 @@ actor Video {
   func choose(hdr: Bool, chroma: Bool, modes: Int32) -> (color: StreamColor, note: String) {
     StreamColor.select(hdr: hdr, chroma: chroma, modes: modes) { $0.supported }
   }
-  func setColor(_ color: StreamColor) { annex.color = color }
+  // Moonlight delivers a single access unit. Read transfer metadata from the
+  // same decoded buffer as the image, before conversion to extended linear RGB.
+  func decodeStream(_ data: Data, hevc: Bool, color: StreamColor) throws -> (image: CGImage, pq: Bool)? {
+    annex.color = color
+    guard let frame = try annex.decode(data, hevc: hevc), let image = picture(frame) else { return nil }
+    let pq = color == .main10
+      && CVBufferCopyAttachment(frame, kCVImageBufferTransferFunctionKey, nil) as? String
+        == kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String
+    return (image, pq)
+  }
   private let ci = CIContext()
   func h26x(_ group: Hbb_EncodedVideoFrames, _ hevc: Bool) throws -> CGImage? {
     if decoder != nil {
@@ -23,7 +32,9 @@ actor Video {
     for frame in group.frames {
       if let buf = try annex.decode(frame.data, hevc: hevc) { last = buf }
     }
-    guard let last else { return nil }
+    return last.flatMap(picture)
+  }
+  private func picture(_ last: CVPixelBuffer) -> CGImage? {
     let image = CIImage(cvPixelBuffer: last)
     if annex.color == .main10, let space = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
     {

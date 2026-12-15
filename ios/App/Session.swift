@@ -381,6 +381,7 @@ private struct DesktopInputWrites {
   var requestedHDR = false
   var activeColor = StreamColor.standard
   var streamColor = ""
+  var streamOutput = ""
   var streamNote = ""
   var hostHDR = false
   var hdr = false

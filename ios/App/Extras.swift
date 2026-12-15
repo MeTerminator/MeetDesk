@@ -467,6 +467,7 @@ extension Session {
     moon?.stop()
     moon = nil
     streamColor = ""
+    streamOutput = ""
     hostHDR = false
     streamNote = ""
     if streaming {
@@ -776,6 +777,7 @@ struct DesktopOptions: View {
   }
   @ViewBuilder var colorStatus: some View {
     if !s.streamColor.isEmpty { Text("当前串流 · " + s.streamColor).padding(.vertical, 6) }
+    if !s.streamOutput.isEmpty { Text(s.streamOutput).foregroundStyle(Color.muted).padding(.vertical, 6) }
     if !s.streamNote.isEmpty {
       Text(s.streamNote).foregroundStyle(Color.muted).padding(.vertical, 6)
     }

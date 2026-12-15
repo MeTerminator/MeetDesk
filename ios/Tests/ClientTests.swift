@@ -527,6 +527,32 @@ extension ClientTests {
     XCTAssertNil(s.pendingFrame)
   }
 
+  @MainActor func testStreamOutputFollowsDecodedFormatAndClearsOnFallback() throws {
+    let s = try padSession(.view)
+    let writer = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = writer
+    defer { s.finish(); writer.cancel() }
+    s.ready = true
+    s.streaming = true
+    s.activeColor = .main10
+    s.hostHDR = false
+    s.streamOutput = StreamColor.main10.outputDescription(requested: .main10, pq: true)
+    XCTAssertTrue(s.diagnostics(at: 0).contains("HEVC Main10 · 主机 SDR · 解码输出 PQ"))
+    s.hostHDR = true
+    s.streamOutput = StreamColor.main10.outputDescription(requested: .main10, pq: false)
+    XCTAssertTrue(s.diagnostics(at: 0).contains("HEVC Main10 · 主机 HDR"))
+    XCTAssertFalse(s.diagnostics(at: 0).contains("PQ"))
+    s.activeColor = .standard
+    s.streamOutput = StreamColor.standard.outputDescription(requested: .main10, pq: false)
+    XCTAssertTrue(s.diagnostics(at: 0).contains("码流 SDR · 8 位 · 已请求 Main10，实际收到 8 位码流"))
+    s.streamOutput = StreamColor.standard.outputDescription(requested: .high444, pq: false)
+    XCTAssertTrue(s.diagnostics(at: 0).contains("已请求 4:4:4，实际收到 4:2:0"))
+    XCTAssertTrue(StreamColor.high444.outputDescription(requested: .high444, pq: false).isEmpty)
+    s.stopStream()
+    XCTAssertTrue(s.streamOutput.isEmpty)
+    XCTAssertFalse(s.diagnostics(at: 0).contains("4:4:4"))
+  }
+
   @MainActor func testNetworkReadoutCountsGroupedFramesAndKeepsActiveKernel() async throws {
     let s = try padSession(.view)
     // Hold the active-to-zero notification until the synthetic session is closed.
