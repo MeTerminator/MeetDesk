@@ -75,6 +75,7 @@ actor WallpaperStore {
       // A queued card may now be cached or cancelled. Pass the slot on in either case.
       if pending.count < limit && !waiting.isEmpty { waiting.removeFirst().wake.resume() }
     }
+    var triedSharedVersion = false
     while true {
       guard !Task.isCancelled else { return nil }
       if let index = recent.firstIndex(where: { $0.version == key.version }) {
@@ -83,6 +84,13 @@ actor WallpaperStore {
         return entry.image
       }
       if let task = pending[key] { return await task.value }
+      // A version is a verified SHA-256 digest. Cards on the same account
+      // can share an in-flight image, but a failed device URL is not shared.
+      if !triedSharedVersion, let other = pending.first(where: { $0.key.version == key.version }) {
+        triedSharedVersion = true
+        if let image = await other.value.value { return image }
+        continue
+      }
       if pending.count < limit { break }
       await waitForDownload()
     }

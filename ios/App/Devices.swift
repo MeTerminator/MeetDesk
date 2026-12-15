@@ -21,7 +21,7 @@ struct Cover: View {
         let image = await a.wallpapers.image(
           requested,
           fetch: { [a] in
-            try await a.call("GET", "devices/" + requested.device + "/wallpaper")
+            try await a.wallpaper(requested.device)
           }), !Task.isCancelled
       else { return }
       wallpaper = (requested, UIImage(cgImage: image))
@@ -274,8 +274,7 @@ struct DeviceDetails: View {
   }
   func edit(_ deleting: Bool) async {
     do {
-      try await account.call(
-        deleting ? "DELETE" : "PUT", "devices/" + d.id, deleting ? nil : ["name": name])
+      try await account.editDevice(d.id, name: deleting ? nil : name)
       if deleting { dismiss() }
       await refresh()
     } catch { notice = error.localizedDescription }

@@ -169,7 +169,28 @@ final class Account {
   @discardableResult func call(_ method: String, _ path: String, _ body: [String: Any]? = nil)
     async throws -> Data
   {
-    var request = URLRequest(url: base.appending(path: path))
+    try await request(method, base.appending(path: path), path, body)
+  }
+
+  func deviceURL(_ id: String, wallpaper: Bool = false) throws -> URL {
+    guard !id.isEmpty, id != ".", id != ".." else { throw Failure("设备 ID 无效") }
+    let url = base.appending(path: "devices").appending(component: id)
+    return wallpaper ? url.appending(path: "wallpaper") : url
+  }
+
+  func wallpaper(_ id: String) async throws -> Data {
+    try await request("GET", deviceURL(id, wallpaper: true), "devices/\(id)/wallpaper", nil)
+  }
+
+  func editDevice(_ id: String, name: String?) async throws {
+    _ = try await request(name == nil ? "DELETE" : "PUT", deviceURL(id), "devices/\(id)",
+      name.map { ["name": $0] })
+  }
+
+  private func request(_ method: String, _ url: URL, _ path: String, _ body: [String: Any]?)
+    async throws -> Data
+  {
+    var request = URLRequest(url: url)
     request.httpMethod = method
     if let welcome {
       request.setValue("Bearer " + welcome.token, forHTTPHeaderField: "Authorization")

@@ -95,6 +95,19 @@ final class ClientTests: XCTestCase {
     XCTAssertThrowsError(try Wire.identity("other", pub, signed))
     XCTAssertThrowsError(try Wire.identity("test", pub, signed + Data([1])))
   }
+  func testDeviceRequestsKeepIdentifierInOnePathComponent() throws {
+    let account = try Account("https://localhost/desk", ca: nil)
+    for id in ["", ".", ".."] {
+      XCTAssertThrowsError(try account.deviceURL(id))
+    }
+    let endpoint = "https://localhost/desk/v1/devices/office%2Fdesk%3F%23%252F"
+    XCTAssertEqual(try account.deviceURL("office/desk?#%2F").absoluteString, endpoint)
+    XCTAssertEqual(try account.deviceURL("office/desk?#%2F", wallpaper: true).absoluteString,
+      endpoint + "/wallpaper")
+    XCTAssertEqual(try account.deviceURL("abc-123", wallpaper: true).absoluteString,
+      "https://localhost/desk/v1/devices/abc-123/wallpaper")
+  }
+
   func testInvalidEndpoint() throws {
     for s in [
       "http://localhost", "https://user@localhost", "https://localhost/?x",
@@ -5737,6 +5750,74 @@ extension ClientTests {
     let requested = await downloads.requested
     XCTAssertEqual(peak, 2)
     XCTAssertEqual(requested, Set([0, 1, 2, 4, 5, 7].map { "device-\($0)" }))
+  }
+
+  func testWallpaperCardsShareAnInflightDigestAndLeaveRoomForAnotherImage() async throws {
+    actor Requests {
+      var ids = [String]()
+      func record(_ id: String) { ids.append(id) }
+    }
+    let store = WallpaperStore()
+    let requests = Requests()
+    let (data, digest) = try wallpaper(32)
+    let (different, otherDigest) = try wallpaper(48)
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    defer { release.finish() }
+    let first = Task {
+      await store.image(.init(device: "first", version: digest)) {
+        await requests.record("first")
+        for await _ in gate { break }
+        return data
+      }
+    }
+    for _ in 0..<100 where await requests.ids.isEmpty {
+      try await Task.sleep(for: .milliseconds(5))
+    }
+    let duplicate = Task {
+      await store.image(.init(device: "second", version: digest)) {
+        await requests.record("second")
+        return data
+      }
+    }
+    let distinct = await store.image(.init(device: "third", version: otherDigest)) {
+      await requests.record("third")
+      return different
+    }
+    XCTAssertEqual(distinct?.width, 48)
+    try await Task.sleep(for: .milliseconds(50))
+    release.finish()
+    let original = await first.value
+    let copy = await duplicate.value
+    XCTAssertEqual(original?.width, 32)
+    XCTAssertTrue(original === copy)
+    let ids = await requests.ids
+    XCTAssertEqual(ids, ["first", "third"])
+  }
+
+  func testWallpaperFailureDoesNotBlockAnotherDeviceWithTheSameDigest() async throws {
+    let store = WallpaperStore()
+    let (data, digest) = try wallpaper(32)
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    defer { release.finish() }
+    let fetching = expectation(description: "first device fetch")
+    let first = Task {
+      await store.image(.init(device: "first", version: digest)) {
+        fetching.fulfill()
+        for await _ in gate { break }
+        throw URLError(.resourceUnavailable)
+      }
+    }
+    await fulfillment(of: [fetching], timeout: 2)
+    let second = Task {
+      await store.image(.init(device: "second", version: digest)) { data }
+    }
+    try await Task.sleep(for: .milliseconds(50))
+    first.cancel()
+    release.finish()
+    let failed = await first.value
+    let recovered = await second.value
+    XCTAssertNil(failed)
+    XCTAssertEqual(recovered?.width, 32)
   }
 
   func testWallpaperRetryDeduplicationAndAccountIsolation() async throws {
