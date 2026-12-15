@@ -435,9 +435,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
     let action = running == 0 ? "launch" : "resume"
     let negotiated = await video.choose(hdr: s.requestedHDR, chroma: s.chroma444, modes: modes)
     try Task.checkCancellation()
-    if !negotiated.note.isEmpty {
-      s.streamNote = [s.streamNote, negotiated.note].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
+    s.negotiationNote = negotiated.note
     let profile = negotiated.color.rawValue
     let args =
       "?appid=\(app)&mode=\(w)x\(h)x\(fps)&additionalStates=1&sops=0&rikey=\(hex)&rikeyid=\(kid)&localAudioPlayMode=1&surroundAudioInfo=196610&remoteControllersBitmap=0&gcmap=0&gcpersist=0&corever=1"

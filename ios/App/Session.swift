@@ -420,7 +420,7 @@ private struct DesktopInputWrites {
   var activeColor = StreamColor.standard
   var streamColor = ""
   var streamOutput = ""
-  var streamNote = ""
+  var negotiationNote = ""
   var hostHDR = false
   var hdr = false
   var chroma444 = false
@@ -884,6 +884,8 @@ private struct DesktopInputWrites {
   // Either a topology update or SwitchDisplay can report the new mode first.
   // A second notification for the same dimensions must keep this negotiation.
   private func desktopDisplayChanged() {
+    // A resolution change also restarts capture without leaving the display.
+    pictureTiming.cancel()
     cursor = nil
     // The host refreshes RustDesk on the active-to-zero transition.
     if !streaming {

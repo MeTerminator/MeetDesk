@@ -1650,10 +1650,10 @@ extension ClientTests {
     XCTAssertTrue(s.streaming)
     XCTAssertEqual(s.round, round)
     if !s.supportsDisplayHDR {
-      s.streamNote = "原有提示"
+      s.negotiationNote = "原有提示"
       XCTAssertTrue(s.selectColor(.hdr, enabled: true, defaults: defaults))
       XCTAssertTrue(defaults.bool(forKey: "sunshineHdr"))
-      XCTAssertTrue(s.streamNote.contains("当前显示屏不支持 HDR"))
+      XCTAssertEqual(s.streamNote, "当前显示屏不支持 HDR · 原有提示")
       XCTAssertTrue(s.selectColor(.hdr, enabled: false, defaults: defaults))
       XCTAssertEqual(s.streamNote, "原有提示")
       XCTAssertTrue(s.streaming)
@@ -1697,6 +1697,53 @@ extension ClientTests {
     XCTAssertFalse(s.streamStarting)
     s.selectKernel(true)
     XCTAssertEqual(s.round, round + 2)
+  }
+
+  @MainActor func testSameDisplayResizeCancelsOnlyPendingSwitchTiming() async throws {
+    for topology in [true, false] {
+      for resize in [true, false] {
+        let s = try padSession()
+        let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+        s.writer = gate
+        defer { s.finish(); gate.cancel() }
+        s.ready = true
+        s.peer.meetdeskEmbeddedStream = true
+        s.screen.width = 1920
+        s.screen.height = 1080
+        s.peer.displays = [s.screen]
+        s.pictureTiming.select(false, active: true, at: 1)
+        s.pictureTiming.submit(false, at: 1.25)
+        let last = s.pictureTiming.change
+        s.pictureTiming.select(true, active: false, at: 2)
+        var info = s.screen
+        if resize { info.width = 1280; info.height = 720 }
+        try await s.handle(.with {
+          if topology { $0.peerInfo.displays = [info] }
+          else {
+            $0.misc.switchDisplay.width = info.width
+            $0.misc.switchDisplay.height = info.height
+          }
+        })
+        s.pictureTiming.submit(true, at: 2.75)
+        XCTAssertEqual(s.pictureTiming.change,
+          resize ? last : "上次手动切换至 Sunshine · 首帧提交 750 ms")
+      }
+    }
+  }
+
+  @MainActor func testHDRNoticeSurvivesFallback() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.hdr = true
+    s.streaming = true
+    s.negotiationNote = "旧串流提示"
+    s.selectKernel(false)
+    XCTAssertFalse(s.streaming)
+    XCTAssertFalse(s.diagnostics(at: 0).contains("旧串流提示"))
+    let notice = "当前显示屏不支持 HDR"
+    XCTAssertEqual(s.diagnostics(at: 0).contains(notice), !s.supportsDisplayHDR)
+    s.hdr = false
+    XCTAssertFalse(s.diagnostics(at: 0).contains(notice))
   }
 
   @MainActor func testResolutionChangeResumesOnFirstSizeNotification() async throws {

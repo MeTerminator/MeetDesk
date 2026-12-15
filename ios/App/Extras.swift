@@ -303,7 +303,6 @@ extension Session {
       pausedStream = nil
       streamHDRPreference = paused.hdrPreference
       requestedHDR = paused.requestedHDR
-      updateHDRNotice()
       portRetries = 0
       streamIssue = "正在恢复 Sunshine"
       startMoonlight(paused.offer, resume: true, reusing: paused.handshake)
@@ -342,9 +341,19 @@ extension Session {
     requestStream()
   }
 
-  private func updateHDRNotice() {
-    guard hdr, !requestedHDR else { return }
-    streamNote = streamHDRPreference ? "本机解码器不支持 HDR10" : "当前显示屏不支持 HDR"
+  // Display capability still matters on RustDesk. Codec and host notes
+  // only describe the current Sunshine negotiation.
+  var streamNote: String {
+    guard hdr else { return negotiationNote }
+    let reason: String
+    if !supportsDisplayHDR {
+      reason = "当前显示屏不支持 HDR"
+    } else if streamHDRPreference && !requestedHDR && moon != nil {
+      reason = "本机解码器不支持 HDR10"
+    } else {
+      return negotiationNote
+    }
+    return negotiationNote.isEmpty ? reason : reason + " · " + negotiationNote
   }
 
   enum ColorPreference { case hdr, chroma444 }
@@ -358,13 +367,7 @@ extension Session {
       guard hdr != enabled else { return true }
       hdr = enabled
       defaults.set(enabled, forKey: "sunshineHdr")
-      if !supportsDisplayHDR && !requestedHDR {
-        let message = "当前显示屏不支持 HDR"
-        var notes = streamNote.components(separatedBy: " · ").filter { !$0.isEmpty && $0 != message }
-        if enabled { notes.insert(message, at: 0) }
-        streamNote = notes.joined(separator: " · ")
-        return true
-      }
+      if !supportsDisplayHDR && !requestedHDR { return true }
     case .chroma444:
       guard chroma444 != enabled else { return true }
       chroma444 = enabled
@@ -440,7 +443,6 @@ extension Session {
       let supported = check ? await Task.detached { StreamColor.main10.supported }.value : false
       guard !Task.isCancelled, let self, self.ready, !self.closed, self.round == id else { return }
       self.requestedHDR = supported
-      self.updateHDRNotice()
       self.sendStreamRequest()
       // The host allows 40 seconds for encoder probing and port setup.
       do { try await Task.sleep(for: .seconds(42)) } catch { return }
@@ -484,7 +486,7 @@ extension Session {
     streamColor = ""
     streamOutput = ""
     hostHDR = false
-    streamNote = ""
+    negotiationNote = ""
     if streaming {
       if status == "Sunshine" { status = "已连接" }
       streaming = false
