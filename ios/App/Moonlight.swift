@@ -337,7 +337,9 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
     guard let url = URL(string: address) else { throw Failure("串流地址无效") }
     var req = URLRequest(url: url, timeoutInterval: path.contains("?") ? 120 : 12)
     req.setValue(offer.token, forHTTPHeaderField: "X-MeetDesk-Session")
-    req.setValue("close", forHTTPHeaderField: "Connection")
+    // Reuse the pinned session only through discovery. Release it after launch/resume.
+    let discovery = path == "serverinfo" || path == "applist"
+    req.setValue(discovery ? "keep-alive" : "close", forHTTPHeaderField: "Connection")
     let (raw, response) = try await http.data(for: req)
     guard raw.count < 262144, (response as? HTTPURLResponse)?.statusCode == 200 else {
       throw Failure("串流请求失败")

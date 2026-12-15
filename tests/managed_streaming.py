@@ -83,6 +83,23 @@ def test_sunshine(executable, live_500):
                     assert status == 200 and int(desktop_id) > 0
                     assert xml.fromstring(info).findtext("meetdeskDesktopAppId") == desktop_id
                     assert xml.fromstring(info).findtext("meetdeskMinLiveKbps") == ("500" if live_500 else None)
+                    # The same TLS connection must carry discovery and the next request.
+                    # Authentication is per request, even after successful discovery.
+                    connection = http.client.HTTPSConnection(
+                        "127.0.0.1", https_port, context=context, timeout=3
+                    )
+                    try:
+                        connection.connect()
+                        original = connection.sock
+                        for path, status in [("/serverinfo", 200), ("/applist", 200), ("/resume", 401)]:
+                            headers = {"X-MeetDesk-Session": token} if status == 200 else {}
+                            connection.request("GET", path, headers=headers)
+                            assert connection.sock is original
+                            response = connection.getresponse()
+                            assert response.status == status
+                            response.read()
+                    finally:
+                        connection.close()
                     for port in (base_port, base_port + 1):
                         with socket.socket() as client:
                             client.settimeout(0.2)

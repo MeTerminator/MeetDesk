@@ -1202,6 +1202,7 @@ namespace nvhttp {
 
   /**
    * @brief Build the GameStream server-info response.
+   * @details Allow HTTP keep-alive for the next independently authorized launch or resume request.
    *
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
@@ -1285,7 +1286,6 @@ namespace nvhttp {
 
     pt::write_xml(data, tree);
     response->write(data.str());
-    response->close_connection_after_response = true;
   }
 
   nlohmann::json get_all_clients() {
@@ -1304,6 +1304,7 @@ namespace nvhttp {
 
   /**
    * @brief Build the GameStream application list response.
+   * @details Allow HTTP keep-alive for the next independently authorized launch or resume request.
    *
    * @param response HTTP response object to populate.
    * @param request HTTP request data from the client.
@@ -1318,7 +1319,6 @@ namespace nvhttp {
 
       pt::write_xml(data, tree);
       response->write(data.str());
-      response->close_connection_after_response = true;
     });
 
     auto &apps = tree.add_child("root", pt::ptree {});

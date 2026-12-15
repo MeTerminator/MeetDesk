@@ -508,7 +508,9 @@ wsctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 wsctx.load_cert_chain("host.pem", "host.key")
 # Exercise the pinned Sunshine HTTPS exchange up to, but not including, RTSP.
 class Sunshine(http.server.BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
     history = {}
+    clients = {}
 
     def log_message(self, *args):
         pass  # Launch URLs contain ephemeral encryption keys.
@@ -523,6 +525,10 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
         operation = url.path.lstrip("/")
         if operation == "serverinfo":
             self.history[token] = ["serverinfo"]
+            self.clients[token] = {self.client_address}
+            if case == "e":
+                # Older helpers drop the transport after the length-delimited reply.
+                self.close_connection = True
             current = {
                 "a": "0", "b": "17", "c": "91", "d": "unknown",
                 "e": "", "f": "0", "0": "", "1": "2147483648",
@@ -536,7 +542,9 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
                 fields += "<ServerCodecModeSupport>invalid</ServerCodecModeSupport>"
         elif operation == "trace":
             fields = "<calls>" + ",".join(self.history.pop(token, [])) + "</calls>"
+            fields += f"<connections>{len(self.clients.pop(token))}</connections>"
         else:
+            self.clients[token].add(self.client_address)
             calls = self.history.setdefault(token, [])
             if operation == "applist":
                 calls.append(operation)
@@ -552,7 +560,7 @@ class Sunshine(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
 
-sunshine = http.server.HTTPServer((addr, 43785), Sunshine)
+sunshine = http.server.ThreadingHTTPServer((addr, 43785), Sunshine)
 sunshine.socket = wsctx.wrap_socket(sunshine.socket, server_side=True)
 threading.Thread(target=sunshine.serve_forever, daemon=True).start()
 wsserver = ws_serve(echo, addr, 43784, ssl=wsctx)

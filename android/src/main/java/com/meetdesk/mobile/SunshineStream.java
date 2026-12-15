@@ -105,8 +105,7 @@ final class SunshineStream implements AutoCloseable {
     private volatile boolean closed;
     private final java.util.concurrent.atomic.AtomicReference<String> failure = new java.util.concurrent.atomic.AtomicReference<>();
     private boolean nativeOwner, connected;
-    private final SSLSocketFactory tls;
-    private final X509Certificate identity;
+    private final Handshake handshake;
 
     SunshineStream(
             DesktopSession desktop,
@@ -127,22 +126,7 @@ final class SunshineStream implements AutoCloseable {
         this.hevc = hevc;
         hdrDecoder = hevc ? desktop.hdrDecoder(width, height) : null;
         high444Decoder = desktop.trueColor ? desktop.high444Decoder(width, height) : null;
-        if (!offer.getToken().matches("[0-9A-Fa-f]{64}") || offer.getCertificate().length() > 4096)
-            throw new IOException("串流授权无效");
-        X509Certificate cert =
-                (X509Certificate)
-                        CertificateFactory.getInstance("X.509")
-                                .generateCertificate(offer.getCertificateBytes().newInput());
-        identity = cert;
-        KeyStore roots = KeyStore.getInstance(KeyStore.getDefaultType());
-        roots.load(null);
-        roots.setCertificateEntry("sunshine", cert);
-        TrustManagerFactory tm =
-                TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
-        tm.init(roots);
-        SSLContext ssl = SSLContext.getInstance("TLS");
-        ssl.init(null, tm.getTrustManagers(), null);
-        tls = ssl.getSocketFactory();
+        handshake = new Handshake(offer);
         relay = new StreamRelay(wire, offer.getId(), offer.getPort(), desktop.streamChannels,
                 desktop::transmit);
     }
@@ -153,42 +137,77 @@ final class SunshineStream implements AutoCloseable {
 
     private SunshineResponse request(String path) throws Exception {
         if (closed) throw new EOFException();
-        URL url =
-                new URL(
-                        "https://127.0.0.1:"
-                                + (offer.getPort() - 5)
-                                + "/"
-                                + path
-                                + (path.contains("?") ? "&" : "?")
-                                + "uniqueid=0123456789ABCDEF&uuid="
-                                + UUID.randomUUID());
-        HttpsURLConnection c = (HttpsURLConnection) url.openConnection(Proxy.NO_PROXY);
-        c.setSSLSocketFactory(tls);
-        // The loopback address identifies the relay. The authenticated offer identifies Sunshine.
-        c.setHostnameVerifier(
-                (host, session) -> {
-                    try {
-                        return "127.0.0.1".equals(host)
-                                && identity.equals(session.getPeerCertificates()[0]);
-                    } catch (SSLPeerUnverifiedException e) {
-                        return false;
-                    }
-                });
-        c.setInstanceFollowRedirects(false);
-        String operation = path.split("\\?", 2)[0];
-        c.setRequestProperty("Connection", "close");
-        android.util.Log.d("MeetDeskStream", operation);
-        c.setRequestProperty("X-MeetDesk-Session", offer.getToken());
-        c.setReadTimeout(operation.equals("launch") || operation.equals("resume") ? 120000 : 12000);
-        c.setConnectTimeout(4000);
-        try (InputStream in = c.getInputStream()) {
-            XmlPullParser xml = Xml.newPullParser();
-            xml.setInput(in, "UTF-8");
-            return SunshineResponse.parse(xml);
-        } catch (IOException failure) {
-            throw new IOException(operation + " · " + failure.getMessage(), failure);
-        } finally {
-            c.disconnect();
+        return handshake.request(path);
+    }
+
+    static final class Handshake {
+        private final SSLSocketFactory tls;
+        private final X509Certificate identity;
+
+        private final MeetdeskStreamOffer offer;
+        private final HostnameVerifier verifier;
+
+        Handshake(MeetdeskStreamOffer offer) throws Exception {
+            this.offer = offer;
+            if (!offer.getToken().matches("[0-9A-Fa-f]{64}") || offer.getCertificate().length() > 4096)
+                throw new IOException("串流授权无效");
+            X509Certificate cert =
+                    (X509Certificate)
+                            CertificateFactory.getInstance("X.509")
+                                    .generateCertificate(offer.getCertificateBytes().newInput());
+            identity = cert;
+            KeyStore roots = KeyStore.getInstance(KeyStore.getDefaultType());
+            roots.load(null);
+            roots.setCertificateEntry("sunshine", cert);
+            TrustManagerFactory tm =
+                    TrustManagerFactory.getInstance(TrustManagerFactory.getDefaultAlgorithm());
+            tm.init(roots);
+            SSLContext ssl = SSLContext.getInstance("TLS");
+            ssl.init(null, tm.getTrustManagers(), null);
+            tls = ssl.getSocketFactory();
+            // The loopback address identifies the relay. The authenticated offer identifies Sunshine.
+            verifier =
+                    (host, session) -> {
+                        try {
+                            return "127.0.0.1".equals(host)
+                                    && identity.equals(session.getPeerCertificates()[0]);
+                        } catch (SSLPeerUnverifiedException e) {
+                            return false;
+                        }
+                    };
+        }
+
+        SunshineResponse request(String path) throws Exception {
+            URL url =
+                    new URL(
+                            "https://127.0.0.1:"
+                                    + (offer.getPort() - 5)
+                                    + "/"
+                                    + path
+                                    + (path.contains("?") ? "&" : "?")
+                                    + "uniqueid=0123456789ABCDEF&uuid="
+                                    + UUID.randomUUID());
+            HttpsURLConnection c = (HttpsURLConnection) url.openConnection(Proxy.NO_PROXY);
+            c.setSSLSocketFactory(tls);
+            c.setHostnameVerifier(verifier);
+            c.setInstanceFollowRedirects(false);
+            String operation = path.split("\\?", 2)[0];
+            // Share only the discovery connection within this certificate-pinned handshake.
+            boolean discovery = operation.equals("serverinfo") || operation.equals("applist");
+            c.setRequestProperty("Connection", discovery ? "keep-alive" : "close");
+            android.util.Log.d("MeetDeskStream", operation);
+            c.setRequestProperty("X-MeetDesk-Session", offer.getToken());
+            c.setReadTimeout(operation.equals("launch") || operation.equals("resume") ? 120000 : 12000);
+            c.setConnectTimeout(4000);
+            try (InputStream in = c.getInputStream()) {
+                XmlPullParser xml = Xml.newPullParser();
+                xml.setInput(in, "UTF-8");
+                return SunshineResponse.parse(xml);
+            } catch (IOException failure) {
+                throw new IOException(operation + " · " + failure.getMessage(), failure);
+            } finally {
+                c.disconnect();
+            }
         }
     }
 

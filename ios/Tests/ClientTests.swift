@@ -1018,6 +1018,7 @@ extension ClientTests {
       }
       let trace = try await relay.request("trace")
       XCTAssertEqual(trace.fields["calls"], calls, key)
+      XCTAssertEqual(trace.fields["connections"], key == "e" ? "2" : "1", key)
     }
   }
 
