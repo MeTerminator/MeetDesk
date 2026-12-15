@@ -778,6 +778,11 @@ namespace platf {
       return true;
     }
 
+    // Only capture implementations that can verify the current adapter opt in.
+    virtual bool valid_for_probe() {
+      return false;
+    }
+
     virtual ~display_t() = default;
 
     // Offsets for when streaming a specific monitor. By default, they are 0.

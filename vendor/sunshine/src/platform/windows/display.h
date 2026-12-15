@@ -578,6 +578,10 @@ namespace platf::dxgi {
      */
     std::vector<DXGI_FORMAT> get_supported_capture_formats() override;
 
+    bool valid_for_probe() override {
+      return factory && factory->IsCurrent() && device && SUCCEEDED(device->GetDeviceRemovedReason());
+    }
+
     bool is_codec_supported(std::string_view name, const ::video::config_t &config) override;
 
     /**

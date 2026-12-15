@@ -3319,9 +3319,11 @@ namespace video {
   /**
    * @brief Validate encoder before it is used.
    */
-  bool validate_encoder(encoder_t &encoder, bool expect_failure) {
+  static bool validate_encoder(encoder_t &encoder, bool expect_failure, probe_capture_t<platf::display_t> &capture) {
     const auto output_name {display_device::map_output_name(config::video.output_name)};
-    std::shared_ptr<platf::display_t> disp;
+    const bool managed = std::getenv("MEETDESK_SUNSHINE_DISPLAY") != nullptr;
+    const bool hardware = managed && encoder.platform_formats->dev_type == platf::mem_type_e::dxgi;
+    auto disp = capture.take(output_name, hardware);
 
     BOOST_LOG(info) << "Trying encoder ["sv << encoder.name << ']';
     auto fg = util::fail_guard([&]() {
@@ -3339,7 +3341,7 @@ namespace video {
     config_t config_max_ref_frames {1920, 1080, 60, 6000, 1000, 1, 1, 1, 0, 0, 0, 0};
     config_t config_autoselect {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 0, 0};
 
-    if (std::getenv("MEETDESK_SUNSHINE_DISPLAY")) {
+    if (!disp && managed) {
       const auto displays = platf::display_names(encoder.platform_formats->dev_type);
       if (output_name.empty() || std::ranges::find(displays, output_name) == displays.end()) {
         BOOST_LOG(warning) << "The selected MeetDesk display is unavailable for this capture backend"sv;
@@ -3348,11 +3350,17 @@ namespace video {
     }
 
     // If the encoder isn't supported at all (not even H.264), bail early
-    reset_display(disp, encoder.platform_formats->dev_type, output_name, config_autoselect);
+    if (!disp) {
+      reset_display(disp, encoder.platform_formats->dev_type, output_name, config_autoselect);
+    }
     if (!disp) {
       return false;
     }
     if (!disp->is_codec_supported(encoder.h264.name, config_autoselect)) {
+      if (hardware) {
+        capture.output = output_name;
+        capture.unused = std::move(disp);
+      }
       fg.disable();
       BOOST_LOG(info) << "Encoder ["sv << encoder.name << "] is not supported on this GPU"sv;
       return false;
@@ -3473,6 +3481,7 @@ namespace video {
     }
 
     auto encoder_list = encoders;
+    probe_capture_t<platf::display_t> capture;
 
 #ifdef _WIN32
     // Start tracking adapter changes before probing this session's selected display.
@@ -3534,7 +3543,7 @@ namespace video {
 
         if (encoder->name == config::video.encoder) {
           // Remove the encoder from the list entirely if it fails validation
-          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+          if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, capture)) {
             pos = encoder_list.erase(pos);
             break;
           }
@@ -3563,7 +3572,7 @@ namespace video {
         auto encoder = *pos;
 
         // Remove the encoder from the list entirely if it fails validation
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, capture)) {
           pos = encoder_list.erase(pos);
           continue;
         }
@@ -3610,7 +3619,7 @@ namespace video {
         // If we've used a previous encoder and it's not this one, we expect this encoder to
         // fail to validate. It will use a slightly different order of checks to more quickly
         // eliminate failing encoders.
-        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder)) {
+        if (!validate_encoder(*encoder, previous_encoder && previous_encoder != encoder, capture)) {
           pos = encoder_list.erase(pos);
           continue;
         }

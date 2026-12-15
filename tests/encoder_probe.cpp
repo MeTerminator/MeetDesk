@@ -16,7 +16,39 @@ struct Mode {
   bool operator==(const Mode &) const = default;
 };
 
+struct Display {
+  bool current = true;
+  bool valid_for_probe() { return current; }
+};
+
 int main() {
+  // Simulate one AMD output rejecting NVENC and Quick Sync before AMF.
+  video::probe_capture_t<Display> capture;
+  int opens = 0;
+  for (int i = 0; i < 3; ++i) {
+    auto device = capture.take("DISPLAY1", true);
+    if (!device) {
+      ++opens;
+      device = std::make_shared<Display>();
+    }
+    assert(!capture.unused);
+    if (i < 2) {
+      capture.output = "DISPLAY1";
+      capture.unused = std::move(device);
+    }
+  }
+  assert(opens == 1 && !capture.unused);
+
+  // A display switch, software fallback or invalidated adapter must release
+  // the previous device before another duplication session is created.
+  for (int i = 0; i < 3; ++i) {
+    capture.unused = std::make_shared<Display>();
+    capture.unused->current = i != 2;
+    std::weak_ptr<Display> old = capture.unused;
+    auto discarded = capture.take(i == 0 ? "DISPLAY2" : "DISPLAY1", i != 1);
+    assert(!discarded && old.expired());
+  }
+
   for (bool reuse : {false, true}) {
     Encoder e;
     std::vector<Mode> calls;

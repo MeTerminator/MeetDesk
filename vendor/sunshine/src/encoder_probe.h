@@ -1,6 +1,26 @@
 #pragma once
 
+#include <memory>
+#include <string>
+#include <utility>
+
 namespace video {
+  // Lives for one encoder search. Only a vendor mismatch before an encode
+  // attempt leaves a pristine SDR capture for the next hardware candidate.
+  template<class Display>
+  struct probe_capture_t {
+    std::string output;
+    std::shared_ptr<Display> unused;
+
+    std::shared_ptr<Display> take(const std::string &name, bool compatible) {
+      auto candidate = std::move(unused);
+      if (candidate && compatible && name == output && candidate->valid_for_probe()) {
+        return candidate;
+      }
+      return {};
+    }
+  };
+
   // Called once per candidate, after a successful SDR test on its selected display.
   // Reuse only the capture device, never an encoder session or its test result.
   template<class Encoder, class Probe>

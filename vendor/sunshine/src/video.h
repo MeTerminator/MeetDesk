@@ -740,15 +740,6 @@ namespace video {
   );
 
   /**
-   * @brief Validate encoder before it is used.
-   *
-   * @param encoder Encoder configuration or encoder instance.
-   * @param expect_failure Expect failure.
-   * @return True when encoder validation matches `expect_failure`.
-   */
-  bool validate_encoder(encoder_t &encoder, bool expect_failure);
-
-  /**
    * @brief Probe encoders and select the preferred encoder.
    * This is called once at startup and each time a stream is launched to
    * ensure the best encoder is selected. Encoder availability can change
