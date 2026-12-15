@@ -1,6 +1,7 @@
 package com.meetdesk.mobile;
 
 import android.app.Instrumentation;
+import android.content.res.Configuration;
 import android.graphics.ImageFormat;
 import android.media.Image;
 import android.media.ImageReader;
@@ -8,7 +9,10 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.Surface;
+import android.view.View;
 
 import hbb.MessageOuterClass.Message;
 import hbb.MessageOuterClass.PeerInfo;
@@ -23,12 +27,15 @@ import java.util.function.BooleanSupplier;
 /** Test-only package with a private output surface and no account or device permissions. */
 public final class KernelSwitch extends Instrumentation implements DesktopSession.Listener {
     private int port;
+    private boolean control;
+    private DesktopViewport viewport;
     private final AtomicReference<Throwable> error = new AtomicReference<>();
     private final AtomicInteger pictures = new AtomicInteger();
     private DesktopSession session;
 
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
+        control = "1".equals(args.getString("pointer"));
         port = Integer.parseInt(args.getString("port"));
         start();
     }
@@ -59,8 +66,42 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         }
     }
 
+    private void createCanvas() {
+        Configuration config = new Configuration();
+        config.orientation = Configuration.ORIENTATION_PORTRAIT;
+        viewport = new DesktopViewport(getTargetContext().createConfigurationContext(config));
+        viewport.video.getLayoutParams().width = 640;
+        viewport.video.getLayoutParams().height = 360;
+        viewport.measure(View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY));
+        viewport.layout(0, 0, 640, 1280);
+        DesktopPointer pointer = new DesktopPointer(session, viewport);
+        pointer.attach(viewport.video, ignored -> {});
+        pointer.trackpad(true);
+    }
+
+    private void stroke(boolean upper) {
+        MotionEvent.PointerProperties finger = new MotionEvent.PointerProperties();
+        finger.id = 0;
+        finger.toolType = MotionEvent.TOOL_TYPE_FINGER;
+        MotionEvent.PointerCoords point = new MotionEvent.PointerCoords();
+        point.y = upper ? 100 : 1180;
+        long down = SystemClock.uptimeMillis();
+        for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}) {
+            point.x = upper == (action == MotionEvent.ACTION_DOWN) ? 240 : 400;
+            MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
+                    new MotionEvent.PointerProperties[] {finger}, new MotionEvent.PointerCoords[] {point},
+                    0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
+            try {
+                viewport.dispatchTouchEvent(event);
+            } finally {
+                event.recycle();
+            }
+        }
+    }
+
     private String exercise(Wire wire, Surface surface) throws Exception {
-        session = new DesktopSession(null, "fixture", "view", null, this);
+        session = new DesktopSession(null, "fixture", control ? "control" : "view", null, this);
         field("wire").set(session, wire);
         field("videoSurface").set(session, surface);
         field("width").setInt(session, 1280);
@@ -83,6 +124,12 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         reader.start();
         try {
             waitFor(() -> pictures.get() > 0 && timing.summary().contains("RustDesk"));
+            if (control) {
+                runOnMainSync(this::createCanvas);
+                if (viewport.video.getTop() != 460 || viewport.video.getBottom() != 820)
+                    throw new AssertionError("missing portrait letterbox");
+            }
+            int moves = 0;
             SunshineStream.Handshake handshake = null;
             StringBuilder results = new StringBuilder();
             for (int i = 1; i <= 4; i++) {
@@ -110,6 +157,13 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                         waitFor(() -> pictures.get() > first);
                     } else if (session.sunshine != null || !report.contains("vp9")) {
                         throw new AssertionError(report);
+                    }
+                    if (control) {
+                        for (boolean upper : new boolean[] {true, false}) {
+                            runOnMainSync(() -> stroke(upper));
+                            String receipt = "控制连接往返延迟 " + (++moves) + " ms";
+                            waitFor(() -> session.diagnostics().contains(receipt));
+                        }
                     }
                     results.append("Switch ").append(i).append(" ").append(kernel)
                             .append(" submitted ").append(submitted).append(" ms, observed ")

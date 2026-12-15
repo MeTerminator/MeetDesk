@@ -68,6 +68,7 @@ def instrument(work):
     port = int(adb("reverse", "tcp:0", f"tcp:{remote}"))
     try:
         output = adb("shell", "am", "instrument", "-w", "-e", "port", str(port),
+                     "-e", "pointer", "1" if (work / "fixture.json.pointer").exists() else "0",
                      PACKAGE + "/com.meetdesk.mobile.KernelSwitch")
         if "INSTRUMENTATION_RESULT: PASS=" not in output or output.count("Switch ") != 8:
             raise RuntimeError(output)

@@ -29,7 +29,7 @@ def read_frame(conn):
     size = int.from_bytes(first + (take(extra) if extra else b""), "little") >> 2
     if not 0 < size <= 65536:
         raise ValueError("invalid control length")
-    return m.Message.FromString(take(size)).misc
+    return m.Message.FromString(take(size))
 
 
 def run(conn, port, token, cert, picture):
@@ -37,6 +37,8 @@ def run(conn, port, token, cert, picture):
     conn.settimeout(8)
     channels = {}
     transitions = []
+    check_pointer = os.getenv("MEETDESK_TEST_POINTER") == "1"
+    moves = 0
     received = set()
     forwarded = set()
     offered = False
@@ -70,7 +72,7 @@ def run(conn, port, token, cert, picture):
         udp.connect((LOCAL, port + offset))
         channels[-offset] = udp
     send(picture)
-    while len(transitions) < 8:
+    while len(transitions) < 8 or (check_pointer and moves < 16):
         by_socket = {s: i for i, s in channels.items()}
         ready, _, _ = select.select([conn, *by_socket], [], [], 15)
         if not ready:
@@ -112,7 +114,20 @@ def run(conn, port, token, cert, picture):
                     if not data:
                         close(channel)
                 continue
-            misc = read_frame(conn)
+            message = read_frame(conn)
+            if message.HasField("mouse_event"):
+                event = message.mouse_event
+                # Two 160-point strokes on a 640-wide picture. The upper bar
+                # moves right from center, the lower bar returns to center.
+                expected = 959 if moves % 2 == 0 else 640
+                if (not check_pointer or len(transitions) != moves // 2 + 1
+                        or event.mask or event.modifiers or (event.x, event.y) != (expected, 360)):
+                    raise RuntimeError(f"Unexpected pointer after {len(transitions)} switches: {event}")
+                moves += 1
+                # A unique delay probe acts as a receipt on the control channel.
+                send(m.Message(test_delay=m.TestDelay(last_delay=moves)))
+                continue
+            misc = message.misc
             if misc.HasField("meetdesk_embedded_request"):
                 if offered or misc.meetdesk_embedded_request.id != 1:
                     raise RuntimeError("warm resume requested another offer")
@@ -177,6 +192,8 @@ def run(conn, port, token, cert, picture):
                         channels[channel].shutdown(socket.SHUT_WR)
                     elif kind == 3:
                         close(channel)
+    if check_pointer:
+        print(f"Verified {moves} portrait letterbox moves across {len(transitions)} switches", file=sys.stderr)
     # Keep the control connection alive until the client verifies the final picture.
     while conn.recv(4096):
         pass
@@ -193,6 +210,8 @@ if __name__ == "__main__":
         listener.bind((LOCAL, 0))
         listener.listen(1)
         listener.settimeout(12)
+        if os.getenv("MEETDESK_TEST_POINTER") == "1":
+            Path("fixture.json.pointer").touch()
         Path("offer.tmp").write_text(str(listener.getsockname()[1]))
         Path("offer.tmp").replace("fixture.json")
         with listener.accept()[0] as conn:

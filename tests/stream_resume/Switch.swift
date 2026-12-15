@@ -8,9 +8,10 @@ extension Integration {
       try await Task.sleep(for: .milliseconds(20))
     }
     let port = try JSONDecoder().decode(UInt16.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+    let control = FileManager.default.fileExists(atPath: path + ".pointer")
     let s = Session(try Account("https://localhost", ca: nil),
       Device(id: "fixture", name: "pattern", platform: "macOS", arch: "arm64", online: true,
-        sharing: true), .view, false)
+        sharing: true), control ? .control : .view, false)
     defer { s.finish() }
     s.preferStream = false
     s.ready = true
@@ -41,6 +42,17 @@ extension Integration {
     try await waitFor { s.image != nil }
     s.wire.connected()
     XCTAssertTrue(s.pictureTiming.first?.contains("RustDesk") == true)
+    let canvas = RemoteInput.Surface()
+    if control {
+      canvas.bounds = CGRect(x: 0, y: 0, width: 640, height: 1280)
+      let image = try XCTUnwrap(s.image)
+      canvas.picture = Viewport.fit(CGSize(width: image.width, height: image.height), in: canvas.bounds.size)
+      XCTAssertEqual(canvas.rect, CGRect(x: 0, y: 460, width: 640, height: 360))
+      canvas.s = s
+      canvas.trackpad = true
+      s.surface = canvas
+    }
+    var moves: UInt32 = 0
     var handshake: SunshineHandshake?
     var results = [String]()
     for i in 0..<4 {
@@ -70,6 +82,18 @@ extension Integration {
           XCTAssertEqual(s.metrics.codec, "VP9")
           XCTAssertTrue(s.pausedStream?.handshake === handshake)
           XCTAssertNil(s.moon)
+        }
+        if control {
+          for (from, to) in [(CGPoint(x: 240, y: 100), CGPoint(x: 400, y: 100)),
+            (CGPoint(x: 400, y: 1180), CGPoint(x: 240, y: 1180))]
+          {
+            XCTAssertFalse(canvas.rect.contains(from) || canvas.rect.contains(to))
+            canvas.begin(from)
+            canvas.stroke(to)
+            canvas.finishStroke(to)
+            moves += 1
+            try await waitFor { s.delay == moves }
+          }
         }
         results.append("Switch \(i + 1) \(kernel) submitted \(ms) ms, observed \(elapsed) ms")
       }
