@@ -93,6 +93,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
   private let sequence = OSAllocatedUnfairLock(initialState: StreamSequence())
   var frameSummary: String { sequence.withLock { $0 }.summary }
   private var monitor: Task<Void, Never>?
+  private var pictures: UInt64 = 0
   let video = Video()
   var slots = ControllerSlots<ObjectIdentifier>()
   var pads = [Int: GCExtendedGamepad]()
@@ -142,8 +143,8 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
       var watchdog = StreamWatchdog()
       while !Task.isCancelled {
         guard let self, !self.stopped, self.owner?.moon === self else { return }
-        let count = self.sequence.withLock { $0.received }
-        switch watchdog.check(received: count, now: ProcessInfo.processInfo.systemUptime) {
+        // Packets can keep arriving while the decoder stops producing images.
+        switch watchdog.check(decoded: self.pictures, now: ProcessInfo.processInfo.systemUptime) {
         case .wait: break
         case .keyFrame: mdRequestIDR()
         case .fallback:
@@ -454,6 +455,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
             if s.activeColor != color { s.activeColor = color }
             if s.hostHDR != (color == .main10 && hdr) { s.hostHDR = color == .main10 && hdr }
             if firstFrame && s.covered { s.profile() }
+            self.pictures += 1
             s.display(image)
           case nil:
             misses += 1

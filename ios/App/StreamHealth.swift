@@ -65,12 +65,13 @@ struct StreamWatchdog {
   private var since: TimeInterval = 0
   private var requested = false
 
-  mutating func check(received: UInt64, now: TimeInterval) -> Action {
-    if observed != received {
-      observed = received
+  mutating func check(decoded: UInt64, now: TimeInterval) -> Action {
+    if observed != decoded {
+      observed = decoded
       since = now
       requested = false
-    } else if now - since >= 6 {
+    } else if now - since >= (decoded == 0 && !requested ? 2 : 6) {
+      // Request the first picture before the five-second warm resume expires.
       if requested { return .fallback }
       requested = true
       since = now

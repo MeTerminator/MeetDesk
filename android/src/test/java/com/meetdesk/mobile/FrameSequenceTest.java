@@ -1,9 +1,36 @@
 package com.meetdesk.mobile;
 
 import static org.junit.Assert.assertEquals;
+import static com.meetdesk.mobile.SunshineStream.VideoWatchdog.Action.FALLBACK;
+import static com.meetdesk.mobile.SunshineStream.VideoWatchdog.Action.KEY_FRAME;
+import static com.meetdesk.mobile.SunshineStream.VideoWatchdog.Action.WAIT;
 import org.junit.Test;
 
 public class FrameSequenceTest {
+    @Test
+    public void requestsFirstPictureBeforeWarmResumeExpires() {
+        SunshineStream.VideoWatchdog watch = new SunshineStream.VideoWatchdog();
+        assertEquals(WAIT, watch.check(0, 0));
+        assertEquals(WAIT, watch.check(0, 1999));
+        assertEquals(KEY_FRAME, watch.check(0, 2000));
+        assertEquals(WAIT, watch.check(0, 7999));
+        assertEquals(FALLBACK, watch.check(0, 8000));
+    }
+
+    @Test
+    public void newDecoderOutputClearsThePreviousRecoveryDeadline() {
+        SunshineStream.VideoWatchdog watch = new SunshineStream.VideoWatchdog();
+        assertEquals(WAIT, watch.check(0, 10));
+        assertEquals(KEY_FRAME, watch.check(0, 2010));
+        assertEquals(WAIT, watch.check(2, 8010));
+        assertEquals(WAIT, watch.check(2, 14009));
+        assertEquals(KEY_FRAME, watch.check(2, 14010));
+        assertEquals(WAIT, watch.check(3, 20010));
+        assertEquals(KEY_FRAME, watch.check(3, 26010));
+        assertEquals(WAIT, watch.check(3, 32009));
+        assertEquals(FALLBACK, watch.check(3, 32010));
+    }
+
     @Test
     public void ignoresInitialOffsetDuplicatesAndLateFramesAcrossWrap() {
         SunshineStream.FrameSequence sequence = new SunshineStream.FrameSequence();

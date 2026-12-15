@@ -14,6 +14,7 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 
 import javax.net.ssl.*;
 
@@ -57,8 +58,6 @@ final class SunshineStream implements AutoCloseable {
             last = number;
             received++;
         }
-
-        synchronized long receivedCount() { return received; }
 
         synchronized String summary() {
             String counts = "本次串流 · 收到 " + received + " 帧 · 解码前帧号缺口 " + missing + " 帧";
@@ -287,7 +286,13 @@ final class SunshineStream implements AutoCloseable {
                         connected = true;
                     }
                     if (supportsGamepad()) desktop.gamepadsReady(this);
-                    end.await();
+                    // The UI statistics timer starts only after the first decoder input.
+                    // Monitor from native connection success, even with no RustDesk video.
+                    VideoWatchdog watchdog = new VideoWatchdog();
+                    watchdog.check(pictures, android.os.SystemClock.elapsedRealtime());
+                    while (!end.await(2, TimeUnit.SECONDS)) {
+                        checkVideoProgress(watchdog, android.os.SystemClock.elapsedRealtime());
+                    }
                 } finally {
                     synchronized (this) {
                         nativeOwner = false;
@@ -314,21 +319,46 @@ final class SunshineStream implements AutoCloseable {
         return !closed && desktop.streamFrame(this, data, pts, key, hevc, w, h);
     }
 
-    private long lastObservedFrame, lastProgressMs, recoveryRequestMs;
+    // A stream has one decoder output thread at a time. It is joined before replacement.
+    private volatile long pictures;
 
-    synchronized void checkVideoProgress(long now) {
-        if (!connected || closed) return;
-        long count = frames.receivedCount();
-        if (count != lastObservedFrame || lastProgressMs == 0) {
-            lastObservedFrame = count;
-            lastProgressMs = now;
-            recoveryRequestMs = 0;
-        } else if (recoveryRequestMs == 0 && now - lastProgressMs >= 6000) {
-            requestIdrNative();
-            recoveryRequestMs = now;
-        } else if (recoveryRequestMs != 0 && now - recoveryRequestMs >= 6000) {
-            failure.compareAndSet(null, "Sunshine 视频中断，请求关键帧后仍未恢复");
-            close();
+    void pictureDecoded() {
+        pictures++;
+    }
+
+    static final class VideoWatchdog {
+        enum Action { WAIT, KEY_FRAME, FALLBACK }
+
+        private long observed = -1, since;
+        private boolean requested;
+
+        Action check(long decoded, long now) {
+            if (observed != decoded) {
+                observed = decoded;
+                since = now;
+                requested = false;
+            } else if (now - since >= (decoded == 0 && !requested ? 2000 : 6000)) {
+                if (requested) return Action.FALLBACK;
+                requested = true;
+                since = now;
+                return Action.KEY_FRAME;
+            }
+            return Action.WAIT;
+        }
+    }
+
+    private synchronized void checkVideoProgress(VideoWatchdog watchdog, long now) {
+        if (!connected || closed || end.getCount() == 0) return;
+        switch (watchdog.check(pictures, now)) {
+            case KEY_FRAME:
+                requestIdrNative();
+                break;
+            case FALLBACK:
+                failure.compareAndSet(null, "Sunshine 视频中断，请求关键帧后仍未恢复");
+                close();
+                break;
+            case WAIT:
+                break;
         }
     }
 
