@@ -22,6 +22,27 @@ struct Display {
 };
 
 int main() {
+  using namespace std::chrono_literals;
+  const auto now = video::startup_probe_t::clock::now();
+  video::startup_probe_t probe;
+  probe.output = "1";
+  assert(!probe.consume("1", now));
+  probe.completed = now;
+  probe.output = "1";
+  assert(!probe.consume("1", now - 1ms));
+  assert(!probe.consume("1", now));
+  probe.output = "1";
+  assert(probe.consume("1", now + 4999ms));
+  assert(!probe.consume("1", now + 4999ms));
+  probe.output = "1";
+  assert(!probe.consume("1", now + 5s));
+  probe.output = "1";
+  assert(!probe.consume("2", now));
+  assert(!probe.consume("1", now));
+  probe.output = "1";
+  probe.changed.store(true);
+  assert(!probe.consume("1", now));
+
   // Simulate one AMD output rejecting NVENC and Quick Sync before AMF.
   video::probe_capture_t<Display> capture;
   int opens = 0;

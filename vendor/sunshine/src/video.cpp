@@ -16,6 +16,10 @@
 // lib includes
 #include <boost/pointer_cast.hpp>
 
+#if defined(__APPLE__) && defined(__arm64__)
+  #include <CoreGraphics/CGDisplayConfiguration.h>
+#endif
+
 extern "C" {
 #include <libavutil/imgutils.h>
 #include <libavutil/mastering_display_metadata.h>
@@ -3477,6 +3481,12 @@ namespace video {
     return true;
   }
 
+#if defined(__APPLE__) && defined(__arm64__)
+  static void invalidate_startup_probe(CGDirectDisplayID, CGDisplayChangeSummaryFlags, void *context) {
+    static_cast<startup_probe_t *>(context)->changed.store(true);
+  }
+#endif
+
   int probe_encoders() {
     if (!allow_encoder_probing()) {
       // Error already logged
@@ -3490,6 +3500,30 @@ namespace video {
     // Start tracking adapter changes before probing this session's selected display.
     if (!chosen_encoder && std::getenv("MEETDESK_SUNSHINE_DISPLAY")) {
       platf::needs_encoder_reenumeration();
+    }
+#endif
+
+#if defined(__APPLE__) && defined(__arm64__)
+    // Apple silicon uses the same VideoToolbox encoder across outputs. Avoid
+    // repeating its startup tests on /launch, but always open a fresh capture.
+    static std::mutex probe_mutex;
+    std::lock_guard probe_guard(probe_mutex);
+    static startup_probe_t startup;
+    static bool first = true;
+    const bool watch_startup = std::exchange(first, false) && std::getenv("MEETDESK_SUNSHINE_DISPLAY") &&
+                               !config::video.output_name.empty() &&
+                               CGDisplayRegisterReconfigurationCallback(invalidate_startup_probe, &startup) == kCGErrorSuccess;
+    if (watch_startup) {
+      startup.output = config::video.output_name;
+    } else if (!startup.output.empty()) {
+      CGDisplayRemoveReconfigurationCallback(invalidate_startup_probe, &startup);
+      std::lock_guard guard(managed_display_mutex);
+      const bool fresh = startup.consume(config::video.output_name, startup_probe_t::clock::now());
+      if (fresh && managed_display_name.empty() && chosen_encoder == &videotoolbox &&
+          !(chosen_encoder->flags & ALWAYS_REPROBE)) {
+        BOOST_LOG(debug) << "Reusing startup VideoToolbox capabilities"sv;
+        return 0;
+      }
     }
 #endif
 
@@ -3724,6 +3758,11 @@ namespace video {
       BOOST_LOG(debug) << "ENCODER STATUS ACTIVE_AV1_MODE: "sv << active_av1_mode;
     }
 
+#if defined(__APPLE__) && defined(__arm64__)
+    if (watch_startup) {
+      startup.completed = startup_probe_t::clock::now();
+    }
+#endif
     return 0;
   }
 

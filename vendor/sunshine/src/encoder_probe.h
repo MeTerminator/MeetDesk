@@ -1,10 +1,27 @@
 #pragma once
 
+#include <atomic>
+#include <chrono>
 #include <memory>
 #include <string>
 #include <utility>
 
 namespace video {
+  // Only the first launch may consume a successful managed startup probe.
+  // A display callback can invalidate it even while codecs are being tested.
+  struct startup_probe_t {
+    using clock = std::chrono::steady_clock;
+    std::atomic<bool> changed {false};
+    std::string output;
+    clock::time_point completed {};
+
+    bool consume(const std::string &current, clock::time_point now) {
+      auto previous = std::exchange(output, {});
+      return !previous.empty() && previous == current && !changed.load() &&
+             completed != clock::time_point {} && now >= completed && now - completed < std::chrono::seconds(5);
+    }
+  };
+
   // Lives for one encoder search. Only a vendor mismatch before an encode
   // attempt leaves a pristine SDR capture for the next hardware candidate.
   template<class Display>
