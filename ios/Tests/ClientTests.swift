@@ -2444,6 +2444,29 @@ extension ClientTests {
     }
   }
 
+  func testNativeTouchAfterStreamSwitchRequiresFreshGesture() throws {
+    var contacts = NativeContacts<Int>()
+    XCTAssertTrue(contacts.acceptsDown(continuing: false))
+    let first = try XCTUnwrap(contacts.id(for: 1, kind: 1))
+    XCTAssertTrue(contacts.acceptsDown(continuing: true))
+    let second = try XCTUnwrap(contacts.id(for: 2, kind: 1))
+    XCTAssertNotEqual(first, second)
+    XCTAssertNil(contacts.id(for: 2, kind: 1))
+    XCTAssertEqual(contacts.id(for: 1, kind: 4), first)
+    XCTAssertNil(contacts.id(for: 1, kind: 3))
+    XCTAssertEqual(contacts.id(for: 2, kind: 3), second)
+    XCTAssertTrue(contacts.cancel())
+    XCTAssertFalse(contacts.cancel())
+    XCTAssertFalse(contacts.acceptsDown(continuing: true))
+    XCTAssertNil(contacts.id(for: 2, kind: 3))
+    XCTAssertNil(contacts.id(for: 2, kind: 2))
+    XCTAssertTrue(contacts.acceptsDown(continuing: false))
+    let resumed = try XCTUnwrap(contacts.id(for: 2, kind: 1))
+    XCTAssertNotEqual(resumed, second)
+    XCTAssertEqual(contacts.id(for: 2, kind: 2), resumed)
+    XCTAssertTrue(contacts.isEmpty)
+  }
+
   @MainActor func testNativeTouchIgnoresBarsAndInterruptsTextInsidePicture() throws {
     let s = try padSession()
     defer { s.finish() }

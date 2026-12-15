@@ -1,6 +1,35 @@
 import GameController
 import SwiftUI
 
+// UIKit can keep delivering a gesture after the Sunshine connection changes.
+// Track only contacts whose down event belongs to the current stream.
+struct NativeContacts<Finger: Hashable> {
+  private var active = [Finger: UInt32]()
+  private var serial: UInt32 = 0
+  var isEmpty: Bool { active.isEmpty }
+
+  func acceptsDown(continuing: Bool) -> Bool { !continuing || !active.isEmpty }
+
+  mutating func id(for finger: Finger, kind: UInt8) -> UInt32? {
+    switch kind {
+    case 1:
+      guard active[finger] == nil else { return nil }
+      serial &+= 1
+      active[finger] = serial
+      return serial
+    case 2, 4: return active.removeValue(forKey: finger)
+    case 3: return active[finger]
+    default: return nil
+    }
+  }
+
+  mutating func cancel() -> Bool {
+    guard !active.isEmpty else { return false }
+    active.removeAll()
+    return true
+  }
+}
+
 struct RemoteInput: UIViewRepresentable {
   let session: Session
   let trackpad: Bool
@@ -76,8 +105,7 @@ struct RemoteInput: UIViewRepresentable {
       return max(.zero, now.duration(to: lastActivity + Self.toolbarTimeout))
     }
     var last = CGPoint(x: 0.5, y: 0.5)
-    var contacts = [UITouch: UInt32]()
-    var serial: UInt32 = 0
+    private var contacts = NativeContacts<UITouch>()
     private var keyboard = HardwareKeyboard()
     private var pointerFlags = [Hbb_ControlKey]()
     private var mouseModifiers: [Hbb_ControlKey] {
@@ -525,10 +553,20 @@ struct RemoteInput: UIViewRepresentable {
       return true
     }
     // Native multitouch applies to the screen. Keep UIKit mouse events on the pointer channel.
-    func gestureTouches(_ touches: Set<UITouch>, kind: UInt8) -> Set<UITouch> {
+    func gestureTouches(_ touches: Set<UITouch>, kind: UInt8, event: UIEvent? = nil) -> Set<UITouch> {
       guard multitouch && !watch else { return touches }
       let pointers = touches.filter { $0.type == .indirectPointer }
-      if kind == 1 && touches.count > pointers.count && exitInterruptedTablet() { return pointers }
+      if kind == 1 && touches.count > pointers.count {
+        // Check the whole batch once so simultaneous fingers can start together.
+        // A mouse held on this same view is independent of native touches.
+        let continuing = event?.touches(for: self)?.contains {
+          !touches.contains($0) && $0.type != .indirectPointer && $0.phase != .ended
+            && $0.phase != .cancelled
+        } ?? !contacts.isEmpty
+        guard contacts.acceptsDown(continuing: continuing) else { return pointers }
+        if !continuing { cancelNativeContacts() }
+        if exitInterruptedTablet() { return pointers }
+      }
       touch(touches.subtracting(pointers), kind)
       return pointers
     }
@@ -540,24 +578,20 @@ struct RemoteInput: UIViewRepresentable {
     func touch(_ set: Set<UITouch>, _ kind: UInt8) {
       guard multitouch, s?.acceptsInput == true, s?.supportsNativeTouch == true else { return }
       for t in set {
-        if kind == 1 {
-          guard beginContact(t.location(in: self)) else { continue }
-          serial &+= 1
-          contacts[t] = serial
-        }
-        guard let id = contacts[t] else { continue }
-        let p = normalize(t.location(in: self))
+        let location = t.location(in: self)
+        if kind == 1 && !beginContact(location) { continue }
+        guard let id = contacts.id(for: t, kind: kind) else { continue }
+        let p = normalize(location)
         mdTouch(
           kind, id, Float(p.x), Float(p.y),
           t.maximumPossibleForce > 0 ? Float(t.force / t.maximumPossibleForce) : 0.5)
-        if kind == 2 || kind == 4 { contacts.removeValue(forKey: t) }
       }
     }
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
       main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
       defer { main.pointerFlags = [] }
       main.interaction?()
-      let touches = gestureTouches(touches, kind: 1)
+      let touches = gestureTouches(touches, kind: 1, event: event)
       guard !touches.isEmpty else { return }
       let fresh = fingers.isEmpty
       if fresh && touches.count > 1 { claimTrackpad() }
@@ -653,8 +687,7 @@ struct RemoteInput: UIViewRepresentable {
       })
     }
     func cancelNativeContacts() {
-      if !contacts.isEmpty, s?.streaming == true { mdTouch(7, 0, 0, 0, 0) }
-      contacts.removeAll()
+      if contacts.cancel(), s?.streaming == true { mdTouch(7, 0, 0, 0, 0) }
     }
     @objc func releaseAll() {
       stopCapture()
