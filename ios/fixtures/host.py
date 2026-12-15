@@ -196,6 +196,9 @@ def relay(read, send):
                 peer_info=m.PeerInfo(
                     platform="Windows" if windows else "Android",
                     meetdesk_start_menu_supported=windows,
+                    resolutions=m.SupportedResolutions(
+                        resolutions=[m.Resolution(width=16*n, height=12*n) for n in range(20, 7, -1)]
+                    ) if windows else None,
                     platform_additions='{"meetdesk_download_offsets":true}',
                     features=m.Features(port_forward_mux=True), displays=[m.DisplayInfo(width=128, height=96)]
                 )

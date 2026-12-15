@@ -841,7 +841,9 @@ extension ClientTests {
       s.requestStream()
       let round = s.round
       let old = s.video
-      s.changeResolution(.with { $0.width = 1280; $0.height = 720 })
+      let size = Hbb_Resolution.with { $0.width = 1280; $0.height = 720 }
+      s.peer.resolutions.resolutions = [size]
+      XCTAssertTrue(s.changeResolution(size, on: 0))
       try await s.handle(.with { $0.peerInfo.displays = [s.screen, s.screen] })
       XCTAssertNotNil(s.resolutionTimeout)
       XCTAssertEqual(s.round, round)
@@ -899,17 +901,13 @@ extension ClientTests {
     s.selectKernel(true)
     s.screen.width = 1920
     s.screen.height = 1080
-    s.changeResolution(
-      .with {
-        $0.width = 1920
-        $0.height = 1080
-      })
+    s.peer.displays = [s.screen]
+    let current = Hbb_Resolution.with { $0.width = 1920; $0.height = 1080 }
+    let target = Hbb_Resolution.with { $0.width = 1280; $0.height = 720 }
+    s.peer.resolutions.resolutions = [current, target]
+    XCTAssertTrue(s.changeResolution(current, on: 0))
     XCTAssertNil(s.resolutionTimeout)
-    s.changeResolution(
-      .with {
-        $0.width = 1280
-        $0.height = 720
-      })
+    XCTAssertTrue(s.changeResolution(target, on: 0))
     XCTAssertNotNil(s.resolutionTimeout)
     XCTAssertNil(s.streamPreparation)
     s.finish()

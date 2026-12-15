@@ -1106,6 +1106,50 @@ final class Layout: XCTestCase {
     XCTAssertEqual(child.tunnel.bound, 0)
   }
 
+  @MainActor func testDesktopChoiceScrollsToCurrentResolutionAndQuality() async throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    let session = Session(
+      try Account("https://localhost", ca: nil),
+      Device(id: "x", name: "x", platform: "windows", arch: "x64", online: true, sharing: true),
+      .control, false)
+    defer { session.finish(); window.isHidden = true }
+    session.ready = true
+    session.screen.width = 1920
+    session.screen.height = 1080
+    session.peer.displays = [session.screen]
+    session.preset = try XCTUnwrap(Preset.all.last)
+    let menu = DesktopOptions(s: session, root: "分辨率", toggleRelay: {}, close: {})
+    XCTAssertEqual(menu.pageTitle, "分辨率")
+    session.peer.resolutions.resolutions = (1...12).map { n in
+      .with { $0.width = Int32(n * 128); $0.height = Int32(n * 72) }
+    }
+    XCTAssertEqual(menu.pageTitle, "分辨率 · 当前 1920 × 1080")
+    session.peer.resolutions.resolutions.append(.with { $0.width = 1920; $0.height = 1080 })
+    XCTAssertEqual(menu.pageTitle, "分辨率")
+    func content(_ page: String) -> some View {
+      DesktopOptions(s: session, root: page, toggleRelay: {}, close: {})
+        .frame(width: 640, height: 300)
+    }
+    func list(_ view: UIView) -> UIScrollView? {
+      if let scroll = view as? UIScrollView, scroll.contentSize.height > 450 { return scroll }
+      return view.subviews.lazy.compactMap { list($0) }.first
+    }
+    let controller = UIHostingController(rootView: content("显示"))
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    for page in ["分辨率", "画质与帧率"] {
+      try await Task.sleep(for: .milliseconds(200))
+      controller.rootView = content(page)
+      try await Task.sleep(for: .milliseconds(350))
+      let scroll = try XCTUnwrap(list(window))
+      XCTAssertEqual(scroll.bounds.maxY, scroll.contentSize.height, accuracy: 1, page)
+      controller.rootView = content("显示")
+      try await Task.sleep(for: .milliseconds(250))
+      XCTAssertEqual(try XCTUnwrap(list(window)).bounds.minY, 0, accuracy: 1, page)
+    }
+  }
+
   @MainActor func testQualityDialogRevealsCurrentChoiceInCompactHeight() async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)

@@ -386,9 +386,18 @@ extension Session {
     streamIssue = reason.isEmpty ? "Sunshine 未连接" : reason
     post(.with { $0.misc.refreshVideo = true })
   }
-  func changeResolution(_ size: Hbb_Resolution) {
-    guard mode == .control, ready, !closed, index >= 0 else { return }
-    if preferStream && (screen.width != size.width || screen.height != size.height) {
+  var currentResolutionIndex: Int? {
+    peer.resolutions.resolutions.firstIndex { $0.width == screen.width && $0.height == screen.height }
+  }
+
+  func changeResolution(_ size: Hbb_Resolution, on display: Int) -> Bool {
+    guard mode == .control, ready, !closed, !commandOnly, pendingDisplay == nil,
+      display == index, peer.displays.indices.contains(index),
+      (1...16384).contains(size.width), (1...16384).contains(size.height),
+      peer.resolutions.resolutions.contains(size)
+    else { return false }
+    if screen.width == size.width && screen.height == size.height { return true }
+    if preferStream {
       stopStream()
       resolutionTimeout = Task { [weak self] in
         do { try await Task.sleep(for: .seconds(5)) } catch { return }
@@ -401,6 +410,7 @@ extension Session {
         $0.misc.changeDisplayResolution.display = Int32(index)
         $0.misc.changeDisplayResolution.resolution = size
       })
+    return true
   }
   private func requestStreamOffer() {
     stopStream()
@@ -525,6 +535,8 @@ struct DesktopOptions: View {
       let kernel = s.streaming ? "Sunshine" : "RustDesk"
       let detail = !s.streamIssue.isEmpty ? s.streamIssue : s.streamStartRequirement
       return detail.isEmpty ? kernel : kernel + " · " + detail
+    case "分辨率" where !s.peer.resolutions.resolutions.isEmpty && s.currentResolutionIndex == nil:
+      return "分辨率 · 当前 \(s.screen.width) × \(s.screen.height)"
     case "HDR": return "Sunshine 动态范围"
     default: return page
     }
@@ -542,12 +554,12 @@ struct DesktopOptions: View {
       HStack(spacing: 14) {
         if let active {
           Image(systemName: active ? "largecircle.fill.circle" : "circle").foregroundStyle(
-            active ? Color.accentMD : Color.muted)
+            active ? Color.accentMD : Color.muted).accessibilityHidden(true)
         }
         Text(title).multilineTextAlignment(.leading)
         Spacer()
       }.frame(minHeight: 48).contentShape(Rectangle())
-    }
+    }.accessibilityAddTraits(active == true ? .isSelected : [])
   }
   func back() {
     if page == "输入自定义码率" {
@@ -589,7 +601,7 @@ struct DesktopOptions: View {
         row(s.profileTitle(p), p.id == s.preset.id) {
           s.selectPreset(p)
           close()
-        }
+        }.id(p.id)
       }
     case "显示屏":
       if s.peer.displays.isEmpty { Text("暂无可用显示屏") }
@@ -662,15 +674,21 @@ struct DesktopOptions: View {
         }.disabled(!s.streaming || !s.peer.meetdeskEmbeddedStream)
       }
     case "分辨率":
-      if s.peer.resolutions.resolutions.isEmpty {
+      let modes = s.peer.resolutions.resolutions
+      let display = s.index
+      let current = s.currentResolutionIndex
+      if modes.isEmpty {
         Text("当前 \(s.screen.width) × \(s.screen.height)，主机没有报告可切换的分辨率")
       }
-      ForEach(s.peer.resolutions.resolutions.indices, id: \.self) { i in
-        let r = s.peer.resolutions.resolutions[i]
-        row("\(r.width) × \(r.height)", r.width == s.screen.width && r.height == s.screen.height) {
-          s.changeResolution(r)
+      ForEach(modes.indices, id: \.self) { i in
+        let r = modes[i]
+        row("\(r.width) × \(r.height)", current == i) {
+          guard s.changeResolution(r, on: display) else {
+            notice = "显示器列表已更新，请重新选择"
+            return
+          }
           close()
-        }
+        }.id(i)
       }
     case "虚拟显示屏":
       if s.hostControls.virtual {
@@ -853,12 +871,21 @@ struct DesktopOptions: View {
           if picker {
             WindowsAppList(menu: s.menu, action: .launch { s.requestApps($0) })
           } else {
-            ScrollView {
-              VStack(alignment: .leading, spacing: page == "外设" ? 4 : 0) {
-                contents
-                if !notice.isEmpty { Text(notice).font(.footnote) }
-              }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(maxHeight: .infinity)
+            ScrollViewReader { reader in
+              ScrollView {
+                VStack(alignment: .leading, spacing: page == "外设" ? 4 : 0) {
+                  contents
+                  if !notice.isEmpty { Text(notice).font(.footnote) }
+                }.frame(maxWidth: .infinity, alignment: .leading)
+              }.frame(maxHeight: .infinity)
+                .onAppear {
+                  if page == "分辨率", let index = s.currentResolutionIndex {
+                    reader.scrollTo(index)
+                  } else if page == "画质与帧率" {
+                    reader.scrollTo(s.preset.id)
+                  }
+                }
+            }.id(page)
           }
           if !compactPicker { footer }
         }.padding(.horizontal, 22).tile(4).padding(compactPicker ? 4 : 16)

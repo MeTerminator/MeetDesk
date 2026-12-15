@@ -615,7 +615,18 @@ import os
     s.streaming = true
     let target = Hbb_Resolution.with { $0.width = 1280; $0.height = 720 }
     try await withLoopback(s) { _, receive in
-      s.changeResolution(target)
+      s.peer.displays = [s.screen, s.screen]
+      let current = Hbb_Resolution.with { $0.width = 1920; $0.height = 1080 }
+      s.peer.resolutions.resolutions = [current]
+      XCTAssertTrue(s.changeResolution(current, on: 0))
+      XCTAssertFalse(s.changeResolution(target, on: 0))
+      s.peer.resolutions.resolutions.append(target)
+      XCTAssertFalse(s.changeResolution(target, on: 1))
+      s.pendingDisplay = 1
+      XCTAssertFalse(s.changeResolution(target, on: 0))
+      s.pendingDisplay = nil
+      XCTAssertTrue(s.streaming)
+      XCTAssertTrue(s.changeResolution(target, on: 0))
       try await receive(.with { $0.misc.meetdeskEmbeddedActive = 0 })
       try await receive(.with { $0.misc.changeDisplayResolution.resolution = target })
       try await s.handle(.with {

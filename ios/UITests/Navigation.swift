@@ -197,6 +197,26 @@ final class Navigation: XCTestCase {
           desktop.frame.width > desktop.frame.height
         }, object: desktop)
         XCTAssertEqual(XCTWaiter.wait(for: [wide], timeout: 5), .completed)
+        tap("操作")
+        tap("会话设置")
+        let display = app.buttons.matching(NSPredicate(format: "label == '显示'")).firstMatch
+        XCTAssertTrue(display.waitForExistence(timeout: 5))
+        display.tap()
+        tap("分辨率")
+        let currentSize = app.buttons["128 × 96"]
+        XCTAssertTrue(currentSize.waitForExistence(timeout: 5))
+        XCTAssertTrue(currentSize.isHittable)
+        XCTAssertTrue(currentSize.isSelected)
+        snap("resolution-current")
+        tap("返回")
+        XCTAssertTrue(app.buttons["画质与帧率"].isHittable)
+        tap("画质与帧率")
+        let quality = app.buttons.matching(NSPredicate(format: "label BEGINSWITH '高清 · 60 FPS'")).firstMatch
+        XCTAssertTrue(quality.waitForExistence(timeout: 5))
+        XCTAssertTrue(quality.isHittable)
+        XCTAssertTrue(quality.isSelected)
+        quality.tap()
+        XCTAssertTrue(pointer.waitForExistence(timeout: 5))
         XCUIDevice.shared.orientation = .portrait
         let tall = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
           desktop.frame.width < desktop.frame.height
