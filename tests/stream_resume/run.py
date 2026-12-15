@@ -7,6 +7,7 @@ Add --switch after running ios/test.sh to test the mobile kernel selector
 and loopback relay with an actual VP9 fallback frame and a Sunshine encoder.
 Both --switch and android.py accept these environment variables:
 MEETDESK_TEST_POINTER=1 checks portrait bars, native touch and controller packets.
+MEETDESK_TEST_STALL=1 or 2 withholds video until the first or second IDR request.
 MEETDESK_DEFER_RTSP_FIN=1 holds RTSP closes until control traffic starts.
 MEETDESK_SPLIT_RTSP=1 fragments replies across relay messages.
 MEETDESK_TRACE_RELAY=1 logs per-channel times without logging payloads.

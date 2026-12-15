@@ -63,17 +63,20 @@ struct StreamWatchdog {
   enum Action { case wait, keyFrame, fallback }
   private var observed: UInt64?
   private var since: TimeInterval = 0
-  private var requested = false
+  private var requests = 0
 
   mutating func check(decoded: UInt64, now: TimeInterval) -> Action {
     if observed != decoded {
       observed = decoded
       since = now
-      requested = false
-    } else if now - since >= (decoded == 0 && !requested ? 2 : 6) {
-      // Request the first picture before the five-second warm resume expires.
-      if requested { return .fallback }
-      requested = true
+      requests = 0
+    } else {
+      // Leave the original fallback window intact. During playback a second
+      // request can recover if the first keyframe was lost in the same outage.
+      let delay: TimeInterval = requests == 0 ? 2 : decoded > 0 && requests == 1 ? 4 : 6
+      guard now - since >= delay else { return .wait }
+      if requests >= (decoded == 0 ? 1 : 2) { return .fallback }
+      requests += 1
       since = now
       return .keyFrame
     }

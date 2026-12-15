@@ -28,7 +28,7 @@ import java.util.function.BooleanSupplier;
 /** Test-only package with a private output surface and no account or device permissions. */
 public final class KernelSwitch extends Instrumentation implements DesktopSession.Listener {
     private int port;
-    private boolean control, changeCodec;
+    private boolean control, changeCodec, stall;
     private DesktopViewport viewport;
     private final AtomicReference<Throwable> error = new AtomicReference<>();
     private final AtomicInteger pictures = new AtomicInteger();
@@ -37,6 +37,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         control = "1".equals(args.getString("pointer"));
+        stall = "1".equals(args.getString("stall"));
         changeCodec = "1".equals(args.getString("changeCodec"));
         port = Integer.parseInt(args.getString("port"));
         start();
@@ -201,6 +202,8 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                             String padAck = "控制连接往返延迟 " + (200 + i) + " ms";
                             waitFor(() -> session.diagnostics().contains(padAck));
                         }
+                        if (stall && i == 1)
+                            waitFor(() -> session.diagnostics().contains("控制连接往返延迟 301 ms"));
                         int first = pictures.get();
                         waitFor(() -> pictures.get() > first);
                     } else if (session.sunshine != null || !report.contains("vp9")

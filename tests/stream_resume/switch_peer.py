@@ -39,6 +39,9 @@ def run(conn, port, token, cert, picture):
     channels = {}
     transitions = []
     check_pointer = os.getenv("MEETDESK_TEST_POINTER") == "1"
+    recover_after = int(os.getenv("MEETDESK_TEST_STALL", "0"))
+    requests = 0
+    stall = None
     moves = 0
     waiting_touch = False
     waiting_pad = 0
@@ -76,6 +79,19 @@ def run(conn, port, token, cert, picture):
         channels[-offset] = udp
     send(picture)
     while len(transitions) < 8 or (check_pointer and moves < 16):
+        if stall is not None:
+            elapsed = time.monotonic() - stall
+            if Path("host.log").read_bytes().count(b"type [IDX_REQUEST_IDR_FRAME]") > previous_idrs:
+                previous_idrs += 1
+                requests += 1
+                print(f"Host received IDR request {requests} after {elapsed:.3f}s", file=sys.stderr)
+                if not 1.5 <= elapsed - 4 * (requests - 1) <= 3.8:
+                    raise RuntimeError("Unexpected video recovery timing")
+                if requests == recover_after:
+                    stall = None
+                    send(m.Message(test_delay=m.TestDelay(last_delay=301)))
+            elif elapsed > 8.5:
+                raise TimeoutError("Missing recovery IDR request")
         if waiting_pad:
             step = (len(transitions) + 1) // 2
             rows = re.findall(rb"TEST_PAD ([-0-9 ]+)\n", Path("host.log").read_bytes())
@@ -131,6 +147,8 @@ def run(conn, port, token, cert, picture):
                     if "rtsp" not in stages:
                         continue
                     if channel == -9:
+                        if stall is not None:
+                            continue
                         mark("video")
                     forwarded.add(-channel)
                     forward(4, 0, -channel, data)
@@ -188,6 +206,9 @@ def run(conn, port, token, cert, picture):
                     stages.clear()
                     rtsp.clear()
                 else:
+                    if recover_after and len(transitions) == 1:
+                        previous_idrs = Path("host.log").read_bytes().count(b"type [IDX_REQUEST_IDR_FRAME]")
+                        stall = time.monotonic()
                     waiting_touch = check_pointer
                     start = stages["https"]
                     print("Relay", len(transitions) // 2 + 1,
@@ -252,6 +273,8 @@ if __name__ == "__main__":
         listener.settimeout(12)
         if os.getenv("MEETDESK_TEST_POINTER") == "1":
             Path("fixture.json.pointer").touch()
+        if os.getenv("MEETDESK_TEST_STALL") in ("1", "2"):
+            Path("fixture.json.stall").touch()
         Path("offer.tmp").write_text(str(listener.getsockname()[1]))
         Path("offer.tmp").replace("fixture.json")
         with listener.accept()[0] as conn:

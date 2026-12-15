@@ -317,7 +317,7 @@ final class SunshineStream implements AutoCloseable {
                     // Monitor from native connection success, even with no RustDesk video.
                     VideoWatchdog watchdog = new VideoWatchdog();
                     watchdog.check(pictures, android.os.SystemClock.elapsedRealtime());
-                    while (!end.await(2, TimeUnit.SECONDS)) {
+                    while (!end.await(1, TimeUnit.SECONDS)) {
                         checkVideoProgress(watchdog, android.os.SystemClock.elapsedRealtime());
                     }
                     // Resume RustDesk before waiting for the native transport to drain.
@@ -368,16 +368,20 @@ final class SunshineStream implements AutoCloseable {
         enum Action { WAIT, KEY_FRAME, FALLBACK }
 
         private long observed = -1, since;
-        private boolean requested;
+        private int requests;
 
         Action check(long decoded, long now) {
             if (observed != decoded) {
                 observed = decoded;
                 since = now;
-                requested = false;
-            } else if (now - since >= (decoded == 0 && !requested ? 2000 : 6000)) {
-                if (requested) return Action.FALLBACK;
-                requested = true;
+                requests = 0;
+            } else {
+                // Retry once during playback in case the first keyframe was also lost.
+                // Preserve the 8 s startup and 12 s playback fallback windows.
+                long delay = requests == 0 ? 2000 : decoded > 0 && requests == 1 ? 4000 : 6000;
+                if (now - since < delay) return Action.WAIT;
+                if (requests >= (decoded == 0 ? 1 : 2)) return Action.FALLBACK;
+                requests++;
                 since = now;
                 return Action.KEY_FRAME;
             }

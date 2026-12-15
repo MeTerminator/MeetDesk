@@ -6115,6 +6115,8 @@ extension ClientTests {
     XCTAssertEqual(watch.check(decoded: 0, now: 2), .keyFrame)
     XCTAssertEqual(watch.check(decoded: 0, now: 7), .wait)
     XCTAssertEqual(watch.check(decoded: 2, now: 8), .wait)
+    XCTAssertEqual(watch.check(decoded: 2, now: 9.99), .wait)
+    XCTAssertEqual(watch.check(decoded: 2, now: 10), .keyFrame)
     XCTAssertEqual(watch.check(decoded: 2, now: 13.99), .wait)
     XCTAssertEqual(watch.check(decoded: 2, now: 14), .keyFrame)
     XCTAssertEqual(watch.check(decoded: 2, now: 19.99), .wait)

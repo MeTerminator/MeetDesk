@@ -70,6 +70,7 @@ def instrument(work):
     try:
         output = adb("shell", "am", "instrument", "-w", "-e", "port", str(port),
                      "-e", "pointer", "1" if (work / "fixture.json.pointer").exists() else "0",
+                     "-e", "stall", "1" if (work / "fixture.json.stall").exists() else "0",
                      "-e", "changeCodec", os.getenv("MEETDESK_TEST_CODEC_CHANGE", "0"),
                      PACKAGE + "/com.meetdesk.mobile.KernelSwitch")
         if "INSTRUMENTATION_RESULT: PASS=" not in output or output.count("Switch ") != 8:

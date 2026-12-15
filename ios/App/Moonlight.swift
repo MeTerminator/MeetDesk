@@ -188,7 +188,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
           self.fail("Sunshine 视频中断，请求关键帧后仍未恢复")
           return
         }
-        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+        do { try await Task.sleep(for: .seconds(1)) } catch { return }
       }
     }
   }

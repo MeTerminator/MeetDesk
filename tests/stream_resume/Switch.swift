@@ -112,6 +112,9 @@ extension Integration {
             s.updateControllers([])
             try await waitFor { s.delay == UInt32(201 + i) }
           }
+          if i == 0 && FileManager.default.fileExists(atPath: path + ".stall") {
+            try await waitFor { s.delay == 301 }
+          }
           let first = s.image
           try await waitFor { s.image !== first }
         } else {

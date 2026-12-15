@@ -23,9 +23,12 @@ public class FrameSequenceTest {
         assertEquals(WAIT, watch.check(0, 10));
         assertEquals(KEY_FRAME, watch.check(0, 2010));
         assertEquals(WAIT, watch.check(2, 8010));
+        assertEquals(WAIT, watch.check(2, 10009));
+        assertEquals(KEY_FRAME, watch.check(2, 10010));
         assertEquals(WAIT, watch.check(2, 14009));
         assertEquals(KEY_FRAME, watch.check(2, 14010));
         assertEquals(WAIT, watch.check(3, 20010));
+        assertEquals(KEY_FRAME, watch.check(3, 22010));
         assertEquals(KEY_FRAME, watch.check(3, 26010));
         assertEquals(WAIT, watch.check(3, 32009));
         assertEquals(FALLBACK, watch.check(3, 32010));
