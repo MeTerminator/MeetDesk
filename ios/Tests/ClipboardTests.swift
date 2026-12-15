@@ -606,6 +606,32 @@ import os
     }
   }
 
+  func testTopologyResizeSendsFreshOfferRequestBeforeTimeout() async throws {
+    let s = try makeSession(TestBoard())
+    s.peer.meetdeskEmbeddedStream = true
+    s.screen.width = 1920
+    s.screen.height = 1080
+    s.round = 3
+    s.streaming = true
+    let target = Hbb_Resolution.with { $0.width = 1280; $0.height = 720 }
+    try await withLoopback(s) { _, receive in
+      s.changeResolution(target)
+      try await receive(.with { $0.misc.meetdeskEmbeddedActive = 0 })
+      try await receive(.with { $0.misc.changeDisplayResolution.resolution = target })
+      try await s.handle(.with {
+        $0.peerInfo.displays = [.with { $0.width = target.width; $0.height = target.height }]
+      })
+      try await receive(.with { $0.misc.refreshVideo = true })
+      try await receive(.with { $0.misc.option = s.options() })
+      try await receive(.with {
+        $0.misc.meetdeskEmbeddedRequest.id = 4
+        $0.misc.meetdeskEmbeddedRequest.batchVideo = true
+        $0.misc.meetdeskEmbeddedRequest.gamepad = s.requestedGamepad
+        $0.misc.meetdeskEmbeddedRequest.touchscreen = true
+      })
+    }
+  }
+
   func testSwitchDropsQueuedSunshineSetupButKeepsActivationOrder() async throws {
     for mode in [Mode.control, .view] {
       let s = try makeSession(TestBoard(), mode: mode)

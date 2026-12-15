@@ -698,6 +698,19 @@ private struct DesktopInputWrites {
     metrics = VideoMetrics()
   }
 
+  // Either a topology update or SwitchDisplay can report the new mode first.
+  // A second notification for the same dimensions must keep this negotiation.
+  private func desktopDisplayChanged() {
+    cursor = nil
+    // The host refreshes RustDesk on the active-to-zero transition.
+    if !streaming {
+      resetDesktopDecoder()
+      post(.with { $0.misc.refreshVideo = true })
+    }
+    requestStream()
+    if displayFPS <= 60 { surface?.refresh.stop() }
+  }
+
   private func fallBackToSoftware() {
     software = true
     status = "已切换软件解码"
@@ -1049,15 +1062,7 @@ private struct DesktopInputWrites {
           screen.width = d.width
           screen.height = d.height
           screen.cursorEmbedded = d.cursorEmbedded
-          if changed {
-            cursor = nil
-            // Switching off the embedded stream resumes and refreshes RustDesk on the host.
-            if !streaming {
-              resetDesktopDecoder()
-              post(.with { $0.misc.refreshVideo = true })
-            }
-            requestStream()
-          }
+          if changed { desktopDisplayChanged() }
           configure()
         default: break
         }
@@ -1070,11 +1075,12 @@ private struct DesktopInputWrites {
           try validateDesktopSize(next.width, next.height)
           let resized = screen.width != next.width || screen.height != next.height
           screen = next
-          if resized && !streaming {
-            resetDesktopDecoder()
-            post(.with { $0.misc.refreshVideo = true })
+          if resized {
+            desktopDisplayChanged()
+            configure()
+          } else if videoPlan != previous {
+            updateVideo(previous)
           }
-          if resized || videoPlan != previous { updateVideo(previous) }
         }
       case .clipboard(let c) where canSyncClipboard: clipSync.receive(c)
       case .multiClipboards(let clips) where canSyncClipboard:

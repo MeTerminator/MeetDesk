@@ -826,6 +826,47 @@ extension ClientTests {
     XCTAssertEqual(s.round, round + 2)
   }
 
+  @MainActor func testResolutionChangeResumesOnFirstSizeNotification() async throws {
+    for topologyFirst in [true, false] {
+      let s = try padSession()
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      s.writer = gate
+      defer { s.finish(); gate.cancel() }
+      s.ready = true
+      s.peer.meetdeskEmbeddedStream = true
+      s.screen.width = 1920
+      s.screen.height = 1080
+      s.peer.displays = [s.screen]
+      s.cursor = CGPoint(x: 0.25, y: 0.5)
+      s.requestStream()
+      let round = s.round
+      let old = s.video
+      s.changeResolution(.with { $0.width = 1280; $0.height = 720 })
+      try await s.handle(.with { $0.peerInfo.displays = [s.screen, s.screen] })
+      XCTAssertNotNil(s.resolutionTimeout)
+      XCTAssertEqual(s.round, round)
+      XCTAssertFalse(s.streamStarting)
+      let topology = Hbb_Message.with {
+        $0.peerInfo.displays = [.with { $0.width = 1280; $0.height = 720 }]
+      }
+      let switched = Hbb_Message.with {
+        $0.misc.switchDisplay.width = 1280
+        $0.misc.switchDisplay.height = 720
+      }
+      try await s.handle(topologyFirst ? topology : switched)
+      XCTAssertNil(s.resolutionTimeout)
+      XCTAssertTrue(s.streamStarting)
+      XCTAssertEqual(s.round, round + 1)
+      XCTAssertNil(s.cursor)
+      XCTAssertFalse(old === s.video)
+      let resumed = s.video
+      try await s.handle(topologyFirst ? switched : topology)
+      XCTAssertTrue(resumed === s.video)
+      XCTAssertEqual(s.round, round + 1)
+      XCTAssertTrue(s.streamStarting)
+    }
+  }
+
   @MainActor func testStreamOfferRetryAndStaleReply() throws {
     let a = try Account("https://127.0.0.1", ca: nil)
     let d = Device(
