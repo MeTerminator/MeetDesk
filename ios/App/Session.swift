@@ -679,6 +679,15 @@ private struct DesktopInputWrites {
       }
     } catch is CancellationError { finish() } catch { finish(error.localizedDescription) }
   }
+  private var desktopCodec: Hbb_SupportedDecoding.PreferCodec {
+    if software { return .vp9 }
+    // The Linux Wayland host enables its software AVC encoder only on an explicit
+    // H.264 request. Prefer HEVC there once the host advertises an encoder.
+    let platform = peer.platform.isEmpty ? device.platform : peer.platform
+    if platform.lowercased() == "linux" && !peer.encoding.h265 { return .h264 }
+    return .h265
+  }
+
   func options() -> Hbb_OptionMessage {
     .with {
       if commandOnly {
@@ -703,7 +712,7 @@ private struct DesktopInputWrites {
         $0.abilityVp9 = 1
         $0.abilityH264 = software ? 0 : 1
         $0.abilityH265 = software ? 0 : 1
-        $0.prefer = software ? .vp9 : .h264
+        $0.prefer = desktopCodec
       }
     }
   }
@@ -964,6 +973,7 @@ private struct DesktopInputWrites {
         throw Failure(reply.error.isEmpty ? "主机拒绝连接" : reply.error)
       }
       watchdog?.cancel()
+      let loginCodec = desktopCodec
       peer = info
       hostControls = HostControls(info.platformAdditions)
       index = Int(info.currentDisplay)
@@ -1013,7 +1023,9 @@ private struct DesktopInputWrites {
             }
           }
         }
-        if followDisplay || budget > 0 || fps != preset.id { configure() }
+        if followDisplay || budget > 0 || fps != preset.id || desktopCodec != loginCodec {
+          configure()
+        }
         requestStream()
       case .files: files.start(self)
       case .terminal: terminal.start(self)
@@ -1146,6 +1158,13 @@ private struct DesktopInputWrites {
           case .blkOnFailed, .blkOffFailed:
             hostControls.error = "被控端未能更改本地输入状态"
           default: break
+          }
+        case .supportedEncoding(let encoding):
+          let previous = desktopCodec
+          peer.encoding = encoding
+          if desktopCodec != previous {
+            let decoding = options().supportedDecoding
+            post(.with { $0.misc.option.supportedDecoding = decoding })
           }
         case .audioFormat(let f): audio.configure(f)
         case .switchDisplay(let d):

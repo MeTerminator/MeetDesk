@@ -770,6 +770,32 @@ extension ClientTests {
     XCTAssertEqual(s.screen.width, 1920)
   }
 
+  @MainActor func testDesktopCodecPreference() async throws {
+    for mode in [Mode.control, .view] {
+      let s = try padSession(mode)
+      defer { s.finish() }
+      let auto = s.options().supportedDecoding
+      XCTAssertEqual(auto.prefer, .h265)
+      XCTAssertEqual(auto.abilityH265, 1)
+      XCTAssertEqual(auto.abilityH264, 1)
+      s.peer.platform = "Linux"
+      XCTAssertEqual(s.options().supportedDecoding.prefer, .h264)
+      s.ready = true
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      try await s.handle(.with { $0.misc.supportedEncoding.h265 = true })
+      XCTAssertEqual(s.options().supportedDecoding.prefer, .h265)
+      try await s.handle(.with { $0.misc.supportedEncoding.h265 = false })
+      XCTAssertEqual(s.options().supportedDecoding.prefer, .h264)
+      s.preferSoftware = true
+      let software = s.options().supportedDecoding
+      XCTAssertEqual(software.prefer, .vp9)
+      XCTAssertEqual(software.abilityH264, 0)
+      XCTAssertEqual(software.abilityH265, 0)
+    }
+  }
+
   @MainActor func testSoftwareFallbackIgnoresLateHardwareFramesAndRecoversVP9() async throws {
     let s = try padSession()
     let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }

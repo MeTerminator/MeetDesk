@@ -214,7 +214,15 @@ def relay(read, send):
     )
     if mode in ["control", "view"]:
         frame = m.VideoFrame()
-        frame.vp8s.frames.add(data=open("test.ivf", "rb").read()[44:], key=True)
+        # The control peer offers both codecs. The viewing peer only has AVC.
+        caps = req.option.supported_decoding
+        if mode == "control" and caps.ability_h265 and caps.prefer == m.SupportedDecoding.H265:
+            frame.h265s.frames.add(data=open("test.hevc", "rb").read(), key=True)
+        elif caps.ability_h264:
+            frame.h264s.frames.add(data=open("test.h264", "rb").read(), key=True)
+        else:
+            frame.vp8s.frames.add(data=open("test.ivf", "rb").read()[44:], key=True)
+        print("VIDEO", mode, caps.prefer, frame.WhichOneof("union"), flush=True)
         put(m.Message(video_frame=frame))
     # Synthetic files announce six bytes but initially deliver only three.
     revision = time.time_ns()

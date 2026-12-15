@@ -279,6 +279,7 @@ final class Integration: XCTestCase {
       switch mode {
       case .control, .view:
         try await wait { s.image != nil }
+        XCTAssertEqual(s.metrics.codec, mode == .control ? "HEVC" : "H.264")
         XCTAssertEqual(s.image?.width, 128)
         s.post(
           .with {
@@ -626,18 +627,20 @@ extension Integration {
       path: "../../.build/ios")
     let video = Video()
     var frames = [Hbb_VideoFrame]()
-    for ext in ["h264", "hevc", "vp9"] {
+    for ext in ["h264", "hevc", "vp9", "ivf"] {
       guard let bytes = try? Data(contentsOf: base.appending(path: "test." + ext)) else {
         throw XCTSkip("未生成测试视频")
       }
       var f = Hbb_VideoFrame()
       var packet = Hbb_EncodedVideoFrame()
-      packet.data = ext == "vp9" ? Data(bytes.dropFirst(44)) : bytes
+      packet.data = (ext == "vp9" || ext == "ivf") ? Data(bytes.dropFirst(44)) : bytes
       packet.key = true
       if ext == "h264" {
         f.h264S.frames = [packet]
       } else if ext == "hevc" {
         f.h265S.frames = [packet]
+      } else if ext == "ivf" {
+        f.vp8S.frames = [packet]
       } else {
         f.vp9S.frames = [packet]
       }
@@ -654,7 +657,7 @@ extension Integration {
       $0.h264S.frames = [.with { $0.data = Data([0, 0, 0, 1]) + idr }]
     }
     for _ in 0..<4 {
-      for i in [0, 1, 0, 2] {
+      for i in [0, 1, 0, 2, 3] {
         let image = try await video.decode(frames[i])
         XCTAssertEqual(image?.width, 128)
         XCTAssertEqual(image?.height, 96)
