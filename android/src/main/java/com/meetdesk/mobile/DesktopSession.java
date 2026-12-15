@@ -1425,9 +1425,7 @@ final class DesktopSession implements AutoCloseable {
 
     private void render(MediaCodec codec, SunshineStream source) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
-        long lastPtsUs = -1, presentationNs = 0, sourceDeadlineNs = 0;
-        // Keep a short playout margin so frames delivered together can use separate vsyncs.
-        long marginNs = control ? 24_000_000L : 32_000_000L;
+        FramePacing pacing = new FramePacing(control);
         try {
             while (!stopOutput && !isClosed()) {
                 int fps = source == null ? rustDeskFps() : targetFps();
@@ -1455,37 +1453,8 @@ final class DesktopSession implements AutoCloseable {
                 }
                 if (index < 0) continue;
                 long now = System.nanoTime();
-                long stepUs = info.presentationTimeUs - lastPtsUs;
-                if (lastPtsUs < 0 || stepUs <= 0 || stepUs > 250_000) {
-                    // After an idle desktop changes, present the response to input immediately.
-                    // Consecutive frames still use the cadence and jitter correction below.
-                    boolean resumedControl = control && lastPtsUs >= 0 && stepUs > 250_000;
-                    sourceDeadlineNs = presentationNs = resumedControl ? now : now + marginNs;
-                } else {
-                    sourceDeadlineNs += stepUs * 1000;
-                    // Absorb capture jitter around the requested cadence. Follow larger
-                    // source gaps and reset the clock after a transport stall.
-                    long periodNs = 1_000_000_000L / fps;
-                    long next = presentationNs + periodNs;
-                    long phaseError = sourceDeadlineNs - next;
-                    presentationNs = Math.abs(phaseError) < periodNs
-                            ? next + phaseError / 8 : sourceDeadlineNs;
-                    if (presentationNs < now || presentationNs > now + 90_000_000L) {
-                        sourceDeadlineNs = presentationNs = now + marginNs;
-                    } else if (control && lanDirect && source != null && stepUs * 1000 <= 2 * periodNs) {
-                        // After a late frame the playout clock can stay ahead. Preserve
-                        // 1.75 frame periods for jitter and ease back without a jump.
-                        long leadBudgetNs = periodNs + 3 * periodNs / 4;
-                        long excessNs = presentationNs - now - leadBudgetNs;
-                        if (excessNs > 0) {
-                            long adjustmentNs = Math.min(excessNs, periodNs / 64);
-                            presentationNs -= adjustmentNs;
-                            sourceDeadlineNs -= adjustmentNs;
-                        }
-                    }
-                }
-                lastPtsUs = info.presentationTimeUs;
-                long scheduled = Math.max(now, presentationNs);
+                long scheduled = pacing.schedule(info.presentationTimeUs, now, fps,
+                        lanDirect && source != null);
                 codec.releaseOutputBuffer(index, scheduled);
                 if (source != null) source.pictureDecoded();
                 decoderTiming.output(info.presentationTimeUs, now, scheduled);
