@@ -450,6 +450,24 @@ final class Integration: XCTestCase {
           }
         }
         try await waitForOutput("Fixture terminal ready")
+        s.terminal.create()
+        try await wait { s.terminal.active.contains(2) }
+        try await wait {
+          let result = try await web.evaluateJavaScript("readableOutput(2)?.text")
+          return result as? String == "Fixture terminal ready"
+        }
+        s.terminal.select(1)
+        try s.terminal.handle(.with {
+          $0.data.terminalID = 2
+          $0.data.data = Data("\u{1b}[5n".utf8)
+        })
+        try await wait {
+          let result = try await web.evaluateJavaScript(
+            "terms.get(2).buffer.active.getLine(1)?.translateToString(true)")
+          return result as? String == "STATUS OK"
+        }
+        XCTAssertEqual(s.terminal.selected, 1)
+        try await waitForOutput("Fixture terminal ready")
         try s.terminal.handle(
           .with {
             $0.data.terminalID = 1

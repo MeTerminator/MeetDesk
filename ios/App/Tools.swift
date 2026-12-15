@@ -226,11 +226,12 @@ enum TerminalKeys {
       completionHandler: nil)
     return true
   }
-  func input(_ text: String) {
-    guard !pendingReconnect, !frozen, active.contains(selected) else { return }
+  func input(_ text: String) { sendData(text, to: selected) }
+  private func sendData(_ text: String, to id: Int32) {
+    guard !pendingReconnect, !frozen, active.contains(id) else { return }
     action(
       .with {
-        $0.data.terminalID = selected
+        $0.data.terminalID = id
         $0.data.data = Data(text.utf8)
       })
   }
@@ -240,6 +241,10 @@ enum TerminalKeys {
     guard !frozen, message.webView === web, message.frameInfo.isMainFrame,
       let body = message.body as? [String: Any]
     else {
+      return
+    }
+    if let report = body["report"] as? String, let id = body["id"] as? Int32 {
+      sendData(report, to: id)
       return
     }
     if let text = body["input"] as? String, body["id"] as? Int32 == selected { input(text) }

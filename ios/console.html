@@ -20,7 +20,14 @@ function get(id,cols=80,rows=24){
   const el=document.createElement('div');document.body.append(el)
   const term=new Terminal({cols,rows,disableStdin:frozen||pending,fontSize:font,scrollback:5000,
    cursorBlink:!frozen&&!pending,theme:{background:"#13202b",foreground:"#e1edf0"}})
-  term.open(el);term.onData(input=>{if(!frozen&&!pending&&!replaying.has(term)&&active===term)send({id,input})})
+  term.open(el)
+  term.onData(input=>{
+   if(frozen||pending||replaying.has(term)||terms.get(id)!==term)return
+   // Device status, cursor position and device attributes answer the requesting
+   // process, even after switching tabs. Ordinary input stays on the active tab.
+   if(/^\x1b\[(?:0n|\??\d{1,3};\d{1,3}R|[?>][\d;]{1,32}c)$/.test(input))send({id,report:input})
+   else if(active===term)send({id,input})
+  })
   terms.set(id,term);el.hidden=true
  }
  return terms.get(id)

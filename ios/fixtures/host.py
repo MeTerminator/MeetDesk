@@ -434,6 +434,12 @@ def relay(read, send):
             else:
                 put(msg)
             upload_id = None
+        if msg.terminal_action.HasField("data") and msg.terminal_action.data.data == b"\x1b[0n":
+            assert msg.terminal_action.data.terminal_id == 2
+            print("TERMINAL status reply on session 2", flush=True)
+            put(m.Message(terminal_response=m.TerminalResponse(data=m.TerminalData(
+                terminal_id=2, data=b"STATUS OK"))))
+            continue
         if msg.terminal_action.HasField("data") and msg.terminal_action.data.data == b"\x03":
             reject_reconnect.add(grant["controller"])
             put(m.Message(misc=m.Misc(close_reason="测试连接中断")))
