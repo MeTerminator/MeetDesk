@@ -182,12 +182,14 @@ extension Playback {
     var stats = VideoMetrics()
     stats.record("VP8", stream: false, bytes: 300, start: 0.99, now: 1, delivered: true)
     stats.record("VP8", stream: false, bytes: 700, start: 1.48, now: 1.5, delivered: false)
-    let rates = stats.rates(at: 1.51)
-    XCTAssertEqual(rates.input, 2)
-    XCTAssertEqual(rates.output, 1)
-    XCTAssertEqual(rates.kbps, 8, accuracy: 0.0001)
+    let rates = stats.window(at: 1.51)
+    XCTAssertEqual(rates.inputs, 2)
+    XCTAssertEqual(rates.outputs, 1)
+    XCTAssertEqual(rates.kbps, 4, accuracy: 0.0001)
     XCTAssertEqual(stats.average, 10, accuracy: 0.001)
-    XCTAssertEqual(stats.rates(at: 2.51).input, 0)
+    XCTAssertEqual(stats.window(at: 2.51).inputs, 2)
+    XCTAssertEqual(stats.window(at: 3).inputs, 1)
+    XCTAssertEqual(stats.window(at: 3.5).inputs, 0)
     for index in 0..<200 {
       stats.record(
         "HEVC", stream: true, bytes: 700, start: Double(index), now: Double(index) + (index < 140 ? 0.012 : 0.003),

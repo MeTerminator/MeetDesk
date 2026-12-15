@@ -2,17 +2,18 @@ import Foundation
 import SwiftUI
 
 /// Count compressed video bytes before decoding. SwiftUI output is measured at image delivery,
-/// not at display scan-out. Idle seconds age out of the one-second rate window.
+/// not at display scan-out. Idle seconds age out of the two-second rate window.
 struct VideoMetrics {
   struct Sample {
     let time: Double
     let bytes: Int
     let inputs: Int
-    let decodeMS: Double
     let delivered: Bool
   }
   private(set) var codec = ""
   private(set) var path = ""
+  private static let interval = 2.0
+  private var started: Double?
   private var samples = [Sample]()
   private var first = 0
   private(set) var recent = [Double]()
@@ -22,11 +23,12 @@ struct VideoMetrics {
     guard inputs > 0 else { return }
     let path = stream ? "Sunshine" : "RustDesk"
     if self.codec != codec || self.path != path { self = VideoMetrics() }
+    if started == nil { started = start }
     self.codec = codec
     self.path = path
     let ms = max(0, (now - start) * 1000)
-    samples.append(Sample(time: now, bytes: bytes, inputs: inputs, decodeMS: ms, delivered: delivered))
-    while first < samples.count && samples[first].time <= now - 1 { first += 1 }
+    samples.append(Sample(time: now, bytes: bytes, inputs: inputs, delivered: delivered))
+    while first < samples.count && samples[first].time <= now - Self.interval { first += 1 }
     if first > 256 {
       samples.removeFirst(first)
       first = 0
@@ -51,17 +53,32 @@ struct VideoMetrics {
     }
     record(codec, stream: true, bytes: bytes, start: start, now: now, delivered: delivered)
   }
-  func rates(at now: Double) -> (input: Int, output: Int, kbps: Double) {
-    var input = 0
-    var output = 0
+  struct Window {
+    var inputs = 0
+    var outputs = 0
     var bytes = 0
-    for sample in samples.reversed() {
-      if sample.time <= now - 1 { break }
-      input += sample.inputs
-      if sample.delivered { output += 1 }
-      bytes += sample.bytes
+    var kbps: Double { Double(bytes) * 0.008 / VideoMetrics.interval }
+    private func fps(_ count: Int) -> String {
+      String(format: "%.1f", locale: Locale(identifier: "en_US_POSIX"),
+        Double(count) / VideoMetrics.interval)
     }
-    return (input, output, Double(bytes) * 0.008)
+    var inputFPS: String { fps(inputs) }
+    var outputFPS: String { fps(outputs) }
+  }
+
+  func hasFullWindow(at now: Double) -> Bool {
+    guard let started else { return false }
+    return now >= started + Self.interval
+  }
+  func window(at now: Double) -> Window {
+    var result = Window()
+    for sample in samples.reversed() {
+      if sample.time <= now - Self.interval { break }
+      result.inputs += sample.inputs
+      if sample.delivered { result.outputs += 1 }
+      result.bytes += sample.bytes
+    }
+    return result
   }
   var average: Double { recent.reduce(0, +) / Double(max(1, recent.count)) }
 }
@@ -144,12 +161,14 @@ extension Session {
     let kernel = streaming ? "Sunshine" : "RustDesk"
     let size = measuredImage.map { "\($0.width) × \($0.height)" } ?? "等待画面尺寸"
     guard metrics.path == kernel else { return "\(route) · \(size) · \(kernel)" }
-    let rates = metrics.rates(at: now)
+    guard metrics.hasFullWindow(at: now) else {
+      return "\(route) · \(size) · \(kernel) \(metrics.codec)"
+    }
+    let rates = metrics.window(at: now)
     return
-      "\(route) · \(size) · \(rates.output) FPS · \(VideoRate.measured(rates.kbps)) · \(kernel) \(metrics.codec)"
+      "\(route) · \(size) · \(rates.outputFPS) FPS · \(VideoRate.measured(rates.kbps)) · \(kernel) \(metrics.codec)"
   }
   func diagnostics(at now: Double) -> String {
-    let rates = metrics.rates(at: now)
     let effective: Int32
     let limit: String
     if streaming {
@@ -169,8 +188,9 @@ extension Session {
       [route, kernel, codec].filter { !$0.isEmpty }.joined(separator: " · "),
       "\(screen.width) × \(screen.height)" + size + " · 目标 \(effective) FPS · " + limit,
     ]
-    if metrics.path == kernel {
-      lines.append("送入解码器 \(rates.input) FPS · 输出 \(rates.output) FPS")
+    if metrics.path == kernel && metrics.hasFullWindow(at: now) {
+      let rates = metrics.window(at: now)
+      lines.append("送入解码器 \(rates.inputFPS) FPS · 输出 \(rates.outputFPS) FPS")
       lines.append("视频数据 " + VideoRate.measured(rates.kbps))
     } else {
       lines.append("等待视频采样")

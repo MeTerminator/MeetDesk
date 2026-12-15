@@ -505,7 +505,7 @@ extension ClientTests {
     try await s.receive(blueFrame(display: 0))
     await s.pendingFrame?.value
     XCTAssertEqual(s.image?.width, 128)
-    XCTAssertEqual(s.metrics.rates(at: ProcessInfo.processInfo.systemUptime).output, 1)
+    XCTAssertEqual(s.metrics.window(at: ProcessInfo.processInfo.systemUptime).outputs, 1)
   }
 
   @MainActor func testSwitchWhileReaderAlreadyWaitsForDesktopFrame() async throws {
@@ -554,7 +554,7 @@ extension ClientTests {
     s.peer.displays = [s.screen, s.screen]
     for _ in 0..<12 { try await s.receive(blueFrame(display: 0)) }
     await s.pendingFrame?.value
-    XCTAssertEqual(s.metrics.rates(at: ProcessInfo.processInfo.systemUptime).output, 12)
+    XCTAssertEqual(s.metrics.window(at: ProcessInfo.processInfo.systemUptime).outputs, 12)
 
     let release = DispatchSemaphore(value: 0)
     defer { release.signal() }
@@ -579,7 +579,7 @@ extension ClientTests {
     await stall.value
     await old.value
     XCTAssertEqual(s.image?.width, 128)
-    XCTAssertEqual(s.metrics.rates(at: ProcessInfo.processInfo.systemUptime).output, 1)
+    XCTAssertEqual(s.metrics.window(at: ProcessInfo.processInfo.systemUptime).outputs, 1)
   }
 
   @MainActor func testQueuedFrameErrorClosesOnlyCurrentDecoder() async throws {
@@ -618,6 +618,23 @@ extension ClientTests {
     XCTAssertFalse(s.diagnostics(at: 0).contains("4:4:4"))
   }
 
+  @MainActor func testSlowDesktopNetworkReadoutUsesTwoSecondWindow() throws {
+    let s = try padSession(.view)
+    defer { s.finish() }
+    s.metrics.record("VP9", stream: false, bytes: 250_000, inputs: 3,
+      start: 0, now: 0.1, delivered: true)
+    XCTAssertTrue(s.diagnostics(at: 0.2).contains("等待视频采样"))
+    XCTAssertTrue(s.diagnostics(at: 2).contains("送入解码器 1.5 FPS · 输出 0.5 FPS"))
+    XCTAssertTrue(s.diagnostics(at: 2).contains("视频数据 1.0 Mbps"))
+    XCTAssertTrue(s.videoSummary(at: 2).contains("0.5 FPS · 1.0 Mbps"))
+    XCTAssertTrue(s.videoSummary(at: 2.2).contains("0.0 FPS · 0 kbps"))
+    s.metrics.record("HEVC", stream: true, bytes: 125, start: 2.3, now: 2.4, delivered: true)
+    s.streaming = true
+    XCTAssertTrue(s.diagnostics(at: 2.5).contains("等待视频采样"))
+    XCTAssertFalse(s.videoSummary(at: 2.5).contains("VP9"))
+    XCTAssertTrue(s.videoSummary(at: 4.3).contains("0.5 FPS · <1 kbps"))
+  }
+
   @MainActor func testNetworkReadoutCountsGroupedFramesAndKeepsActiveKernel() async throws {
     let s = try padSession(.view)
     // Hold the active-to-zero notification until the synthetic session is closed.
@@ -630,25 +647,25 @@ extension ClientTests {
     message.videoFrame.vp9S.frames = [frame, .init(), frame, frame]
     try await s.handle(message)
     let now = ProcessInfo.processInfo.systemUptime
-    let rates = s.metrics.rates(at: now)
-    XCTAssertEqual(rates.input, 3)
-    XCTAssertEqual(rates.output, 1)
-    XCTAssertEqual(rates.kbps, Double(frame.data.count * 3) * 0.008, accuracy: 0.0001)
-    XCTAssertTrue(s.diagnostics(at: now).contains("送入解码器 3 FPS · 输出 1 FPS"))
+    let rates = s.metrics.window(at: now)
+    XCTAssertEqual(rates.inputs, 3)
+    XCTAssertEqual(rates.outputs, 1)
+    XCTAssertEqual(rates.bytes, frame.data.count * 3)
+    XCTAssertTrue(s.diagnostics(at: now).contains("等待视频采样"))
     XCTAssertTrue(s.videoSummary(at: now).contains("128 × 96"))
 
     var startup = VideoMetrics()
     s.metrics.recordSunshine("HEVC", bytes: 200, start: now, now: now + 0.01,
       delivered: false, startup: &startup)
     XCTAssertTrue(s.videoSummary(at: now + 0.01).contains("RustDesk VP9"))
-    XCTAssertEqual(s.metrics.rates(at: now + 0.01).input, 3)
+    XCTAssertEqual(s.metrics.window(at: now + 0.01).inputs, 3)
     s.metrics.recordSunshine("HEVC", bytes: 300, start: now + 0.01, now: now + 0.02,
       delivered: true, startup: &startup)
     s.streaming = true
     XCTAssertTrue(s.videoSummary(at: now + 0.02).contains("Sunshine HEVC"))
-    XCTAssertEqual(s.metrics.rates(at: now + 0.02).input, 2)
-    XCTAssertEqual(s.metrics.rates(at: now + 0.02).output, 1)
-    XCTAssertEqual(s.metrics.rates(at: now + 0.02).kbps, 4)
+    XCTAssertEqual(s.metrics.window(at: now + 0.02).inputs, 2)
+    XCTAssertEqual(s.metrics.window(at: now + 0.02).outputs, 1)
+    XCTAssertEqual(s.metrics.window(at: now + 0.02).bytes, 500)
     XCTAssertTrue(startup.path.isEmpty)
     s.selectKernel(false)
     XCTAssertNotNil(s.image)
@@ -656,7 +673,7 @@ extension ClientTests {
     XCTAssertTrue(s.videoSummary(at: now + 0.03).contains("等待画面尺寸"))
     try await s.handle(blueFrame(display: 0))
     XCTAssertTrue(s.videoSummary(at: now + 0.04).contains("RustDesk VP9"))
-    XCTAssertEqual(s.metrics.rates(at: now + 0.04).input, 1)
+    XCTAssertEqual(s.metrics.window(at: now + 0.04).inputs, 1)
   }
 
   @MainActor func testSameSlotReplacementAndLateMonitorIdentity() async throws {
