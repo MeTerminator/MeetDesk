@@ -4245,9 +4245,9 @@ extension ClientTests {
     let sent = TransferRecord(
       id: UUID(), name: "Report.md", path: "D:\\Docs\\", upload: true, size: 2, date: Date(),
       folder: nil)
-    XCTAssertTrue(sent.matches("docs/report"))
-    XCTAssertTrue(sent.matches("D:\\DOCS"))
-    XCTAssertFalse(sent.matches("other"))
+    XCTAssertTrue(sent.matches(.path("docs/report")))
+    XCTAssertTrue(sent.matches(.path("D:\\DOCS")))
+    XCTAssertFalse(sent.matches(.path("other")))
   }
 }
 
@@ -4358,7 +4358,7 @@ extension ClientTests {
     )
     let restored = try JSONDecoder().decode(TransferRecord.self, from: JSONEncoder().encode(record))
     XCTAssertEqual(try Data(contentsOf: XCTUnwrap(restored.url)), Data("new".utf8))
-    XCTAssertTrue(restored.matches(folder.lastPathComponent + "/文档"))
+    XCTAssertTrue(restored.matches(.path(folder.lastPathComponent + "/文档")))
     XCTAssertThrowsError(
       try DownloadTarget(folder: folder, rename: "../outside").save(source, original: "remote"))
     XCTAssertThrowsError(try DownloadTarget(folder: source).save(source, original: "bad"))
@@ -4395,6 +4395,34 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  func testLiteralSearchAcrossCatalogDownloadsAndHistory() throws {
+    let names = ["Straße", "STRASSE", "Café", "Cafe\u{301}", "报告", "\u{a0}报告"]
+    XCTAssertTrue(RemoteSearch("ος").matches("ΟΣ.txt"))
+    XCTAssertFalse(RemoteSearch("οσ").matches("ΟΣ.txt"))
+    let apps = names.enumerated().map { index, name in
+      WindowsApp(id: String(repeating: String(index), count: 64), name: name)
+    }
+    var menu = StartMenu()
+    menu.state = .listing
+    menu.receive(String(decoding: try JSONEncoder().encode(["apps": apps]), as: UTF8.self))
+    menu.pinned = [apps[3], apps[1]]
+    let files = names.map { name in Hbb_FileEntry.with { $0.entryType = .file; $0.name = name } }
+    let records = names.map {
+      TransferRecord(id: UUID(), name: $0, path: "D:\\Docs", upload: true, size: 1, date: Date(), folder: nil)
+    }
+    for (query, index) in [(" STRASSE\t", 1), ("straße", 0), ("cafÉ", 2), ("Cafe\u{301}", 3),
+      ("\u{a0}报告", 5)] {
+      for editing in [false, true] {
+        XCTAssertEqual(menu.choices(editing: editing, query: query).map(\.id), [apps[index].id])
+      }
+      let selection = DownloadSelection(entries: files, selected: [files[2].fileID],
+        query: query, selectedOnly: false)
+      XCTAssertEqual(selection.visible.map(\.fileID), [files[index].fileID])
+      XCTAssertEqual(selection.checked.map(\.fileID), [files[2].fileID])
+      XCTAssertEqual(records.filter { $0.matches(.path(query)) }.map(\.id), [records[index].id])
+    }
+  }
+
   func testStartMenuPinOrderAndMigration() throws {
     let scope = UUID().uuidString
     let defaults = try XCTUnwrap(UserDefaults(suiteName: scope))

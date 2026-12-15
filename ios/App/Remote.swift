@@ -986,7 +986,7 @@ struct Browser: View {
   @Environment(\.verticalSizeClass) private var verticalSize
   var compactSearch: Bool { files.browsing && filter && searchFocused && verticalSize == .compact }
   var compactPath: Bool { files.browsing && pathFocused && verticalSize == .compact }
-  var needle: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+  var needle: String { RemoteSearch(query).text }
   @State var direction: Bool?
   @State var media = [PhotosPickerItem]()
   @State var confirmExit = false
@@ -1058,11 +1058,11 @@ struct Browser: View {
     }
   }
   var matches: [Hbb_FileEntry] {
-    let term = needle
+    let term = RemoteSearch(query)
     return files.directory.entries.filter {
       (choosing == nil || $0.isDirectory)
         && (!selectedOnly || files.selected.contains($0.fileID))
-        && $0.matchesName(term)
+        && term.matches($0.name)
     }
   }
   var navigation: some View {
@@ -3094,7 +3094,8 @@ struct HistoryView: View {
 
   var body: some View {
     let all = files.history.filter { upload == nil || $0.upload == upload }
-    let matches = all.filter { $0.matches(query) }
+    let term = RemoteSearch.path(query)
+    let matches = all.filter { $0.matches(term) }
     let compact = filtering && shortViewport && vertical == .compact
     let title = upload.map { $0 ? "已发送" : "已接收" } ?? "传输记录"
     return FileRecordPage(files: files, title: title, compact: compact) {
@@ -3124,7 +3125,7 @@ struct HistoryView: View {
                     proxy.scrollTo(id, anchor: restored.anchor(viewHeight: viewport.size.height))
                   }
                 }
-                .onChange(of: query) {
+                .onChange(of: Data(query.utf8)) {
                   tracker.position = HistoryPosition(upload: upload, fromQueue: fromQueue, query: query)
                   if let first = matches.first { proxy.scrollTo(first.id, anchor: .top) }
                 }

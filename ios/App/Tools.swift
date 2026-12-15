@@ -460,9 +460,6 @@ struct RemoteFileID: Hashable, ExpressibleByStringLiteral, Sendable {
 
 extension Hbb_FileEntry {
   var fileID: RemoteFileID { RemoteFileID(name) }
-  func matchesName(_ term: String) -> Bool {
-    term.isEmpty || name.range(of: term, options: [.literal, .caseInsensitive]) != nil
-  }
   var isDirectory: Bool { entryType.rawValue < 4 }
   var canManage: Bool { entryType != .dirDrive }
   func metadata(path: String) -> String {
@@ -540,15 +537,15 @@ struct DownloadSelection {
     !visible.isEmpty && visible.allSatisfy { selected.contains($0.fileID) }
   }
   init(entries: [Hbb_FileEntry], selected: Set<RemoteFileID>, query: String, selectedOnly: Bool) {
-    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    filtered = !needle.isEmpty
+    let term = RemoteSearch(query)
+    filtered = !term.lower.isEmpty
     let candidates = entries.filter(Self.eligible)
     checked = candidates.filter { selected.contains($0.fileID) }
     self.selected = Set(checked.map(\.fileID))
     visible =
       selectedOnly
       ? checked
-      : candidates.filter { $0.matchesName(needle) }
+      : candidates.filter { term.matches($0.name) }
     bytes = checked.reduce(0) { total, entry in
       let (next, overflow) = total.addingReportingOverflow(entry.size)
       return overflow ? UInt64.max : next
@@ -1954,12 +1951,11 @@ struct TransferRecord: Codable, Identifiable {
   var externalFolder: String? = nil
   var bookmark: Data? = nil
   var location: String { upload ? path : externalFolder ?? "Downloads" }
-  func matches(_ query: String) -> Bool {
-    let needle = query.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(
-      of: "\\", with: "/")
-    let dir = location.replacingOccurrences(of: "\\", with: "/")
-    let full = dir + (dir.isEmpty || dir.hasSuffix("/") ? "" : "/") + name
-    return needle.isEmpty || full.range(of: needle, options: [.literal, .caseInsensitive]) != nil
+  func matches(_ term: RemoteSearch) -> Bool {
+    if term.lower.isEmpty { return true }
+    let dir = location
+    let full = dir + (dir.isEmpty || dir.hasSuffix("/") || dir.hasSuffix("\\") ? "" : "/") + name
+    return term.matches(full.replacingOccurrences(of: "\\", with: "/"))
   }
   var url: URL? {
     if let bookmark {

@@ -496,7 +496,7 @@ struct WindowsAppList: View {
                   selection?.wrappedValue.contains(app.id) == true ? .isSelected : [])
             }
           }
-        }.id(query).scrollDismissesKeyboard(.interactively)
+        }.id(Data(query.utf8)).scrollDismissesKeyboard(.interactively)
           .overlay { if apps.isEmpty { Text("没有匹配的应用") } }
       }
     }.buttonStyle(.plain)

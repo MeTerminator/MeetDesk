@@ -114,9 +114,8 @@ struct StartMenu {
       let ids = Set(pins.map(\.id))
       ordered = pins.compactMap { byID[$0.id] } + apps.filter { !ids.contains($0.id) }
     }
-    let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
-    return text.isEmpty
-      ? ordered : ordered.filter { $0.name.localizedCaseInsensitiveContains(text) }
+    let term = RemoteSearch(query)
+    return term.lower.isEmpty ? ordered : ordered.filter { term.matches($0.name) }
   }
 }
 struct PausedStream {

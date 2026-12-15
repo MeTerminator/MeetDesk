@@ -216,8 +216,7 @@ extension Files {
         notice = "电脑目录中找不到原文件 · " + edit.name
         return true
       }
-      let term = edit.query.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !entry.matchesName(term) {
+      if !RemoteSearch(edit.query).matches(entry.name) {
         browser.current.query = entry.name
       }
       highlighted = entry.name
@@ -225,8 +224,7 @@ extension Files {
     } else if let located {
       if located.isHidden || located.name.hasPrefix(".") { hidden = true }
       if !hidden { reply.entries.removeAll { $0.isHidden } }
-      let query = browser.current.query.trimmingCharacters(in: .whitespacesAndNewlines)
-      if !located.matchesName(query) { browser.current.query = "" }
+      if !RemoteSearch(browser.current.query).matches(located.name) { browser.current.query = "" }
       highlighted = located.name
       notice = "已定位 · " + located.name
     } else {

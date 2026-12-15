@@ -3,6 +3,30 @@ import Foundation
 import ImageIO
 import UniformTypeIdentifiers
 
+/// Match Android's String.trim(), Locale.ROOT lowercase and literal substring search.
+/// Files and application labels can have canonically equivalent but distinct spellings.
+struct RemoteSearch {
+  private static let spaces = CharacterSet(charactersIn: "\u{0}"..." ")
+  let text: String
+  let lower: String
+
+  init(_ query: String) {
+    text = query.trimmingCharacters(in: Self.spaces)
+    // NSString preserves Android's context-sensitive final sigma, including before ".txt".
+    lower = (text as NSString).lowercased
+  }
+
+  func matches(_ value: String) -> Bool {
+    if lower.isEmpty { return true }
+    let candidate = (value as NSString).lowercased as NSString
+    return candidate.range(of: lower, options: .literal).location != NSNotFound
+  }
+
+  static func path(_ query: String) -> Self {
+    Self(query.replacingOccurrences(of: "\\", with: "/"))
+  }
+}
+
 /// One cache per signed-in account. Only validated, bounded JPEGs enter the cache.
 actor WallpaperStore {
   struct Key: Hashable {

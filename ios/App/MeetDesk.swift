@@ -77,15 +77,10 @@ struct DeviceGroups {
   private var names = [Data: Int]()
   var empty: Bool { online.isEmpty && offline.isEmpty }
   init(_ devices: [Device], query: String, onlyOnline: Bool) {
-    // Android uses String.trim(), Locale.ROOT lowercasing and literal substrings.
-    // Canonically equivalent spellings remain distinct for search and name badges.
-    let search = query.trimmingCharacters(in: CharacterSet(charactersIn: "\u{0}"..." ")).lowercased()
-    self.search = search
-    func matches(_ value: String) -> Bool {
-      (value.lowercased() as NSString).range(of: search, options: .literal).location != NSNotFound
-    }
+    let term = RemoteSearch(query)
+    search = term.lower
     for device in devices {
-      guard search.isEmpty || matches(device.name) || matches(device.id) else { continue }
+      guard term.matches(device.name) || term.matches(device.id) else { continue }
       if device.online {
         online.append(device)
       } else if onlyOnline {
