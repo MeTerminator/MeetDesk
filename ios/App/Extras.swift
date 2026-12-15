@@ -246,7 +246,7 @@ extension Session {
       }
     }
     profile()
-    configure()
+    configureVideo()
   }
   func display(_ picture: CGImage) {
     if image == nil { restoreViewingPosition() }

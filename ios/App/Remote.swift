@@ -1992,7 +1992,6 @@ struct Desktop: View {
     switch action {
     case "sound":
       s.muted.toggle()
-      s.configure()
       return
     case "exit": exit()
     case "watch": switchRole()

@@ -642,6 +642,28 @@ import os
     }
   }
 
+  func testAudioAndRateUpdatesLeaveOtherServicesAlone() async throws {
+    for mode in [Mode.control, .view] {
+      let s = try makeSession(TestBoard(), mode: mode)
+      s.screen.width = 1920
+      s.screen.height = 1080
+      try await withLoopback(s) { _, receive in
+        s.muted = true
+        try await receive(.with { $0.misc.option.disableAudio = .yes })
+        s.muted = true
+        s.setVideoRate(8000)
+        try await receive(.with {
+          $0.misc.option.customFps = s.options().customFps
+          $0.misc.option.customImageQuality = 193 << 8
+        })
+        XCTAssertEqual(s.options().disableAudio, .yes)
+        XCTAssertTrue(s.options().hasSupportedDecoding)
+        s.muted = false
+        try await receive(.with { $0.misc.option.disableAudio = .no })
+      }
+    }
+  }
+
   func testCoveredAndInactiveDesktopWaitsForBothToResume() async throws {
     let board = TestBoard()
     let s = try makeSession(board)
@@ -656,14 +678,14 @@ import os
       s.coverVideo(true)
       XCTAssertTrue(s.mapping.pressed.isEmpty)
       XCTAssertFalse(s.acceptsInput)
-      let reduced = s.options()
+      let reduced = s.videoOptions()
       s.setForeground(false)
       board.string = "terminal"
       s.pasteChanged()
       s.coverVideo(false)
       XCTAssertFalse(s.acceptsInput)
       XCTAssertFalse(s.canSyncClipboard)
-      let normal = s.options()
+      let normal = s.videoOptions()
       s.sendText("inactive")
       s.setForeground(true)
       XCTAssertTrue(s.acceptsInput)
@@ -692,22 +714,22 @@ import os
       XCTAssertFalse(s.liveProfile.hdr)
       XCTAssertEqual(s.liveProfile.selectedDisplay, 0)
       try await receive(.with { $0.misc.meetdeskStreamProfile = s.liveProfile })
-      try await receive(.with { $0.misc.option = s.options() })
+      try await receive(.with { $0.misc.option = s.videoOptions() })
       s.activeColor = .standard
       s.selectPreset(Preset.get(20))
       XCTAssertEqual(s.liveProfile.width, 960)
       XCTAssertEqual(s.liveProfile.height, 540)
       try await receive(.with { $0.misc.meetdeskStreamProfile = s.liveProfile })
-      try await receive(.with { $0.misc.option = s.options() })
+      try await receive(.with { $0.misc.option = s.videoOptions() })
       s.setVideoRate(2000)
       XCTAssertEqual(s.liveProfile.width, 960)
       XCTAssertEqual(s.liveProfile.bitrateKbps, 2000)
       try await receive(.with { $0.misc.meetdeskStreamProfile = s.liveProfile })
-      try await receive(.with { $0.misc.option = s.options() })
+      try await receive(.with { $0.misc.option = s.videoOptions() })
       s.coverVideo(true)
       XCTAssertEqual(s.liveProfile.fps, 5)
       XCTAssertEqual(s.liveProfile.height, 540)
-      try await receive(.with { $0.misc.option = s.options() })
+      try await receive(.with { $0.misc.option = s.videoOptions() })
       try await receive(.with { $0.misc.meetdeskStreamProfile = s.liveProfile })
       s.configure()
       try await receive(.with { $0.misc.option = s.options() })

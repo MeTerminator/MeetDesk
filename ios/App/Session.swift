@@ -292,7 +292,12 @@ private struct DesktopInputWrites {
   @ObservationIgnored private var skippedFrames = false
   let audio = AudioPlayer()
   var muted = false {
-    didSet { if muted && !oldValue { audio.stop() } }
+    didSet {
+      guard muted != oldValue else { return }
+      if muted { audio.stop() }
+      guard mode.desktop, !commandOnly else { return }
+      post(.with { $0.misc.option.disableAudio = muted ? .yes : .no })
+    }
   }
   var clipboard = false
   var autoLock = false
@@ -367,7 +372,7 @@ private struct DesktopInputWrites {
     covered = value
     resumeDesktopInputIfAvailable()
     if ready {
-      configure()
+      configureVideo()
       profile()
     }
   }
@@ -688,17 +693,10 @@ private struct DesktopInputWrites {
     return .h265
   }
 
-  func options() -> Hbb_OptionMessage {
+  // Sending supportedDecoding makes the host reconsider the shared encoder.
+  // Rate changes leave decoder capabilities and service subscriptions intact.
+  func videoOptions() -> Hbb_OptionMessage {
     .with {
-      if commandOnly {
-        $0.disableClipboard = .yes
-        $0.disableAudio = .yes
-        $0.showRemoteCursor = .no
-        return
-      }
-      $0.disableClipboard = mode == .control && clipboard && inputAllowed ? .no : .yes
-      $0.disableAudio = muted || !mode.desktop ? .yes : .no
-      $0.showRemoteCursor = .yes
       $0.customFps = covered ? 5 : min(144, fps)
       let pixels = max(400000, Double(screen.width) * Double(screen.height))
       let kbps = covered ? 500 : budget
@@ -707,6 +705,27 @@ private struct DesktopInputWrites {
         ? Int32(max(10, min(2000, (Double(kbps) * 50000 / pixels).rounded()))) : preset.quality
       $0.customImageQuality = q << 8
       if q == 0 { $0.imageQuality = .balanced }
+    }
+  }
+
+  func configureVideo() {
+    guard mode.desktop, !commandOnly else { return }
+    let option = videoOptions()
+    post(.with { $0.misc.option = option })
+  }
+
+  func options() -> Hbb_OptionMessage {
+    .with {
+      if commandOnly {
+        $0.disableClipboard = .yes
+        $0.disableAudio = .yes
+        $0.showRemoteCursor = .no
+        return
+      }
+      $0 = videoOptions()
+      $0.disableClipboard = mode == .control && clipboard && inputAllowed ? .no : .yes
+      $0.disableAudio = muted || !mode.desktop ? .yes : .no
+      $0.showRemoteCursor = .yes
       $0.supportedDecoding = .with {
         $0.abilityVp8 = 1
         $0.abilityVp9 = 1
