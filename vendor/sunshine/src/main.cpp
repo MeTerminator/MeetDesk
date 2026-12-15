@@ -48,6 +48,7 @@
 #include "process.h"
 #include "system_tray.h"
 #include "upnp.h"
+#include "rtsp.h"
 #include "video.h"
 
 #ifdef __linux__
@@ -537,7 +538,9 @@ int main(int argc, char *argv[]) {
       std::istringstream command {line};
       std::string action;
       int fps, bitrate_kbps;
-      if (line.rfind("display ", 0) == 0 && line.size() > 8) {
+      if (line == "pause") {
+        rtsp_stream::pause_sessions();
+      } else if (line.rfind("display ", 0) == 0 && line.size() > 8) {
         video::set_meetdesk_display(line.substr(8));
       } else if (command >> action >> fps >> bitrate_kbps) {
         int width, height, hdr, color;

@@ -598,6 +598,10 @@ namespace rtsp_stream {
         return;
       }
 
+      // Each managed helper serves one viewer. Older parents do not send
+      // pause when closing their relay, so retire the previous stream here too.
+      pause_sessions();
+
       // Raise the new launch session to prepare for the RTSP handshake
       launch_event.raise(std::move(launch_session));
 
@@ -641,6 +645,15 @@ namespace rtsp_stream {
     }
 
     safe::event_t<std::shared_ptr<launch_session_t>> launch_event;  ///< Launch event.
+
+    void pause_sessions() {
+      auto lg = _session_slots.lock();
+      for (auto &slot : *_session_slots) {
+        if (stream::session::state(*slot) == stream::session::state_e::RUNNING) {
+          stream::session::stop(*slot);
+        }
+      }
+    }
 
     /**
      * @brief Clear launch sessions.
@@ -755,6 +768,10 @@ namespace rtsp_stream {
     server.clear(false);
 
     return server.session_count();
+  }
+
+  void pause_sessions() {
+    server.pause_sessions();
   }
 
   void terminate_sessions() {

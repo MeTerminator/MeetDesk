@@ -2085,15 +2085,19 @@ namespace stream {
       ref->message_queue_queue->raise(type, session_id, nullptr);
     });
 
-    auto start_time = std::chrono::steady_clock::now();
-    auto current_time = start_time;
-
-    while (current_time - start_time < config::stream.ping_timeout) {
-      auto delta_time = current_time - start_time;
-
-      auto msg_opt = messages->pop(config::stream.ping_timeout - delta_time);
+    // A relay may close before the first audio or video ping. A stopped
+    // worker must not hold RTSP cleanup for the entire connection timeout.
+    using clock = std::chrono::steady_clock;
+    const auto deadline = clock::now() + timeout;
+    while (!session->shutdown_event->peek()) {
+      const auto remaining = deadline - clock::now();
+      if (remaining <= clock::duration::zero()) {
+        BOOST_LOG(error) << "Initial Ping Timeout"sv;
+        return -1;
+      }
+      auto msg_opt = messages->pop(std::min(remaining, clock::duration(50ms)));
       if (!msg_opt) {
-        break;
+        continue;
       }
 
       TUPLE_2D_REF(recv_peer, msg, *msg_opt);
@@ -2105,7 +2109,6 @@ namespace stream {
         BOOST_LOG(debug) << "Received ping [v1] from "sv << recv_peer.address() << ':' << recv_peer.port() << " ["sv << util::hex_vec(msg) << ']';
       } else {
         BOOST_LOG(debug) << "Received non-ping from "sv << recv_peer.address() << ':' << recv_peer.port() << " ["sv << util::hex_vec(msg) << ']';
-        current_time = std::chrono::steady_clock::now();
         continue;
       }
 
@@ -2114,7 +2117,6 @@ namespace stream {
       return 0;
     }
 
-    BOOST_LOG(error) << "Initial Ping Timeout"sv;
     return -1;
   }
 

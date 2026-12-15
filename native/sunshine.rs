@@ -161,6 +161,19 @@ impl Host {
         self.offer.clone()
     }
 
+    // Keep the authorized helper and relay alive for a warm /resume. The
+    // client closes its relay before ENet can deliver a disconnect packet.
+    pub(super) async fn pause(&mut self) -> io::Result<()> {
+        self.stdin()?.write_all(b"pause\n").await
+    }
+
+    fn stdin(&mut self) -> io::Result<&mut tokio::process::ChildStdin> {
+        self.process
+            .as_mut()
+            .and_then(|(process, _)| process.stdin.as_mut())
+            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))
+    }
+
     pub(super) async fn update_profile(
         &mut self,
         profile: &MeetdeskStreamProfile,
@@ -172,15 +185,10 @@ impl Host {
         {
             return Ok(());
         }
-        let stdin = self
-            .process
-            .as_mut()
-            .and_then(|(process, _)| process.stdin.as_mut())
-            .ok_or_else(|| io::Error::from(io::ErrorKind::BrokenPipe))?;
         if let Some(name) = display.filter(|s| !s.is_empty() && !s.contains(['\r', '\n'])) {
             #[cfg(windows)]
             if let Some(bridge) = &self.bridge { bridge.select(name); }
-            stdin.write_all(format!("display {name}\n").as_bytes()).await?;
+            self.stdin()?.write_all(format!("display {name}\n").as_bytes()).await?;
         }
         let command = if profile.width >= 2 && profile.height >= 2
             && profile.width <= 4096 && profile.height <= 4096
@@ -191,7 +199,7 @@ impl Host {
         } else {
             format!("profile {} {}\n", profile.fps, profile.bitrate_kbps)
         };
-        stdin.write_all(command.as_bytes()).await?;
+        self.stdin()?.write_all(command.as_bytes()).await?;
         self.debug_profile = Some((profile.width, profile.height, profile.bitrate_kbps));
         Ok(())
     }

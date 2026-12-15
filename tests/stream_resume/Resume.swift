@@ -79,7 +79,17 @@ extension Integration {
       saved = m.takeHandshake()
       s.stopStream()
       s.image = nil
-      try await Task.sleep(for: .milliseconds(850))
+      if i == 0 {
+        // The current parent pauses the helper on the active-to-zero transition.
+        try Data().write(to: URL(fileURLWithPath: path + ".pause"))
+        for _ in 0..<300 where !FileManager.default.fileExists(atPath: path + ".paused") {
+          try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".paused"))
+      } else {
+        // Legacy parents close the relay without delivering any disconnect.
+        try await Task.sleep(for: .milliseconds(850))
+      }
     }
   }
 }

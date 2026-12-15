@@ -65,6 +65,9 @@ namespace rtsp_stream {
    */
   int session_count();
 
+  /** @brief Stop capture without closing the managed process or waiting for worker teardown. */
+  void pause_sessions();
+
   /**
    * @brief Terminates all running streaming sessions.
    */

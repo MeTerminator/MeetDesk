@@ -559,6 +559,11 @@ replace(
                                                     conn.inner.moonlight_active.store(*active != 0, std::sync::atomic::Ordering::Relaxed);
                                                     if resumed {
                                                         conn.refresh_video_display(None);
+                                                        if let Some(host) = stream_host.as_mut() {
+                                                            if let Err(error) = host.pause().await {
+                                                                log::warn!("Could not pause managed Sunshine: {error}");
+                                                            }
+                                                        }
                                                     }
                                                 }
                                                 continue;
