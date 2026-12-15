@@ -125,6 +125,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         try {
             waitFor(() -> pictures.get() > 0 && timing.summary().contains("RustDesk"));
             if (control) {
+                session.setNativeGamepad(true);
                 runOnMainSync(this::createCanvas);
                 if (viewport.video.getTop() != 460 || viewport.video.getBottom() != 820)
                     throw new AssertionError("missing portrait letterbox");
@@ -163,6 +164,25 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                             current.cancelTouches();
                             String ack = "控制连接往返延迟 " + (100 + i) + " ms";
                             waitFor(() -> session.diagnostics().contains(ack));
+                            if (!current.supportsGamepad()) throw new AssertionError("no native gamepad");
+                            ControllerSlots slots = current.controllers;
+                            ControllerSlots.Pad pad = slots.acquire(10);
+                            pad.buttons = 0x1000;
+                            pad.lt = 128;
+                            pad.rt = 64;
+                            pad.lx = 32767;
+                            pad.ly = -32767;
+                            pad.rx = -16383;
+                            pad.ry = 16384;
+                            if (!slots.update(pad)) throw new AssertionError("pad input failed");
+                            slots.neutralize();
+                            String released = "控制连接往返延迟 " + (150 + i) + " ms";
+                            waitFor(() -> session.diagnostics().contains(released));
+                            slots.remove(10);
+                            if (!slots.update(slots.acquire(11))) throw new AssertionError("pad reconnect failed");
+                            slots.remove(11);
+                            String padAck = "控制连接往返延迟 " + (200 + i) + " ms";
+                            waitFor(() -> session.diagnostics().contains(padAck));
                         }
                         int first = pictures.get();
                         waitFor(() -> pictures.get() > first);

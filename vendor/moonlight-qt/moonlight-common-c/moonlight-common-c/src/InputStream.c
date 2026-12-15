@@ -118,6 +118,8 @@ int initializeInputStream(void) {
     // Start with the virtual mouse centered
     absCurrentPosX = absCurrentPosY = 0.5f;
 
+    // An interrupted sender may have left queued packets in the old stream.
+    memset(currentQueuedControllerPacket, 0, sizeof(currentQueuedControllerPacket));
     memset(currentGamepadSensorState, 0, sizeof(currentGamepadSensorState));
     memset(&currentRelativeMouseState, 0, sizeof(currentRelativeMouseState));
     memset(&currentAbsoluteMouseState, 0, sizeof(currentAbsoluteMouseState));
@@ -1052,9 +1054,10 @@ static int sendControllerEventInternal(short controllerNumber, short activeGamep
         // We do not support batching with the legacy controller packet format
         LC_ASSERT(AppVersionQuad[0] > 3);
 
-        // If this new packet has different button flags, end the batch to ensure the
-        // host receives the exact axis values present at the time of the button press.
-        if (holder->packet.multiController.buttonFlags != LE16((short)buttonFlags) ||
+        // Preserve attach/detach boundaries as well as button transitions.
+        // Otherwise a quick reconnect can overwrite the queued disconnect.
+        if (holder->packet.multiController.activeGamepadMask != LE16(activeGamepadMask) ||
+            holder->packet.multiController.buttonFlags != LE16((short)buttonFlags) ||
             holder->packet.multiController.buttonFlags2 != (IS_SUNSHINE() ? LE16((short)(buttonFlags >> 16)) : 0)) {
             // Pretend there wasn't a currently queued controller packet
             holder = NULL;
@@ -1129,36 +1132,24 @@ static int sendControllerEventInternal(short controllerNumber, short activeGamep
         holder->packet.multiController.tailA = LE16(MC_TAIL_A);
         holder->packet.multiController.buttonFlags2 = IS_SUNSHINE() ? LE16((short)(buttonFlags >> 16)) : 0;
         holder->packet.multiController.tailB = LE16(MC_TAIL_B);
+    }
 
-        if (enqueueHolder) {
-            // Make this new packet holder the current enqueued packet
+    // Publish only successfully queued packets. The sender takes this same
+    // mutex before consuming a multi-controller packet.
+    err = LBQ_SUCCESS;
+    if (enqueueHolder) {
+        err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
+        if (err == LBQ_SUCCESS && AppVersionQuad[0] > 3) {
             currentQueuedControllerPacket[controllerNumber] = holder;
         }
     }
-
-    // We can unlock the batched input mutex before enqueuing the new holder because
-    // the input thread only cares if currentQueuedControllerPacket is equal to the
-    // holder it's currently processing. Since it cannot be processing the holder
-    // until we enqueue it, there's no risk here of it processing/freeing the
-    // holder when we're still touching it.
-    //
-    // Unlocking early saves a context switch in the common case where the newly
-    // queued packet wakes up the input thread which then immediately blocks on
-    // the batched input mutex until this thread runs again to release it.
     PltUnlockMutex(&batchedInputMutex);
 
-    if (enqueueHolder) {
-        // Enqueue the new packet holder
-        err = LbqOfferQueueItem(&packetQueue, holder, &holder->entry);
-        if (err != LBQ_SUCCESS) {
-            LC_ASSERT(err == LBQ_BOUND_EXCEEDED);
+    if (err != LBQ_SUCCESS) {
+        if (err == LBQ_BOUND_EXCEEDED) {
             Limelog("Input queue reached maximum size limit\n");
-            freePacketHolder(holder);
         }
-    }
-    else {
-        // The packet holder we updated was already enqueued
-        err = 0;
+        freePacketHolder(holder);
     }
 
     return err;

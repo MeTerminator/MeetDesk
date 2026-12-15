@@ -42,6 +42,8 @@ extension Integration {
     try await waitFor { s.image != nil }
     s.wire.connected()
     XCTAssertTrue(s.pictureTiming.first?.contains("RustDesk") == true)
+    let controller = GCController.withExtendedGamepad()
+    let pad = try XCTUnwrap(controller.extendedGamepad)
     let canvas = RemoteInput.Surface()
     if control {
       canvas.bounds = CGRect(x: 0, y: 0, width: 640, height: 1280)
@@ -51,6 +53,7 @@ extension Integration {
       canvas.s = s
       canvas.trackpad = true
       s.surface = canvas
+      s.updateControllers([pad])
     }
     var moves: UInt32 = 0
     var handshake: SunshineHandshake?
@@ -86,6 +89,28 @@ extension Integration {
             XCTAssertTrue(contacts.cancel())
             mdTouch(7, 0, 0, 0, 0)
             try await waitFor { s.delay == UInt32(101 + i) }
+            XCTAssertTrue(s.moon?.canForward == true)
+            pad.buttonA.setValue(1)
+            pad.leftTrigger.setValue(0.5)
+            pad.rightTrigger.setValue(0.25)
+            pad.leftThumbstick.setValueForXAxis(1, yAxis: -1)
+            pad.rightThumbstick.setValueForXAxis(-0.5, yAxis: 0.5)
+            s.updateControllers([pad])
+            let callback = try XCTUnwrap(pad.valueChangedHandler)
+            // Prepare one complete release report without emitting intermediate axis changes.
+            pad.valueChangedHandler = nil
+            pad.buttonA.setValue(0)
+            pad.leftTrigger.setValue(0)
+            pad.rightTrigger.setValue(0)
+            pad.leftThumbstick.setValueForXAxis(0, yAxis: 0)
+            pad.rightThumbstick.setValueForXAxis(0, yAxis: 0)
+            pad.valueChangedHandler = callback
+            callback(pad, pad.buttonA)
+            try await waitFor { s.delay == UInt32(151 + i) }
+            s.updateControllers([])
+            s.updateControllers([pad])
+            s.updateControllers([])
+            try await waitFor { s.delay == UInt32(201 + i) }
           }
           let first = s.image
           try await waitFor { s.image !== first }

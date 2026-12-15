@@ -97,7 +97,7 @@ extension Session {
       // Do not restart on disconnect or if the host declined a previous request.
       requestStream()
     } else {
-      moon?.attachController()
+      moon?.attachController(devices)
     }
   }
 
@@ -125,9 +125,9 @@ extension Moonlight {
     feedback.removeAll()
     slots = ControllerSlots()
   }
-  func attachController() {
+  func attachController(_ connected: [GCExtendedGamepad]? = nil) {
     guard canForward, UIApplication.shared.applicationState == .active else { return }
-    let devices = GCController.controllers().compactMap(\.extendedGamepad)
+    let devices = connected ?? GCController.controllers().compactMap(\.extendedGamepad)
     let oldMask = slots.mask
     let changes = slots.reconcile(devices.map(ObjectIdentifier.init))
     var remaining = oldMask

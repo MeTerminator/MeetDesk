@@ -6,7 +6,7 @@ python3 tests/stream_resume/run.py <booted iOS simulator UDID>.
 Add --switch after running ios/test.sh to test the mobile kernel selector
 and loopback relay with an actual VP9 fallback frame and a Sunshine encoder.
 Both --switch and android.py accept these environment variables:
-MEETDESK_TEST_POINTER=1 checks both portrait bars and native Sunshine touch packets.
+MEETDESK_TEST_POINTER=1 checks portrait bars, native touch and controller packets.
 MEETDESK_DEFER_RTSP_FIN=1 holds RTSP closes until control traffic starts.
 MEETDESK_SPLIT_RTSP=1 fragments replies across relay messages.
 MEETDESK_TRACE_RELAY=1 logs per-channel times without logging payloads.
@@ -68,6 +68,16 @@ def build_host(work, switch):
                                         "platf::platform_caps::pen_touch", 1))
             marker = "// Managed streams carry keyboard and mouse input"
             patches["input.cpp"] = [(marker, r"""
+    if (util::endian::little(header.magic) == MULTI_CONTROLLER_MAGIC_GEN5) {
+      NV_MULTI_CONTROLLER_PACKET pad {};
+      std::memcpy(&pad, input_data.data(), sizeof(pad));
+      std::fprintf(stderr, "TEST_PAD %d %d %d %d %d %d %d %d %d\n",
+                   pad.controllerNumber, pad.activeGamepadMask, pad.buttonFlags,
+                   pad.leftTrigger, pad.rightTrigger, pad.leftStickX, pad.leftStickY,
+                   pad.rightStickX, pad.rightStickY);
+      std::fflush(stderr);
+      return;
+    }
     if (util::endian::little(header.magic) == SS_TOUCH_MAGIC) {
       SS_TOUCH_PACKET packet {};
       std::memcpy(&packet, input_data.data(), sizeof(packet));
@@ -204,6 +214,12 @@ def main(device, switch):
         shutil.copytree(ROOT / "ios", work / "ios", ignore=shutil.ignore_patterns("xcuserdata"))
         with (work / "ios/Tests/Integration.swift").open("a") as source:
             source.write("\n" + (HERE / ("Switch.swift" if switch else "Resume.swift")).read_text())
+        if switch and os.getenv("MEETDESK_TEST_POINTER") == "1":
+            # Isolate the synthetic pad from controllers exposed by the Mac on resume.
+            source = work / "ios/App/Moonlight.swift"
+            code = source.read_text()
+            assert code.count("self.attachController()") == 1
+            source.write_text(code.replace("self.attachController()", "self.attachController([])"))
         test = subprocess.Popen([
             "xcodebuild", "-quiet", "-scheme", "MeetDesk",
             "-destination", f"platform=iOS Simulator,id={device}",

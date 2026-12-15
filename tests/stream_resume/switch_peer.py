@@ -41,6 +41,7 @@ def run(conn, port, token, cert, picture):
     check_pointer = os.getenv("MEETDESK_TEST_POINTER") == "1"
     moves = 0
     waiting_touch = False
+    waiting_pad = 0
     received = set()
     forwarded = set()
     offered = False
@@ -75,6 +76,22 @@ def run(conn, port, token, cert, picture):
         channels[-offset] = udp
     send(picture)
     while len(transitions) < 8 or (check_pointer and moves < 16):
+        if waiting_pad:
+            step = (len(transitions) + 1) // 2
+            rows = re.findall(rb"TEST_PAD ([-0-9 ]+)\n", Path("host.log").read_bytes())
+            if waiting_pad == 1 and len(rows) >= (step - 1) * 5 + 2:
+                send(m.Message(test_delay=m.TestDelay(last_delay=150 + step)))
+                waiting_pad = 2
+            if len(rows) >= step * 5:
+                batch = [tuple(map(int, row.split())) for row in rows[(step - 1) * 5:]]
+                held = (0, 1, 4096, 128, 64, 32767, -32767, -16383, 16384)
+                idle = (0, 1, 0, 0, 0, 0, 0, 0, 0)
+                removed = (0,) * 9
+                if batch != [held, idle, removed, idle, removed]:
+                    raise RuntimeError(f"Unexpected controller events: {rows}")
+                print(f"Verified gamepad on stream {step}", file=sys.stderr)
+                send(m.Message(test_delay=m.TestDelay(last_delay=200 + step)))
+                waiting_pad = 0
         if waiting_touch:
             packets = re.findall(rb"TEST_TOUCH (\d+) (\d+) ([.0-9]+) ([.0-9]+)", Path("host.log").read_bytes())
             step = (len(transitions) + 1) // 2
@@ -88,9 +105,10 @@ def run(conn, port, token, cert, picture):
                 print(f"Verified native touches on stream {step}", file=sys.stderr)
                 send(m.Message(test_delay=m.TestDelay(last_delay=100 + step)))
                 waiting_touch = False
+                waiting_pad = 1
         by_socket = {s: i for i, s in channels.items()}
-        ready, _, _ = select.select([conn, *by_socket], [], [], .01 if waiting_touch else 15)
-        if not ready and waiting_touch:
+        ready, _, _ = select.select([conn, *by_socket], [], [], .01 if waiting_touch or waiting_pad else 15)
+        if not ready and (waiting_touch or waiting_pad):
             continue
         if not ready:
             raise TimeoutError("no traffic during kernel switch")
@@ -148,9 +166,13 @@ def run(conn, port, token, cert, picture):
             if misc.HasField("meetdesk_embedded_request"):
                 if offered or misc.meetdesk_embedded_request.id != 1:
                     raise RuntimeError("warm resume requested another offer")
+                request = misc.meetdesk_embedded_request
+                if request.gamepad != check_pointer or request.touchscreen != check_pointer:
+                    raise RuntimeError("unexpected control capabilities requested")
                 offered = True
                 offer = m.MeetdeskStreamOffer(id=1, port=port + 10000,
-                                              token=token, certificate=cert, touchscreen=check_pointer)
+                                              token=token, certificate=cert, touchscreen=check_pointer,
+                                              gamepad=check_pointer)
                 send(m.Message(misc=m.Misc(meetdesk_stream_offer=offer)))
             elif misc.HasField("meetdesk_embedded_active"):
                 transitions.append(misc.meetdesk_embedded_active)
