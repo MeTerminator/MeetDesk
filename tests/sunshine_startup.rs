@@ -19,6 +19,7 @@ async fn stale_connect_does_not_delay_a_ready_host() {
     let rtsp = rtsp.local_addr().unwrap();
     let https = https.local_addr().unwrap();
     for stalled in [rtsp, https] {
+        let mut attempts = Vec::new();
         let mut delayed = false;
         let start = Instant::now();
         let launch = startup::wait(
@@ -27,6 +28,7 @@ async fn stale_connect_does_not_delay_a_ready_host() {
             https,
             || Ok(false),
             |addr| {
+                attempts.push(addr);
                 let first = addr == stalled && !delayed;
                 delayed |= first;
                 async move {
@@ -42,9 +44,59 @@ async fn stale_connect_does_not_delay_a_ready_host() {
             .unwrap()
             .unwrap();
         assert!(delayed);
+        assert_eq!(
+            attempts,
+            if stalled == rtsp {
+                vec![rtsp, rtsp, https]
+            } else {
+                vec![rtsp, https, https]
+            }
+        );
         assert_eq!(pem, CERT);
         println!("simulated 2s pending connect: {:?}", start.elapsed());
     }
+}
+
+#[tokio::test]
+async fn failed_retry_preserves_the_original_connection() {
+    let cert = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(cert.path(), CERT).unwrap();
+    let rtsp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let https = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let a = rtsp.local_addr().unwrap();
+    let b = https.local_addr().unwrap();
+    let mut attempts = Vec::new();
+    let release = tokio::sync::Notify::new();
+    let launch = startup::wait(
+        cert.path(),
+        a,
+        b,
+        || Ok(false),
+        |addr| {
+            attempts.push(addr);
+            let attempt = attempts.len();
+            let release = &release;
+            async move {
+                match attempt {
+                    1 => release.notified().await,
+                    2 => {
+                        release.notify_one();
+                        return Err(io::ErrorKind::ConnectionRefused.into());
+                    }
+                    _ => {}
+                }
+                TcpStream::connect(addr).await
+            }
+        },
+    );
+    assert_eq!(
+        timeout(Duration::from_secs(1), launch)
+            .await
+            .unwrap()
+            .unwrap(),
+        CERT
+    );
+    assert_eq!(attempts, [a, a, b]);
 }
 
 #[tokio::test]
@@ -119,8 +171,7 @@ async fn cancelling_startup_drops_the_pending_connect() {
     let cert = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(cert.path(), CERT).unwrap();
     let address = "127.0.0.1:1".parse().unwrap();
-    let (sender, receiver) = tokio::sync::oneshot::channel::<()>();
-    let mut receiver = Some(receiver);
+    let mut senders = Vec::new();
     let started = tokio::sync::Notify::new();
     let mut launch = Box::pin(startup::wait(
         cert.path(),
@@ -128,10 +179,14 @@ async fn cancelling_startup_drops_the_pending_connect() {
         address,
         || Ok(false),
         |_| {
-            let pending = receiver.take().unwrap();
+            let (sender, pending) = tokio::sync::oneshot::channel::<()>();
+            senders.push(sender);
+            let both = senders.len() == 2;
             let started = &started;
             async move {
-                started.notify_one();
+                if both {
+                    started.notify_one();
+                }
                 let _ = pending.await;
                 Err(io::ErrorKind::Interrupted.into())
             }
@@ -142,5 +197,6 @@ async fn cancelling_startup_drops_the_pending_connect() {
         result = timeout(Duration::from_secs(2), started.notified()) => result.unwrap(),
     }
     drop(launch);
-    assert!(sender.is_closed());
+    assert_eq!(senders.len(), 2);
+    assert!(senders.iter().all(|s| s.is_closed()));
 }

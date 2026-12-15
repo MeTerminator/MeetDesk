@@ -2,9 +2,35 @@ use super::tokio;
 use std::{future::Future, io, net::SocketAddr, path::Path, time::Duration};
 use tokio::{net::TcpStream, time};
 
+// A loopback SYN sent just before bind can be stuck in OS retry even after
+// the listener is ready. Retry only that port once, keeping the first attempt
+// alive in case the system is just busy. The caller bounds the whole pair.
+async fn probe<F>(addr: SocketAddr, connect: &mut impl FnMut(SocketAddr) -> F) -> io::Result<()>
+where
+    F: Future<Output = io::Result<TcpStream>>,
+{
+    let first = connect(addr);
+    tokio::pin!(first);
+    tokio::select! {
+        biased;
+        result = &mut first => return result.map(drop),
+        _ = time::sleep(Duration::from_millis(12)) => {}
+    }
+    let retry = connect(addr);
+    tokio::pin!(retry);
+    tokio::select! {
+        result = &mut first => match result {
+            Ok(_) => Ok(()),
+            Err(_) => retry.await.map(drop),
+        },
+        result = &mut retry => match result {
+            Ok(_) => Ok(()),
+            Err(_) => first.await.map(drop),
+        },
+    }
+}
+
 // These are always the two loopback listeners of our own child process.
-// A connect initiated before bind can still be waiting for an OS retry after
-// Sunshine is ready. Bound the attempt separately from the cold-start budget.
 pub(super) async fn wait<F>(
     certificate: &Path,
     rtsp: SocketAddr,
@@ -32,12 +58,11 @@ where
         }
         if let Some(cert) = pem.take() {
             // Check RTSP first to avoid repeatedly opening empty TLS connections.
-            let probe = async {
-                drop(connect(rtsp).await?);
-                drop(connect(https).await?);
-                Ok::<_, io::Error>(())
+            let listeners = async {
+                probe(rtsp, &mut connect).await?;
+                probe(https, &mut connect).await
             };
-            if let Ok(Ok(())) = time::timeout(Duration::from_millis(60), probe).await {
+            if let Ok(Ok(())) = time::timeout(Duration::from_millis(60), listeners).await {
                 return Ok(cert);
             }
             pem = Some(cert);
