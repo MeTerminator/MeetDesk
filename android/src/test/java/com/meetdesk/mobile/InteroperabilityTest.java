@@ -138,6 +138,33 @@ public class InteroperabilityTest {
     }
 
     @Test
+    public void refreshOnlyUpdatesDoNotRestartTheStream() {
+        DisplayInfo screen = DisplayInfo.newBuilder().setName("primary").setWidth(1920)
+                .setHeight(1080).setMeetdeskRefreshRate(60).build();
+        PeerInfo login = PeerInfo.newBuilder().addDisplays(screen).build();
+        DisplayInfo fast = screen.toBuilder().setMeetdeskRefreshRate(120).build();
+        PeerInfo updated = login.toBuilder().setDisplays(0, fast).build();
+        DesktopSession.VideoProfile follow = DesktopSession.VideoProfile.FOLLOW_DISPLAY;
+        assertEquals(DesktopSession.DisplayChange.RATE, DesktopSession.displayChange(login, 0,
+                1920, 1080, fast, follow.framesPerSecond(login, 0), follow.framesPerSecond(updated, 0)));
+        assertEquals(DesktopSession.DisplayChange.NONE, DesktopSession.displayChange(login, 0,
+                1920, 1080, fast, 60, 60));
+        assertEquals(DesktopSession.DisplayChange.REPLACE, DesktopSession.displayChange(login, 0,
+                1920, 1080, fast.toBuilder().setName("secondary").build(), 60, 120));
+    }
+
+    @Test
+    public void repeatedTopologyAfterSwitchKeepsNegotiation() {
+        DisplayInfo screen = DisplayInfo.newBuilder().setWidth(1920).setHeight(1080).build();
+        PeerInfo login = PeerInfo.newBuilder().addDisplays(screen).build();
+        DisplayInfo resized = screen.toBuilder().setName("primary").setWidth(1280).setHeight(720).build();
+        assertEquals(DesktopSession.DisplayChange.RESIZE, DesktopSession.displayChange(login, 0,
+                1920, 1080, resized, 60, 120));
+        assertEquals(DesktopSession.DisplayChange.NONE, DesktopSession.displayChange(login, 0,
+                1280, 720, resized, 60, 60));
+    }
+
+    @Test
     public void displayTopologyReplacesOnlyTheScreens() {
         DisplayInfo primary = DisplayInfo.newBuilder().setName("primary").setWidth(2560).build();
         DisplayInfo secondary = DisplayInfo.newBuilder().setName("external").setX(2560).build();

@@ -756,11 +756,6 @@ final class DesktopSession implements AutoCloseable {
                 configure(OptionMessage.newBuilder().setSupportedDecoding(next));
             }
         }
-        if (decoder != null && sizeChanged) {
-            releaseDecoder();
-            wire.send(
-                    Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
-        }
         x = left;
         y = top;
         width = w;
@@ -819,21 +814,7 @@ final class DesktopSession implements AutoCloseable {
             }
             requestStream();
         } else if (ready && tool == null && msg.hasPeerInfo()) {
-            PeerInfo peer = msg.getPeerInfo();
-            // A display-service notification contains topology, not the login capabilities.
-            int previousFps = targetFps();
-            peerInfo = withDisplayList(peerInfo, peer);
-            displayCount = peer.getDisplaysCount();
-            ui.screensChanged(false);
-            boolean sizeChanged = false;
-            if (currentDisplay < peer.getDisplaysCount()) {
-                DisplayInfo d = peer.getDisplays(currentDisplay);
-                sizeChanged = width != d.getWidth() || height != d.getHeight();
-                embeddedCursor = d.getCursorEmbedded();
-                display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
-            }
-            boolean fpsChanged = updateDisplayFps(previousFps);
-            if ((sizeChanged && useSunshine) || (fpsChanged && sunshine != null)) requestStream();
+            updateTopology(msg.getPeerInfo());
         } else if (cursor != null && msg.hasCursorData()) {
             cursor.define(msg.getCursorData());
         } else if (cursor != null && msg.hasCursorId()) {
@@ -929,25 +910,7 @@ final class DesktopSession implements AutoCloseable {
                 return;
             }
             if (msg.getMisc().hasSwitchDisplay()) {
-                SwitchDisplay d = msg.getMisc().getSwitchDisplay();
-                boolean switched = currentDisplay != d.getDisplay();
-                boolean changed =
-                        switched
-                                || width != d.getWidth()
-                                || height != d.getHeight();
-                int previousFps = targetFps();
-                currentDisplay = Math.max(0, d.getDisplay());
-                ui.screensChanged(switched);
-                resolutions = d.getResolutions();
-                embeddedCursor = d.getCursorEmbedded();
-                synchronized (this) {
-                    if (switched && !streaming) releaseDecoder();
-                    display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
-                    updateDisplayFps(previousFps);
-                    if (changed) requestStream();
-                }
-                if (switched) transmit(Message.newBuilder()
-                        .setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
+                switchDisplay(msg.getMisc().getSwitchDisplay());
             }
         } else if (tool == null && msg.hasMessageBox()) {
             MessageBox box = msg.getMessageBox();
@@ -1759,6 +1722,71 @@ final class DesktopSession implements AutoCloseable {
         microphone = null;
     }
 
+    private synchronized void switchDisplay(SwitchDisplay d) throws IOException {
+        if (d.getDisplay() < 0) throw new IOException("显示屏编号无效");
+        boolean switched = currentDisplay != d.getDisplay();
+        boolean changed = switched || width != d.getWidth() || height != d.getHeight();
+        int previousFps = targetFps();
+        currentDisplay = d.getDisplay();
+        if (switched || d.hasResolutions()) resolutions = d.getResolutions();
+        ui.screensChanged(switched);
+        embeddedCursor = d.getCursorEmbedded();
+        display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
+        updateDisplayFps(previousFps);
+        if (changed) restartDisplay();
+    }
+
+    private void restartDisplay() {
+        // Deactivating a live stream already requests a RustDesk keyframe.
+        // During startup, release the pending decoder before stopStream so
+        // it cannot request a second refresh for the same display change.
+        if (!streaming) {
+            releaseDecoder();
+            transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
+        }
+        requestStream(); // Also invalidate any paused offer for the previous screen.
+    }
+
+    enum DisplayChange { NONE, RATE, RESIZE, REPLACE }
+
+    // SwitchDisplay may have already applied the size before PeerInfo arrives.
+    // Compare with the actual desktop, not the previous topology's dimensions.
+    static DisplayChange displayChange(PeerInfo previous, int index, int width, int height,
+            DisplayInfo next, int previousFps, int nextFps) {
+        if (index >= 0 && index < previous.getDisplaysCount()) {
+            String name = previous.getDisplays(index).getName();
+            if (!name.isEmpty() && !next.getName().isEmpty() && !name.equals(next.getName()))
+                return DisplayChange.REPLACE;
+        }
+        if (next.getWidth() != width || next.getHeight() != height) return DisplayChange.RESIZE;
+        return previousFps != nextFps ? DisplayChange.RATE : DisplayChange.NONE;
+    }
+
+    private synchronized void updateTopology(PeerInfo topology) throws IOException {
+        PeerInfo previous = peerInfo;
+        int previousFps = targetFps();
+        peerInfo = withDisplayList(previous, topology);
+        displayCount = topology.getDisplaysCount();
+        if (currentDisplay < 0 || currentDisplay >= displayCount) {
+            ui.screensChanged(false);
+            return;
+        }
+        DisplayInfo next = topology.getDisplays(currentDisplay);
+        DisplayChange change = displayChange(previous, currentDisplay, width, height, next,
+                previousFps, targetFps());
+        boolean replaced = change == DisplayChange.REPLACE;
+        if (replaced) resolutions = SupportedResolutions.getDefaultInstance();
+        ui.screensChanged(replaced);
+        embeddedCursor = next.getCursorEmbedded();
+        display(next.getX(), next.getY(), next.getWidth(), next.getHeight());
+        updateDisplayFps(previousFps);
+        if (replaced || change == DisplayChange.RESIZE) {
+            restartDisplay();
+        } else if (change == DisplayChange.RATE) {
+            updateStreamProfile(false);
+        }
+    }
+
     static PeerInfo withDisplayList(PeerInfo login, PeerInfo topology) {
         return login.toBuilder().clearDisplays().addAllDisplays(topology.getDisplaysList()).build();
     }
@@ -2057,12 +2085,11 @@ final class DesktopSession implements AutoCloseable {
         return videoCovered ? 5 : Math.min(144, targetFps());
     }
 
-    private boolean updateDisplayFps(int previousFps) {
+    private void updateDisplayFps(int previousFps) {
         int rate = targetFps();
-        if (rate == previousFps) return false;
+        if (rate == previousFps) return;
         ui.fps(surfaceFps());
         configure(OptionMessage.newBuilder().setCustomFps(rustDeskFps()));
-        return true;
     }
 
     synchronized void setProfile(VideoProfile profile) {
