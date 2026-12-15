@@ -323,14 +323,17 @@ extension ClientTests {
     XCTAssertTrue(panel.control && panel.controlSession)
     XCTAssertFalse(panel.inputRestricted)
     XCTAssertEqual(panel.touchTitle, "平板多点触控（需使用 Moonlight + Sunshine）")
+    XCTAssertEqual(panel.pinnedTitle("multi"), panel.touchTitle)
     s.streaming = true
     XCTAssertEqual(panel.touchTitle, "平板多点触控（被控端未提供原生触控）")
+    XCTAssertEqual(panel.pinnedTitle("multi"), panel.touchTitle)
     s.streaming = false
     try await s.handle(deny)
     XCTAssertTrue(panel.controlSession && panel.inputRestricted)
     XCTAssertFalse(panel.control)
     XCTAssertEqual(panel.gestureHint, "双指缩放，放大后可单指拖动画面。")
     XCTAssertEqual(panel.touchTitle, "平板多点触控")
+    XCTAssertEqual(panel.pinnedTitle("multi"), panel.touchTitle)
     for id in ["pointer", "system", "pad", "multi", "mouse", "mapping", "layout", "direction",
       "shortcuts", "profiles", "keyboard", "apps"] {
       XCTAssertFalse(panel.available(id), id)

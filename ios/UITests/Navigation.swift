@@ -152,7 +152,35 @@ final class Navigation: XCTestCase {
         XCTAssertTrue(desktop.waitForExistence(timeout: 15))
         let pointer = app.buttons["desktop.toolbar.pointer"]
         XCTAssertTrue(pointer.waitForExistence(timeout: 5))
-        if pointer.label != "鼠标指针" { pointer.tap() }
+        let hint = app.staticTexts["desktop.pointer.hint"]
+        let editor = app.buttons["编辑快捷栏"]
+        if pointer.label != "屏幕触控" { pointer.tap() }
+        tap("操作")
+        XCTAssertTrue(editor.waitForExistence(timeout: 4))
+        let activeMode = app.buttons.matching(NSPredicate(
+          format: "label == %@ AND identifier != %@", "屏幕触控", "desktop.toolbar.pointer"
+        )).firstMatch
+        XCTAssertTrue(activeMode.waitForExistence(timeout: 4))
+        XCTAssertTrue(activeMode.isSelected)
+        activeMode.tap()
+        XCTAssertTrue(editor.exists)
+        tap("鼠标指针")
+        XCTAssertTrue(hint.waitForExistence(timeout: 2))
+        XCTAssertEqual(hint.label, "单指移动指针，双指滚动")
+        XCTAssertFalse(editor.exists)
+        XCTAssertEqual(pointer.label, "鼠标指针")
+        snap("pointer-hint")
+        pointer.tap()
+        XCTAssertEqual(hint.label, "轻点操作，按住拖动，双指缩放")
+        XCTAssertEqual(pointer.label, "屏幕触控")
+        tap("操作")
+        tap("编辑快捷栏")
+        select("choice.pointer")
+        tap("保存")
+        select("pin.pointer")
+        XCTAssertTrue(hint.waitForExistence(timeout: 2))
+        XCTAssertEqual(hint.label, "单指移动指针，双指滚动")
+        XCTAssertFalse(editor.exists)
         XCTAssertEqual(pointer.label, "鼠标指针")
         func swipeBar(_ y: CGFloat, right: Bool) {
           // The fixture video is 4:3. Both endpoints must lie outside the image.

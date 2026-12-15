@@ -1619,6 +1619,7 @@ struct Desktop: View {
   @State var keyboard = false
   @State var keyboardDraft = RemoteTextDraft()
   @AppStorage("trackpad") var trackpad = false
+  @State private var pointerHint = ""
   @State var multi = false
   @AppStorage("hardware") var hardware = false
   @State var extra = false
@@ -1848,6 +1849,20 @@ struct Desktop: View {
     let command = s.voiceCommand
     return { command(); panel = false }
   }
+  func selectPointerMode(trackpad enabled: Bool) {
+    guard control else { return }
+    if nativeTouch && !enabled {
+      // Exiting tablet mode from the selector keeps the other settings accessible.
+      multi = false
+      return
+    }
+    guard trackpad != enabled else { return }
+    multi = false
+    trackpad = enabled
+    panel = false
+    pointerHint = enabled ? "单指移动指针，双指滚动" : "轻点操作，按住拖动，双指缩放"
+    UIAccessibility.post(notification: .announcement, argument: pointerHint)
+  }
   func perform(_ action: String) {
     guard available(action) else { return }
     switch action {
@@ -1871,9 +1886,7 @@ struct Desktop: View {
     case "peripherals", "security", "apps":
       optionRoot = labels[action]!
       extra = true
-    case "pointer":
-      multi = false
-      trackpad.toggle()
+    case "pointer": selectPointerMode(trackpad: !trackpad)
     case "pad": shortcuts.toggle()
     case "multi":
       trackpad = false
@@ -1933,9 +1946,7 @@ struct Desktop: View {
     barReset += 1
     guard barItems.contains(item) else { return }
     switch item {
-    case .pointer:
-      multi = false
-      trackpad.toggle()
+    case .pointer: selectPointerMode(trackpad: !trackpad)
     case .back: key(.escape)
     case .windows: shortcut(mac ? .upArrow : .tab, mac ? [.control] : [.meta])
     case .desktop:
@@ -2025,9 +2036,15 @@ struct Desktop: View {
     .padding(.horizontal, 4).padding(.vertical, inline ? 2 : 4)
     .background(Color(hex: 0x0d1620)).buttonStyle(.plain)
   }
+  func pinnedTitle(_ id: String) -> String {
+    if id == "sound" { return "声音" }
+    if id == "watch" && s.mode == .view { return "控制模式" }
+    if id == "multi" && !nativeTouch { return touchTitle }
+    return labels[id] ?? id
+  }
   @ViewBuilder func shortcutLabel(_ id: String, width: CGFloat) -> some View {
     let on = id == "sound" && !s.muted
-    let title = id == "sound" ? "声音" : id == "watch" && s.mode == .view ? "控制模式" : labels[id] ?? id
+    let title = pinnedTitle(id)
     VStack(spacing: 6) {
       if mainKeys.contains(id) {
         icon(
@@ -2077,7 +2094,7 @@ struct Desktop: View {
                   shortcutLabel(id, width: width)
                 }
                 .disabled(!available(id)).opacity(available(id) ? 1 : 0.55)
-                .accessibilityLabel(id == "sound" ? (s.muted ? "声音已关闭，点按开启" : "声音已开启，点按静音") : labels[id] ?? id)
+                .accessibilityLabel(id == "sound" ? (s.muted ? "声音已关闭，点按开启" : "声音已开启，点按静音") : id == "multi" ? pinnedTitle(id) : labels[id] ?? id)
                 .accessibilityIdentifier("pin." + id)
               }
             }
@@ -2124,10 +2141,7 @@ struct Desktop: View {
       ["屏幕触控", "鼠标指针"],
       Binding(
         get: { nativeTouch ? -1 : trackpad ? 1 : 0 },
-        set: {
-          multi = false
-          trackpad = $0 == 1
-        })).disabled(!control).opacity(control ? 1 : 0.55)
+        set: { selectPointerMode(trackpad: $0 == 1) })).disabled(!control).opacity(control ? 1 : 0.55)
     HStack {
       Text(gestureHint).font(.system(size: 13))
         .foregroundStyle(Color.muted)
@@ -2321,6 +2335,17 @@ struct Desktop: View {
           .accessibilityIdentifier("remote.fit")
       }
     }.overlay { overlayButtons }
+      .overlay(alignment: .bottom) {
+        if !pointerHint.isEmpty && control && !panel && !s.inPip {
+          Text(pointerHint).font(.subheadline).foregroundStyle(.white)
+            .padding(12).tile(10, .black.opacity(0.8)).padding(.bottom, 16)
+            .allowsHitTesting(false).accessibilityIdentifier("desktop.pointer.hint")
+            .task(id: pointerHint) {
+              do { try await Task.sleep(for: .seconds(2)) } catch { return }
+              pointerHint = ""
+            }
+        }
+      }
       .overlay(alignment: .bottomTrailing) {
         if showCancelText && s.sendingText {
           Button("停止发送文字") { s.cancelText() }.font(.system(size: 14, weight: .medium))
@@ -2390,6 +2415,7 @@ struct Desktop: View {
     .onChange(of: control) {
       barFocus = nil
       if !control {
+        pointerHint = ""
         if !keyboardDraft.composing { keyboard = false }
         padLayout = false
         padOptions = false
@@ -2406,7 +2432,10 @@ struct Desktop: View {
     .onChange(of: panel) {
       barFocus = nil
       barReset += 1
-      if panel { s.mapping.clearScreen() }
+      if panel {
+        pointerHint = ""
+        s.mapping.clearScreen()
+      }
     }
     .onChange(of: extra) {
       barFocus = nil
