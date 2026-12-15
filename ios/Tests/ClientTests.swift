@@ -285,6 +285,84 @@ extension ClientTests {
     try await check(client, server)
   }
 
+  @MainActor func testDirectSkipsSilentAndWrongPeersBeforeHandshakeDeadline() async throws {
+    let key = Curve25519.Signing.PrivateKey()
+    func greeting(_ id: String) throws -> Data {
+      let payload = try Hbb_IdPk.with {
+        $0.id = id
+        $0.pk = Curve25519.KeyAgreement.PrivateKey().publicKey.rawRepresentation
+        $0.kxVersion = 1
+      }.serializedData()
+      let signed = try key.signature(for: payload) + payload
+      return try Wire.frame(Hbb_Message.with { $0.signedID.id = signed }.serializedData())
+    }
+    let wrong = try greeting("another-host")
+    let valid = try greeting("target")
+    let params = NWParameters.tcp
+    params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: params)
+    let ready = expectation(description: "listener ready")
+    let dropped = expectation(description: "losers closed without sending")
+    dropped.expectedFulfillmentCount = 2
+    let exchanged = expectation(description: "winner sent key exchange")
+    let peers = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
+    defer {
+      listener.cancel()
+      peers.withLock { $0.forEach { $0.cancel() } }
+    }
+    listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+    listener.newConnectionHandler = { connection in
+      let index = peers.withLock { $0.append(connection); return $0.count }
+      connection.start(queue: .main)
+      if index > 1 {
+        connection.send(content: index == 2 ? wrong : valid, completion: .idempotent)
+      }
+      connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { data, _, _, _ in
+        if index < 3 {
+          XCTAssertTrue(data?.isEmpty ?? true)
+          dropped.fulfill()
+        } else {
+          XCTAssertFalse(data?.isEmpty ?? true)
+          exchanged.fulfill()
+        }
+      }
+    }
+    listener.start(queue: .main)
+    await fulfillment(of: [ready], timeout: 2)
+    let port = try XCTUnwrap(listener.port).rawValue
+    let parent = Wire()
+    defer { parent.close() }
+    var started = [String]()
+    let start = ContinuousClock.now
+    let winner = await parent.direct(["silent", "wrong", "valid", "unused"], target: "target",
+      key: key.publicKey.rawRepresentation) { wire, name in
+        started.append(name)
+        try wire.connect("127.0.0.1", port, .shared, seconds: 4)
+      }
+    defer { winner?.close() }
+    XCTAssertNotNil(winner)
+    XCTAssertEqual(started, ["silent", "wrong", "valid"])
+    let elapsed = start.duration(to: .now)
+    print("Direct fallback after silent and wrong peers", elapsed)
+    XCTAssertLessThan(elapsed, .seconds(2))
+    await fulfillment(of: [dropped, exchanged], timeout: 2)
+  }
+
+  @MainActor func testDirectStopsAfterCancellationOrFourFailures() async throws {
+    for cancel in [true, false] {
+      let parent = Wire()
+      var started = [String]()
+      let winner = await parent.direct(["a", "b", "c", "d", "e"], target: "target", key: Data()) {
+        _, address in
+        started.append(address)
+        if cancel { parent.close() }
+        throw Failure("unavailable")
+      }
+      XCTAssertNil(winner)
+      XCTAssertEqual(started, cancel ? ["a"] : ["a", "b", "c", "d"])
+    }
+  }
+
   @MainActor func testLocalDialDeadlineEndsBeforeSlowHandshake() async throws {
     try await withLocalWire { client, server in
       try await Task.sleep(for: .milliseconds(4250))

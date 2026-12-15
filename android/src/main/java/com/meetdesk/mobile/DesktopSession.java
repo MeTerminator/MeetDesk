@@ -83,6 +83,7 @@ final class DesktopSession implements AutoCloseable {
     private final ScheduledExecutorService lease = Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService inputs = Executors.newSingleThreadExecutor();
     private volatile Wire wire;
+    private volatile LanDial pendingDial;
     private volatile boolean ready;
     volatile boolean hostInputEnabled = true;
     private volatile int x, y;
@@ -465,20 +466,26 @@ final class DesktopSession implements AutoCloseable {
             // Retain the advertised order when interface information is unavailable.
         }
         List<String> local = new ArrayList<>(), remaining = new ArrayList<>();
+        java.util.Set<java.net.InetSocketAddress> seen = new java.util.HashSet<>();
         for (int i = 0; i < advertised.length(); i++) {
             String endpoint = advertised.getString(i);
             boolean matches = false;
             try {
-                String host = URI.create("tcp://" + endpoint).getHost();
-                if (host != null && (host.contains(":") || host.matches("[0-9.]+"))) {
-                    byte[] peer = InetAddress.getByName(host).getAddress();
-                    for (InterfaceAddress network : networks) {
-                        if (sameSubnet(peer, network.getAddress().getAddress(), network.getNetworkPrefixLength())) {
-                            matches = true;
-                            break;
-                        }
+                URI uri = URI.create("tcp://" + endpoint);
+                String host = uri.getHost();
+                if (host == null || uri.getPort() <= 0 || uri.getPort() > 65535
+                        || !endpoint.equals(uri.getRawAuthority()) || uri.getUserInfo() != null
+                        || host.contains("%") || !(host.contains(":") || host.matches("[0-9.]+"))) continue;
+                InetAddress address = InetAddress.getByName(host);
+                byte[] peer = address.getAddress();
+                for (InterfaceAddress network : networks) {
+                    if (sameSubnet(peer, network.getAddress().getAddress(), network.getNetworkPrefixLength())) {
+                        matches = true;
+                        break;
                     }
                 }
+                if (!localAddress(address, matches)
+                        || !seen.add(new java.net.InetSocketAddress(address, uri.getPort()))) continue;
             } catch (IllegalArgumentException | java.net.UnknownHostException ignored) {
                 continue;
             }
@@ -486,6 +493,12 @@ final class DesktopSession implements AutoCloseable {
         }
         local.addAll(remaining);
         return local;
+    }
+
+    static boolean localAddress(InetAddress address, boolean nearby) {
+        byte[] bytes = address.getAddress();
+        if (bytes.length == 4) return address.isSiteLocalAddress();
+        return (bytes[0] & 0xfe) == 0xfc || (nearby && (bytes[0] & 0xe0) == 0x20);
     }
 
     static boolean sameSubnet(byte[] peer, byte[] local, int prefix) {
@@ -497,6 +510,42 @@ final class DesktopSession implements AutoCloseable {
         return true;
     }
 
+    private boolean tryDirect(String raw, String peer, boolean trace) throws IOException, InterruptedException {
+        List<String> lan;
+        byte[] signingKey;
+        try {
+            JSONObject offer = new JSONObject(raw);
+            lan = lanCandidates(offer.getJSONArray("lan"));
+            signingKey = Base64.getDecoder().decode(offer.getString("key"));
+        } catch (JSONException | IllegalArgumentException invalid) {
+            return false;
+        }
+        if (trace) android.util.Log.d("MeetDeskRoute", "LAN candidates=" + lan.size());
+        if (lan.isEmpty() || signingKey.length != 32) return false;
+        LanDial dial = new LanDial(lan.size(), account.tls);
+        pendingDial = dial;
+        try {
+            if (isClosed()) {
+                dial.close();
+                throw new IOException("会话已结束");
+            }
+            Wire direct = dial.connect(lan, peer, signingKey);
+            if (direct != null) {
+                wire = direct;
+                if (isClosed()) {
+                    direct.close();
+                    throw new IOException("会话已结束");
+                }
+                lanDirect = true;
+                route("局域网直连");
+                return true;
+            }
+        } finally {
+            pendingDial = null;
+        }
+        return false;
+    }
+
     private void connect(String path, String peer) throws Exception {
         JSONObject network = account.transport;
         boolean trace = android.util.Log.isLoggable("MeetDeskRoute", android.util.Log.DEBUG);
@@ -505,24 +554,7 @@ final class DesktopSession implements AutoCloseable {
         if (!network.optBoolean("forceRelay") && !forceRelay) {
             String raw = account.call("GET", path + "/direct", null);
             if (trace && raw.equals("null")) android.util.Log.d("MeetDeskRoute", "No direct offer");
-            if (!raw.equals("null")) {
-                JSONObject offer = new JSONObject(raw);
-                List<String> lan = lanCandidates(offer.getJSONArray("lan"));
-                if (trace) android.util.Log.d("MeetDeskRoute", "LAN candidates=" + lan.size());
-                for (int i = 0; i < Math.min(lan.size(), 4); i++) {
-                    Wire direct = newWire();
-                    try {
-                        direct.connect(lan.get(i), 0, 750);
-                        direct.handshake(peer, Base64.getDecoder().decode(offer.getString("key")));
-                        lanDirect = true;
-                        route("局域网直连");
-                        return;
-                    } catch (Exception e) {
-                        if (trace) android.util.Log.d("MeetDeskRoute", "LAN candidate " + i + " failed", e);
-                        direct.close();
-                    }
-                }
-            }
+            if (!raw.equals("null") && tryDirect(raw, peer, trace)) return;
         }
         String key = network.getString("key");
         ConnType type;
@@ -2184,6 +2216,8 @@ final class DesktopSession implements AutoCloseable {
         stopMicrophone();
         main.removeCallbacks(sampleVideo);
         stopped.countDown();
+        LanDial dial = pendingDial;
+        if (dial != null) dial.close();
         Wire active = wire;
         if (active != null) active.close();
         inputs.shutdownNow();

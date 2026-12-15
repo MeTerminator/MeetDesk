@@ -53,6 +53,7 @@ struct LANSubnet {
   private var sent: UInt64 = 0, received: UInt64 = 0
   private var stopReason: Error?
   private var rendezvous: Wire?
+  private var attempts = [Wire]()
   private var dialTimeout: Task<Void, Never>?
   private var timeout: Task<Void, Never>?
   func close() { stop(CancellationError()) }
@@ -63,6 +64,7 @@ struct LANSubnet {
     guard stopReason == nil else { return }
     stopReason = reason
     buffered = Data()
+    attempts.forEach { $0.close() }
     rendezvous?.close()
     rendezvous = nil
     dialTimeout?.cancel()
@@ -296,8 +298,80 @@ struct LANSubnet {
     guard peer.id == target, peer.pk.count == 32 else { throw Failure("设备身份不匹配") }
     return peer
   }
+  private enum DialEvent {
+    case advance(Int)
+    case identity(Wire, Hbb_IdPk?)
+  }
+
+  // Give the preferred address a head start. A failed attempt advances immediately,
+  // while a silent socket cannot hold up identity checks on other interfaces.
+  func direct(
+    _ endpoints: [String], target: String, key: Data,
+    connect: @escaping @MainActor (Wire, String) throws -> Void
+  ) async -> Wire? {
+    guard stopReason == nil, !endpoints.isEmpty, attempts.isEmpty else { return nil }
+    return await withTaskCancellationHandler {
+      await withTaskGroup(of: DialEvent.self, returning: Wire?.self) { group in
+        var winner: Wire?
+        defer {
+          group.cancelAll()
+          for wire in attempts where wire !== winner { wire.close() }
+          attempts.removeAll()
+        }
+        var next = 0
+        var pending = 0
+        var advance = true
+        while !Task.isCancelled && stopReason == nil {
+          if advance && next < min(endpoints.count, 4) {
+            let wire = Wire()
+            attempts.append(wire)
+            let address = endpoints[next]
+            next += 1
+            pending += 1
+            group.addTask { @MainActor in
+              do {
+                try Task.checkCancellation()
+                try connect(wire, address)
+                let peer = try Self.identity(target, key, await wire.message().signedID.id)
+                return .identity(wire, peer)
+              } catch { return .identity(wire, nil) }
+            }
+            if next < min(endpoints.count, 4) {
+              group.addTask { [next] in
+                try? await Task.sleep(for: .milliseconds(120))
+                return .advance(next)
+              }
+            }
+          }
+          guard pending > 0, let event = await group.next(), !Task.isCancelled,
+            stopReason == nil else { break }
+          switch event {
+          case .advance(let index):
+            advance = index == next
+          case .identity(let wire, let peer):
+            pending -= 1
+            // Serialize key exchange. Losing candidates receive no client data.
+            if let peer, (try? await wire.exchange(peer)) != nil, !Task.isCancelled, stopReason == nil {
+              winner = wire
+              return wire
+            }
+            wire.close()
+            advance = true
+          }
+        }
+        return nil
+      }
+    } onCancel: {
+      Task { @MainActor in self.close() }
+    }
+  }
+
   func handshake(_ target: String, _ key: Data) async throws {
     let peer = try Self.identity(target, key, await message().signedID.id)
+    try await exchange(peer)
+  }
+
+  private func exchange(_ peer: Hbb_IdPk) async throws {
     var pk = [UInt8](repeating: 0, count: 32)
     var box = [UInt8](repeating: 0, count: 48)
     var up = pk

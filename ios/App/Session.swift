@@ -628,15 +628,15 @@ private struct DesktopInputWrites {
           let offer = try? JSONDecoder().decode(Offer.self, from: raw),
           let key = Data(base64Encoded: offer.key)
         {
-          for addr in Wire.lanCandidates(offer.lan) {
-            try check()
-            wire = Wire()
-            do {
-              try wire.connect(addr, 0, account.http, seconds: 12, lan: true)
-              try await wire.handshake(grant.target, key)
-              route = "局域网直连"
-              break
-            } catch { wire.close() }
+          try check()
+          let direct = await wire.direct(Wire.lanCandidates(offer.lan), target: grant.target, key: key) {
+            [http = account.http] candidate, address in
+            try candidate.connect(address, 0, http, seconds: 12, lan: true)
+          }
+          if let direct {
+            if closed || Task.isCancelled { direct.close(); throw CancellationError() }
+            wire = direct
+            route = "局域网直连"
           }
         }
       }

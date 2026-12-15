@@ -175,8 +175,15 @@ final class Wire implements Closeable {
     }
 
     void handshake(String target, byte[] signingKey) throws Exception {
+        exchange(readIdentity(target, signingKey));
+    }
+
+    IdPk readIdentity(String target, byte[] signingKey) throws Exception {
         SignedId signed = Message.parseFrom(read()).getSignedId();
-        IdPk peer = identity(target, signingKey, signed.getId().toByteArray());
+        return identity(target, signingKey, signed.getId().toByteArray());
+    }
+
+    void exchange(IdPk peer) throws Exception {
         int advertised = peer.getKxVersion();
         if (advertised < 1) throw new IOException("请升级被控端以支持分方向会话密钥");
         byte[] remote = peer.getPk().toByteArray();

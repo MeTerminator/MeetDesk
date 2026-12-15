@@ -216,6 +216,67 @@ public class InteroperabilityTest {
         assertNull(receiver.open(new byte[15], 15, nonce));
     }
 
+    @Test public void lanScopeMatchesMobileDirectPolicy() throws Exception {
+        assertTrue(DesktopSession.localAddress(InetAddress.getByName("192.168.1.2"), false));
+        assertTrue(DesktopSession.localAddress(InetAddress.getByName("fd42::2"), false));
+        assertFalse(DesktopSession.localAddress(InetAddress.getByName("127.0.0.1"), true));
+        assertFalse(DesktopSession.localAddress(InetAddress.getByName("192.0.2.1"), true));
+        assertFalse(DesktopSession.localAddress(InetAddress.getByName("2001:db8::1"), false));
+        assertTrue(DesktopSession.localAddress(InetAddress.getByName("2001:db8::1"), true));
+    }
+
+    @Test public void lanDialSkipsSilentAndWrongPeers() throws Exception {
+        TweetNaclFast.Signature.KeyPair signing = TweetNaclFast.Signature.keyPair();
+        try (ServerSocket listener = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
+                LanDial dial = new LanDial(3, null)) {
+            String endpoint = "127.0.0.1:" + listener.getLocalPort();
+            FutureTask<Void> host = new FutureTask<>(() -> {
+                try (Socket silent = listener.accept(); Wire wrong = new Wire(listener.accept())) {
+                    silent.setSoTimeout(3000);
+                    try {
+                        wrong.acceptHandshake("wrong", signing);
+                        fail("Unexpected client handshake with wrong host");
+                    } catch (IOException expected) { }
+                    try (Wire valid = new Wire(listener.accept())) {
+                        valid.acceptHandshake("peer", signing);
+                        assertEquals(-1, silent.getInputStream().read());
+                        valid.send(valid.readMessage());
+                    }
+                }
+                return null;
+            });
+            new Thread(host).start();
+            long start = System.nanoTime();
+            try (Wire client = dial.connect(java.util.Collections.nCopies(3, endpoint),
+                    "peer", signing.getPublicKey())) {
+                long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+                System.out.println("LAN fallback after silent and wrong peers " + elapsed + " ms");
+                assertNotNull(client);
+                assertTrue(elapsed < 3000);
+                Message ping = Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build();
+                client.send(ping);
+                assertEquals(ping, client.readMessage());
+                host.get(4, TimeUnit.SECONDS);
+            }
+        }
+    }
+
+    @Test public void cancelledDialReleasesSilentSocket() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+                LanDial dial = new LanDial(1, null)) {
+            listener.setSoTimeout(3000);
+            FutureTask<Wire> pending = new FutureTask<>(() -> dial.connect(
+                    java.util.Collections.singletonList("127.0.0.1:" + listener.getLocalPort()), "peer", new byte[32]));
+            new Thread(pending).start();
+            try (Socket silent = listener.accept()) {
+                dial.close();
+                assertNull(pending.get(2, TimeUnit.SECONDS));
+                silent.setSoTimeout(2000);
+                assertEquals(-1, silent.getInputStream().read());
+            }
+        }
+    }
+
     @Test
     public void encryptedFramesRoundTrip() throws Exception {
         TweetNaclFast.Signature.KeyPair signing = TweetNaclFast.Signature.keyPair();
