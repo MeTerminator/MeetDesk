@@ -455,6 +455,8 @@ namespace stream {
     // Callbacks
     std::unordered_map<std::uint16_t, std::function<void(session_t *, const std::string_view &)>> _map_type_cb;  ///< Control-message handlers keyed by packet type.
 
+    safe::signal_t session_change;  ///< Wake an idle control worker on startup or teardown.
+
     // All active sessions (including those still waiting for a peer to connect)
     sync_util::sync_t<std::vector<session_t *>> _sessions;  ///< Active sessions registered with the control server.
 
@@ -1313,6 +1315,7 @@ namespace stream {
     auto broadcast_shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
     while (!shutdown_event->peek() && !broadcast_shutdown_event->peek()) {
       bool has_session_awaiting_peer = false;
+      bool idle = false;
 
       {
         auto lg = server->_sessions.lock();
@@ -1372,6 +1375,7 @@ namespace stream {
 
           ++pos;
         })
+        idle = server->_sessions->empty();
       }
 
       // Don't break until any pending sessions either expire or connect
@@ -1380,7 +1384,13 @@ namespace stream {
         break;
       }
 
-      server->iterate(150ms);
+      // Once the final peer retires, the only work left is a new session
+      // or shutdown. Neither can wake a blocking ENet socket wait.
+      if (idle) {
+        server->session_change.pop(150ms);
+      } else {
+        server->iterate(30ms);
+      }
     }
 
     // Let all remaining connections know the server is shutting down
@@ -2024,6 +2034,7 @@ namespace stream {
     auto broadcast_shutdown_event = mail::man->event<bool>(mail::broadcast_shutdown);
 
     broadcast_shutdown_event->raise(true);
+    ctx.control_server.session_change.raise(true);
 
     auto video_packets = mail::man->queue<video::packet_t>(mail::video_packets);
     auto audio_packets = mail::man->queue<audio::packet_t>(mail::audio_packets);
@@ -2274,6 +2285,7 @@ namespace stream {
       {
         auto lg = session.broadcast_ref->control_server._sessions.lock();
         session.broadcast_ref->control_server._sessions->push_back(&session);
+        session.broadcast_ref->control_server.session_change.raise(true);
       }
 
       auto addr = boost::asio::ip::make_address(addr_string);

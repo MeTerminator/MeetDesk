@@ -30,7 +30,7 @@ extension Integration {
     s.screen.width = 1280
     s.screen.height = 720
     var saved: SunshineHandshake?
-    for i in 0..<3 {
+    for i in 0..<4 {
       let m = try Moonlight(s, offer, reusing: saved)
       s.moon = m
       s.armStreamDeadline(resume: i != 0, timeout: .seconds(5))
@@ -64,7 +64,7 @@ extension Integration {
       print("PATTERN frames", m.frameSummary)
       XCTAssertTrue(s.streaming)
       XCTAssertFalse(image === s.image)
-      if i == 2 {
+      if i == 3 {
         let begin = ProcessInfo.processInfo.systemUptime
         try Data().write(to: URL(fileURLWithPath: path + ".disconnect"))
         for _ in 0..<1800 where !m.stopped { try await Task.sleep(for: .milliseconds(10)) }
@@ -86,6 +86,13 @@ extension Integration {
           try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertTrue(FileManager.default.fileExists(atPath: path + ".paused"))
+      } else if i == 1 {
+        // Resume while the old worker is still tearing down.
+        try Data().write(to: URL(fileURLWithPath: path + ".quick"))
+        for _ in 0..<1000 where FileManager.default.fileExists(atPath: path + ".quick") {
+          try await Task.sleep(for: .milliseconds(1))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: path + ".quick"))
       } else {
         // Legacy parents close the relay without delivering any disconnect.
         try await Task.sleep(for: .milliseconds(850))

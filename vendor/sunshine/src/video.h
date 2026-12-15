@@ -748,10 +748,11 @@ namespace video {
    * ensure the best encoder is selected. Encoder availability can change
    * at runtime due to all sorts of things from driver updates to eGPUs.
    *
+   * @param resume True for a warm resume of the managed application.
    * @warning This is only safe to call when there is no client actively streaming.
    * @return 0 when a usable encoder is selected; nonzero when probing fails.
    */
-  int probe_encoders();
+  int probe_encoders(bool resume = false);
   const char *selected_encoder_mode();
 
   // Several NTSC standard refresh rates are hardcoded here, because their

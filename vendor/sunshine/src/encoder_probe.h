@@ -7,18 +7,30 @@
 #include <utility>
 
 namespace video {
-  // Only the first launch may consume a successful managed startup probe.
-  // A display callback can invalidate it even while codecs are being tested.
-  struct startup_probe_t {
+  // A successful startup probe may serve one launch and subsequent warm
+  // resumes. Neither kind of reuse extends the original probe's lifetime.
+  struct managed_probe_t {
     using clock = std::chrono::steady_clock;
     std::atomic<bool> changed {false};
     std::string output;
     clock::time_point completed {};
+    bool pending_launch = false;
 
-    bool consume(const std::string &current, clock::time_point now) {
-      auto previous = std::exchange(output, {});
-      return !previous.empty() && previous == current && !changed.load() &&
-             completed != clock::time_point {} && now >= completed && now - completed < std::chrono::seconds(5);
+    void begin(const std::string &current, bool startup) {
+      changed.store(false);
+      output = current;
+      completed = {};
+      pending_launch = startup;
+    }
+
+    bool reusable(const std::string &current, clock::time_point now, bool resume) {
+      const bool launch = std::exchange(pending_launch, false);
+      if (output.empty() || output != current || changed.load() || completed == clock::time_point {} ||
+          now < completed || (!resume && !launch) || now - completed >= std::chrono::seconds(resume ? 60 : 5)) {
+        output.clear();
+        return false;
+      }
+      return true;
     }
   };
 

@@ -651,6 +651,9 @@ namespace rtsp_stream {
       for (auto &slot : *_session_slots) {
         if (stream::session::state(*slot) == stream::session::state_e::RUNNING) {
           stream::session::stop(*slot);
+          // Wake run_one_for so the RTSP worker can reap the stopped stream
+          // before a quick resume arrives on the HTTP thread.
+          asio::post(io_context, [] {});
         }
       }
     }

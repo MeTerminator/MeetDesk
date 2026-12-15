@@ -1,4 +1,4 @@
-"""Verify live resize and two warm resumes with a synthetic macOS display.
+"""Verify live resize and three warm resumes with a synthetic macOS display.
 
 On Apple Silicon, run tools/build-streaming.sh sunshine (Unix Makefiles),
 ios/prepare.sh and ios/native.sh iphonesimulator first. Then run
@@ -27,7 +27,7 @@ BUILD = ROOT / ".build/streaming/sunshine-build"
 
 def build_host(work):
     """Reuse the production compile and link options, replacing capture only."""
-    for name in ("video.cpp", "video.h", "rtsp.cpp", "rtsp.h", "stream.cpp", "main.cpp"):
+    for name in ("video.cpp", "video.h", "rtsp.cpp", "rtsp.h", "stream.cpp", "main.cpp", "nvhttp.cpp", "encoder_probe.h"):
         if (BUILD.parent / "sunshine-src/src" / name).read_bytes() != (
             ROOT / "vendor/sunshine/src" / name
         ).read_bytes():
@@ -105,11 +105,16 @@ def exercise(work, test):
         wait_for(lambda: b"Session ended" in log.read_bytes(), host, 2.5, "idle encoder")
         print(f"Session released in {(time.monotonic() - start) * 1000:.0f} ms")
         (work / "fixture.json.paused").touch()
-        wait_for((work / "fixture.json.disconnect").exists, test, 45, "two resumes")
+        quick = work / "fixture.json.quick"
+        wait_for(quick.exists, test, 20, "immediate resume")
+        host.stdin.write(b"pause\n")
+        host.stdin.flush()
+        quick.unlink()
+        wait_for((work / "fixture.json.disconnect").exists, test, 45, "three resumes")
         counts = re.findall(rb"New streaming session started .active sessions: (\d+)", log.read_bytes())
-        if counts != [b"1", b"1", b"1"]:
+        if counts != [b"1"] * 4:
             raise RuntimeError(f"Unexpected simultaneous session counts: {counts}")
-        print("One active session on launch, explicit resume and legacy resume")
+        print("One active session on launch, delayed, immediate and legacy resumes")
         host.stdin.close()
         if test.wait(timeout=75) != 0:
             raise RuntimeError("Sunshine resume test failed")

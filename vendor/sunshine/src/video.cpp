@@ -3492,12 +3492,12 @@ namespace video {
   }
 
 #if defined(__APPLE__) && defined(__arm64__)
-  static void invalidate_startup_probe(CGDirectDisplayID, CGDisplayChangeSummaryFlags, void *context) {
-    static_cast<startup_probe_t *>(context)->changed.store(true);
+  static void invalidate_managed_probe(CGDirectDisplayID, CGDisplayChangeSummaryFlags, void *context) {
+    static_cast<managed_probe_t *>(context)->changed.store(true);
   }
 #endif
 
-  int probe_encoders() {
+  int probe_encoders([[maybe_unused]] bool resume) {
     if (!allow_encoder_probing()) {
       // Error already logged
       return -1;
@@ -3514,26 +3514,28 @@ namespace video {
 #endif
 
 #if defined(__APPLE__) && defined(__arm64__)
-    // Apple silicon uses the same VideoToolbox encoder across outputs. Avoid
-    // repeating its startup tests on /launch, but always open a fresh capture.
+    // Reuse capabilities only. The capture and encoder sessions are always new.
     static std::mutex probe_mutex;
     std::lock_guard probe_guard(probe_mutex);
-    static startup_probe_t startup;
+    static managed_probe_t probe;
+    static const bool watching = std::getenv("MEETDESK_SUNSHINE_DISPLAY") &&
+                                 CGDisplayRegisterReconfigurationCallback(invalidate_managed_probe, &probe) == kCGErrorSuccess;
+    static auto unwatch = util::fail_guard([] {
+      if (watching) {
+        CGDisplayRemoveReconfigurationCallback(invalidate_managed_probe, &probe);
+      }
+    });
     static bool first = true;
-    const bool watch_startup = std::exchange(first, false) && std::getenv("MEETDESK_SUNSHINE_DISPLAY") &&
-                               !config::video.output_name.empty() &&
-                               CGDisplayRegisterReconfigurationCallback(invalidate_startup_probe, &startup) == kCGErrorSuccess;
-    if (watch_startup) {
-      startup.output = config::video.output_name;
-    } else if (!startup.output.empty()) {
-      CGDisplayRemoveReconfigurationCallback(invalidate_startup_probe, &startup);
+    const bool startup = std::exchange(first, false);
+    if (watching) {
       std::lock_guard guard(managed_display_mutex);
-      const bool fresh = startup.consume(config::video.output_name, startup_probe_t::clock::now());
-      if (fresh && managed_display_name.empty() && chosen_encoder == &videotoolbox &&
-          !(chosen_encoder->flags & ALWAYS_REPROBE)) {
-        BOOST_LOG(debug) << "Reusing startup VideoToolbox capabilities"sv;
+      if (managed_display_name.empty() && chosen_encoder == &videotoolbox &&
+          !(chosen_encoder->flags & ALWAYS_REPROBE) &&
+          probe.reusable(config::video.output_name, managed_probe_t::clock::now(), resume)) {
+        BOOST_LOG(debug) << "Reusing managed VideoToolbox capabilities"sv;
         return 0;
       }
+      probe.begin(config::video.output_name, startup);
     }
 #endif
 
@@ -3769,8 +3771,8 @@ namespace video {
     }
 
 #if defined(__APPLE__) && defined(__arm64__)
-    if (watch_startup) {
-      startup.completed = startup_probe_t::clock::now();
+    if (watching) {
+      probe.completed = managed_probe_t::clock::now();
     }
 #endif
     return 0;

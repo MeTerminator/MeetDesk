@@ -23,25 +23,45 @@ struct Display {
 
 int main() {
   using namespace std::chrono_literals;
-  const auto now = video::startup_probe_t::clock::now();
-  video::startup_probe_t probe;
-  probe.output = "1";
-  assert(!probe.consume("1", now));
-  probe.completed = now;
-  probe.output = "1";
-  assert(!probe.consume("1", now - 1ms));
-  assert(!probe.consume("1", now));
-  probe.output = "1";
-  assert(probe.consume("1", now + 4999ms));
-  assert(!probe.consume("1", now + 4999ms));
-  probe.output = "1";
-  assert(!probe.consume("1", now + 5s));
-  probe.output = "1";
-  assert(!probe.consume("2", now));
-  assert(!probe.consume("1", now));
-  probe.output = "1";
+  const auto now = video::managed_probe_t::clock::now();
+  video::managed_probe_t probe;
+  auto complete = [&](bool startup = true) {
+    probe.begin("1", startup);
+    probe.completed = now;
+  };
+  probe.begin("1", true);
+  assert(!probe.reusable("1", now, false));
+  assert(!probe.reusable("1", now, true));
+  complete();
+  assert(!probe.reusable("1", now - 1ms, false));
+  assert(!probe.reusable("1", now, false));
+  complete();
+  assert(probe.reusable("1", now + 4999ms, false));
+  assert(!probe.reusable("1", now + 4999ms, false));
+  complete();
+  assert(!probe.reusable("1", now + 5s, false));
+  complete();
+  assert(!probe.reusable("2", now, false));
+  assert(!probe.reusable("1", now, false));
+  complete();
+  assert(probe.reusable("1", now, false));
+  assert(probe.reusable("1", now + 5s, true));
+  assert(probe.reusable("1", now + 59999ms, true));
+  assert(!probe.reusable("1", now + 60s, true));
+  complete(false);
+  assert(!probe.reusable("1", now, false));
+  complete(false);
+  assert(probe.reusable("1", now, true));
+  assert(!probe.reusable("2", now, true));
+  assert(!probe.reusable("1", now, true));
+  probe.begin("1", true);
   probe.changed.store(true);
-  assert(!probe.consume("1", now));
+  probe.completed = now;
+  assert(!probe.reusable("1", now, false));
+  complete();
+  assert(probe.reusable("1", now, false));
+  probe.changed.store(true);
+  assert(!probe.reusable("1", now, true));
 
   // Simulate one AMD output rejecting NVENC and Quick Sync before AMF.
   video::probe_capture_t<Display> capture;
