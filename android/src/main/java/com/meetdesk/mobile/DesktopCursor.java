@@ -127,6 +127,11 @@ final class DesktopCursor extends View {
         postInvalidateOnAnimation();
     }
 
+    // One physical pixel per unit minimum, 18dp total height maximum.
+    static float arrowScale(float videoScale, float density) {
+        return Math.max(1f, Math.min(videoScale, density));
+    }
+
     @Override
     protected synchronized void onDraw(Canvas c) {
         if (!visibleCursor || !positioned || !position.onScreen() || remoteWidth <= 0)
@@ -148,7 +153,7 @@ final class DesktopCursor extends View {
                     new Rect(0, 0, shape.bitmap.getWidth(), shape.bitmap.getHeight()),
                     paint);
         } else {
-            float scale = Math.max(1f, xScale);
+            float scale = arrowScale(xScale, getResources().getDisplayMetrics().density);
             c.scale(scale, scale);
             paint.setStyle(Paint.Style.FILL);
             paint.setColor(Color.WHITE);

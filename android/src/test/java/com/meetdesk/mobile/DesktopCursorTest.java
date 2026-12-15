@@ -4,6 +4,13 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class DesktopCursorTest {
+    @Test public void fallbackArrowStaysLegibleWithoutGrowingPast18dp() {
+        assertEquals(1f, DesktopCursor.arrowScale(.2f, 3f), 0f);
+        assertEquals(1.5f, DesktopCursor.arrowScale(1.5f, 3f), 0f);
+        assertEquals(3f, DesktopCursor.arrowScale(12f, 3f), 0f);
+        assertEquals(2f, DesktopCursor.arrowScale(20f, 2f), 0f);
+    }
+
     @Test public void newStrokeStartsAtHostButLateUpdatesCannotRedirectHeldDrag() {
         DesktopCursor.Position host = new DesktopCursor.Position();
         DesktopCursor.Position stroke = new DesktopCursor.Position();

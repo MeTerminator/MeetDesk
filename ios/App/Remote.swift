@@ -1718,8 +1718,8 @@ private struct DesktopCursor: View {
         .frame(width: frame.width, height: frame.height)
         .position(x: frame.midX, y: frame.midY)
     } else {
-      // Android draws this arrow in video pixels, with a one-device-pixel minimum.
-      let unit = max(1 / density, scale.width)
+      // Keep a one-pixel minimum but cap the fallback at 18 points tall when zoomed.
+      let unit = min(1, max(1 / density, scale.width))
       let arrow = Path { path in
         path.move(to: .zero)
         path.addLine(to: CGPoint(x: 0, y: 16))

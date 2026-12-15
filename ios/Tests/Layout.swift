@@ -23,7 +23,7 @@ final class Layout: XCTestCase {
       $0.colors = Data([40, 181, 47, 253, 32, 8, 65, 0, 0, 255, 0, 0, 255, 0, 0, 0, 0])
     }))
     let cases: [(CGFloat, CGFloat, CursorBitmap?)] = [
-      (3, 0.2, nil), (2, 0.5, nil), (3, 1, nil), (3, 2, bitmap),
+      (3, 0.2, nil), (2, 0.5, nil), (3, 1, nil), (3, 4, nil), (2, 10, nil), (3, 2, bitmap),
     ]
     for direction in [LayoutDirection.leftToRight, .rightToLeft] {
       for (density, zoom, shape) in cases {
@@ -52,7 +52,7 @@ final class Layout: XCTestCase {
         for i in 0..<(w * h) where pixels[i * 4 + 3] > 64 {
           bounds = bounds.union(CGRect(x: i % w, y: i / w, width: 1, height: 1))
         }
-        let factor = max(1, density * zoom)
+        let factor = shape == nil ? min(density, max(1, density * zoom)) : density * zoom
         let tip = CGPoint(x: 20 * density, y: 30 * density)
         XCTAssertFalse(bounds.isNull)
         if shape != nil {
