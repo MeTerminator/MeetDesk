@@ -112,11 +112,18 @@ extension Integration {
             s.updateControllers([])
             try await waitFor { s.delay == UInt32(201 + i) }
           }
-          if i == 0 && FileManager.default.fileExists(atPath: path + ".stall") {
+          let stalled = i == 0 && FileManager.default.fileExists(atPath: path + ".stall")
+          if stalled {
+            try await waitFor {
+              s.diagnostics(at: ProcessInfo.processInfo.systemUptime).contains("画面中断 · 已请求关键帧")
+            }
             try await waitFor { s.delay == 301 }
           }
           let first = s.image
           try await waitFor { s.image !== first }
+          let report = s.diagnostics(at: ProcessInfo.processInfo.systemUptime)
+          XCTAssertFalse(report.contains("画面中断"))
+          XCTAssertEqual(report.contains("画面已恢复 · 本次串流共恢复 1 次"), stalled)
         } else {
           XCTAssertEqual(s.metrics.codec, "VP9")
           XCTAssertTrue(s.pausedStream?.handshake === handshake)

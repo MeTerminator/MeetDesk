@@ -315,10 +315,9 @@ final class SunshineStream implements AutoCloseable {
                     if (supportsGamepad()) desktop.gamepadsReady(this);
                     // The UI statistics timer starts only after the first decoder input.
                     // Monitor from native connection success, even with no RustDesk video.
-                    VideoWatchdog watchdog = new VideoWatchdog();
                     watchdog.check(pictures, android.os.SystemClock.elapsedRealtime());
                     while (!end.await(1, TimeUnit.SECONDS)) {
-                        checkVideoProgress(watchdog, android.os.SystemClock.elapsedRealtime());
+                        checkVideoProgress(android.os.SystemClock.elapsedRealtime());
                     }
                     // Resume RustDesk before waiting for the native transport to drain.
                     // The worker owns NATIVE_RUN, so a retry cannot overlap native teardown.
@@ -359,6 +358,11 @@ final class SunshineStream implements AutoCloseable {
 
     // A stream has one decoder output thread at a time. It is joined before replacement.
     private volatile long pictures;
+    private final VideoWatchdog watchdog = new VideoWatchdog();
+
+    String recoverySummary() {
+        return watchdog.summary(pictures);
+    }
 
     void pictureDecoded() {
         pictures++;
@@ -368,10 +372,22 @@ final class SunshineStream implements AutoCloseable {
         enum Action { WAIT, KEY_FRAME, FALLBACK }
 
         private long observed = -1, since;
-        private int requests;
+        private int requests, recovered;
 
-        Action check(long decoded, long now) {
+        // The readout can refresh between decoded output and the next watchdog tick.
+        synchronized String summary(long decoded) {
+            int count = recovered;
+            if (requests > 0 && observed > 0) {
+                if (decoded == observed)
+                    return requests == 1 ? "画面中断 · 已请求关键帧" : "画面中断 · 已再次请求关键帧";
+                count++;
+            }
+            return count == 0 ? "" : "画面已恢复 · 本次串流共恢复 " + count + " 次";
+        }
+
+        synchronized Action check(long decoded, long now) {
             if (observed != decoded) {
+                if (requests > 0 && observed > 0) recovered++;
                 observed = decoded;
                 since = now;
                 requests = 0;
@@ -389,7 +405,7 @@ final class SunshineStream implements AutoCloseable {
         }
     }
 
-    private synchronized void checkVideoProgress(VideoWatchdog watchdog, long now) {
+    private synchronized void checkVideoProgress(long now) {
         if (!connected || ended()) return;
         switch (watchdog.check(pictures, now)) {
             case KEY_FRAME:

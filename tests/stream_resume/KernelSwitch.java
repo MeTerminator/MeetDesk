@@ -202,10 +202,17 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                             String padAck = "控制连接往返延迟 " + (200 + i) + " ms";
                             waitFor(() -> session.diagnostics().contains(padAck));
                         }
-                        if (stall && i == 1)
+                        boolean interrupted = stall && i == 1;
+                        if (interrupted) {
+                            waitFor(() -> session.diagnostics().contains("画面中断 · 已请求关键帧"));
                             waitFor(() -> session.diagnostics().contains("控制连接往返延迟 301 ms"));
+                        }
                         int first = pictures.get();
                         waitFor(() -> pictures.get() > first);
+                        String health = session.diagnostics();
+                        if (health.contains("画面中断")
+                                || health.contains("画面已恢复 · 本次串流共恢复 1 次") != interrupted)
+                            throw new AssertionError(health);
                     } else if (session.sunshine != null || !report.contains("vp9")
                             || field("fallbackDecoder").get(session) != null || fallback.get() < start) {
                         throw new AssertionError(report);

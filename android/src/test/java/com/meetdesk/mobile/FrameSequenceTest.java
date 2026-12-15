@@ -18,6 +18,25 @@ public class FrameSequenceTest {
     }
 
     @Test
+    public void recoveryReadoutCountsInterruptionsOnceAndExcludesStartup() {
+        SunshineStream.VideoWatchdog watch = new SunshineStream.VideoWatchdog();
+        assertEquals(WAIT, watch.check(0, 0));
+        assertEquals(KEY_FRAME, watch.check(0, 2000));
+        assertEquals("", watch.summary(1));
+        assertEquals(WAIT, watch.check(1, 3000));
+        assertEquals("", watch.summary(1));
+        assertEquals(KEY_FRAME, watch.check(1, 5000));
+        assertEquals("画面中断 · 已请求关键帧", watch.summary(1));
+        assertEquals(KEY_FRAME, watch.check(1, 9000));
+        assertEquals("画面中断 · 已再次请求关键帧", watch.summary(1));
+        assertEquals("画面已恢复 · 本次串流共恢复 1 次", watch.summary(2));
+        assertEquals(WAIT, watch.check(3, 10000));
+        assertEquals("画面已恢复 · 本次串流共恢复 1 次", watch.summary(3));
+        assertEquals(KEY_FRAME, watch.check(3, 12000));
+        assertEquals("画面已恢复 · 本次串流共恢复 2 次", watch.summary(4));
+    }
+
+    @Test
     public void newDecoderOutputClearsThePreviousRecoveryDeadline() {
         SunshineStream.VideoWatchdog watch = new SunshineStream.VideoWatchdog();
         assertEquals(WAIT, watch.check(0, 10));

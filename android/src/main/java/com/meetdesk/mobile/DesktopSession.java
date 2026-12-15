@@ -2121,6 +2121,7 @@ final class DesktopSession implements AutoCloseable {
     synchronized String diagnostics() {
         // A primed Sunshine decoder does not describe the RustDesk picture still on screen.
         boolean pending = decoderSource != null && !streaming;
+        String recovery = streaming && sunshine != null ? sunshine.recoverySummary() : "";
         return route
                 + " · "
                 + kernel()
@@ -2137,6 +2138,7 @@ final class DesktopSession implements AutoCloseable {
                         ? "参考码率 " + formatBitrate(rustDeskBudgetKbps()) : "自动码率")
                 + "\n" + measuredVideo + (pending ? "" : decoderTiming.summary())
                 + pictureTiming.summary()
+                + (recovery.isEmpty() ? "" : "\n" + recovery)
                 + (streaming && sunshine != null ? "\n" + sunshine.frames.summary() : "")
                 + (streaming && sunshine != null ? "\nSunshine 码流色彩采样 " + (sunshine.stream444 ? "4:4:4" : "4:2:0") : "")
                 + (streaming && sunshine != null ? "\n" + sunshine.dynamicRange(preferHdr && hdrDisplay) : "")

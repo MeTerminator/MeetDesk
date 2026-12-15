@@ -228,7 +228,11 @@ extension Session {
       lines.append("本机请求 \(refresh.requested) Hz" + sample)
     }
     if streaming {
-      if let moon { lines.append(moon.frameSummary) }
+      if let moon {
+        let recovery = moon.recoverySummary
+        if !recovery.isEmpty { lines.append(recovery) }
+        lines.append(moon.frameSummary)
+      }
       lines.append("Sunshine 码流色彩采样 " + (activeColor == .high444 ? "4:4:4" : "4:2:0"))
       let range = activeColor == .main10
         ? activeColor.description(hevc: true, hostHDR: hostHDR) : "码流 SDR · 8 位"

@@ -41,7 +41,7 @@ def run(conn, port, token, cert, picture):
     check_pointer = os.getenv("MEETDESK_TEST_POINTER") == "1"
     recover_after = int(os.getenv("MEETDESK_TEST_STALL", "0"))
     requests = 0
-    stall = None
+    stall = resume_at = None
     moves = 0
     waiting_touch = False
     waiting_pad = 0
@@ -81,15 +81,19 @@ def run(conn, port, token, cert, picture):
     while len(transitions) < 8 or (check_pointer and moves < 16):
         if stall is not None:
             elapsed = time.monotonic() - stall
-            if Path("host.log").read_bytes().count(b"type [IDX_REQUEST_IDR_FRAME]") > previous_idrs:
+            if resume_at is not None:
+                if elapsed >= resume_at:
+                    stall = None
+                    send(m.Message(test_delay=m.TestDelay(last_delay=301)))
+            elif Path("host.log").read_bytes().count(b"type [IDX_REQUEST_IDR_FRAME]") > previous_idrs:
                 previous_idrs += 1
                 requests += 1
                 print(f"Host received IDR request {requests} after {elapsed:.3f}s", file=sys.stderr)
                 if not 1.5 <= elapsed - 4 * (requests - 1) <= 3.8:
                     raise RuntimeError("Unexpected video recovery timing")
                 if requests == recover_after:
-                    stall = None
-                    send(m.Message(test_delay=m.TestDelay(last_delay=301)))
+                    # Hold the interruption long enough for the client readout to sample it.
+                    resume_at = elapsed + .35
             elif elapsed > 8.5:
                 raise TimeoutError("Missing recovery IDR request")
         if waiting_pad:

@@ -6108,6 +6108,23 @@ extension ClientTests {
     XCTAssertEqual(watch.check(decoded: 0, now: 7.99), .wait)
     XCTAssertEqual(watch.check(decoded: 0, now: 8), .fallback)
   }
+  func testRecoveryReadoutCountsInterruptionsOnceAndExcludesStartup() {
+    var watch = StreamWatchdog()
+    XCTAssertEqual(watch.check(decoded: 0, now: 0), .wait)
+    XCTAssertEqual(watch.check(decoded: 0, now: 2), .keyFrame)
+    XCTAssertEqual(watch.summary(decoded: 1), "")
+    XCTAssertEqual(watch.check(decoded: 1, now: 3), .wait)
+    XCTAssertEqual(watch.summary(decoded: 1), "")
+    XCTAssertEqual(watch.check(decoded: 1, now: 5), .keyFrame)
+    XCTAssertEqual(watch.summary(decoded: 1), "画面中断 · 已请求关键帧")
+    XCTAssertEqual(watch.check(decoded: 1, now: 9), .keyFrame)
+    XCTAssertEqual(watch.summary(decoded: 1), "画面中断 · 已再次请求关键帧")
+    XCTAssertEqual(watch.summary(decoded: 2), "画面已恢复 · 本次串流共恢复 1 次")
+    XCTAssertEqual(watch.check(decoded: 3, now: 10), .wait)
+    XCTAssertEqual(watch.summary(decoded: 3), "画面已恢复 · 本次串流共恢复 1 次")
+    XCTAssertEqual(watch.check(decoded: 3, now: 12), .keyFrame)
+    XCTAssertEqual(watch.summary(decoded: 4), "画面已恢复 · 本次串流共恢复 2 次")
+  }
   func testStreamRecoveryRestartsDeadlineOnlyOnProgress() {
     var watch = StreamWatchdog()
     XCTAssertEqual(watch.check(decoded: 0, now: 0), .wait)

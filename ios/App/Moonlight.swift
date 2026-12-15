@@ -129,6 +129,8 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
   var frameSummary: String { sequence.withLock { $0 }.summary }
   private var monitor: Task<Void, Never>?
   private var pictures: UInt64 = 0
+  private var watchdog = StreamWatchdog()
+  var recoverySummary: String { watchdog.summary(decoded: pictures) }
   let video = Video()
   var slots = ControllerSlots<ObjectIdentifier>()
   var pads = [Int: GCExtendedGamepad]()
@@ -177,11 +179,10 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
   private func monitorFrames() {
     guard !ended, owner?.moon === self else { return }
     monitor = Task { [weak self] in
-      var watchdog = StreamWatchdog()
       while !Task.isCancelled {
         guard let self, !self.ended, self.owner?.moon === self else { return }
         // Packets can keep arriving while the decoder stops producing images.
-        switch watchdog.check(decoded: self.pictures, now: ProcessInfo.processInfo.systemUptime) {
+        switch self.watchdog.check(decoded: self.pictures, now: ProcessInfo.processInfo.systemUptime) {
         case .wait: break
         case .keyFrame: mdRequestIDR()
         case .fallback:

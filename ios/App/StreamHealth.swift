@@ -64,9 +64,23 @@ struct StreamWatchdog {
   private var observed: UInt64?
   private var since: TimeInterval = 0
   private var requests = 0
+  private var recovered = 0
+
+  // The readout can refresh between decoded output and the next watchdog tick.
+  func summary(decoded: UInt64) -> String {
+    var count = recovered
+    if requests > 0, let observed, observed > 0 {
+      if observed == decoded {
+        return requests == 1 ? "画面中断 · 已请求关键帧" : "画面中断 · 已再次请求关键帧"
+      }
+      count += 1
+    }
+    return count == 0 ? "" : "画面已恢复 · 本次串流共恢复 \(count) 次"
+  }
 
   mutating func check(decoded: UInt64, now: TimeInterval) -> Action {
     if observed != decoded {
+      if requests > 0, let observed, observed > 0 { recovered += 1 }
       observed = decoded
       since = now
       requests = 0
