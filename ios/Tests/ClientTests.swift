@@ -860,6 +860,42 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testSunshineLaunchAndResumeRequests() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/host.pem")
+    guard let pem = try? String(contentsOf: path, encoding: .utf8) else { throw XCTSkip("未启动本地测试环境") }
+    let session = try padSession()
+    defer { session.finish() }
+    // The fixture deliberately stops successful negotiations before native RTSP.
+    let endpoint = "串流协商地址无效"
+    for (key, calls, error) in [
+      ("a", "serverinfo,launch-17", endpoint),
+      ("b", "serverinfo,applist,resume-17", endpoint),
+      ("c", "serverinfo", "主机串流忙"),
+      ("d", "serverinfo", "串流主机返回的应用状态无效"),
+      ("e", "serverinfo,launch-17", endpoint),
+      ("f", "serverinfo", "串流主机返回的编码能力无效"),
+      ("0", "serverinfo", "串流主机返回的应用状态无效"),
+      ("1", "serverinfo", "串流主机返回的应用状态无效"),
+    ] {
+      let relay = try Moonlight(session, .with {
+        $0.id = 1
+        $0.port = 43790
+        $0.certificate = pem
+        $0.token = String(repeating: key, count: 64)
+      })
+      defer { relay.stop() }
+      do {
+        try await relay.launch()
+        XCTFail("Unexpected RTSP connection")
+      } catch let failure as Failure {
+        XCTAssertEqual(failure.errorDescription, error, key)
+      }
+      let trace = try await relay.request("trace")
+      XCTAssertEqual(trace.fields["calls"], calls, key)
+    }
+  }
+
   @MainActor func testMoonlightRelayListeners() async throws {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")

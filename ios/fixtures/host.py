@@ -1,5 +1,7 @@
 """Loopback test peer. All data is synthetic. Never starts a shell or shares the file system."""
 
+import http.server
+import urllib.parse
 import signal
 import sys
 import threading, socket, json, ssl, time, hashlib, subprocess, urllib.request, base64, traceback, atexit
@@ -492,6 +494,55 @@ def echo(ws):
 
 wsctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 wsctx.load_cert_chain("host.pem", "host.key")
+# Exercise the pinned Sunshine HTTPS exchange up to, but not including, RTSP.
+class Sunshine(http.server.BaseHTTPRequestHandler):
+    history = {}
+
+    def log_message(self, *args):
+        pass  # Launch URLs contain ephemeral encryption keys.
+
+    def do_GET(self):
+        token = self.headers.get("X-MeetDesk-Session", "")
+        if len(token) != 64 or token[0] not in "abcdef01":
+            self.send_error(403)
+            return
+        case = token[0]
+        url = urllib.parse.urlsplit(self.path)
+        operation = url.path.lstrip("/")
+        if operation == "serverinfo":
+            self.history[token] = ["serverinfo"]
+            current = {
+                "a": "0", "b": "17", "c": "91", "d": "unknown",
+                "e": "", "f": "0", "0": "", "1": "2147483648",
+            }[case]
+            fields = "<appversion>7.1.431.-1</appversion>"
+            if case != "b":
+                fields += "<meetdeskDesktopAppId>17</meetdeskDesktopAppId>"
+            if case != "e":
+                fields += f"<currentgame>{current}</currentgame>"
+            if case == "f":
+                fields += "<ServerCodecModeSupport>invalid</ServerCodecModeSupport>"
+        elif operation == "trace":
+            fields = "<calls>" + ",".join(self.history.pop(token, [])) + "</calls>"
+        else:
+            calls = self.history.setdefault(token, [])
+            if operation == "applist":
+                calls.append(operation)
+                fields = "<App><ID>17</ID><AppTitle>Desktop</AppTitle></App>"
+            else:
+                app = urllib.parse.parse_qs(url.query).get("appid", [""])[0]
+                calls.append(operation + "-" + app)
+                fields = "<sessionUrl0>invalid</sessionUrl0>"
+        body = ('<root status_code="200">' + fields + '</root>').encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+sunshine = http.server.HTTPServer((addr, 43785), Sunshine)
+sunshine.socket = wsctx.wrap_socket(sunshine.socket, server_side=True)
+threading.Thread(target=sunshine.serve_forever, daemon=True).start()
 wsserver = ws_serve(echo, addr, 43784, ssl=wsctx)
 threading.Thread(target=wsserver.serve_forever, daemon=True).start()
 print("READY", flush=True)

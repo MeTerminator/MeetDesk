@@ -356,8 +356,14 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
       }
       app = parsed
     }
-    let running = Int(info["currentgame"] ?? "") ?? 0
+    // Legacy hosts can omit these fields. Malformed values do not imply an idle host.
+    guard let running = Int32(info["currentgame"] ?? "0") else {
+      throw Failure("串流主机返回的应用状态无效")
+    }
     guard running == 0 || running == app else { throw Failure("主机串流忙") }
+    guard let modes = Int32(info["ServerCodecModeSupport"] ?? "1") else {
+      throw Failure("串流主机返回的编码能力无效")
+    }
     let (w, h) = s.streamSize
     let fps = s.fps
     let rate = s.streamRate
@@ -367,7 +373,6 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
     let iv = withUnsafeBytes(of: &be) { Array($0) } + [UInt8](repeating: 0, count: 12)
     let hex = key.map { String(format: "%02x", $0) }.joined()
     let action = running == 0 ? "launch" : "resume"
-    let modes = Int32(info["ServerCodecModeSupport"] ?? "") ?? 1
     let negotiated = await video.choose(hdr: s.requestedHDR, chroma: s.chroma444, modes: modes)
     try Task.checkCancellation()
     if !negotiated.note.isEmpty {

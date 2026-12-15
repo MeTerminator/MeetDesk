@@ -126,7 +126,7 @@ Sunshine 播放时每 2 秒检查一次新帧。连续 6 秒未收到新帧会�
 
 在 macOS 上运行 `python3 ios/fixtures/login.py` 可单独检查登录请求。脚本使用临时证书和本机 HTTPS 服务，覆盖断线、服务暂时不可用、凭据失效、恢复登录、会话过期、重定向和证书信任。不会读写登录钥匙串或启动模拟器。
 
-在仓库根目录执行以下命令。集成测试另需 Rust、Python 3、FFmpeg、OpenSSL 3 和空闲的 43781 至 43784 本机端口。非默认 OpenSSL 路径可设置 OPENSSL。脚本运行真实 MeetDesk 账号服务、临时 CA 和只提供合成数据的测试对端。未启动测试环境时，直接从 Xcode 测试会跳过依赖外部夹具的用例。
+在仓库根目录执行以下命令。集成测试另需 Rust、Python 3、FFmpeg、OpenSSL 3 和空闲的 43781 至 43785 本机端口。非默认 OpenSSL 路径可设置 OPENSSL。脚本运行真实 MeetDesk 账号服务、临时 CA 和只提供合成数据的测试对端。未启动测试环境时，直接从 Xcode 测试会跳过依赖外部夹具的用例。
 
 ```sh
 xcrun simctl list devices available
