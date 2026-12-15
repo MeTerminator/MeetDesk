@@ -264,7 +264,7 @@ def relay(read, send):
             event = msg.key_event
             if event.seq == "check gestures":
                 # Direct drag, out-and-back trackpad drag, then one right click.
-                assert mouse_masks == [0, 9, 0, 10, 9, 0, 0, 10, 17, 18], mouse_masks
+                assert mouse_masks == [0, 9, 0, 10, 0, 9, 0, 0, 10, 0, 17, 18], mouse_masks
                 keyboard = []
                 put(m.Message(cursor_position=m.CursorPosition(x=32, y=48)))
                 continue

@@ -140,6 +140,7 @@ struct WheelSteps {
 struct PointerButtons {
   private var sources = [String: Int]()
   var held: Bool { !sources.isEmpty }
+  func holds(_ mask: Int) -> Bool { combined & mask != 0 }
   private var combined: Int { sources.values.reduce(0, |) }
 
   mutating func update(_ source: String, mask: Int) -> [Int32] {

@@ -135,6 +135,7 @@ struct VirtualMouse: View {
             .onChanged { _ in
               guard owner == nil else { return }
               owner = session.surface
+              owner?.prepareOverlayPress()
               owner?.button(right, down: true, source: "virtual")
             }.onEnded { _ in release() }
         )
@@ -144,7 +145,10 @@ struct VirtualMouse: View {
         .accessibilityIdentifier(right ? "mouse.right" : "mouse.left").accessibilityAddTraits(
           .isButton
         )
-        .accessibilityAction { session.surface?.click(right) }
+        .accessibilityAction {
+          session.surface?.prepareOverlayPress()
+          session.surface?.click(right)
+        }
     }
   }
 }

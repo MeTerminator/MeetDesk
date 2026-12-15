@@ -183,8 +183,18 @@ struct RemoteInput: UIViewRepresentable {
       let bit = right ? 2 : 1
       updateButtons(source + String(bit), mask: down ? bit : 0)
     }
-    func click(_ right: Bool, modifiers: [Hbb_ControlKey]? = nil) {
-      updateButtons("click", mask: right ? 2 : 1, modifiers: modifiers)
+    func prepareOverlayPress() {
+      // A new button press supersedes a tap waiting for its double-tap timeout.
+      trackpadOwner?.tapTask?.cancel()
+      trackpadOwner?.tapTask = nil
+      anchorPointer()
+    }
+    func click(_ right: Bool, at position: CGPoint? = nil, modifiers: [Hbb_ControlKey]? = nil) {
+      let mask = right ? 2 : 1
+      guard !buttons.holds(mask) else { return }
+      // The host applies button events at its current cursor, ignoring their x/y.
+      pointer(0, position ?? last, modifiers: modifiers)
+      updateButtons("click", mask: mask, modifiers: modifiers)
       updateButtons("click", mask: 0, modifiers: modifiers)
     }
     func anchorPointer() {
@@ -374,7 +384,7 @@ struct RemoteInput: UIViewRepresentable {
         consumed = true
         return
       }
-      if !relative { pointer(0, normalize(start)) }
+      main.pointer(0, relative ? main.last : normalize(start))
       main.button(false, down: true, source: source)
       moved = true
     }
@@ -423,8 +433,7 @@ struct RemoteInput: UIViewRepresentable {
         sample(point, timestamp: timestamp, history: history)
         if !consumed && !moved && !heldStroke && !indirect {
           if !relative {
-            pointer(0, normalize(point))
-            click(false)
+            click(false, at: normalize(point))
           } else if second {
             main.click(false, modifiers: tapModifiers)
             main.click(false)
@@ -845,7 +854,7 @@ struct RemoteInput: UIViewRepresentable {
       !surface.watch, mouseDrags[key] == nil else { return }
     mouseDrags[key] = id
     if key != "滚轮" {
-      surface.anchorPointer()
+      surface.prepareOverlayPress()
       surface.button(key == "右键", down: true, source: "mapped")
     }
   }

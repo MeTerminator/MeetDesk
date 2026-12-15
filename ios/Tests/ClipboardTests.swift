@@ -369,6 +369,73 @@ import os
     }
   }
 
+  func testTrackpadRepositionsBeforeClicksAndDrag() async throws {
+    let s = try makeSession(TestBoard())
+    s.screen.x = -1000
+    s.screen.width = 1001
+    s.screen.height = 501
+    let canvas = RemoteInput.Surface()
+    let mini = RemoteInput.Surface()
+    s.surface = canvas
+    canvas.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+    canvas.picture = CGSize(width: 400, height: 200)
+    mini.small = true
+    let p = CGPoint(x: 20, y: 30)
+    let end = CGPoint(x: 60, y: 30)
+    try await withLoopback(s) { _, receive in
+      func expect(_ masks: [Int32], x: Int32 = -750, ctrl: Bool = false) async throws {
+        for mask in masks {
+          try await receive(.with {
+            $0.mouseEvent.mask = mask
+            $0.mouseEvent.x = x
+            $0.mouseEvent.y = 100
+            $0.mouseEvent.modifiers = ctrl ? [.control] : []
+          })
+        }
+      }
+      for pad in [canvas, mini] {
+        pad.s = s
+        pad.trackpad = true
+        s.cursor = CGPoint(x: 0.25, y: 0.2)
+        s.mapping.pressed = ["Ctrl"]
+        pad.begin(p, timestamp: 1)
+        pad.finishStroke(p, timestamp: 1.05)
+        s.mapping.pressed = []
+        try await expect([0, 9, 10], ctrl: true)
+
+        pad.begin(p, timestamp: 2)
+        pad.finishStroke(p, timestamp: 2.6)
+        try await expect([0, 17, 18])
+
+        pad.begin(p, timestamp: 3)
+        pad.finishStroke(p, timestamp: 3.05)
+        pad.begin(p, timestamp: 3.1)
+        pad.finishStroke(p, timestamp: 3.2)
+        try await expect([0, 9, 10, 0, 9, 10])
+
+        pad.begin(p, timestamp: 4)
+        pad.finishStroke(p, timestamp: 4.05)
+        pad.begin(p, timestamp: 4.1)
+        pad.finishStroke(end, timestamp: 4.2)
+        try await expect([0, 9])
+        try await expect([0, 10], x: -650)
+
+        pad.begin(p, timestamp: 5)
+        pad.finishStroke(p, timestamp: 5.05)
+        s.cursor = CGPoint(x: 0.25, y: 0.2)
+        canvas.prepareOverlayPress()
+        canvas.button(false, down: true, source: "virtual")
+        canvas.click(false)
+        canvas.button(false, down: false, source: "virtual")
+        try await expect([9, 10])
+        try await Task.sleep(for: .milliseconds(380))
+        let marker = Hbb_Message.with { $0.misc.refreshVideo = true }
+        s.post(marker)
+        try await receive(marker)
+      }
+    }
+  }
+
   func testExtraContactDuringTrackpadDragDoesNotScroll() async throws {
     let s = try makeSession(TestBoard())
     s.peer.platform = "Windows"
@@ -394,6 +461,7 @@ import os
         XCTAssertFalse(canvas.buttonHeld)
         pad.pair(moved, reset: false)
         pad.finishStroke(p, timestamp: 1.3)
+        try await receive(.with { $0.mouseEvent.mask = 0 })
         try await receive(.with { $0.mouseEvent.mask = 9 })
         try await receive(.with { $0.mouseEvent.mask = 0 })
         try await receive(.with { $0.mouseEvent.mask = 10 })
