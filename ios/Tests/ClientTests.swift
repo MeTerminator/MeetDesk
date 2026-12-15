@@ -587,7 +587,8 @@ extension ClientTests {
     s.hdr = true
     s.ready = true
     s.preferStream = false
-    s.pausedStream = paused
+    s.pausedStream = PausedStream(offer: paused.offer, display: 1,
+      hdrPreference: s.supportsDisplayHDR, requestedHDR: false, pausedAt: now)
     // No certificate or ports. A failed resume must request a new offer exactly once.
     s.selectKernel(true)
     XCTAssertNil(s.pausedStream)
@@ -596,6 +597,73 @@ extension ClientTests {
     XCTAssertEqual(s.round, 8)
     s.selectKernel(true)
     XCTAssertEqual(s.round, 8)
+  }
+
+  @MainActor func testWarmResumeChecksDisplayBeforeReusingHDROffer() throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let pem = try? String(contentsOf: path, encoding: .utf8) else { throw XCTSkip("未启动本地测试环境") }
+    let offer = Hbb_MeetdeskStreamOffer.with {
+      $0.id = 7
+      $0.port = 41532
+      $0.certificate = pem
+      $0.token = String(repeating: "a", count: 64)
+    }
+    for changed in [false, true] {
+      let s = try padSession(.view)
+      defer { s.finish() }
+      s.ready = true
+      s.peer.meetdeskEmbeddedStream = true
+      s.hdr = true
+      s.round = offer.id
+      s.preferStream = false
+      s.pausedStream = PausedStream(offer: offer, display: s.index,
+        hdrPreference: changed != s.supportsDisplayHDR, requestedHDR: false, pausedAt: .now)
+      s.selectKernel(true)
+      XCTAssertNil(s.pausedStream)
+      XCTAssertEqual(s.streamHDRPreference, s.supportsDisplayHDR)
+      if changed {
+        XCTAssertEqual(s.round, offer.id + 1)
+        XCTAssertNil(s.moon)
+        XCTAssertNil(s.resumeDeadline)
+        XCTAssertNotNil(s.streamPreparation)
+      } else {
+        XCTAssertEqual(s.round, offer.id)
+        XCTAssertNotNil(s.moon)
+        XCTAssertNotNil(s.resumeDeadline)
+        XCTAssertEqual(s.streamNote,
+          s.supportsDisplayHDR ? "本机解码器不支持 HDR10" : "当前显示屏不支持 HDR")
+      }
+    }
+  }
+
+  @MainActor func testHDRDisplayChangeRestartsOnlyAffectedNegotiation() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.hdr = true
+    s.requestStream()
+    let initial = s.round
+    XCTAssertEqual(s.streamHDRPreference, s.supportsDisplayHDR)
+    s.refreshStreamDisplay()
+    XCTAssertEqual(s.round, initial)
+    // Simulate an in-flight offer negotiated on the opposite kind of screen.
+    s.streamHDRPreference.toggle()
+    s.refreshStreamDisplay()
+    XCTAssertEqual(s.round, initial + 1)
+    XCTAssertEqual(s.streamHDRPreference, s.supportsDisplayHDR)
+    s.refreshStreamDisplay()
+    XCTAssertEqual(s.round, initial + 1)
+    s.selectKernel(false)
+    s.refreshStreamDisplay()
+    XCTAssertFalse(s.streamStarting)
+    s.hdr = false
+    s.selectKernel(true)
+    let standard = s.round
+    s.refreshStreamDisplay()
+    XCTAssertEqual(s.round, standard)
+    XCTAssertFalse(s.streamHDRPreference)
   }
 
   @MainActor func testColorPickerKeepsLiveStreamAndRejectsStaleSelection() throws {

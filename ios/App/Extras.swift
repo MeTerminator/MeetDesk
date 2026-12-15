@@ -286,16 +286,18 @@ extension Session {
     preferStream = enabled
     if !enabled {
       let paused = streaming ? moon.map {
-        PausedStream(offer: $0.offer, display: index, hdrPreference: hdr,
+        PausedStream(offer: $0.offer, display: index, hdrPreference: streamHDRPreference,
           requestedHDR: requestedHDR, pausedAt: .now)
       } : nil
       stopStream()
       pausedStream = paused
     } else if let paused = pausedStream, !needsGamepad || requestedGamepad,
-      paused.matches(round: round, display: index, hdr: hdr, now: .now)
+      paused.matches(round: round, display: index, hdr: hdr && supportsDisplayHDR, now: .now)
     {
       pausedStream = nil
+      streamHDRPreference = paused.hdrPreference
       requestedHDR = paused.requestedHDR
+      updateHDRNotice()
       portRetries = 0
       streamIssue = "正在恢复 Sunshine"
       resumeDeadline = Task { [weak self] in
@@ -319,6 +321,18 @@ extension Session {
         $0.activationState == .foregroundActive
       })?.screen
     return (screen?.potentialEDRHeadroom ?? 1) > 1
+  }
+
+  func refreshStreamDisplay() {
+    guard hdr, preferStream, streaming || streamStarting, streamStartRequirement.isEmpty,
+      streamHDRPreference != supportsDisplayHDR
+    else { return }
+    requestStream()
+  }
+
+  private func updateHDRNotice() {
+    guard hdr, !requestedHDR else { return }
+    streamNote = streamHDRPreference ? "本机解码器不支持 HDR10" : "当前显示屏不支持 HDR"
   }
 
   enum ColorPreference { case hdr, chroma444 }
@@ -398,13 +412,13 @@ extension Session {
     requestedGamepad = needsGamepad
     streamIssue = "正在启动 Sunshine"
     let id = round
-    let displayHDR = supportsDisplayHDR
-    let check = hdr && displayHDR
+    let check = hdr && supportsDisplayHDR
+    streamHDRPreference = check
     streamPreparation = Task { [weak self] in
       let supported = check ? await Task.detached { StreamColor.main10.supported }.value : false
       guard !Task.isCancelled, let self, self.ready, !self.closed, self.round == id else { return }
       self.requestedHDR = supported
-      if self.hdr && !supported { self.streamNote = displayHDR ? "本机解码器不支持 HDR10" : "当前显示屏不支持 HDR" }
+      self.updateHDRNotice()
       self.sendStreamRequest()
       // The host allows 40 seconds for encoder probing and port setup.
       do { try await Task.sleep(for: .seconds(42)) } catch { return }
@@ -436,6 +450,7 @@ extension Session {
     liveStreamSize = nil
     streamPreparation?.cancel()
     streamPreparation = nil
+    streamHDRPreference = false
     requestedHDR = false
     activeColor = .standard
     moon?.stop()

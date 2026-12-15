@@ -102,8 +102,16 @@ struct RemoteInput: UIViewRepresentable {
       if window == nil {
         refresh.stop()
         releaseAll()
-      } else if wantsKeyboard && !isFirstResponder {
-        becomeFirstResponder()
+      } else {
+        displayChanged()
+        if wantsKeyboard && !isFirstResponder { becomeFirstResponder() }
+      }
+    }
+    @objc private func displayChanged() {
+      // Let SwiftUI finish moving the canvas to its new window first.
+      DispatchQueue.main.async { [weak self] in
+        guard let self, !small, window != nil, let s, s.surface === self else { return }
+        s.refreshStreamDisplay()
       }
     }
     init() {
@@ -117,6 +125,12 @@ struct RemoteInput: UIViewRepresentable {
         addGestureRecognizer(scroll)
       }
       addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hover(_:))))
+      for name in [UIScreen.modeDidChangeNotification,
+        UIScreen.referenceDisplayModeStatusDidChangeNotification, UIApplication.didBecomeActiveNotification]
+      {
+        NotificationCenter.default.addObserver(
+          self, selector: #selector(displayChanged), name: name, object: nil)
+      }
       NotificationCenter.default.addObserver(
         self, selector: #selector(releaseAll), name: UIApplication.willResignActiveNotification,
         object: nil)

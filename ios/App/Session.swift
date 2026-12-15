@@ -367,6 +367,8 @@ private struct DesktopInputWrites {
   var streamIssue = ""
   var streamFailed = false
   var portRetries = 0
+  // Effective preference at negotiation time, before the local codec probe.
+  var streamHDRPreference = false
   var requestedHDR = false
   var activeColor = StreamColor.standard
   var streamColor = ""
