@@ -288,6 +288,11 @@ def run(conn, port, token, cert, picture):
         send(m.Message(test_delay=m.TestDelay(last_delay=401)))
         print("Verified floating pad handoff to direct touch", file=sys.stderr)
 
+        expect_mouse(320, 0)
+        expect_mouse(959, 0)
+        send(m.Message(test_delay=m.TestDelay(last_delay=403)))
+        print("Verified floating pad handoff to hardware hover", file=sys.stderr)
+
         # Double-tap and drag in the lower black bar at 2x zoom.
         for x, mask in ((959, 0), (959, 9), (799, 0), (799, 10)):
             expect_mouse(x, mask)

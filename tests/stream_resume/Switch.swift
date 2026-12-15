@@ -1,3 +1,8 @@
+private final class FixtureHover: UIHoverGestureRecognizer {
+  var point = CGPoint.zero
+  override func location(in view: UIView?) -> CGPoint { point }
+}
+
 extension Integration {
   @MainActor func testKernelSwitch() async throws {
     guard let path = ProcessInfo.processInfo.environment["MD_PATTERN_FILE"] else {
@@ -161,6 +166,17 @@ extension Integration {
         if x == 160 { try await Task.sleep(for: .milliseconds(500)) }
       }
       try await waitFor { s.delay == 401 }
+      // Moving a hardware pointer during the pad's double-tap window must
+      // not deliver a delayed click at the new pointer position.
+      mini.begin(.zero)
+      mini.finishStroke(.zero)
+      let hover = FixtureHover()
+      hover.point = CGPoint(x: 160, y: 640)
+      canvas.hover(hover)
+      try await Task.sleep(for: .milliseconds(500))
+      hover.point.x = 480
+      canvas.hover(hover)
+      try await waitFor { s.delay == 403 }
       withExtendedLifetime(mini) {}
 
       canvas.trackpad = true

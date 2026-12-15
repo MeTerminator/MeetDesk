@@ -56,7 +56,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
 
     private void cancelPendingTap() {
-        // A delayed pad click would otherwise land at the direct touch position.
+        // A delayed pad click would otherwise land at the new pointer position.
         if (lastTapSource != null && gestureOwner == null) cancelGesture();
     }
 
@@ -610,6 +610,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
 
     private void hardwareWheel(MotionEvent event) {
+        cancelPendingTap();
         float horizontal = event.getAxisValue(MotionEvent.AXIS_HSCROLL);
         // The Windows host negates protocol X before sending WM_MOUSEHWHEEL.
         wheel(windowsHost() ? -horizontal : horizontal, event.getAxisValue(MotionEvent.AXIS_VSCROLL), event);
@@ -643,12 +644,16 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             relativeX += event.getX();
             relativeY += event.getY();
             int dx = (int) relativeX, dy = (int) relativeY;
-            if (dx != 0 || dy != 0) session.relativeMouse(dx, dy, meta);
+            if (dx != 0 || dy != 0) {
+                cancelPendingTap();
+                session.relativeMouse(dx, dy, meta);
+            }
             relativeX -= dx;
             relativeY -= dy;
         } else if (action == MotionEvent.ACTION_SCROLL) {
             hardwareWheel(event);
         }
+        if (action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_BUTTON_PRESS) cancelPendingTap();
         recordButtons(event, event.getButtonState() & 31);
         return true;
     }
@@ -778,6 +783,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             case MotionEvent.ACTION_BUTTON_PRESS:
             case MotionEvent.ACTION_BUTTON_RELEASE:
             case MotionEvent.ACTION_UP:
+                cancelPendingTap();
                 session.pointer(0, x, y, modifiers(event));
                 int state = mouse ? event.getButtonState() & 31 : MotionEvent.BUTTON_PRIMARY;
                 if (action == MotionEvent.ACTION_UP || (!mouse && action == MotionEvent.ACTION_HOVER_MOVE)) state = 0;

@@ -211,6 +211,7 @@ struct RemoteInput: UIViewRepresentable {
     }
     func updateButtons(_ source: String, mask: Int, modifiers: [Hbb_ControlKey]? = nil) {
       guard mask == 0 || (s?.acceptsInput == true && !watch) else { return }
+      if mask != 0 { cancelPendingTap() }
       for event in buttons.update(source, mask: mask) {
         pointer(event, last, modifiers: modifiers)
       }
@@ -220,7 +221,7 @@ struct RemoteInput: UIViewRepresentable {
       updateButtons(source + String(bit), mask: down ? bit : 0)
     }
     private func cancelPendingTap() {
-      // An unconfirmed tap must not click at a new direct-touch location.
+      // An unconfirmed tap must not click at a new pointer location.
       trackpadOwner?.tapTask?.cancel()
       trackpadOwner?.tapTask = nil
     }
@@ -251,7 +252,10 @@ struct RemoteInput: UIViewRepresentable {
     }
     func scroll(_ delta: CGPoint, source: WheelSteps.Source = .touch) {
       guard let s, s.acceptsInput, !watch else { return }
-      if delta != .zero { notePointerActivity() }
+      if delta != .zero {
+        if source == .hardware { cancelPendingTap() }
+        notePointerActivity()
+      }
       guard let (mask, x, y) = wheel.consume(
           delta, windows: s.peer.platform.lowercased().contains("windows"), source: source,
           modifiers: mouseModifiers)
@@ -340,6 +344,7 @@ struct RemoteInput: UIViewRepresentable {
       defer { pointerFlags = [] }
       hoverPoint = g.state == .ended ? nil : g.location(in: self)
       if !watch && !small, let point = hoverPoint, rect.contains(point) {
+        cancelPendingTap()
         pointer(0, normalize(point))
       }
     }
@@ -360,7 +365,10 @@ struct RemoteInput: UIViewRepresentable {
         }
       } else {
         main.pointerFlags = modifiers.remoteKeys
-        if !small && rect.contains(focus) { pointer(0, normalize(focus)) }
+        if !small && rect.contains(focus) {
+          cancelPendingTap()
+          pointer(0, normalize(focus))
+        }
         main.scroll(delta, source: .hardware)
         main.pointerFlags = []
       }
@@ -683,6 +691,7 @@ struct RemoteInput: UIViewRepresentable {
     func stopCapture() { capture?.stop() }
     func relativeMouse(_ x: Int32, _ y: Int32) {
       guard let s, s.canCaptureMouse, !watch else { return }
+      cancelPendingTap()
       notePointerActivity()
       let modifiers = mouseModifiers
       s.post(.with {

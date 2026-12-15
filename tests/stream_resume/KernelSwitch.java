@@ -31,6 +31,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
     private boolean control, changeCodec, stall;
     private DesktopViewport viewport;
     private DesktopPointer pointer;
+    private View floatingPad;
     private final AtomicReference<Throwable> error = new AtomicReference<>();
     private final AtomicInteger pictures = new AtomicInteger();
     private DesktopSession session;
@@ -95,6 +96,17 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
             } finally {
                 event.recycle();
             }
+        }
+    }
+
+    private void hover(float x) {
+        long now = SystemClock.uptimeMillis();
+        MotionEvent event = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, x, 180, 0);
+        event.setSource(InputDevice.SOURCE_MOUSE);
+        try {
+            if (!viewport.video.dispatchGenericMotionEvent(event)) throw new AssertionError("hover ignored");
+        } finally {
+            event.recycle();
         }
     }
 
@@ -272,12 +284,20 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                     pointer.trackpad(false);
                     android.widget.FrameLayout host = new android.widget.FrameLayout(viewport.getContext());
                     pointer.toggleMousePad(host);
-                    tap(((android.view.ViewGroup) host.getChildAt(0)).getChildAt(0), 20, 20);
+                    floatingPad = ((android.view.ViewGroup) host.getChildAt(0)).getChildAt(0);
+                    tap(floatingPad, 20, 20);
                     tap(viewport.video, 160, 180);
                 });
                 Thread.sleep(android.view.ViewConfiguration.getDoubleTapTimeout() + 150);
                 runOnMainSync(() -> tap(viewport.video, 480, 180));
                 waitFor(() -> session.diagnostics().contains("控制连接往返延迟 401 ms"));
+                runOnMainSync(() -> {
+                    tap(floatingPad, 20, 20);
+                    hover(160);
+                });
+                Thread.sleep(android.view.ViewConfiguration.getDoubleTapTimeout() + 150);
+                runOnMainSync(() -> hover(480));
+                waitFor(() -> session.diagnostics().contains("控制连接往返延迟 403 ms"));
                 runOnMainSync(() -> {
                     pointer.trackpad(true);
                     session.peerInfo = session.peerInfo.toBuilder().addDisplays(
