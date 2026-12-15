@@ -42,15 +42,30 @@ public final class MainActivity extends Activity {
     private String returnToDevice;
     private java.util.function.Consumer<JSONArray> retryAvailability;
     private boolean autoHideToolbar;
-    private final Runnable hideToolbar =
-            () -> {
-                if (sessionBar == null || toolbarHandle == null || sessionBar.hasFocus()
-                        || (displaySwitcher != null && displaySwitcher.hasFocus()) || isInPictureInPictureMode())
-                    return;
-                sessionBar.setVisibility(View.GONE);
-                toolbarHandle.setVisibility(View.VISIBLE);
-                refreshDisplaySwitcher();
-            };
+    private final ToolbarIdle toolbarIdle = new ToolbarIdle();
+    private boolean pictureVisible;
+    private final Runnable hideToolbar = this::hideIdleToolbar;
+
+    private void hideIdleToolbar() {
+        boolean held = (desktopPointer != null && desktopPointer.buttonHeld())
+                || (gamepad != null && gamepad.editingLayout());
+        long wait = toolbarIdle.remaining(SystemClock.uptimeMillis(), held);
+        if (wait > 0) {
+            main.postDelayed(hideToolbar, wait);
+            return;
+        }
+        if (sessionBar == null || toolbarHandle == null || sessionBar.hasFocus()
+                || (displaySwitcher != null && displaySwitcher.hasFocus()) || isInPictureInPictureMode())
+            return;
+        sessionBar.setVisibility(View.GONE);
+        toolbarHandle.setVisibility(View.VISIBLE);
+        refreshDisplaySwitcher();
+    }
+
+    private void stopToolbarTimer() {
+        main.removeCallbacks(hideToolbar);
+        toolbarIdle.clear();
+    }
 
     private void refreshDisplaySwitcher() {
         if (displaySwitcher != null)
@@ -59,9 +74,10 @@ public final class MainActivity extends Activity {
     }
 
     private void resetToolbarTimer() {
-        main.removeCallbacks(hideToolbar);
-        if (sessionBar != null && autoHideToolbar && sessionBar.getVisibility() == View.VISIBLE)
-            main.postDelayed(hideToolbar, 5500);
+        if (sessionBar == null || !autoHideToolbar || !pictureVisible || !hasWindowFocus()
+                || sessionBar.getVisibility() != View.VISIBLE) return;
+        if (toolbarIdle.restart(SystemClock.uptimeMillis()))
+            main.postDelayed(hideToolbar, ToolbarIdle.TIMEOUT);
     }
 
     @Override
@@ -179,7 +195,8 @@ public final class MainActivity extends Activity {
         stopClipboard();
         if (gamepad != null) gamepad.close();
         gamepad = null;
-        main.removeCallbacks(hideToolbar);
+        stopToolbarTimer();
+        pictureVisible = false;
         sessionBar = null;
         desktopInput = null;
         desktopPipParams = new PictureInPictureParams.Builder().build();
@@ -2403,12 +2420,15 @@ public final class MainActivity extends Activity {
                             public void displayRecovery(String message, boolean retry) {
                                 main.post(() -> {
                                     if (page != canvas.getParent() || !cancelConnection.isEnabled()) return;
-                                    if (message.isEmpty()) {
+                                    pictureVisible = message.isEmpty();
+                                    if (pictureVisible) {
+                                        resetToolbarTimer();
                                         canvas.removeView(connecting);
                                         return;
                                     }
                                     if (desktopKeyboard != null) desktopKeyboard.release();
                                     if (desktopPointer != null) desktopPointer.suspendInput();
+                                    stopToolbarTimer();
                                     // Cover the stale buffer without destroying the decoder surface.
                                     connecting.setBackgroundColor(Color.BLACK);
                                     if (connecting.getParent() == null)
@@ -2451,6 +2471,8 @@ public final class MainActivity extends Activity {
                                 main.post(() -> {
                                     if (page != canvas.getParent() || !cancelConnection.isEnabled() || session == null) return;
                                     if (session.pictureObscured()) return;
+                                    pictureVisible = true;
+                                    resetToolbarTimer();
                                     if (retryPosition != null) viewport.restorePosition(retryPosition, session);
                                     canvas.removeView(connecting);
                                 });
@@ -2663,6 +2685,7 @@ public final class MainActivity extends Activity {
         if (control) {
             addCancelTextAction(canvasActions, active, video);
             desktopPointer = pointer;
+            pointer.captureActivity = this::resetToolbarTimer;
             pointer.trackpad(prefs.getBoolean("trackpad", false));
             Button releaseMouse = canvasAction(canvasActions, "释放鼠标 · Esc", video::releasePointerCapture);
             pointer.attach(video, captured -> releaseMouse.setVisibility(captured ? View.VISIBLE : View.GONE));
@@ -2972,6 +2995,8 @@ public final class MainActivity extends Activity {
     @Override
     public void onWindowFocusChanged(boolean focused) {
         super.onWindowFocusChanged(focused);
+        if (focused) resetToolbarTimer();
+        else stopToolbarTimer();
         if (!focused && session != null) session.cancelText();
         if (desktopKeyboard != null) {
             if (!focused) desktopKeyboard.release();
@@ -2986,6 +3011,11 @@ public final class MainActivity extends Activity {
     public boolean dispatchTouchEvent(MotionEvent event) {
         DesktopPointer pointer = desktopPointer;
         int action = event.getActionMasked();
+        if (sessionBar != null) {
+            toolbarIdle.touch(action);
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)
+                resetToolbarTimer();
+        }
         if (pointer == null || (event.getFlags() & MotionEvent.FLAG_CANCELED) == 0
                 || (action != MotionEvent.ACTION_UP && action != MotionEvent.ACTION_POINTER_UP))
             return super.dispatchTouchEvent(event);
@@ -3236,6 +3266,7 @@ public final class MainActivity extends Activity {
                         return;
                     }
                     if (index == (active.control ? 14 : 6)) {
+                        stopToolbarTimer();
                         autoHideToolbar = !autoHideToolbar;
                         prefs.edit().putBoolean("autoHideToolbar", autoHideToolbar).apply();
                         resetToolbarTimer();
@@ -3818,7 +3849,7 @@ public final class MainActivity extends Activity {
             boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
         if (session != null && sessionBar != null) {
-            main.removeCallbacks(hideToolbar);
+            stopToolbarTimer();
             if (desktopPointer != null) {
                 if (small) desktopPointer.suspendInput();
                 desktopPointer.showInputOverlay(!small && session.hostInputEnabled);

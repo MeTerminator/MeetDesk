@@ -110,6 +110,8 @@ final class ScreenKeyLayout extends FrameLayout {
         key.setTranslationY(y - key.getTop());
     }
 
+    boolean editing() { return controls != null; }
+
     void beginEdit() {
         if (controls != null) return;
         setClickable(true);

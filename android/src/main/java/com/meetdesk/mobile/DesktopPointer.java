@@ -52,6 +52,9 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private float cursorX = .5f, cursorY = .5f;
     boolean trackpad, tablet;
     Runnable modeChanged;
+    Runnable captureActivity;
+
+    boolean buttonHeld() { return pressed != 0; }
 
     String modeName() {
         return tablet ? "多点触控" : trackpad ? "鼠标指针" : "屏幕触控";
@@ -585,6 +588,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
 
     private boolean captured(View view, MotionEvent event) {
+        if (captureActivity != null) captureActivity.run();
         int action = event.getActionMasked();
         if (!event.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE)) {
             // Touchpads can keep their own source during pointer capture.

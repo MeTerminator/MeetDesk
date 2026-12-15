@@ -366,6 +366,8 @@ final class GamepadMapping implements InputManager.InputDeviceListener {
         return vertical | horizontal;
     }
 
+    boolean editingLayout() { return overlay != null && overlay.editing(); }
+
     void editOverlay(android.widget.FrameLayout canvas) {
         if (overlay == null) toggleOverlay(canvas);
         releaseDeviceKeys(-1);
