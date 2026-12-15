@@ -34,36 +34,73 @@ int cryptFrame(int encrypt, const uint8_t *key, uint64_t counter,
   return encrypt ? crypto_secretbox_easy(dst, src, size, nonce, key)
                  : crypto_secretbox_open_easy(dst, src, size, nonce, key);
 }
+typedef struct {
+  vpx_codec_ctx_t codec;
+  CVPixelBufferPoolRef pool;
+  int width, height;
+} VPDecoder;
+
 void *vpCreate(int vp9) {
-  vpx_codec_ctx_t *ctx = calloc(1, sizeof(*ctx));
+  VPDecoder *ctx = calloc(1, sizeof(*ctx));
   vpx_codec_dec_cfg_t config = {.threads = 4};
   if (!ctx ||
-      vpx_codec_dec_init(ctx, vp9 ? vpx_codec_vp9_dx() : vpx_codec_vp8_dx(),
+      vpx_codec_dec_init(&ctx->codec, vp9 ? vpx_codec_vp9_dx() : vpx_codec_vp8_dx(),
                          &config, 0)) {
     free(ctx);
     return NULL;
   }
   return ctx;
 }
-void vpFree(void *ctx) {
+void vpFree(void *opaque) {
+  VPDecoder *ctx = opaque;
   if (ctx) {
-    vpx_codec_destroy(ctx);
+    vpx_codec_destroy(&ctx->codec);
+    if (ctx->pool) CVPixelBufferPoolRelease(ctx->pool);
     free(ctx);
   }
 }
-CVPixelBufferRef vpDecode(void *ctx, const uint8_t *data, size_t len) {
-  if (!ctx || !len || vpx_codec_decode(ctx, data, (unsigned)len, NULL, 0))
+
+// Core Image can retain a previous picture beyond the next decode. The pool
+// only recycles released buffers and is replaced when the stream changes size.
+static CVPixelBufferRef vpBuffer(VPDecoder *ctx, int width, int height) {
+  int format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+  if (ctx->pool && (ctx->width != width || ctx->height != height)) {
+    CVPixelBufferPoolRelease(ctx->pool);
+    ctx->pool = NULL;
+  }
+  if (!ctx->pool) {
+    const void *keys[] = {kCVPixelBufferWidthKey, kCVPixelBufferHeightKey,
+                          kCVPixelBufferPixelFormatTypeKey};
+    const void *values[] = {CFNumberCreate(NULL, kCFNumberIntType, &width),
+                            CFNumberCreate(NULL, kCFNumberIntType, &height),
+                            CFNumberCreate(NULL, kCFNumberIntType, &format)};
+    CFDictionaryRef attrs = CFDictionaryCreate(NULL, keys, values, 3,
+        &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CVPixelBufferPoolCreate(NULL, NULL, attrs, &ctx->pool);
+    CFRelease(attrs);
+    for (int i = 0; i < 3; ++i) CFRelease(values[i]);
+    ctx->width = width;
+    ctx->height = height;
+  }
+  CVPixelBufferRef buf = NULL;
+  if (ctx->pool && !CVPixelBufferPoolCreatePixelBuffer(NULL, ctx->pool, &buf))
+    return buf;
+  if (CVPixelBufferCreate(NULL, width, height, format, NULL, &buf))
+    return NULL;
+  return buf;
+}
+
+CVPixelBufferRef vpDecode(void *opaque, const uint8_t *data, size_t len) {
+  VPDecoder *ctx = opaque;
+  if (!ctx || !len || vpx_codec_decode(&ctx->codec, data, (unsigned)len, NULL, 0))
     return NULL;
   vpx_codec_iter_t iter = NULL;
-  vpx_image_t *img = vpx_codec_get_frame(ctx, &iter);
-  if (!img || img->fmt != VPX_IMG_FMT_I420 || img->d_w > 8192 ||
-      img->d_h > 8192)
+  vpx_image_t *img = vpx_codec_get_frame(&ctx->codec, &iter);
+  if (!img || img->fmt != VPX_IMG_FMT_I420 || !img->d_w || !img->d_h ||
+      img->d_w > 8192 || img->d_h > 8192)
     return NULL;
-  CVPixelBufferRef buf = NULL;
-  if (CVPixelBufferCreate(NULL, img->d_w, img->d_h,
-                          kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, NULL,
-                          &buf))
-    return NULL;
+  CVPixelBufferRef buf = vpBuffer(ctx, img->d_w, img->d_h);
+  if (!buf) return NULL;
   if (CVPixelBufferLockBaseAddress(buf, 0)) {
     CVPixelBufferRelease(buf);
     return NULL;

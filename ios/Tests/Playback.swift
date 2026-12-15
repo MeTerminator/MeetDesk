@@ -132,6 +132,47 @@ final class Playback: XCTestCase {
     }
   }
 
+  func testVPBuffersKeepRetainedPicturesAcrossResizes() async throws {
+    // Synthetic keyframes: 64x48 red and blue, then 130x98 green.
+    for (nine, packets) in [
+      (false, [
+        "kAMAnQEqQAAwAABHCIWFiIWEiAICAnWqA/gD+gIHO3nizzMeXgD+/W7z/+OZNzDE/45t//FhPA4oyP/xUQA=",
+        "UAMAnQEqQAAwAABHCIWFiIWEiAICAnWqA/gCBwjVZ5mPN9IA/v9NEv/8WFfxYV/FhX/xYV/8/M7txfzmAA==",
+        "UAYAnQEqggBiAABHCIWFiIWEiAICAnWqA/gD+gIGypPghqqTXcQ6qk13EOqpNdxDqqTXcQ6qk13EOqOA/v1u8//itYdZxf+K3//TZPFXjP/piwA=",
+      ]),
+      (true, [
+        "gkmDQgAD8AL2ADgkHBhKAAAwYAAAE7//+HMQAAj////3FNv////+rHWAAA==",
+        "gkmDQgAD8AL2ADgkHBhKAAAwYAAAE7//+/04ABH////6sdZ////+QYgA",
+        "gkmDQgAIEAYWADgkHBhKAAAwYAAAHN///DmIAAR////7im3////+IiIN65UA",
+      ]),
+    ] {
+      let video = Video()
+      var pictures = [CGImage]()
+      for index in [0, 1, 1, 2, 1] {
+        let data = try XCTUnwrap(Data(base64Encoded: packets[index]))
+        var frame = Hbb_VideoFrame()
+        if nine { frame.vp9S.frames = [.with { $0.data = data }] }
+        else { frame.vp8S.frames = [.with { $0.data = data }] }
+        let result = try await video.decode(frame)
+        let image = try XCTUnwrap(result)
+        XCTAssertEqual(image.width, index == 2 ? 130 : 64)
+        XCTAssertEqual(image.height, index == 2 ? 98 : 48)
+        pictures.append(image)
+      }
+      // Defer reading any pixels until both pool replacements have completed.
+      for (image, channel) in zip(pictures, [0, 2, 2, 1, 2]) {
+        let canvas = try XCTUnwrap(CGContext(data: nil, width: 1, height: 1,
+          bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+        canvas.draw(image, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let pixel = try XCTUnwrap(canvas.data).assumingMemoryBound(to: UInt8.self)
+        XCTAssertGreaterThan(pixel[channel], 90)
+        XCTAssertLessThan(pixel[(channel + 1) % 3], 60)
+        XCTAssertLessThan(pixel[(channel + 2) % 3], 60)
+      }
+    }
+  }
+
   func testStreamBurstPreservesReferencePictures() async throws {
     // Synthetic 128x96 moving bar. One H.264 IDR followed by seven dependent P frames.
     let packets = [
