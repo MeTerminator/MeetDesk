@@ -1287,6 +1287,10 @@ namespace rtsp_stream {
       return;
     }
 
+    // A warm resume reuses the managed process. Its previous stream may still
+    // be draining, but the new encoder and packet pacing must start with the
+    // negotiated settings, even when the client sends no live adjustments.
+    video::reset_meetdesk_profile();
     auto stream_session = stream::session::alloc(config, session);
     server->insert(stream_session);
 

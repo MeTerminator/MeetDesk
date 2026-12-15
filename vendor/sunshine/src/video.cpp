@@ -1505,6 +1505,11 @@ namespace video {
     return managed_profile;
   }
 
+  void reset_meetdesk_profile() {
+    std::lock_guard guard(profile_mutex);
+    managed_profile = {};
+  }
+
   /**
    * @brief Update the encoder budget for the managed MeetDesk session.
    * @param fps Target capture rate in frames per second.

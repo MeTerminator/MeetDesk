@@ -699,6 +699,9 @@ namespace video {
    */
   void set_meetdesk_display(const std::string &name);
 
+  /** @brief Drop live overrides before a new RTSP stream starts. */
+  void reset_meetdesk_profile();
+
   /**
    * @brief Publish a new profile for the managed stream without replacing its network session.
    * @param fps Requested frame rate.
