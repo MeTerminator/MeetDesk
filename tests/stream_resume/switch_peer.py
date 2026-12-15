@@ -270,6 +270,29 @@ def run(conn, port, token, cert, picture):
                         close(channel)
     if check_pointer:
         print(f"Verified {moves} portrait letterbox moves across {len(transitions)} switches", file=sys.stderr)
+
+        def expect_mouse(x, mask):
+            while True:
+                message = read_frame(conn)
+                if message.HasField("mouse_event"):
+                    break
+            event = message.mouse_event
+            if event.modifiers or (event.x, event.y, event.mask) != (x, 360, mask):
+                raise RuntimeError(f"Expected mouse event {(x, 360, mask)}, got {event}")
+
+        # A tap on the floating pad is still awaiting double-tap confirmation
+        # when the user touches the desktop. Only the two direct clicks may arrive.
+        for x in (320, 959):
+            for mask in (0, 9, 10):
+                expect_mouse(x, mask)
+        send(m.Message(test_delay=m.TestDelay(last_delay=401)))
+        print("Verified floating pad handoff to direct touch", file=sys.stderr)
+
+        # Double-tap and drag in the lower black bar at 2x zoom.
+        for x, mask in ((959, 0), (959, 9), (799, 0), (799, 10)):
+            expect_mouse(x, mask)
+        send(m.Message(test_delay=m.TestDelay(last_delay=402)))
+        print("Verified zoomed portrait letterbox drag", file=sys.stderr)
     # Keep the control connection alive until the client verifies the final picture.
     while conn.recv(4096):
         pass

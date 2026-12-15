@@ -3102,6 +3102,30 @@ extension ClientTests {
     XCTAssertFalse(canvas.buttonHeld)
   }
 
+  @MainActor func testNativeContactCancelsPendingMiniPadTap() async throws {
+    let s = try padSession()
+    s.ready = true
+    s.streaming = true
+    let canvas = RemoteInput.Surface()
+    canvas.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+    canvas.picture = CGSize(width: 400, height: 200)
+    s.surface = canvas
+    canvas.s = s
+    let mini = RemoteInput.Surface()
+    mini.s = s
+    mini.trackpad = true
+    mini.small = true
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    mini.begin(.zero)
+    mini.finishStroke(.zero)
+    XCTAssertTrue(canvas.beginContact(CGPoint(x: 200, y: 400)))
+    try await Task.sleep(for: .milliseconds(400))
+    XCTAssertEqual(s.writer, gate)
+    withExtendedLifetime(mini) {}
+  }
+
   @MainActor func testCanvasReleaseCancelsMiniPadTap() async throws {
     let s = try padSession()
     let canvas = RemoteInput.Surface()

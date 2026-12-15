@@ -219,10 +219,13 @@ struct RemoteInput: UIViewRepresentable {
       let bit = right ? 2 : 1
       updateButtons(source + String(bit), mask: down ? bit : 0)
     }
-    func prepareOverlayPress() {
-      // A new button press supersedes a tap waiting for its double-tap timeout.
+    private func cancelPendingTap() {
+      // An unconfirmed tap must not click at a new direct-touch location.
       trackpadOwner?.tapTask?.cancel()
       trackpadOwner?.tapTask = nil
+    }
+    func prepareOverlayPress() {
+      cancelPendingTap()
       anchorPointer()
     }
     func click(_ right: Bool, at position: CGPoint? = nil, modifiers: [Hbb_ControlKey]? = nil) {
@@ -407,6 +410,7 @@ struct RemoteInput: UIViewRepresentable {
         consumed = true
         return
       }
+      if !trackpad && !mouse { main.cancelPendingTap() }
       if mouse {
         pointer(0, normalize(point))
         updateButtons(source, mask: mask == 0 ? 1 : mask)
@@ -513,6 +517,7 @@ struct RemoteInput: UIViewRepresentable {
       // Decide before cancelStroke releases the double-tap drag. A separate
       // virtual button can stay held across multiple single-finger strokes.
       if fresh {
+        if !watch && !trackpad { main.cancelPendingTap() }
         scrollCancelled = false
         heldStroke = false
       }
@@ -572,6 +577,7 @@ struct RemoteInput: UIViewRepresentable {
     }
     func beginContact(_ location: CGPoint) -> Bool {
       guard rect.contains(location), let s, s.acceptsInput, s.streaming else { return false }
+      main.cancelPendingTap()
       s.cancelText()
       return true
     }

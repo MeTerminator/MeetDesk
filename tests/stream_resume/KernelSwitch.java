@@ -30,6 +30,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
     private int port, cycles;
     private boolean control, changeCodec, stall;
     private DesktopViewport viewport;
+    private DesktopPointer pointer;
     private final AtomicReference<Throwable> error = new AtomicReference<>();
     private final AtomicInteger pictures = new AtomicInteger();
     private DesktopSession session;
@@ -79,12 +80,29 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         viewport.measure(View.MeasureSpec.makeMeasureSpec(640, View.MeasureSpec.EXACTLY),
                 View.MeasureSpec.makeMeasureSpec(1280, View.MeasureSpec.EXACTLY));
         viewport.layout(0, 0, 640, 1280);
-        DesktopPointer pointer = new DesktopPointer(session, viewport);
+        pointer = new DesktopPointer(session, viewport);
         pointer.attach(viewport.video, ignored -> {});
         pointer.trackpad(true);
     }
 
+    private void tap(View view, float x, float y) {
+        long down = SystemClock.uptimeMillis();
+        for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
+            MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0);
+            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            try {
+                if (!view.dispatchTouchEvent(event)) throw new AssertionError("tap ignored");
+            } finally {
+                event.recycle();
+            }
+        }
+    }
+
     private void stroke(boolean upper) {
+        stroke(upper, false);
+    }
+
+    private void stroke(boolean upper, boolean tapOnly) {
         MotionEvent.PointerProperties finger = new MotionEvent.PointerProperties();
         finger.id = 0;
         finger.toolType = MotionEvent.TOOL_TYPE_FINGER;
@@ -92,7 +110,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         point.y = upper ? 100 : 1180;
         long down = SystemClock.uptimeMillis();
         for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP}) {
-            point.x = upper == (action == MotionEvent.ACTION_DOWN) ? 240 : 400;
+            point.x = upper == (action == MotionEvent.ACTION_DOWN || tapOnly) ? 240 : 400;
             MotionEvent event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, 1,
                     new MotionEvent.PointerProperties[] {finger}, new MotionEvent.PointerCoords[] {point},
                     0, 0, 1, 1, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0);
@@ -248,6 +266,29 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                     if (!sunshine) results.append(", VP9 arrived ").append(fallback.get() - start).append(" ms");
                     results.append("\n");
                 }
+            }
+            if (control) {
+                runOnMainSync(() -> {
+                    pointer.trackpad(false);
+                    android.widget.FrameLayout host = new android.widget.FrameLayout(viewport.getContext());
+                    pointer.toggleMousePad(host);
+                    tap(((android.view.ViewGroup) host.getChildAt(0)).getChildAt(0), 20, 20);
+                    tap(viewport.video, 160, 180);
+                });
+                Thread.sleep(android.view.ViewConfiguration.getDoubleTapTimeout() + 150);
+                runOnMainSync(() -> tap(viewport.video, 480, 180));
+                waitFor(() -> session.diagnostics().contains("控制连接往返延迟 401 ms"));
+                runOnMainSync(() -> {
+                    pointer.trackpad(true);
+                    session.peerInfo = session.peerInfo.toBuilder().addDisplays(
+                            hbb.MessageOuterClass.DisplayInfo.newBuilder().setName("pattern")).build();
+                    viewport.restorePosition(new DesktopViewport.Position(0, "pattern", 2f, 0, 0), session);
+                    if (viewport.picture.getScaleX() != 2f) throw new AssertionError("zoom failed");
+                    stroke(false, true);
+                });
+                Thread.sleep(90);
+                runOnMainSync(() -> stroke(false));
+                waitFor(() -> session.diagnostics().contains("控制连接往返延迟 402 ms"));
             }
             return results.toString();
         } finally {

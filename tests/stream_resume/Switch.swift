@@ -145,6 +145,39 @@ extension Integration {
         results.append("Switch \(i + 1) \(kernel) submitted \(ms) ms, observed \(elapsed) ms")
       }
     }
+    if control {
+      canvas.releaseAll()
+      canvas.trackpad = false
+      let mini = RemoteInput.Surface()
+      mini.s = s
+      mini.small = true
+      mini.trackpad = true
+      mini.begin(.zero)
+      mini.finishStroke(.zero)
+      for x: CGFloat in [160, 480] {
+        let point = CGPoint(x: x, y: 640)
+        canvas.begin(point)
+        canvas.finishStroke(point)
+        if x == 160 { try await Task.sleep(for: .milliseconds(500)) }
+      }
+      try await waitFor { s.delay == 401 }
+      withExtendedLifetime(mini) {}
+
+      canvas.trackpad = true
+      let center = CGPoint(x: 320, y: 640)
+      canvas.transform(center, center, 2)
+      XCTAssertEqual(canvas.rect.width, 1280, accuracy: 0.01)
+      let from = CGPoint(x: 400, y: 1180), to = CGPoint(x: 240, y: 1180)
+      XCTAssertFalse(canvas.rect.contains(from))
+      canvas.begin(from, timestamp: 1)
+      canvas.finishStroke(from, timestamp: 1.04)
+      canvas.begin(from, timestamp: 1.13)
+      canvas.stroke(to)
+      XCTAssertTrue(canvas.buttonHeld)
+      canvas.finishStroke(to, timestamp: 1.25)
+      XCTAssertFalse(canvas.buttonHeld)
+      try await waitFor { s.delay == 402 }
+    }
     try results.joined(separator: "\n").write(toFile: path + ".results", atomically: true, encoding: .utf8)
   }
 }

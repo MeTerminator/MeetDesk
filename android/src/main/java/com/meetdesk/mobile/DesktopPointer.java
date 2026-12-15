@@ -55,8 +55,13 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         if (session.cursor != null) session.cursor.anchor(stroke, buttonHeld());
     }
 
-    private void prepareOverlayPress() {
+    private void cancelPendingTap() {
+        // A delayed pad click would otherwise land at the direct touch position.
         if (lastTapSource != null && gestureOwner == null) cancelGesture();
+    }
+
+    private void prepareOverlayPress() {
+        cancelPendingTap();
         anchorPointer();
     }
 
@@ -270,6 +275,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN:
+                cancelPendingTap();
                 session.cancelText();
                 break;
             case MotionEvent.ACTION_UP:
@@ -696,6 +702,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private boolean directTouch(MotionEvent event, float x, float y) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
+            cancelPendingTap();
             clearDirect();
             updateButtons(modifiers(event));
             directDevice = event.getDeviceId();
