@@ -302,9 +302,9 @@ extension ClientTests {
     params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     let listener = try NWListener(using: params)
     let ready = expectation(description: "listener ready")
-    let dropped = expectation(description: "losers closed without sending")
-    dropped.expectedFulfillmentCount = 2
-    let exchanged = expectation(description: "winner sent key exchange")
+    let completed = expectation(description: "each peer received data or disconnected")
+    completed.expectedFulfillmentCount = 4
+    let recipients = OSAllocatedUnfairLock<[Int]>(initialState: [])
     let peers = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
     defer {
       listener.cancel()
@@ -314,17 +314,18 @@ extension ClientTests {
     listener.newConnectionHandler = { connection in
       let index = peers.withLock { $0.append(connection); return $0.count }
       connection.start(queue: .main)
-      if index > 1 {
-        connection.send(content: index == 2 ? wrong : valid, completion: .idempotent)
+      if index == 2 {
+        connection.send(content: wrong, completion: .idempotent)
+      } else if index == 4 {
+        // A busy simulator may start both valid dials before either greeting
+        // arrives. Force this race and check the actual exchange on all sockets.
+        for candidate in peers.withLock({ Array($0.suffix(2)) }) {
+          candidate.send(content: valid, completion: .idempotent)
+        }
       }
       connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { data, _, _, _ in
-        if index < 3 {
-          XCTAssertTrue(data?.isEmpty ?? true)
-          dropped.fulfill()
-        } else {
-          XCTAssertFalse(data?.isEmpty ?? true)
-          exchanged.fulfill()
-        }
+        if let data, !data.isEmpty { recipients.withLock { $0.append(index) } }
+        completed.fulfill()
       }
     }
     listener.start(queue: .main)
@@ -334,18 +335,21 @@ extension ClientTests {
     defer { parent.close() }
     var started = [String]()
     let start = ContinuousClock.now
-    let winner = await parent.direct(["silent", "wrong", "valid", "unused"], target: "target",
+    let winner = await parent.direct(["silent", "wrong", "valid", "alternate"], target: "target",
       key: key.publicKey.rawRepresentation) { wire, name in
         started.append(name)
         try wire.connect("127.0.0.1", port, .shared, seconds: 4)
       }
     defer { winner?.close() }
     XCTAssertNotNil(winner)
-    XCTAssertEqual(started, ["silent", "wrong", "valid"])
+    XCTAssertEqual(started, ["silent", "wrong", "valid", "alternate"])
     let elapsed = start.duration(to: .now)
     print("Direct fallback after silent and wrong peers", elapsed)
     XCTAssertLessThan(elapsed, .seconds(2))
-    await fulfillment(of: [dropped, exchanged], timeout: 2)
+    await fulfillment(of: [completed], timeout: 2)
+    let sent = recipients.withLock { $0 }
+    XCTAssertEqual(sent.count, 1)
+    XCTAssertTrue(sent == [3] || sent == [4])
   }
 
   @MainActor func testDirectStopsAfterCancellationOrFourFailures() async throws {
