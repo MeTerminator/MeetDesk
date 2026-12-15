@@ -1,5 +1,6 @@
 """Check the built Sunshine helper using its MeetDesk process contract."""
 
+import argparse
 import http.client
 import os
 from pathlib import Path
@@ -13,7 +14,7 @@ import time
 import xml.etree.ElementTree as xml
 
 
-def test_sunshine(executable, live_500):
+def test_sunshine(executable, live_500, display=None):
     base_port = 35000 + secrets.randbelow(20000)
     https_port = base_port - 5
     token = secrets.token_hex(32)
@@ -23,13 +24,19 @@ def test_sunshine(executable, live_500):
         environment = dict(os.environ, MEETDESK_SUNSHINE_DATA=directory)
         environment.pop("MEETDESK_SUNSHINE_SESSION", None)
         environment.pop("MEETDESK_LIVE_500_KBPS", None)
+        if display is not None:
+            environment["MEETDESK_SUNSHINE_DISPLAY"] = display
+            environment["MEETDESK_H264_ONLY_444"] = "1"
         if live_500:
             environment["MEETDESK_LIVE_500_KBPS"] = "1"
         args = [executable, f"port={base_port}", "--meetdesk-display-stream"]
         rejected = subprocess.run(args, env=environment, capture_output=True, timeout=5)
-        assert rejected.returncode != 0, "Sunshine started without a session credential"
+        assert rejected.returncode == 1 and b"Launch the stream from MeetDesk." in rejected.stderr, (
+            f"Expected MeetDesk launch guard, got exit code {rejected.returncode}"
+        )
 
         with (data / "test.log").open("w+") as log:
+            started = time.monotonic()
             with subprocess.Popen(
                 args,
                 env=dict(environment, MEETDESK_SUNSHINE_SESSION=token),
@@ -50,10 +57,11 @@ def test_sunshine(executable, live_500):
                                     break
                             except OSError:
                                 pass
-                        time.sleep(0.1)
+                        time.sleep(0.01)
                     else:
                         raise AssertionError("Sunshine did not open its TLS listener")
 
+                    ready_ms = round((time.monotonic() - started) * 1000)
                     identity = ssl.PEM_cert_to_DER_cert(cert.read_text(encoding="ascii"))
                     context = ssl.create_default_context(cafile=str(cert))
                     context.check_hostname = False
@@ -122,6 +130,15 @@ def test_sunshine(executable, live_500):
                     while time.monotonic() < deadline:
                         messages = (data / "test.log").read_text(encoding="utf-8", errors="replace")
                         if changed in messages:
+                            if display is not None:
+                                # /serverinfo advertises H.264 even when capture initialization failed.
+                                marker = "Found H.264 encoder: "
+                                encoder = next(
+                                    (line.split(marker, 1)[1] for line in messages.splitlines() if marker in line),
+                                    None,
+                                )
+                                assert encoder, "No working H.264 encoder on the selected display"
+                                print(f"Selected display encoder {encoder}, listener ready in {ready_ms} ms")
                             assert "MeetDesk profile requested: 15 FPS, 500 Kbps" in messages
                             assert "MeetDesk profile requested: 15 FPS, 499 Kbps" not in messages
                             assert "MeetDesk profile requested: 24 FPS, 8000 Kbps" in messages
@@ -149,10 +166,14 @@ def test_sunshine(executable, live_500):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: python3 tests/managed_streaming.py /path/to/Sunshine")
-    executable = Path(sys.argv[1]).resolve()
-    first = test_sunshine(executable, False)
-    second = test_sunshine(executable, True)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--display", help="Require a working encoder on this MeetDesk display")
+    args = parser.parse_args()
+    if args.display is not None and not args.display.strip():
+        parser.error("--display requires a nonempty output name")
+    executable = args.executable.resolve()
+    first = test_sunshine(executable, False, args.display)
+    second = test_sunshine(executable, True, args.display)
     assert first != second, "Sunshine reused a previous stream's TLS identity"
     print("Managed Sunshine authorization, profile updates and shutdown checks passed.")
