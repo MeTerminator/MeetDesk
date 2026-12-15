@@ -228,10 +228,16 @@ struct VideoReadout: View {
     let session: ObjectIdentifier
     let streaming: Bool
     let display: Int
+    let issue: String
+    let status: String
+    let route: String
   }
   @State private var value = ""
   var body: some View {
-    let id = ReadoutID(session: ObjectIdentifier(session), streaming: session.streaming, display: session.index)
+    // Refresh connection changes with the retry controls. Keep frame statistics on the timer.
+    let id = ReadoutID(session: ObjectIdentifier(session), streaming: session.streaming,
+      display: session.index, issue: detailed ? session.streamIssue : "",
+      status: detailed ? session.status : "", route: session.route)
     Text(value).task(id: id) {
       while !Task.isCancelled {
         let now = ProcessInfo.processInfo.systemUptime

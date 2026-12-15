@@ -331,10 +331,10 @@ final class DesktopSession implements AutoCloseable {
     }
 
     volatile VideoProfile videoProfile = VideoProfile.HIGH;
-    private volatile long videoBytes, inputFrames;
+    private long videoBytes, inputFrames;
     private long previousInputFrames;
     private final DecoderTiming decoderTiming = new DecoderTiming();
-    private volatile String measuredVideo = "等待视频采样";
+    private String measuredVideo = "等待视频采样";
     private final Handler main = new Handler(Looper.getMainLooper());
     private final Runnable sampleVideo = this::videoStats;
     private boolean sampling;
@@ -349,20 +349,16 @@ final class DesktopSession implements AutoCloseable {
         ui.status(text);
     }
 
-    private void videoStats() {
-        if (isClosed()) return;
+    private synchronized void videoStats() {
+        if (!sampling || isClosed()) return;
+        // An old tick may already have been dequeued when the decoder changed.
+        main.removeCallbacks(sampleVideo);
         main.postDelayed(sampleVideo, 2000);
         long bytes = videoBytes;
         long received = inputFrames;
         long now = android.os.SystemClock.elapsedRealtime();
         long frames = rendered.get();
-        if (sampleStart == 0) {
-            sampleStart = now;
-            previousFrames = frames;
-            previousInputFrames = received;
-            previousBytes = bytes;
-            return;
-        }
+        if (decoderSource != null && !streaming) return;
         long interval = now - sampleStart;
         if (interval < 2000) return;
         double fps = (frames - previousFrames) * 1000.0 / interval;
@@ -1132,14 +1128,19 @@ final class DesktopSession implements AutoCloseable {
         int length = payload.remaining();
         if (buffer == null || length > buffer.capacity()) throw new IOException("解码缓冲区不足");
         buffer.put(payload);
+        if (!sampling) previousFrames = rendered.get();
         decoderTiming.submit(pts, System.nanoTime());
         decoder.queueInputBuffer(index, 0, length, pts, 0);
+        if (!sampling) {
+            // Count the first queued frame even if the desktop then stays still.
+            sampling = true;
+            sampleStart = android.os.SystemClock.elapsedRealtime();
+            previousInputFrames = inputFrames;
+            previousBytes = videoBytes;
+            main.postDelayed(sampleVideo, 2000);
+        }
         videoBytes += length;
         inputFrames++;
-        if (!sampling) {
-            sampling = true;
-            main.post(sampleVideo);
-        }
         return true;
     }
 
@@ -1262,6 +1263,7 @@ final class DesktopSession implements AutoCloseable {
         }
         if (streaming) {
             streaming = false;
+            if (!isClosed()) ui.status(route + " · RustDesk · 等待视频帧");
             ui.fps(surfaceFps());
             ui.kernelChanged();
             if (cursor != null) cursor.display(width, height, !embeddedCursor);
@@ -1404,6 +1406,7 @@ final class DesktopSession implements AutoCloseable {
                 || sunshine != source || source.ended() || decodeError != null) return;
         clearStreamDeadline();
         streaming = true;
+        ui.status(route + " · Sunshine " + codecName() + " · 等待视频采样");
         ui.fps(surfaceFps());
         if (cursor != null) cursor.display(width, height, true);
         streamIssue = "";
@@ -1558,6 +1561,9 @@ final class DesktopSession implements AutoCloseable {
             }
         }
         outputThread = null;
+        main.removeCallbacks(sampleVideo);
+        sampling = false;
+        measuredVideo = "等待视频采样";
         decoderTiming.reset();
         outputSize = "";
         decoderMime = "";
@@ -2076,26 +2082,28 @@ final class DesktopSession implements AutoCloseable {
     }
 
     synchronized String diagnostics() {
+        // A primed Sunshine decoder does not describe the RustDesk picture still on screen.
+        boolean pending = decoderSource != null && !streaming;
         return route
                 + " · "
                 + kernel()
-                + (decoderMime.isEmpty() ? " · 等待视频帧" : " " + codecName())
+                + (pending || decoderMime.isEmpty() ? " · 等待视频帧" : " " + codecName())
                 + "\n"
                 + width
                 + " × "
                 + height
-                + (outputSize.isEmpty() ? "" : " · 串流 " + outputSize)
+                + (pending || outputSize.isEmpty() ? "" : " · 串流 " + outputSize)
                 + " · 目标 "
                 + (streaming ? targetFps() : rustDeskFps())
                 + " FPS · "
                 + (streaming ? formatBitrate(bitrateKbps()) : rustDeskBudgetKbps() > 0
                         ? "参考码率 " + formatBitrate(rustDeskBudgetKbps()) : "自动码率")
-                + "\n" + measuredVideo + decoderTiming.summary()
+                + "\n" + measuredVideo + (pending ? "" : decoderTiming.summary())
                 + (streaming && sunshine != null ? "\n" + sunshine.frames.summary() : "")
                 + (streaming && sunshine != null ? "\nSunshine 码流色彩采样 " + (sunshine.stream444 ? "4:4:4" : "4:2:0") : "")
                 + (streaming && sunshine != null ? "\n" + sunshine.dynamicRange(preferHdr && hdrDisplay) : "")
                 + (preferHdr && !hdrDisplay ? "\n当前手机屏幕未报告 HDR10 支持" : "")
-                + (decoderComponent.isEmpty() ? "" : "\n解码器 " + decoderComponent)
+                + (pending || decoderComponent.isEmpty() ? "" : "\n解码器 " + decoderComponent)
                 + (decoderNotice.isEmpty() ? "" : "\n" + decoderNotice)
                 + (rtt > 0 ? "\n控制连接往返延迟 " + rtt + " ms" : "")
                 + (streamIssue.isEmpty() ? "" : "\n" + streamIssue);

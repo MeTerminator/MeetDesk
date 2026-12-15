@@ -859,11 +859,32 @@ struct DesktopOptions: View {
       ).tile(8).shadow(color: .black.opacity(0.13), radius: 1, y: 2)
     }
   }
+  private func networkButton(_ title: String, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Text(title).lineLimit(1).minimumScaleFactor(0.82)
+        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+    }
+  }
+  var networkActions: some View {
+    HStack(spacing: 4) {
+      if s.account.welcome?.transport.forceRelay != true {
+        networkButton(s.forceRelay ? "恢复自动连接" : "本次仅使用中继", action: toggleRelay)
+      }
+      Spacer(minLength: 0)
+      networkButton("返回", action: back).keyboardShortcut(.cancelAction)
+      if s.canRetryStream {
+        networkButton("重试 Sunshine") {
+          if s.canRetryStream { s.requestStream() }
+        }
+      } else {
+        networkButton("关闭", action: close)
+      }
+    }
+    .font(.system(size: 14, weight: .medium)).foregroundStyle(Color(hex: 0x008577))
+    .frame(height: 52)
+  }
   @ViewBuilder var footer: some View {
     HStack(spacing: 18) {
-      if page == "网络状态" && s.account.welcome?.transport.forceRelay != true {
-        Button(s.forceRelay ? "恢复自动连接" : "本次仅使用中继") { toggleRelay() }
-      }
       Spacer()
       Button(
         page == "启动 Windows 应用"
@@ -875,13 +896,6 @@ struct DesktopOptions: View {
       if page == "输入自定义码率" {
         Button("应用") { if let value = VideoRate.parse(rate) { applyBudget(value) } }
           .disabled(VideoRate.parse(rate) == nil).opacity(VideoRate.parse(rate) == nil ? 0.4 : 1)
-      }
-      if page == "网络状态" {
-        if s.canRetryStream {
-          Button("重试 Sunshine") { s.requestStream() }
-        } else {
-          Button("关闭") { close() }
-        }
       }
     }.font(.system(size: 14, weight: .medium)).foregroundStyle(Color(hex: 0x008577)).frame(
       height: 52)
@@ -929,7 +943,11 @@ struct DesktopOptions: View {
                 }
             }.id(page)
           }
-          if !compactHeader { footer }
+          if page == "网络状态" {
+            networkActions.padding(.horizontal, -10)
+          } else if !compactHeader {
+            footer
+          }
         }.padding(.horizontal, 22).tile(4).padding(compactHeader ? 4 : 16)
           .frame(
             width: page == "麦克风" ? min(geo.size.width, 392) : width,

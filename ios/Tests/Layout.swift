@@ -604,6 +604,7 @@ final class Layout: XCTestCase {
     try await capture("connecting", DesktopConnecting(session: session, cancel: {}))
     session.ready = true
     session.route = "加密中继"
+    session.status = "已连接"
     session.peer.platform = "android"
     session.screen.width = 128
     session.screen.height = 96
@@ -1307,6 +1308,40 @@ final class Layout: XCTestCase {
     XCTAssertTrue(child.tunnel.channels.isEmpty)
     XCTAssertNil(child.tunnel.listener)
     XCTAssertEqual(child.tunnel.bound, 0)
+  }
+
+  @MainActor func testNetworkActionsFitCompactPanelOnOneLine() throws {
+    let s = Session(try Account("https://localhost", ca: nil),
+      Device(id: "network", name: "Test", platform: "windows", arch: "x64", online: true, sharing: true),
+      .control, false)
+    defer { s.finish() }
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    let menu = DesktopOptions(s: s, root: "网络状态", toggleRelay: {}, close: {})
+    for retry in [false, true] {
+      s.streamFailed = retry
+      XCTAssertEqual(s.canRetryStream, retry)
+      // The 300-point landscape panel has 16 points of margin and 12 of inset per side.
+      for width: CGFloat in [244, 264] {
+        let renderer = ImageRenderer(content: menu.networkActions.buttonStyle(.plain).frame(width: width))
+        renderer.scale = 1
+        let image = try XCTUnwrap(renderer.cgImage)
+        let w = image.width, h = image.height
+        XCTAssertEqual(w, Int(width))
+        XCTAssertEqual(h, 52)
+        let mask = try XCTUnwrap(CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+          bytesPerRow: w * 4, space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        mask.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let pixels = try XCTUnwrap(mask.data).assumingMemoryBound(to: UInt8.self)
+        let ink = (0..<(w * h)).filter { pixels[$0 * 4 + 3] > 64 }
+        // All three labels stay in the middle band, with space to tap above and below.
+        XCTAssertFalse(ink.isEmpty)
+        XCTAssertTrue(ink.allSatisfy { (14..<38).contains($0 / w) })
+        XCTAssertTrue(ink.contains { $0 % w < 24 })
+        XCTAssertTrue(ink.contains { $0 % w > w - 24 })
+      }
+    }
   }
 
   @MainActor func testRateDraftSurvivesCompactLayout() async throws {
