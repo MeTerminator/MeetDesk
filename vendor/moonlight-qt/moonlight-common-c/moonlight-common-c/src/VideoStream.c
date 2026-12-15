@@ -138,6 +138,9 @@ static void VideoReceiveThreadProc(void* context) {
                             encrypted ? encryptedBuffer : buffer,
                             receiveSize,
                             useSelect);
+        if (PltIsThreadInterrupted(&receiveThread)) {
+            break;
+        }
         if (err < 0) {
             Limelog("Video Receive: recvUdpSocket() failed: %d\n", (int)LastSocketError());
             ListenerCallbacks.connectionTerminated(LastSocketFail());
@@ -287,6 +290,7 @@ void stopVideoStream(void) {
 
     PltInterruptThread(&udpPingThread);
     PltInterruptThread(&receiveThread);
+    wakeRelayReceiver(rtpSocket);
     if ((VideoCallbacks.capabilities & (CAPABILITY_DIRECT_SUBMIT | CAPABILITY_PULL_RENDERER)) == 0) {
         PltInterruptThread(&decoderThread);
     }

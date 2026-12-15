@@ -179,6 +179,24 @@ bool isSocketReadable(SOCKET s) {
     return true;
 }
 
+// A closed MeetDesk relay cannot wake a thread blocked in recvfrom(). Send
+// an empty packet to this still-owned receiver, never to the old relay port.
+// Other transports and failed wakeups retain the normal receive timeout.
+void wakeRelayReceiver(SOCKET s) {
+#if defined(LC_DARWIN) || defined(__ANDROID__)
+    struct sockaddr_in local;
+    SOCKADDR_LEN len = sizeof(local);
+    if (s != INVALID_SOCKET && isMeetDeskRelay() &&
+            getsockname(s, (struct sockaddr*)&local, &len) == 0 &&
+            len == sizeof(local) && local.sin_family == AF_INET &&
+            local.sin_addr.s_addr == htonl(INADDR_LOOPBACK) && local.sin_port != 0) {
+        sendto(s, "", 0, MSG_DONTWAIT, (struct sockaddr*)&local, len);
+    }
+#else
+    (void)s;
+#endif
+}
+
 int recvUdpSocket(SOCKET s, char* buffer, int size, bool useSelect) {
     int err;
 

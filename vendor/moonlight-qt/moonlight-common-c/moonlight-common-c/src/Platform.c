@@ -139,7 +139,67 @@ int waitForConnectionActivity(struct pollfd* socketEvent, int timeoutMs) {
     return -1;
 }
 
+#if defined(LC_DARWIN) || defined(__ANDROID__)
+// Ping and loss-report workers share a wakeup, but keep independent deadlines.
+// The interrupt flag is also read without the mutex in the media receive loops.
+static pthread_mutex_t sleepMutex = PTHREAD_MUTEX_INITIALIZER;
+#if defined(LC_DARWIN)
+static pthread_cond_t sleepChanged = PTHREAD_COND_INITIALIZER;
+static const bool sleepReady = true;
+#else
+static pthread_cond_t sleepChanged;
+static bool sleepReady;
+static void initSleepCondition(void) {
+    pthread_condattr_t attr;
+    if (pthread_condattr_init(&attr) == 0) {
+        sleepReady = pthread_condattr_setclock(&attr, CLOCK_MONOTONIC) == 0 &&
+                     pthread_cond_init(&sleepChanged, &attr) == 0;
+        pthread_condattr_destroy(&attr);
+    }
+}
+#endif
+
+static int waitForInterrupt(uint64_t remainingUs) {
+#if defined(LC_DARWIN)
+    struct timespec delay = {remainingUs / 1000000, (remainingUs % 1000000) * 1000};
+    return pthread_cond_timedwait_relative_np(&sleepChanged, &sleepMutex, &delay);
+#else
+    struct timespec deadline;
+    if (!sleepReady || clock_gettime(CLOCK_MONOTONIC, &deadline) != 0) return EINVAL;
+    deadline.tv_sec += remainingUs / 1000000;
+    deadline.tv_nsec += (remainingUs % 1000000) * 1000;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_nsec -= 1000000000L;
+        deadline.tv_sec++;
+    }
+    return pthread_cond_timedwait(&sleepChanged, &sleepMutex, &deadline);
+#endif
+}
+#endif
+
 void PltSleepMsInterruptible(PLT_THREAD* thread, int ms) {
+#if defined(LC_DARWIN) || defined(__ANDROID__)
+    if (ms <= 0) return;
+    uint64_t deadline = PltGetMicroseconds() + (uint64_t)ms * 1000;
+    ms = 0;
+    pthread_mutex_lock(&sleepMutex);
+#if defined(__ANDROID__)
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, initSleepCondition);
+#endif
+    while (!PltIsThreadInterrupted(thread)) {
+        uint64_t now = PltGetMicroseconds();
+        if (now >= deadline) break;
+        int rc = waitForInterrupt(deadline - now);
+        if (rc == ETIMEDOUT) break;
+        if (rc != 0) {
+            // Keep the bounded polling fallback if a timed wait is unavailable.
+            ms = (int)((deadline - now + 999) / 1000);
+            break;
+        }
+    }
+    pthread_mutex_unlock(&sleepMutex);
+#endif
     while (ms > 0 && !PltIsThreadInterrupted(thread)) {
         int msToSleep = ms < INTERRUPT_PERIOD_MS ? ms : INTERRUPT_PERIOD_MS;
         PltSleepMs(msToSleep);
@@ -235,11 +295,22 @@ void PltDetachThread(PLT_THREAD* thread) {
 }
 
 bool PltIsThreadInterrupted(PLT_THREAD* thread) {
+#if defined(LC_DARWIN) || defined(__ANDROID__)
+    return __atomic_load_n(&thread->cancelled, __ATOMIC_ACQUIRE);
+#else
     return thread->cancelled;
+#endif
 }
 
 void PltInterruptThread(PLT_THREAD* thread) {
+#if defined(LC_DARWIN) || defined(__ANDROID__)
+    pthread_mutex_lock(&sleepMutex);
+    __atomic_store_n(&thread->cancelled, true, __ATOMIC_RELEASE);
+    if (sleepReady) pthread_cond_broadcast(&sleepChanged);
+    pthread_mutex_unlock(&sleepMutex);
+#else
     thread->cancelled = true;
+#endif
 }
 
 #ifdef __WIIU__
