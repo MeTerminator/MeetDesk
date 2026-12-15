@@ -51,6 +51,53 @@ public class FramePacingTest {
         }
     }
 
+    @Test public void directControlTrimsSteadyLeadAtCommonRefreshRates() {
+        for (int fps : new int[]{30, 60, 90}) {
+            FramePacing pacing = new FramePacing(true);
+            long period = 1_000_000_000L / fps;
+            long lead = 0;
+            for (int n = 0; n < 180; n++) {
+                long now = n * period;
+                lead = pacing.schedule(now / 1000, now, fps, true) - now;
+            }
+            assertEquals(16_666_666L, lead, 2000);
+        }
+    }
+
+    @Test public void shorterTransitTimeIsRecoveredWithoutABurst() {
+        FramePacing pacing = new FramePacing(true);
+        long period = 16_667_000L;
+        long previous = 0;
+        for (int i = 0; i < 60; i++) {
+            long pts = i * period;
+            // After a stable start, the next ten frames arrive 12 ms earlier.
+            long now = pts + (i < 50 ? 12_000_000L : 0);
+            long scheduled = pacing.schedule(pts / 1000, now, 60, true);
+            if (i >= 50) {
+                assertTrue(scheduled - previous >= period - 2_001_000L);
+                assertTrue(scheduled - previous <= period + 1000L);
+            }
+            previous = scheduled;
+        }
+        assertEquals(16_666_666L, previous - 59 * period, 2000);
+    }
+
+    @Test public void lateDirectControlFrameDoesNotWaitForAnotherBuffer() {
+        for (boolean control : new boolean[]{true, false}) {
+            for (boolean local : new boolean[]{true, false}) {
+                FramePacing pacing = new FramePacing(control);
+                for (int i = 0; i < 90; i++)
+                    pacing.schedule(i * 16667L, i * 16667000L, 60, local);
+                long now = 90 * 16667000L + 50_000_000L;
+                long late = pacing.schedule(90 * 16667L, now, 60, local);
+                long expected = control ? (local ? 0 : 24_000_000L) : 32_000_000L;
+                assertEquals(now + expected, late);
+                long next = pacing.schedule(91 * 16667L, now + 16667000L, 60, local);
+                assertTrue(next > late && next - late < 19_000_000L);
+            }
+        }
+    }
+
     @Test public void discontinuitiesAndStallsNeverScheduleIntoThePast() {
         FramePacing pacing = new FramePacing(true);
         long now = 0;

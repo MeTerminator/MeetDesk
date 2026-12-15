@@ -2,6 +2,7 @@ package com.meetdesk.mobile;
 
 /** One presentation clock per decoder, shared by RustDesk and Moonlight. */
 final class FramePacing {
+    private static final long DIRECT_LEAD_NS = 1_000_000_000L / 60;
     private final boolean control;
     private final long marginNs;
     private long lastPtsUs, presentationNs, sourceDeadlineNs, startupAdvanceNs;
@@ -16,6 +17,7 @@ final class FramePacing {
     long schedule(long ptsUs, long now, int fps, boolean localMoonlight) {
         long stepUs = ptsUs - lastPtsUs;
         long periodNs = 1_000_000_000L / fps;
+        boolean directControl = control && localMoonlight;
         if (!started || stepUs <= 0 || stepUs > 250_000) {
             // A control frame after an idle desktop is usually an input response.
             boolean resumedControl = control && started && stepUs > 250_000;
@@ -29,12 +31,18 @@ final class FramePacing {
             presentationNs = Math.abs(phaseError) < periodNs
                     ? next + phaseError / 8 : sourceDeadlineNs;
             if (presentationNs < now || presentationNs > now + 90_000_000L) {
-                sourceDeadlineNs = presentationNs = now + marginNs;
-            } else if (control && localMoonlight && stepUs * 1000 <= 2 * periodNs) {
-                // Preserve 1.75 periods for jitter and ease back without a jump.
-                long excessNs = presentationNs - now - (periodNs + 3 * periodNs / 4);
+                // A late direct-control picture already missed its deadline. Show it
+                // now and rebuild the jitter buffer at the same rate as on startup.
+                long bufferNs = directControl ? DIRECT_LEAD_NS : marginNs;
+                if (directControl && presentationNs < now) startupAdvanceNs = bufferNs;
+                sourceDeadlineNs = presentationNs = now + bufferNs;
+            } else if (directControl && stepUs * 1000 <= 2 * periodNs) {
+                // Keep up to one 60 Hz frame of lead, or 1.75 periods at high refresh.
+                long targetNs = Math.min(DIRECT_LEAD_NS, periodNs + 3 * periodNs / 4);
+                long excessNs = presentationNs - now - targetNs;
                 if (excessNs > 0) {
-                    long adjustmentNs = Math.min(excessNs, periodNs / 64);
+                    // Match the startup ramp and avoid large jumps at low frame rates.
+                    long adjustmentNs = Math.min(excessNs, Math.min(periodNs / 8, 2_000_000L));
                     presentationNs -= adjustmentNs;
                     sourceDeadlineNs -= adjustmentNs;
                 }
