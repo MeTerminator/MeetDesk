@@ -1166,7 +1166,17 @@ protected:
   bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override
   {
     const auto* msg = static_cast<const MSG*>(message);
-    if (msg->message == WM_NCCALCSIZE && msg->wParam && !IsZoomed(msg->hwnd)) {
+    // WS_THICKFRAME provides native resizing, but Qt owns the entire frame.
+    // Suppress the default border repaint on focus changes and partial redraws.
+    if (msg->message == WM_NCACTIVATE && !IsIconic(msg->hwnd)) {
+      *result = DefWindowProcW(msg->hwnd, WM_NCACTIVATE, msg->wParam, -1);
+      return true;
+    }
+    if (msg->message == WM_NCPAINT && !IsIconic(msg->hwnd)) {
+      *result = 0;
+      return true;
+    }
+    if (msg->message == WM_NCCALCSIZE && !IsZoomed(msg->hwnd)) {
       *result = 0;
       return true;
     }
@@ -1223,9 +1233,14 @@ protected:
       QTimer::singleShot(0, this, [this] {
         if (!isVisible() || isFullScreen()) return;
         const auto hwnd = reinterpret_cast<HWND>(winId());
-        SetWindowLongPtrW(hwnd, GWL_STYLE, GetWindowLongPtrW(hwnd, GWL_STYLE) | WS_THICKFRAME | WS_MAXIMIZEBOX);
-        SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
-                     SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
+        const auto style = GetWindowLongPtrW(hwnd, GWL_STYLE);
+        const auto resizable = style | WS_THICKFRAME | WS_MAXIMIZEBOX;
+        if (style != resizable) {
+          SetWindowLongPtrW(hwnd, GWL_STYLE, resizable);
+          SetWindowPos(hwnd, nullptr, 0, 0, 0, 0,
+                       SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
+          update();
+        }
         const DWORD corner = 2; // DWMWCP_ROUND on Windows 11
         DwmSetWindowAttribute(hwnd, 33, &corner, sizeof(corner));
       });
