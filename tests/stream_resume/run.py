@@ -46,21 +46,25 @@ def build_host(work, switch):
     link[link.index(obj)] = work / "pattern.o"
     link.remove(obj.replace("display.mm", "microphone.mm"))
     if switch:
-        # The simulator and host share loopback. Advertise the viewer-side RTSP
-        # port in the fixture's HTTPS replies, keeping client checks intact.
-        http, = (r for r in entries if r["file"].endswith("/nvhttp.cpp"))
-        source = Path(http["file"])
-        code = source.read_text()
-        port = "static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))"
-        if code.count(port) != 2:
-            raise RuntimeError("Update the fixture launch and resume URLs")
-        (work / "nvhttp.cpp").write_text(code.replace(port, port + " + 10000"))
-        cmd = shlex.split(http["command"])
-        index = cmd.index("-o") + 1
-        link[link.index(cmd[index])] = work / "nvhttp.o"
-        cmd[index] = work / "nvhttp.o"
-        cmd[cmd.index(str(source))] = work / "nvhttp.cpp"
-        subprocess.run([*cmd, "-iquote", source.parent, "-O0"], cwd=BUILD, check=True)
+        # The simulator shares the host loopback. Remap both the HTTPS launch
+        # URLs and the RTSP SETUP replies so UDP cannot bypass the mobile relay.
+        for name, port, count in [
+            ("nvhttp.cpp", "static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))", 2),
+            ("rtsp.cpp", 'std::format("server_port={}", static_cast<int>(port))', 1),
+        ]:
+            entry, = (r for r in entries if r["file"].endswith("/" + name))
+            source = Path(entry["file"])
+            code = source.read_text()
+            if code.count(port) != count:
+                raise RuntimeError(f"Update the fixture port mapping for {name}")
+            shifted = port + " + 10000" if name == "nvhttp.cpp" else port[:-1] + " + 10000)"
+            (work / name).write_text(code.replace(port, shifted))
+            cmd = shlex.split(entry["command"])
+            index = cmd.index("-o") + 1
+            link[link.index(cmd[index])] = work / (name + ".o")
+            cmd[index] = work / (name + ".o")
+            cmd[cmd.index(str(source))] = work / name
+            subprocess.run([*cmd, "-iquote", source.parent, "-O0"], cwd=BUILD, check=True)
     link[link.index("-o") + 1] = work / "PatternHost"
     subprocess.run(link, cwd=BUILD, check=True)
 

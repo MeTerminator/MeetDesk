@@ -5,6 +5,7 @@ import socket
 import struct
 import subprocess
 import sys
+import time
 
 import message_pb2 as m
 
@@ -35,7 +36,13 @@ def run(conn, port, token, cert, picture):
     conn.settimeout(8)
     channels = {}
     transitions = []
+    received = set()
+    forwarded = set()
     offered = False
+    stages = {}
+
+    def mark(stage):
+        stages.setdefault(stage, time.monotonic())
 
     def send(message):
         body = message.SerializeToString()
@@ -67,11 +74,20 @@ def run(conn, port, token, cert, picture):
                     continue
                 try:
                     data = sock.recv(16384)
-                except ConnectionResetError:
+                except (ConnectionRefusedError, ConnectionResetError):
+                    # Audio pings may arrive before Sunshine binds its UDP sockets.
+                    if channel < 0:
+                        continue
                     close(channel)
                     forward(3, channel, 0)
                     continue
                 if channel < 0:
+                    # Ignore late datagrams from the previous paused worker.
+                    if "rtsp" not in stages:
+                        continue
+                    if channel == -9:
+                        mark("video")
+                    forwarded.add(-channel)
                     forward(4, 0, -channel, data)
                 else:
                     forward(1 if data else 2, channel, 0, data)
@@ -91,8 +107,17 @@ def run(conn, port, token, cert, picture):
                 if transitions[-1] != len(transitions) % 2:
                     raise RuntimeError(f"invalid activation order {transitions}")
                 if transitions[-1] == 0:
+                    if not {9, 10} <= received.intersection(forwarded):
+                        raise RuntimeError(f"Missing video/control traffic: {received}, {forwarded}")
+                    received.clear()
+                    forwarded.clear()
                     print("pause", flush=True)  # stdout feeds PatternHost stdin
                     send(picture)
+                    stages.clear()
+                else:
+                    start = stages["https"]
+                    print("Relay", len(transitions) // 2 + 1,
+                          {k: round((v - start) * 1000) for k, v in stages.items()}, file=sys.stderr)
             elif misc.HasField("meetdesk_moonlight_relay"):
                 raw = misc.meetdesk_moonlight_relay
                 epoch, kind, channel, offset = HEADER.unpack_from(raw)
@@ -100,11 +125,20 @@ def run(conn, port, token, cert, picture):
                     raise RuntimeError("unexpected relay round")
                 data = raw[HEADER.size:]
                 if kind == 0 and offset in (-5, 21) and channel > 0 and len(channels) < 19:
+                    mark("https" if offset == -5 else "rtsp")
                     tcp = socket.create_connection((LOCAL, port + offset), timeout=3)
                     tcp.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
                     channels[channel] = tcp
                 elif kind == 4 and offset in (9, 10, 11):
-                    channels[-offset].send(data)
+                    if "rtsp" not in stages:
+                        continue
+                    if offset == 10:
+                        mark("control")
+                    received.add(offset)
+                    try:
+                        channels[-offset].send(data)
+                    except (ConnectionRefusedError, ConnectionResetError):
+                        continue
                 elif channel > 0 and channel in channels:
                     if kind == 1:
                         channels[channel].sendall(data)
@@ -112,7 +146,7 @@ def run(conn, port, token, cert, picture):
                         channels[channel].shutdown(socket.SHUT_WR)
                     elif kind == 3:
                         close(channel)
-    # Keep the control connection alive until the simulator verifies the final picture.
+    # Keep the control connection alive until the client verifies the final picture.
     while conn.recv(4096):
         pass
 
