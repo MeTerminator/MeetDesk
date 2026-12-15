@@ -566,6 +566,52 @@ import os
     }
   }
 
+  func testMonitorChangeDropsQueuedInputButReleasesHeldButtons() async throws {
+    for replacement in [false, true] {
+      let s = try makeSession(TestBoard())
+      s.preferStream = false
+      s.mapping.session = s
+      let surface = RemoteInput.Surface()
+      surface.s = s
+      s.surface = surface
+      let panel = Hbb_DisplayInfo.with { $0.name = "Panel"; $0.width = 128; $0.height = 96 }
+      var external = panel
+      external.name = "External"
+      s.screen = panel
+      s.peer.displays = [panel, external]
+      try await withLoopback(s) { _, receive in
+        surface.last = .zero
+        surface.button(false, down: true, source: "held")
+        try await receive(.with { $0.mouseEvent.mask = 9 })
+        await s.writer?.value
+        let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+        defer { gate.cancel() }
+        s.writer = gate
+        surface.button(true, down: true, source: "old")
+        s.mapping.press("old", ["A"])
+        s.sendText("old")
+        if replacement {
+          try await s.handle(.with { $0.peerInfo.displays = [external] })
+        } else {
+          try await s.handle(.with {
+            $0.misc.switchDisplay.display = 1
+            $0.misc.switchDisplay.width = 128
+            $0.misc.switchDisplay.height = 96
+          })
+        }
+        XCTAssertFalse(surface.buttonHeld)
+        XCTAssertTrue(s.mapping.pressed.isEmpty)
+        XCTAssertEqual(surface.last, CGPoint(x: 0.5, y: 0.5))
+        s.sendText("new")
+        gate.cancel()
+        try await receive(.with { $0.mouseEvent.mask = 10 })
+        try await receive(.with { $0.misc.refreshVideo = true })
+        try await receive(.with { $0.misc.option = s.options() })
+        try await receive(.with { $0.keyEvent.seq = "new"; $0.keyEvent.press = true })
+      }
+    }
+  }
+
   func testPictureModeReleasesOnlyPreviouslySentInputs() async throws {
     let s = try makeSession(TestBoard())
     s.mapping.session = s

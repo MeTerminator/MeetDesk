@@ -594,6 +594,55 @@ extension ClientTests {
     XCTAssertEqual(s.metrics.rates(at: now + 0.04).input, 1)
   }
 
+  @MainActor func testSameSlotReplacementAndLateMonitorIdentity() async throws {
+    let s = try padSession(.view)
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.screen = .with { $0.name = "Panel"; $0.width = 128; $0.height = 96 }
+    s.peer.displays = [s.screen]
+    s.peer.resolutions.resolutions = [.with { $0.width = 1920; $0.height = 1080 }]
+    try await s.handle(blueFrame(display: 0))
+    s.cursor = CGPoint(x: 0.9, y: 0.3)
+    s.viewport.key(46, picture: CGSize(width: 128, height: 96), in: CGSize(width: 128, height: 96))
+    let original = s.video
+    var info = s.screen
+    info.friendlyName = "New label"
+    try await s.handle(.with { $0.peerInfo.displays = [info] })
+    XCTAssertTrue(original === s.video)
+    XCTAssertNotNil(s.image)
+    XCTAssertGreaterThan(s.viewport.zoom, 1)
+    let round = s.round
+    info.name = "External"
+    try await s.handle(.with { $0.peerInfo.displays = [info] })
+    XCTAssertFalse(original === s.video)
+    XCTAssertNil(s.image)
+    XCTAssertNil(s.cursor)
+    XCTAssertEqual(s.viewport, Viewport())
+    XCTAssertTrue(s.peer.resolutions.resolutions.isEmpty)
+    XCTAssertEqual(s.round, round + 1)
+    try await s.handle(.with {
+      $0.misc.switchDisplay.display = 1
+      $0.misc.switchDisplay.width = 128
+      $0.misc.switchDisplay.height = 96
+    })
+    XCTAssertTrue(s.screen.name.isEmpty)
+    let switched = s.video
+    try await s.handle(.with { $0.peerInfo.displays = [info, .with {
+      $0.name = "Virtual"; $0.width = 128; $0.height = 96
+    }] })
+    XCTAssertTrue(switched === s.video)
+    XCTAssertEqual(s.screen.name, "Virtual")
+    try await s.handle(.with {
+      $0.misc.switchDisplay.display = 1
+      $0.misc.switchDisplay.width = 1920
+      $0.misc.switchDisplay.height = 1080
+    })
+    XCTAssertEqual(s.displayTitle(1), "显示屏 2 · 1920 × 1080 · 当前")
+  }
+
   @MainActor func testSameSizeMonitorChangeStartsIndependentDecoder() async throws {
     let s = try padSession(.view)
     let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }

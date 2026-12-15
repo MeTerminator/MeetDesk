@@ -808,7 +808,7 @@ struct RemoteInput: UIViewRepresentable {
   private var generations = [ObjectIdentifier: UUID]()
   var connectedCount: Int { pads.count }
   var physical: Set<String> { Set(sources.values.joined()) }
-  private func clearMapped() {
+  func clearMapped() {
     sources.removeAll()
     clearScreen()
   }

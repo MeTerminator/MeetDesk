@@ -233,7 +233,9 @@ private struct DesktopInputWrites {
   func displayTitle(_ i: Int) -> String {
     guard peer.displays.indices.contains(i) else { return "暂无可用显示屏" }
     let info = peer.displays[i]
-    var title = "显示屏 \(i+1) · \(info.width) × \(info.height)"
+    // A switch acknowledgement can precede the refreshed display list.
+    let size = i == index && screen.width > 0 && screen.height > 0 ? screen : info
+    var title = "显示屏 \(i+1) · \(size.width) × \(size.height)"
     if info.meetdeskRefreshRate > 0 { title += " · \(info.meetdeskRefreshRate) Hz" }
     if i == index { title += " · 当前" }
     if !info.friendlyName.isEmpty { title += "\n" + info.friendlyName }
@@ -710,6 +712,19 @@ private struct DesktopInputWrites {
     metrics = VideoMetrics()
   }
 
+  private func leaveDisplay() {
+    // Preserve releases for buttons already sent, but discard gestures and
+    // queued input whose coordinates or focus belonged to the previous screen.
+    cancelText()
+    surface?.releaseAll()
+    mapping.clearMapped()
+    inputWrites.invalidate(revoked: false)
+    surface?.last = CGPoint(x: 0.5, y: 0.5)
+    viewport = Viewport()
+    image = nil
+    peer.clearResolutions()
+  }
+
   // Either a topology update or SwitchDisplay can report the new mode first.
   // A second notification for the same dimensions must keep this negotiation.
   private func desktopDisplayChanged() {
@@ -1122,23 +1137,18 @@ private struct DesktopInputWrites {
           guard d.display >= 0 else { throw Failure("显示屏编号无效") }
           try validateDesktopSize(d.width, d.height)
           let switched = index != Int(d.display)
-          if switched {
-            surface?.releaseAll()
-            viewport = Viewport()
-            image = nil
-          }
+          if switched { leaveDisplay() }
           let changed = switched || screen.width != d.width || screen.height != d.height
           index = Int(d.display)
           if pendingDisplay == index { clearDisplayRequest() }
-          screen.x = d.x
-          screen.y = d.y
           if d.hasResolutions { peer.resolutions = d.resolutions }
-          else if switched { peer.clearResolutions() }
           if peer.displays.indices.contains(index) {
             screen = peer.displays[index]
-            screen.x = d.x
-            screen.y = d.y
+          } else if switched {
+            screen = Hbb_DisplayInfo()
           }
+          screen.x = d.x
+          screen.y = d.y
           screen.width = d.width
           screen.height = d.height
           screen.cursorEmbedded = d.cursorEmbedded
@@ -1153,9 +1163,13 @@ private struct DesktopInputWrites {
           let previous = videoPlan
           let next = info.displays[index]
           try validateDesktopSize(next.width, next.height)
+          // Unplugging a screen can move another monitor into the same slot.
+          // An unnamed display may simply be waiting for its first topology.
+          let replaced = !screen.name.isEmpty && !next.name.isEmpty && screen.name != next.name
           let resized = screen.width != next.width || screen.height != next.height
+          if replaced { leaveDisplay() }
           screen = next
-          if resized {
+          if replaced || resized {
             desktopDisplayChanged()
             configure()
           } else if videoPlan != previous {
