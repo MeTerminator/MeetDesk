@@ -406,8 +406,14 @@ final class SunshineStream implements AutoCloseable {
                 && supportsTouchNative();
     }
 
-    synchronized void touch(int kind, int id, float x, float y, float pressure) {
-        if (supportsTouch()) touchNative(kind, id, x, y, pressure);
+    private final TouchContacts contacts = new TouchContacts(SunshineStream::touchNative);
+
+    synchronized void touch(int action, boolean canceled, int id, float x, float y, float pressure) {
+        if (supportsTouch()) contacts.event(action, canceled, id, x, y, pressure);
+    }
+
+    synchronized void cancelTouches() {
+        if (connected && !ended()) contacts.cancel();
     }
 
     private static native boolean supportsTouchNative();
@@ -474,6 +480,7 @@ final class SunshineStream implements AutoCloseable {
     }
 
     public synchronized void close() {
+        cancelTouches();
         closed = true;
         if (nativeOwner && !connected) interruptNative();
         relay.close();

@@ -245,10 +245,14 @@ final class DesktopSession implements AutoCloseable {
         return "";
     }
 
+    SunshineStream touchStream() {
+        SunshineStream current = sunshine;
+        return streaming && current != null && current.supportsTouch() ? current : null;
+    }
+
     String touchRequirement() {
         if (!streaming) return streamRequirement();
-        SunshineStream current = sunshine;
-        return current != null && current.supportsTouch() ? "" : "被控端未提供原生触控";
+        return touchStream() != null ? "" : "被控端未提供原生触控";
     }
 
     String kernel() {

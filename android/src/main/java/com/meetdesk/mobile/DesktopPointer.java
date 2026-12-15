@@ -13,7 +13,6 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private final SparseIntArray suppressedButtons = new SparseIntArray();
     private int padButtons, overlayButtons, pressed;
     private int overlayGeneration;
-    private boolean activeTouches;
     private long captureDeadline;
     private final Runnable requestCapture = this::requestCaptureWhenFocused;
     private float relativeX, relativeY;
@@ -261,38 +260,34 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
 
     private boolean sendTouches(View view, MotionEvent event) {
-        SunshineStream stream = session.sunshine;
-        if (stream == null || !stream.supportsTouch()) {
-            tablet(false);
+        int action = event.getActionMasked();
+        SunshineStream stream = session.touchStream();
+        if (stream == null) {
+            // Ignore tails of interrupted gestures. A fresh press exits tablet mode.
+            if (action == MotionEvent.ACTION_DOWN) tablet(false);
             return true;
         }
-        int kind;
-        switch (event.getActionMasked()) {
+        switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_POINTER_DOWN:
                 session.cancelText();
-                kind = 1;
                 break;
             case MotionEvent.ACTION_UP:
             case MotionEvent.ACTION_POINTER_UP:
-                kind = canceledRelease(event) ? 4 : 2; // Cancel only this remote contact.
-                break;
             case MotionEvent.ACTION_MOVE:
-                kind = 3;
                 break;
             case MotionEvent.ACTION_CANCEL:
-                activeTouches = false;
-                stream.touch(7, 0, 0, 0, 0);
+                stream.cancelTouches();
                 return true;
             default:
                 return false;
         }
-        activeTouches = event.getActionMasked() != MotionEvent.ACTION_UP;
+        boolean canceled = canceledRelease(event);
         for (int i = 0; i < event.getPointerCount(); i++) {
-            if (kind != 3 && i != event.getActionIndex()) continue;
+            if (action != MotionEvent.ACTION_MOVE && i != event.getActionIndex()) continue;
             float x = Math.max(0, Math.min(1, event.getX(i) / view.getWidth()));
             float y = Math.max(0, Math.min(1, event.getY(i) / view.getHeight()));
-            stream.touch(kind, event.getPointerId(i), x, y, Math.min(1, event.getPressure(i)));
+            stream.touch(action, canceled, event.getPointerId(i), x, y, Math.min(1, event.getPressure(i)));
         }
         return true;
     }
@@ -560,8 +555,8 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         clearDirect();
         cancelGesture();
         wheelX = wheelY = relativeX = relativeY = 0;
-        if (activeTouches && session.sunshine != null) session.sunshine.touch(7, 0, 0, 0, 0);
-        activeTouches = false;
+        SunshineStream stream = session.sunshine;
+        if (stream != null) stream.cancelTouches();
     }
 
     public void onInputDeviceRemoved(int id) {
