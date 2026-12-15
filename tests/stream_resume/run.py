@@ -3,9 +3,12 @@
 On Apple Silicon, run tools/build-streaming.sh sunshine (Unix Makefiles),
 ios/prepare.sh and ios/native.sh iphonesimulator first. Then run
 python3 tests/stream_resume/run.py <booted iOS simulator UDID>.
+Add --switch after running ios/test.sh to test the mobile kernel selector
+and loopback relay with an actual VP9 fallback frame and a Sunshine encoder.
 Only the test host uses the pattern source. No desktop or audio is recorded.
 """
 
+import argparse
 import json
 import os
 import re
@@ -15,7 +18,6 @@ import shlex
 import shutil
 import socket
 import subprocess
-import sys
 import tempfile
 import time
 import uuid
@@ -25,8 +27,8 @@ ROOT = HERE.parents[1]
 BUILD = ROOT / ".build/streaming/sunshine-build"
 
 
-def build_host(work):
-    """Reuse the production compile and link options, replacing capture only."""
+def build_host(work, switch):
+    """Build the pattern source and, for a shared loopback, remap the advertised port."""
     for name in ("video.cpp", "video.h", "rtsp.cpp", "rtsp.h", "stream.cpp", "main.cpp", "nvhttp.cpp", "encoder_probe.h"):
         if (BUILD.parent / "sunshine-src/src" / name).read_bytes() != (
             ROOT / "vendor/sunshine/src" / name
@@ -43,6 +45,22 @@ def build_host(work):
     link = shlex.split((BUILD / "CMakeFiles/sunshine.dir/link.txt").read_text())
     link[link.index(obj)] = work / "pattern.o"
     link.remove(obj.replace("display.mm", "microphone.mm"))
+    if switch:
+        # The simulator and host share loopback. Advertise the viewer-side RTSP
+        # port in the fixture's HTTPS replies, keeping client checks intact.
+        http, = (r for r in entries if r["file"].endswith("/nvhttp.cpp"))
+        source = Path(http["file"])
+        code = source.read_text()
+        port = "static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))"
+        if code.count(port) != 2:
+            raise RuntimeError("Update the fixture launch and resume URLs")
+        (work / "nvhttp.cpp").write_text(code.replace(port, port + " + 10000"))
+        cmd = shlex.split(http["command"])
+        index = cmd.index("-o") + 1
+        link[link.index(cmd[index])] = work / "nvhttp.o"
+        cmd[index] = work / "nvhttp.o"
+        cmd[cmd.index(str(source))] = work / "nvhttp.cpp"
+        subprocess.run([*cmd, "-iquote", source.parent, "-O0"], cwd=BUILD, check=True)
     link[link.index("-o") + 1] = work / "PatternHost"
     subprocess.run(link, cwd=BUILD, check=True)
 
@@ -67,8 +85,8 @@ def stop(process):
             process.wait()
 
 
-def exercise(work, test):
-    port = 35000 + secrets.randbelow(20000)
+def exercise(work, test, switch):
+    port = 35000 + secrets.randbelow(10000 if switch else 20000)
     token = secrets.token_hex(32)
     (work / "apps.json").write_text('{"env":{},"apps":[{"name":"Desktop"}]}')
     (work / "sunshine.conf").write_text("min_log_level = debug\nkeyboard = disabled\nmouse = disabled\ncontroller = disabled\n")
@@ -92,6 +110,25 @@ def exercise(work, test):
 
     try:
         wait_for(listening, host, 9, "Sunshine startup")
+        if switch:
+            ios = ROOT / ".build/ios"
+            with subprocess.Popen(
+                [ios / "test-env/bin/python", HERE / "switch_peer.py", str(port)],
+                cwd=work, stdin=subprocess.PIPE, stdout=host.stdin,
+                env=dict(os.environ, PYTHONPATH=str(ios))
+            ) as peer:
+                try:
+                    peer.stdin.write(token.encode() + b"\n")
+                    peer.stdin.close()
+                    if test.wait(timeout=95) != 0 or peer.wait(timeout=10) != 0:
+                        raise RuntimeError("kernel switch test failed")
+                finally:
+                    stop(peer)
+            counts = re.findall(rb"New streaming session started .active sessions: (\d+)", log.read_bytes())
+            if counts != [b"1"] * 4:
+                raise RuntimeError(f"Unexpected simultaneous session counts: {counts}")
+            print((work / "fixture.json.results").read_text())
+            return
         offer = work / "offer.tmp"
         offer.write_text(json.dumps(dict(port=port, token=token, certificate=cert.read_text())))
         offer.replace(work / "fixture.json")
@@ -123,30 +160,35 @@ def exercise(work, test):
         stop(host)
 
 
-def main(device):
+def main(device, switch):
+    case = "testKernelSwitch" if switch else "testPatternStream"
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory).resolve()
-        build_host(work)
+        build_host(work, switch)
         # Append to a disposable copy so normal unit tests need no running encoder.
         (work / ".build").symlink_to(ROOT / ".build", target_is_directory=True)
         (work / "assets").symlink_to(ROOT / "assets", target_is_directory=True)
         shutil.copytree(ROOT / "ios", work / "ios", ignore=shutil.ignore_patterns("xcuserdata"))
         with (work / "ios/Tests/Integration.swift").open("a") as source:
-            source.write("\n" + (HERE / "Resume.swift").read_text())
+            source.write("\n" + (HERE / ("Switch.swift" if switch else "Resume.swift")).read_text())
         test = subprocess.Popen([
             "xcodebuild", "-quiet", "-scheme", "MeetDesk",
             "-destination", f"platform=iOS Simulator,id={device}",
             "-derivedDataPath", work / "derived", "-enableAddressSanitizer", "YES",
-            "-only-testing:MeetDeskTests/Integration/testPatternStream",
+            f"-only-testing:MeetDeskTests/Integration/{case}",
             "-parallel-testing-enabled", "NO", "test"
         ], cwd=work / "ios", env=dict(os.environ, TEST_RUNNER_MD_PATTERN_FILE=str(work / "fixture.json")))
         try:
             wait_for((work / "fixture.json.ready").exists, test, 420, "simulator test startup")
-            exercise(work, test)
+            exercise(work, test, switch)
         finally:
             stop(test)
-    print("Sunshine live resize, warm resume and disconnect checks passed.")
+    print("Kernel switch checks passed." if switch else "Sunshine live resize, warm resume and disconnect checks passed.")
 
 
 if __name__ == "__main__":
-    main(str(uuid.UUID(sys.argv[1])).upper())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("device", type=uuid.UUID)
+    parser.add_argument("--switch", action="store_true", help="exercise the mobile kernel selector")
+    args = parser.parse_args()
+    main(str(args.device).upper(), args.switch)

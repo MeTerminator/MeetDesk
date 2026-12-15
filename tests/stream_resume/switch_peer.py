@@ -1,0 +1,135 @@
+"""Synthetic control peer, confined to a single local PatternHost."""
+from pathlib import Path
+import select
+import socket
+import struct
+import subprocess
+import sys
+
+import message_pb2 as m
+
+LOCAL = "127.0.0.1"
+HEADER = struct.Struct(">IBih")
+
+
+def read_frame(conn):
+    def take(n):
+        data = bytearray()
+        while len(data) < n:
+            chunk = conn.recv(n - len(data))
+            if not chunk:
+                raise EOFError("short control frame")
+            data.extend(chunk)
+        return bytes(data)
+
+    first = take(1)
+    extra = first[0] & 3
+    size = int.from_bytes(first + (take(extra) if extra else b""), "little") >> 2
+    if not 0 < size <= 65536:
+        raise ValueError("invalid control length")
+    return m.Message.FromString(take(size)).misc
+
+
+def run(conn, port, token, cert, picture):
+    conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    conn.settimeout(8)
+    channels = {}
+    transitions = []
+    offered = False
+
+    def send(message):
+        body = message.SerializeToString()
+        extra = 0 if len(body) < 64 else 1 if len(body) < 16384 else 2
+        conn.sendall(((len(body) << 2) | extra).to_bytes(extra + 1, "little") + body)
+
+    def forward(kind, channel, offset, data=b""):
+        payload = HEADER.pack(1, kind, channel, offset) + data
+        send(m.Message(misc=m.Misc(meetdesk_moonlight_relay=payload)))
+
+    def close(channel):
+        if channel in channels:
+            channels.pop(channel).close()
+
+    for offset in (9, 10, 11):
+        udp = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        udp.connect((LOCAL, port + offset))
+        channels[-offset] = udp
+    send(picture)
+    while len(transitions) < 8:
+        by_socket = {s: i for i, s in channels.items()}
+        ready, _, _ = select.select([conn, *by_socket], [], [], 15)
+        if not ready:
+            raise TimeoutError("no traffic during kernel switch")
+        for sock in ready:
+            if sock is not conn:
+                channel = by_socket[sock]
+                if channels.get(channel) is not sock:
+                    continue
+                try:
+                    data = sock.recv(16384)
+                except ConnectionResetError:
+                    close(channel)
+                    forward(3, channel, 0)
+                    continue
+                if channel < 0:
+                    forward(4, 0, -channel, data)
+                else:
+                    forward(1 if data else 2, channel, 0, data)
+                    if not data:
+                        close(channel)
+                continue
+            misc = read_frame(conn)
+            if misc.HasField("meetdesk_embedded_request"):
+                if offered or misc.meetdesk_embedded_request.id != 1:
+                    raise RuntimeError("warm resume requested another offer")
+                offered = True
+                offer = m.MeetdeskStreamOffer(id=1, port=port + 10000,
+                                              token=token, certificate=cert)
+                send(m.Message(misc=m.Misc(meetdesk_stream_offer=offer)))
+            elif misc.HasField("meetdesk_embedded_active"):
+                transitions.append(misc.meetdesk_embedded_active)
+                if transitions[-1] != len(transitions) % 2:
+                    raise RuntimeError(f"invalid activation order {transitions}")
+                if transitions[-1] == 0:
+                    print("pause", flush=True)  # stdout feeds PatternHost stdin
+                    send(picture)
+            elif misc.HasField("meetdesk_moonlight_relay"):
+                raw = misc.meetdesk_moonlight_relay
+                epoch, kind, channel, offset = HEADER.unpack_from(raw)
+                if not offered or epoch != 1:
+                    raise RuntimeError("unexpected relay round")
+                data = raw[HEADER.size:]
+                if kind == 0 and offset in (-5, 21) and channel > 0 and len(channels) < 19:
+                    tcp = socket.create_connection((LOCAL, port + offset), timeout=3)
+                    tcp.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    channels[channel] = tcp
+                elif kind == 4 and offset in (9, 10, 11):
+                    channels[-offset].send(data)
+                elif channel > 0 and channel in channels:
+                    if kind == 1:
+                        channels[channel].sendall(data)
+                    elif kind == 2:
+                        channels[channel].shutdown(socket.SHUT_WR)
+                    elif kind == 3:
+                        close(channel)
+    # Keep the control connection alive until the simulator verifies the final picture.
+    while conn.recv(4096):
+        pass
+
+
+if __name__ == "__main__":
+    frame = subprocess.check_output([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=blue:s=1280x720",
+        "-frames:v", "1", "-c:v", "libvpx-vp9", "-f", "ivf", "pipe:1"
+    ])
+    picture = m.Message()
+    picture.video_frame.vp9s.frames.add(key=True, data=frame[44:])
+    with socket.socket() as listener:
+        listener.bind((LOCAL, 0))
+        listener.listen(1)
+        listener.settimeout(12)
+        Path("offer.tmp").write_text(str(listener.getsockname()[1]))
+        Path("offer.tmp").replace("fixture.json")
+        with listener.accept()[0] as conn:
+            run(conn, int(sys.argv[1]), sys.stdin.readline().strip(),
+                Path("credentials/cacert.pem").read_text(), picture)

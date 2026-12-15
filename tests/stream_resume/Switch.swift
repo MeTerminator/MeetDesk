@@ -1,0 +1,79 @@
+extension Integration {
+  @MainActor func testKernelSwitch() async throws {
+    guard let path = ProcessInfo.processInfo.environment["MD_PATTERN_FILE"] else {
+      throw XCTSkip("No local synthetic Sunshine fixture")
+    }
+    try Data().write(to: URL(fileURLWithPath: path + ".ready"))
+    for _ in 0..<500 where !FileManager.default.fileExists(atPath: path) {
+      try await Task.sleep(for: .milliseconds(20))
+    }
+    let port = try JSONDecoder().decode(UInt16.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+    let s = Session(try Account("https://localhost", ca: nil),
+      Device(id: "fixture", name: "pattern", platform: "macOS", arch: "arm64", online: true,
+        sharing: true), .view, false)
+    defer { s.finish() }
+    s.preferStream = false
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.screen.width = 1280
+    s.screen.height = 720
+    s.pictureTiming.begin(at: ProcessInfo.processInfo.systemUptime)
+    try s.wire.connect("127.0.0.1", port, .shared, seconds: 60)
+    // Start at the post-login control channel. Keep the session reader running
+    // across switches, including the Swift Moonlight relay and RustDesk VP9 frames.
+    let reader = Task {
+      do {
+        while !s.closed { try await s.receive(s.wire.message()) }
+      } catch {
+        if !s.closed { s.finish(error.localizedDescription) }
+      }
+    }
+    defer { reader.cancel() }
+    func waitFor(_ condition: () -> Bool) async throws {
+      let deadline = ContinuousClock.now + .seconds(12)
+      while !condition() {
+        guard !s.closed, !s.streamFailed, ContinuousClock.now < deadline else {
+          throw Failure(s.failure ?? "Switch failed: " + s.streamIssue)
+        }
+        try await Task.sleep(for: .milliseconds(5))
+      }
+    }
+    try await waitFor { s.image != nil }
+    s.wire.connected()
+    XCTAssertTrue(s.pictureTiming.first?.contains("RustDesk") == true)
+    var handshake: SunshineHandshake?
+    var results = [String]()
+    for i in 0..<4 {
+      for sunshine in [true, false] {
+        let before = s.image
+        let start = ProcessInfo.processInfo.systemUptime
+        s.selectKernel(sunshine)
+        try await waitFor { s.streaming == sunshine && s.image != nil && s.image !== before }
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        let kernel = sunshine ? "Sunshine" : "RustDesk"
+        let line = try XCTUnwrap(s.pictureTiming.change)
+        let ms = try XCTUnwrap(Int(line.split(separator: " ").dropLast().last ?? ""))
+        XCTAssertTrue(line.contains(kernel))
+        XCTAssertTrue(s.diagnostics(at: ProcessInfo.processInfo.systemUptime).contains(line))
+        XCTAssertLessThanOrEqual(ms, elapsed + 1)
+        XCTAssertEqual(s.image?.width, 1280)
+        XCTAssertEqual(s.image?.height, 720)
+        XCTAssertEqual(s.round, 1)
+        if sunshine {
+          let current = try XCTUnwrap(s.moon?.handshake)
+          if let handshake { XCTAssertTrue(handshake === current) }
+          handshake = current
+          XCTAssertTrue(s.metrics.path == "Sunshine" && !s.metrics.codec.isEmpty)
+          let first = s.image
+          try await waitFor { s.image !== first }
+        } else {
+          XCTAssertEqual(s.metrics.codec, "VP9")
+          XCTAssertTrue(s.pausedStream?.handshake === handshake)
+          XCTAssertNil(s.moon)
+        }
+        results.append("Switch \(i + 1) \(kernel) submitted \(ms) ms, observed \(elapsed) ms")
+      }
+    }
+    try results.joined(separator: "\n").write(toFile: path + ".results", atomically: true, encoding: .utf8)
+  }
+}
