@@ -66,44 +66,121 @@ actor Video {
   }
 }
 
-final class AudioPlayer {
-  let engine = AVAudioEngine(), player = AVAudioPlayerNode()
-  var decoder: OpaquePointer?
-  var format: AVAudioFormat?
-  var queued = 0
-  init() { engine.attach(player) }
-  deinit { if let decoder { opus_decoder_destroy(decoder) } }
+// Keep network bursts compressed until the player can accept another buffer.
+@MainActor final class AudioPlayer {
+  private var format: Hbb_AudioFormat?
+  private var pending = [Data]()
+  private var scheduled = 0
+  private var generation: UInt64 = 0
+  private let output: DesktopAudioOutput
+  var queued: Int { scheduled + pending.count }
+
+  init(output: DesktopAudioOutput = OpusOutput()) { self.output = output }
+
   func stop() {
-    player.stop()
-    engine.stop()
+    generation &+= 1
+    pending.removeAll()
+    scheduled = 0
+    output.stop()
   }
+
   func configure(_ f: Hbb_AudioFormat) {
+    guard format != f else { return }
+    if format != nil { stop() }
+    format = nil
     guard [1, 2].contains(f.channels), [8000, 12000, 16000, 24000, 48000].contains(f.sampleRate)
     else { return }
-    stop()
-    if let decoder { opus_decoder_destroy(decoder) }
-    decoder = opus_decoder_create(48000, Int32(f.channels), nil)
-    format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: f.channels)
-    engine.connect(player, to: engine.mainMixerNode, format: format)
+    format = f
   }
+
   func play(_ data: Data) {
-    guard let decoder, let format, !data.isEmpty, data.count <= 8192, queued < 48 else { return }
-    if !engine.isRunning {
-      do {
-        try engine.start()
-        player.play()
-      } catch { return }
+    guard format != nil, !data.isEmpty, data.count <= 8192 else { return }
+    if queued == 48 { pending.removeFirst() }
+    pending.append(data)
+    pump()
+  }
+
+  private func pump() {
+    guard let format else { return }
+    let current = generation
+    while scheduled < 3 && !pending.isEmpty {
+      scheduled += 1
+      output.submit(pending.removeFirst(), channels: format.channels) { [weak self] in
+        guard let self, self.generation == current else { return }
+        self.scheduled -= 1
+        self.pump()
+      }
     }
-    let channels = Int(format.channelCount)
-    var pcm = [Float](repeating: 0, count: 5760 * channels)
-    let n = Int(opus_decode_float(decoder, [UInt8](data), Int32(data.count), &pcm, 5760, 0))
-    guard n > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(n)),
-      let planes = buffer.floatChannelData
-    else { return }
-    buffer.frameLength = UInt32(n)
-    for i in 0..<n { for c in 0..<channels { planes[c][i] = pcm[i * channels + c] } }
-    queued += 1
-    player.scheduleBuffer(buffer) { [weak self] in DispatchQueue.main.async { self?.queued -= 1 } }
+  }
+}
+
+protocol DesktopAudioOutput: AnyObject {
+  func submit(_ data: Data, channels: UInt32, consumed: @escaping @MainActor @Sendable () -> Void)
+  func stop()
+}
+
+// Only the serial playback queue touches the Opus decoder and AVAudioEngine.
+final class OpusOutput: DesktopAudioOutput, @unchecked Sendable {
+  private let queue = DispatchQueue(label: "com.meetdesk.audio.playback", qos: .userInitiated)
+  private let generation = OSAllocatedUnfairLock(initialState: UInt64(0))
+  private var playback: Playback?
+
+  func stop() {
+    generation.withLock { $0 &+= 1 }
+    queue.async { self.playback = nil }
+  }
+
+  func submit(_ data: Data, channels: UInt32, consumed: @escaping @MainActor @Sendable () -> Void) {
+    let current = generation.withLock { $0 }
+    queue.async {
+      guard self.generation.withLock({ $0 == current }) else { return }
+      if self.playback == nil { self.playback = Playback(channels) }
+      let done: @Sendable () -> Void = { DispatchQueue.main.async { consumed() } }
+      guard let playback = self.playback, let buffer = playback.decode(data) else {
+        done()
+        return
+      }
+      do {
+        if !playback.engine.isRunning { try playback.engine.start() }
+        guard self.generation.withLock({ $0 == current }) else { return }
+        if !playback.player.isPlaying { playback.player.play() }
+        playback.player.scheduleBuffer(buffer, completionHandler: done)
+      } catch {
+        self.playback = nil
+        done()
+      }
+    }
+  }
+
+  final class Playback {
+    let engine = AVAudioEngine(), player = AVAudioPlayerNode()
+    let decoder: OpaquePointer
+    let format: AVAudioFormat
+    init?(_ channels: UInt32) {
+      guard let format = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: channels),
+        let decoder = opus_decoder_create(48000, Int32(channels), nil)
+      else { return nil }
+      self.format = format
+      self.decoder = decoder
+      engine.attach(player)
+      engine.connect(player, to: engine.mainMixerNode, format: format)
+    }
+    deinit {
+      player.stop()
+      engine.stop()
+      opus_decoder_destroy(decoder)
+    }
+    func decode(_ data: Data) -> AVAudioPCMBuffer? {
+      let channels = Int(format.channelCount)
+      var pcm = [Float](repeating: 0, count: 5760 * channels)
+      let n = Int(opus_decode_float(decoder, [UInt8](data), Int32(data.count), &pcm, 5760, 0))
+      guard n > 0, let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: UInt32(n)),
+        let planes = buffer.floatChannelData
+      else { return nil }
+      buffer.frameLength = UInt32(n)
+      for i in 0..<n { for c in 0..<channels { planes[c][i] = pcm[i * channels + c] } }
+      return buffer
+    }
   }
 }
 

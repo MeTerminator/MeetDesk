@@ -19,6 +19,20 @@ private final class TestInput: VoiceInput {
   func stop() { stops += 1 }
 }
 
+private final class TestOutput: DesktopAudioOutput {
+  var packets = [Data]()
+  var channels = [UInt32]()
+  var completions = [@MainActor @Sendable () -> Void]()
+  var stops = 0
+
+  func submit(_ data: Data, channels: UInt32, consumed: @escaping @MainActor @Sendable () -> Void) {
+    packets.append(data)
+    self.channels.append(channels)
+    completions.append(consumed)
+  }
+  func stop() { stops += 1 }
+}
+
 @MainActor final class VoiceTests: XCTestCase {
   private func session(_ mode: Mode = .control) throws -> Session {
     let s = Session(
@@ -27,6 +41,74 @@ private final class TestInput: VoiceInput {
       mode, false)
     s.ready = true
     return s
+  }
+
+  func testPlaybackBacklogAndFormatChange() {
+    let output = TestOutput()
+    let audio = AudioPlayer(output: output)
+    var format = Hbb_AudioFormat.with {
+      $0.sampleRate = 48000
+      $0.channels = 1
+    }
+    audio.configure(format)
+    audio.play(Data())
+    audio.play(Data(count: 8193))
+    for i in 0..<60 { audio.play(Data([UInt8(i)])) }
+    audio.configure(format)
+    XCTAssertEqual(output.stops, 0)
+    XCTAssertEqual(audio.queued, 48)
+    XCTAssertEqual(output.packets, [Data([0]), Data([1]), Data([2])])
+    output.completions[0]()
+    XCTAssertEqual(output.packets.last, Data([15]))
+    audio.stop()
+    XCTAssertEqual(audio.queued, 0)
+    audio.play(Data([60]))
+    output.completions[1]()
+    XCTAssertEqual(audio.queued, 1)
+    format.channels = 3
+    audio.configure(format)
+    audio.play(Data([61]))
+    XCTAssertEqual(audio.queued, 0)
+    format.channels = 2
+    format.sampleRate = 0
+    audio.configure(format)
+    audio.play(Data([62]))
+    XCTAssertEqual(audio.queued, 0)
+    format.sampleRate = 24000
+    audio.configure(format)
+    audio.play(Data([63]))
+    XCTAssertEqual(output.channels.last, 2)
+    XCTAssertEqual(output.packets.count, 6)
+  }
+
+  func testDesktopSilenceMuteAndResume() async throws {
+    let silence = Data([0xf8, 0xff, 0xfe])
+    for channels: UInt32 in [1, 2] {
+      let decoder = try XCTUnwrap(OpusOutput.Playback(channels))
+      let pcm = try XCTUnwrap(decoder.decode(silence))
+      XCTAssertEqual(pcm.frameLength, 960)
+      XCTAssertEqual(pcm.format.channelCount, channels)
+    }
+    let s = try session(.view)
+    try await s.handle(.with {
+      $0.misc.audioFormat.sampleRate = 48000
+      $0.misc.audioFormat.channels = 2
+    })
+    let frame = Hbb_Message.with { $0.audioFrame.data = silence }
+    for _ in 0..<12 { try await s.handle(frame) }
+    XCTAssertGreaterThan(s.audio.queued, 0)
+    s.muted = true
+    XCTAssertEqual(s.options().disableAudio, .yes)
+    try await s.handle(frame)
+    XCTAssertEqual(s.audio.queued, 0)
+    s.muted = false
+    try await s.handle(frame)
+    XCTAssertEqual(s.audio.queued, 1)
+    for _ in 0..<150 where s.audio.queued > 0 { try await Task.sleep(for: .milliseconds(20)) }
+    XCTAssertEqual(s.audio.queued, 0)
+    s.finish()
+    try await s.handle(frame)
+    XCTAssertEqual(s.audio.queued, 0)
   }
 
   func testPermissionDeniedAndLateGrant() async throws {

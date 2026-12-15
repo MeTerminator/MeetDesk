@@ -282,7 +282,9 @@ private struct DesktopInputWrites {
   }()
   @ObservationIgnored private(set) var video = Video()
   let audio = AudioPlayer()
-  var muted = false
+  var muted = false {
+    didSet { if muted && !oldValue { audio.stop() } }
+  }
   var clipboard = false
   var autoLock = false
   var blocked = false
@@ -973,7 +975,7 @@ private struct DesktopInputWrites {
             fallBackToSoftware()
           }
         }
-      case .audioFrame(let f) where !muted: audio.play(f.data)
+      case .audioFrame(let f) where !closed && !muted: audio.play(f.data)
       case .voiceCallResponse(let response): accepted(response)
       case .voiceCallRequest(let request) where !request.isConnect && voiceID != 0:
         stopVoice(notify: false, reason: "被控端已关闭麦克风映射")
