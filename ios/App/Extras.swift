@@ -120,15 +120,17 @@ struct StartMenu {
   }
 }
 struct PausedStream {
+  static let lifetime: Duration = .seconds(60)
   let offer: Hbb_MeetdeskStreamOffer
   let display: Int
   let hdrPreference: Bool
   let requestedHDR: Bool
   let pausedAt: ContinuousClock.Instant
+  var handshake: SunshineHandshake? = nil
 
   func matches(round: UInt32, display: Int, hdr: Bool, now: ContinuousClock.Instant) -> Bool {
     offer.id == round && display == self.display && hdrPreference == hdr
-      && now - pausedAt < .seconds(60)
+      && now >= pausedAt && now - pausedAt < Self.lifetime
   }
 }
 
@@ -290,7 +292,7 @@ extension Session {
     if !enabled {
       let paused = streaming ? moon.map {
         PausedStream(offer: $0.offer, display: index, hdrPreference: streamHDRPreference,
-          requestedHDR: requestedHDR, pausedAt: .now)
+          requestedHDR: requestedHDR, pausedAt: .now, handshake: $0.takeHandshake())
       } : nil
       stopStream()
       pausedStream = paused
@@ -308,7 +310,7 @@ extension Session {
         guard let self, !self.closed, !self.streaming else { return }
         self.requestStream()
       }
-      startMoonlight(paused.offer)
+      startMoonlight(paused.offer, reusing: paused.handshake)
     } else {
       requestStream()
     }
@@ -492,9 +494,9 @@ extension Session {
     streamPreparation = nil
     startMoonlight(offer)
   }
-  private func startMoonlight(_ offer: Hbb_MeetdeskStreamOffer) {
+  private func startMoonlight(_ offer: Hbb_MeetdeskStreamOffer, reusing previous: SunshineHandshake? = nil) {
     do {
-      moon = try Moonlight(self, offer)
+      moon = try Moonlight(self, offer, reusing: previous)
       limitFrameWaitForStream()
       moon?.start()
     } catch { streamEnded(error.localizedDescription) }

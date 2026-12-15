@@ -73,11 +73,32 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
   }
 }
 
+// The TLS session belongs to one authenticated offer, never to a port or a host name.
+@MainActor final class SunshineHandshake {
+  weak var owner: Session?
+  let offer: Hbb_MeetdeskStreamOffer
+  fileprivate let http: URLSession
+  init(_ s: Session, _ offer: Hbb_MeetdeskStreamOffer) throws {
+    owner = s
+    guard (35000..<55000).contains(offer.port), offer.token.count == 64,
+      offer.token.allSatisfy({ $0.isHexDigit }), offer.certificate.utf8.count <= 4096,
+      let cert = try Trust(Data(offer.certificate.utf8)).root
+    else { throw Failure("串流授权无效") }
+    self.offer = offer
+    let config = URLSessionConfiguration.ephemeral
+    config.httpShouldSetCookies = false
+    config.urlCache = nil
+    config.connectionProxyDictionary = [:]
+    http = URLSession(configuration: config, delegate: SunshineTrust(cert), delegateQueue: nil)
+  }
+  deinit { http.invalidateAndCancel() }
+}
+
 @MainActor final class Moonlight {
   static let worker = DispatchQueue(label: "com.meetdesk.moonlight")
   let relayID = UUID()
   let offer: Hbb_MeetdeskStreamOffer
-  let http: URLSession
+  private(set) var handshake: SunshineHandshake?
   weak var owner: Session?
   var listeners = [NWListener](), sockets = [Int: NWConnection]()
   // A TCP FIN only closes one direction. The peer can still send its entire reply.
@@ -98,18 +119,20 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
   var slots = ControllerSlots<ObjectIdentifier>()
   var pads = [Int: GCExtendedGamepad]()
   var feedback = [Int: PadFeedback]()
-  init(_ s: Session, _ offer: Hbb_MeetdeskStreamOffer) throws {
-    guard (35000..<55000).contains(offer.port), offer.token.count == 64,
-      offer.token.allSatisfy({ $0.isHexDigit }), offer.certificate.utf8.count <= 4096,
-      let cert = try Trust(Data(offer.certificate.utf8)).root
-    else { throw Failure("串流授权无效") }
+  init(_ s: Session, _ offer: Hbb_MeetdeskStreamOffer, reusing previous: SunshineHandshake? = nil) throws {
     owner = s
     self.offer = offer
-    let config = URLSessionConfiguration.ephemeral
-    config.httpShouldSetCookies = false
-    config.urlCache = nil
-    config.connectionProxyDictionary = [:]
-    http = URLSession(configuration: config, delegate: SunshineTrust(cert), delegateQueue: nil)
+    if let previous, previous.owner === s, previous.offer == offer {
+      handshake = previous
+    } else {
+      handshake = try SunshineHandshake(s, offer)
+    }
+  }
+
+  // Transfer only after launch completed. The old relay cannot issue more requests.
+  func takeHandshake() -> SunshineHandshake? {
+    defer { handshake = nil }
+    return handshake
   }
   func stop() {
     guard !stopped else { return }
@@ -118,7 +141,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
     task?.cancel()
     receiver?.cancel()
     monitor?.cancel()
-    http.invalidateAndCancel()
+    handshake = nil
     for server in listeners { server.cancel() }
     // The host relay survives a warm switch. Release its TCP slots as well.
     for (id, socket) in sockets {
@@ -350,6 +373,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
     }
   }
   func request(_ path: String) async throws -> SunshineResponse {
+    guard !stopped, let http = handshake?.http else { throw CancellationError() }
     let query = path.contains("?") ? "&" : "?"
     let address =
       "https://127.0.0.1:\(offer.port-5)/" + path + query + "uniqueid=0123456789ABCDEF&uuid="

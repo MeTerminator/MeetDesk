@@ -132,6 +132,12 @@ final class DesktopSession implements AutoCloseable {
     // Keep TCP channel numbers distinct across reconnects to the same relay.
     final AtomicInteger streamChannels = new AtomicInteger();
     private PausedStream pausedStream;
+    private final Runnable expirePause = () -> {
+        synchronized (this) {
+            if (pausedStream != null && pausedStream.expired(SystemClock.elapsedRealtime()))
+                pausedStream = null;
+        }
+    };
     private final StreamUpdates streamUpdates = new StreamUpdates();
     private boolean nativeGamepad;
     private boolean requestedGamepad;
@@ -1203,6 +1209,7 @@ final class DesktopSession implements AutoCloseable {
 
     private synchronized void stopStream() {
         streamUpdates.cancel();
+        main.removeCallbacks(expirePause);
         pausedStream = null;
         clearResumeTimeout();
         clearOfferTimeout();
@@ -1250,10 +1257,12 @@ final class DesktopSession implements AutoCloseable {
                     : null;
             stopStream();
             pausedStream = paused;
+            if (paused != null) main.postDelayed(expirePause, PausedStream.LIFETIME_MS);
             return;
         }
         SunshineStream.Handshake resumed = pausedStream != null && (!needsGamepad() || requestedGamepad)
                 ? pausedStream.resume(streamRound, currentDisplay, hdr, SystemClock.elapsedRealtime()) : null;
+        main.removeCallbacks(expirePause);
         pausedStream = null;
         if (resumed == null) {
             requestStream();

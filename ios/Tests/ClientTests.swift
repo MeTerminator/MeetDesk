@@ -1215,6 +1215,79 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testSunshineResumeRetainsOnlyMatchingPinnedSession() async throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios")
+    guard let pem = try? String(contentsOf: root.appending(path: "host.pem"), encoding: .utf8)
+    else { throw XCTSkip("未启动本地测试环境") }
+    let s = try padSession()
+    let other = try padSession()
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(20)) }
+    s.writer = gate
+    defer { s.finish(); other.finish(); gate.cancel() }
+    let offer = Hbb_MeetdeskStreamOffer.with {
+      $0.id = 7
+      $0.port = 43790
+      $0.token = String(repeating: "a", count: 64)
+      $0.certificate = pem
+    }
+    let first = try Moonlight(s, offer)
+    _ = try await first.request("serverinfo")
+    _ = try await first.request("launch?appid=17")
+    s.peer.meetdeskEmbeddedStream = true
+    s.ready = true
+    s.round = offer.id
+    s.moon = first
+    s.streaming = true
+    s.hdr = false
+    let pin = try XCTUnwrap(first.handshake)
+    s.selectKernel(false)
+    XCTAssertNil(first.handshake)
+    XCTAssertTrue(s.pausedStream?.handshake === pin)
+    s.selectKernel(true)
+    let resumed = try XCTUnwrap(s.moon)
+    XCTAssertTrue(resumed.handshake === pin)
+    XCTAssertNotEqual(resumed.relayID, first.relayID)
+    // Stop before the newly scheduled relay binds the fixture's own HTTPS port.
+    resumed.stop()
+    let next = try Moonlight(s, offer, reusing: pin)
+    defer { next.stop() }
+    _ = try await next.request("serverinfo")
+    _ = try await next.request("resume?appid=17")
+    let trace = try await next.request("trace")
+    XCTAssertEqual(trace.fields["calls"], "serverinfo,resume-17")
+    do {
+      _ = try await first.request("serverinfo")
+      XCTFail("A retired relay cannot reuse the transferred session")
+    } catch is CancellationError {}
+    var rotated = offer
+    rotated.token = String(repeating: "b", count: 64)
+    let renewed = try Moonlight(s, rotated, reusing: pin)
+    defer { renewed.stop() }
+    XCTAssertFalse(renewed.handshake === pin)
+    let isolated = try Moonlight(other, offer, reusing: pin)
+    defer { isolated.stop() }
+    XCTAssertFalse(isolated.handshake === pin)
+    var wrong = offer
+    wrong.certificate = try String(contentsOf: root.appending(path: "ca.pem"), encoding: .utf8)
+    let replacement = try Moonlight(s, wrong, reusing: pin)
+    defer { replacement.stop() }
+    XCTAssertFalse(replacement.handshake === pin)
+    do {
+      _ = try await replacement.request("serverinfo")
+      XCTFail("A changed pin must not inherit the old TLS session")
+    } catch is URLError {}
+  }
+
+  @MainActor func testPausedHandshakeExpiresWithoutAnotherSwitch() async throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.pausedStream = PausedStream(offer: .with { $0.id = 3 }, display: 0,
+      hdrPreference: false, requestedHDR: false, pausedAt: .now - .seconds(61))
+    for _ in 0..<100 where s.pausedStream != nil { try await Task.sleep(for: .milliseconds(5)) }
+    XCTAssertNil(s.pausedStream)
+  }
+
   @MainActor func testMoonlightRelayListeners() async throws {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")
@@ -1286,6 +1359,7 @@ extension ClientTests {
       requestedHDR: false, pausedAt: now)
     XCTAssertTrue(paused.matches(round: 7, display: 1, hdr: true, now: now + .seconds(59)))
     XCTAssertFalse(paused.matches(round: 7, display: 1, hdr: true, now: now + .seconds(60)))
+    XCTAssertFalse(paused.matches(round: 7, display: 1, hdr: true, now: now - .seconds(1)))
     XCTAssertFalse(paused.matches(round: 8, display: 1, hdr: true, now: now))
     XCTAssertFalse(paused.matches(round: 7, display: 0, hdr: true, now: now))
     XCTAssertFalse(paused.matches(round: 7, display: 1, hdr: false, now: now))

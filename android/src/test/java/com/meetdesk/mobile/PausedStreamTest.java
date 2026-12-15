@@ -162,6 +162,8 @@ public class PausedStreamTest {
         MeetdeskStreamOffer offer = offer();
         SunshineStream.Handshake pinned = new SunshineStream.Handshake(offer);
         PausedStream paused = new PausedStream(pinned, 1, true, 100);
+        assertFalse(paused.expired(60099));
+        assertTrue(paused.expired(60100));
         assertSame(pinned, paused.resume(7, 1, true, 60099));
         assertSame(offer, pinned.offer);
         assertNull(paused.resume(7, 1, true, 60100));

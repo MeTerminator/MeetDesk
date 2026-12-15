@@ -414,7 +414,20 @@ private struct DesktopInputWrites {
   var moon: Moonlight?
   // The host keeps its process alive while RustDesk supplies the picture.
   // This offer is scoped to this authenticated session and this display.
-  var pausedStream: PausedStream?
+  @ObservationIgnored private var pauseExpiry: Task<Void, Never>?
+  var pausedStream: PausedStream? {
+    didSet {
+      pauseExpiry?.cancel()
+      pauseExpiry = nil
+      guard let start = pausedStream?.pausedAt else { return }
+      pauseExpiry = Task { [weak self] in
+        do { try await Task.sleep(until: start + PausedStream.lifetime, clock: .continuous) }
+        catch { return }
+        guard !Task.isCancelled, self?.pausedStream?.pausedAt == start else { return }
+        self?.pausedStream = nil
+      }
+    }
+  }
   var resumeDeadline: Task<Void, Never>?
   var streamChannel = 0
   var controllerConnected = false
