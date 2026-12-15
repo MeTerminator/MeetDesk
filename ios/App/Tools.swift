@@ -633,15 +633,48 @@ struct UploadVersion {
   var notice = ""
   var busy = false
   private(set) var paused = false
-  // Preparation and block sending run consecutively for the same job.
+  // Preparation, metadata writes and block sending run consecutively for the same job.
+  @ObservationIgnored private var announcedJob: Int32?
   @ObservationIgnored private var uploadWaiter: CheckedContinuation<Void, Never>?
 
-  private func waitForUpload() async throws {
-    while paused {
+  private func waitForUpload(_ id: Int32) async throws {
+    while paused && busy && job == id {
       try Task.checkCancellation()
       await withCheckedContinuation { uploadWaiter = $0 }
     }
     try Task.checkCancellation()
+    guard busy, job == id else { throw CancellationError() }
+  }
+
+  // Run on the serialized writer, after any preceding packet. A cancelled
+  // request that never left this device must not start a job on the host.
+  func prepareWrite(_ message: Hbb_Message) async -> Bool {
+    let id: Int32
+    let startsJob: Bool
+    switch message.union {
+    case .fileAction(let action):
+      switch action.union {
+      case .send(let request): id = request.id; startsJob = true
+      case .receive(let request): id = request.id; startsJob = true
+      case .sendConfirm(let confirm): id = confirm.id; startsJob = false
+      case .cancel(let cancel):
+        guard announcedJob == cancel.id else { return false }
+        announcedJob = nil
+        return true
+      default: return true
+      }
+    case .fileResponse(let response):
+      guard case .digest(let digest) = response.union else { return true }
+      id = digest.id
+      startsJob = false
+    default: return true
+    }
+    guard busy, id == job else { return false }
+    if upload && paused {
+      do { try await waitForUpload(id) } catch { return false }
+    }
+    if startsJob { announcedJob = id }
+    return announcedJob == id
   }
 
   private func wakeUpload() {
@@ -1518,7 +1551,7 @@ struct UploadVersion {
     let id = job
     preparing = Task {
       do {
-        try await waitForUpload()
+        try await waitForUpload(id)
         let resume = owner?.supportsUploadResume == true
         let worker = Task.detached(priority: .utility) {
           try Self.copySource(url, copy, fingerprint: resume)
@@ -1527,7 +1560,7 @@ struct UploadVersion {
           operation: { try await worker.value }, onCancel: { worker.cancel() })
         // A file provider can finish while the user has the queue paused.
         // Do not announce the file or request an overwrite decision until resume.
-        try await waitForUpload()
+        try await waitForUpload(id)
         guard id == job, busy else { throw CancellationError() }
         temp = copy
         let attrs = try copy.resourceValues(forKeys: [
@@ -1602,7 +1635,7 @@ struct UploadVersion {
         // A matching file needs no blocks, but the host still waits for Done to
         // release its write job and acknowledge the transfer.
         while !skipPayload && !Task.isCancelled {
-          try await waitForUpload()
+          try await waitForUpload(id)
           let block: Data
           do { block = try file.read(upToCount: 65536) ?? Data() } catch {
             failed(error.localizedDescription, cancelRemote: true)
@@ -1617,7 +1650,7 @@ struct UploadVersion {
           progress += UInt64(block.count)
           if block.isEmpty { break }
         }
-        try await waitForUpload()
+        try await waitForUpload(id)
         try await owner.wire.send(
           Hbb_Message.with {
             $0.fileResponse.done.id = id

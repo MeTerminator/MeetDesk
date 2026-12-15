@@ -98,7 +98,7 @@ final class FilesTool implements DesktopSession.Tool {
         long size, modified;
     }
 
-    private static final class Transfer {
+    static final class Transfer {
         final int id;
         final String name;
         final boolean upload;
@@ -115,6 +115,34 @@ final class FilesTool implements DesktopSession.Tool {
         boolean uploadPaused, resumeUpload, needsUploadName;
         long uploadModified;
         String recoveryKey, recoveryValue;
+
+        private boolean announced;
+
+        synchronized boolean awaitReady(java.util.function.BooleanSupplier active) throws InterruptedIOException {
+            while (uploadPaused && !stopped && active.getAsBoolean()) {
+                try {
+                    wait();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    throw new InterruptedIOException("上传已中断");
+                }
+            }
+            return !stopped && active.getAsBoolean();
+        }
+
+        // The file worker serializes the request and any subsequent Cancel.
+        // Mark the handoff under the same lock as stopCurrent, not during staging.
+        synchronized boolean beginRequest(java.util.function.BooleanSupplier active) throws InterruptedIOException {
+            if (announced || !awaitReady(active)) return false;
+            announced = true;
+            return true;
+        }
+
+        synchronized boolean takeCancellation() {
+            if (!announced) return false;
+            announced = false;
+            return true;
+        }
 
         synchronized void setUploadPaused(boolean value) {
             uploadPaused = value;
@@ -720,7 +748,8 @@ final class FilesTool implements DesktopSession.Tool {
         try {
             files.execute(() -> {
                 try {
-                    if (!closed) action(FileAction.newBuilder().setCancel(FileTransferCancel.newBuilder().setId(j.id)));
+                    if (!closed && j.takeCancellation())
+                        action(FileAction.newBuilder().setCancel(FileTransferCancel.newBuilder().setId(j.id)));
                 } catch (IOException e) {
                     if (!closed) ui.toolStatus(e.getMessage());
                 } finally {
@@ -1851,6 +1880,7 @@ final class FilesTool implements DesktopSession.Tool {
                 () -> {
                     if (j.stopped) return;
                     if (j.part.file == null) j.part.file = File.createTempFile("download-", ".part", ui.getCacheDir());
+                    if (!j.beginRequest(() -> job == j && !closed)) return;
                     action(
                             FileAction.newBuilder()
                                     .setSend(
@@ -1948,6 +1978,7 @@ final class FilesTool implements DesktopSession.Tool {
                                         .setSize(j.size)
                                         .setModifiedTime(j.uploadModified)
                                         .build();
+                        if (!j.beginRequest(() -> job == j && !closed)) return;
                         action(
                                 FileAction.newBuilder()
                                         .setReceive(
@@ -1956,6 +1987,7 @@ final class FilesTool implements DesktopSession.Tool {
                                                         .setPath(dest)
                                                         .addFiles(file)
                                                         .setTotalSize(j.size)));
+                        if (!uploadReady(j)) return;
                         response(
                                 FileResponse.newBuilder()
                                         .setDigest(
@@ -1981,17 +2013,7 @@ final class FilesTool implements DesktopSession.Tool {
     }
 
     private boolean uploadReady(Transfer j) throws InterruptedIOException {
-        synchronized (j) {
-            while (j.uploadPaused && job == j && !closed) {
-                try {
-                    j.wait();
-                } catch (InterruptedException e) {
-                    Thread.currentThread().interrupt();
-                    throw new InterruptedIOException("上传已中断");
-                }
-            }
-            return job == j && !closed && !j.stopped;
-        }
+        return j.awaitReady(() -> job == j && !closed);
     }
 
     private void prepareUploadVersion(Transfer j, String directory, java.security.MessageDigest hash) {
@@ -2030,7 +2052,7 @@ final class FilesTool implements DesktopSession.Tool {
 
     private void confirmUpload(Transfer j, long offset) {
         task(() -> {
-            if (job != j || j.stopped) return;
+            if (!uploadReady(j)) return;
             action(FileAction.newBuilder().setSendConfirm(FileTransferSendConfirmRequest.newBuilder()
                     .setId(j.id).setOffsetBlk((int) offset)));
             upload(j, false, offset);
@@ -2362,9 +2384,8 @@ final class FilesTool implements DesktopSession.Tool {
     private void cancel(Transfer j, boolean userCanceled, String reason) {
         if (j != null && job == j && !j.stopped) {
             try {
-                action(
-                        FileAction.newBuilder()
-                                .setCancel(FileTransferCancel.newBuilder().setId(j.id)));
+                if (j.takeCancellation())
+                    action(FileAction.newBuilder().setCancel(FileTransferCancel.newBuilder().setId(j.id)));
             } catch (Exception ignored) {
             }
             if (userCanceled) {

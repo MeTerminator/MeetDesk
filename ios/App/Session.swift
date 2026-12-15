@@ -907,6 +907,9 @@ private struct DesktopInputWrites {
     writer = Task {
       await previous?.value
       guard !closed else { return }
+      if mode == .files {
+        guard await files.prepareWrite(msg), !closed else { return }
+      }
       if case .terminalAction(let action) = msg.union, !terminal.canSend(action) { return }
       // A resumed stream can share the old offer ID, but never the same relay.
       if let relayID {

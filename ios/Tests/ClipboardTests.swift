@@ -912,6 +912,103 @@ import os
     }
   }
 
+  func testQueuedFileRequestsExpireBeforeAnnouncement() async throws {
+    let s = try makeSession(TestBoard(), mode: .files)
+    let files = s.files
+    files.owner = s
+    files.directory.path = "/test"
+    let source = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try Data([1, 2, 3]).write(to: source)
+    defer { try? FileManager.default.removeItem(at: source) }
+    try await withLoopback(s) { _, receive in
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      files.send(source)
+      await files.preparing?.value
+      XCTAssertNotNil(files.file)
+      files.cancel()
+      let entry = Hbb_FileEntry.with { $0.name = "first"; $0.entryType = .file }
+      files.enqueueDownloads([entry, entry])
+      files.pauseQueue()
+      files.pauseQueue()
+      files.cancel()
+      XCTAssertEqual(files.pendingCount, 0)
+      files.download(.with { $0.name = "last"; $0.entryType = .file })
+      let id = files.job
+      gate.cancel()
+      // Neither the abandoned upload nor the cancelled batch reached the host.
+      try await receive(.with {
+        $0.fileAction.send.id = id
+        $0.fileAction.send.path = "/test/last"
+      })
+      await s.writer?.value
+      let blocked = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { blocked.cancel() }
+      s.writer = blocked
+      files.confirmDownload()
+      files.cancel()
+      files.list("/next")
+      blocked.cancel()
+      // A sent request still gets Cancel, without the pending confirmation.
+      try await receive(.with { $0.fileAction.cancel.id = id })
+      try await receive(.with { $0.fileAction.readDir.path = "/next" })
+    }
+  }
+
+  func testPausedQueuedUploadWaitsForResumeOrCancellation() async throws {
+    let s = try makeSession(TestBoard(), mode: .files)
+    let files = s.files
+    files.owner = s
+    files.directory.path = "/test"
+    let source = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try Data([1, 2, 3]).write(to: source)
+    defer { try? FileManager.default.removeItem(at: source) }
+    try await withLoopback(s) { _, receive in
+      for resume in [false, true] {
+        let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+        defer { gate.cancel() }
+        s.writer = gate
+        files.send(source)
+        let id = files.job
+        await files.preparing?.value
+        files.pauseQueue()
+        gate.cancel()
+        let writer = s.writer
+        var flushed = false
+        let flush = Task { @MainActor in await writer?.value; flushed = true }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertFalse(flushed)
+        if resume {
+          files.pauseQueue()
+          try await receive(.with {
+            $0.fileAction.receive.id = id
+            $0.fileAction.receive.path = "/test"
+            $0.fileAction.receive.files = [.with {
+              $0.entryType = .file
+              $0.name = source.lastPathComponent
+              $0.size = 3
+              $0.modifiedTime = files.modified
+            }]
+            $0.fileAction.receive.totalSize = 3
+          })
+          try await receive(.with {
+            $0.fileResponse.digest.id = id
+            $0.fileResponse.digest.fileSize = 3
+            $0.fileResponse.digest.lastModified = files.modified
+          })
+        }
+        files.cancel()
+        files.list("/after")
+        if resume { try await receive(.with { $0.fileAction.cancel.id = id }) }
+        try await receive(.with { $0.fileAction.readDir.path = "/after" })
+        await flush.value
+        await s.writer?.value
+        XCTAssertTrue(flushed)
+      }
+    }
+  }
+
   func testPausedUploadCancelAndResumeOnWire() async throws {
     let s = try makeSession(TestBoard(), mode: .files)
     let files = s.files
