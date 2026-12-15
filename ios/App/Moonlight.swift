@@ -50,6 +50,13 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
   let http: URLSession
   weak var owner: Session?
   var listeners = [NWListener](), sockets = [Int: NWConnection]()
+  // A TCP FIN only closes one direction. The peer can still send its entire reply.
+  private struct TCPState {
+    var readFinished = false
+    var writeClosing = false
+    var writeFinished = false
+  }
+  private var tcpState = [Int: TCPState]()
   var stopped = false, native = false
   var task: Task<Void, Never>?, receiver: Task<Void, Never>?
   let stopSignal = DispatchSemaphore(value: 0)
@@ -84,6 +91,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
     for server in listeners { server.cancel() }
     for socket in sockets.values { socket.cancel() }
     sockets.removeAll()
+    tcpState.removeAll()
     listeners.removeAll()
     if native {
       mdInterrupt()
@@ -181,6 +189,25 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
       server.start(queue: DispatchQueue(label: "stream.listener.\(offset)"))
     }
   }
+  private func closeChannel(_ id: Int) {
+    tcpState.removeValue(forKey: id)
+    sockets.removeValue(forKey: id)?.cancel()
+  }
+  private func finishWriting(_ id: Int, _ c: NWConnection) {
+    tcpState[id, default: TCPState()].writeClosing = true
+    c.send(content: nil, contentContext: .finalMessage, completion: .contentProcessed {
+      [weak self, weak c] error in
+      Task { @MainActor in
+        guard let self, let c, self.sockets[id] === c else { return }
+        if error != nil { self.send(3, id, 0) }
+        if error != nil || self.tcpState[id]?.readFinished == true {
+          self.closeChannel(id)
+        } else {
+          self.tcpState[id, default: TCPState()].writeFinished = true
+        }
+      }
+    })
+  }
   func read(_ id: Int) {
     guard let c = sockets[id] else { return }
     c.receive(minimumIncompleteLength: 1, maximumLength: 16384) {
@@ -188,9 +215,13 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
       Task { @MainActor in
         guard let self, let c, self.sockets[id] === c else { return }
         if let data, !data.isEmpty { self.send(id < 0 ? 4 : 1, max(0, id), max(0, -id), data) }
-        if (done && id > 0) || error != nil {
-          if id > 0 { self.send(error == nil ? 2 : 3, id, 0) }
-          self.sockets.removeValue(forKey: id)?.cancel()
+        if error != nil {
+          if id > 0 { self.send(3, id, 0) }
+          self.closeChannel(id)
+        } else if done && id > 0 {
+          self.send(2, id, 0)
+          self.tcpState[id, default: TCPState()].readFinished = true
+          if self.tcpState[id]?.writeFinished == true { self.closeChannel(id) }
         } else {
           self.read(id)
         }
@@ -232,9 +263,10 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
         pos += n
       }
     } else if offset == 0, id > 0, let c = sockets[id], data.count <= 16395 {
+      if kind == 3 { closeChannel(id); return }
+      guard tcpState[id]?.writeClosing != true else { return }
       if kind == 1 { c.send(content: Data(data.dropFirst(11)), completion: .idempotent) }
-      if kind == 2 { c.send(content: nil, contentContext: .finalMessage, completion: .idempotent) }
-      if kind == 3 { sockets.removeValue(forKey: id)?.cancel() }
+      if kind == 2 { finishWriting(id, c) }
     }
   }
   func request(_ path: String) async throws -> [String: String] {

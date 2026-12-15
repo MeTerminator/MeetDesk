@@ -430,6 +430,76 @@ import os
     }
   }
 
+  func testMoonlightTCPHalfCloseAndReset() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let pem = try? String(contentsOf: path, encoding: .utf8) else { throw XCTSkip("未启动本地测试环境") }
+    let s = try makeSession(TestBoard(), mode: .view)
+    try await withLoopback(s) { _, receive in
+      for _ in 0..<10 {
+        let base = UInt32.random(in: 35005...48000)
+        let relay = try Moonlight(s, .with {
+          $0.id = 1
+          $0.token = String(repeating: "a", count: 64)
+          $0.certificate = pem
+          $0.port = base
+        })
+        s.moon = relay
+        defer { relay.stop() }
+        do { try await relay.listen(21) } catch NWError.posix(.EADDRINUSE) { continue }
+        let port = try XCTUnwrap(relay.listeners.first?.port)
+        enum Order: UInt8, CaseIterable { case clientFirst = 1, hostFirst, reset }
+        for order in Order.allCases {
+          let id = order.rawValue
+          let client = NWConnection(host: "127.0.0.1", port: port, using: .tcp)
+          defer { client.cancel() }
+          client.start(queue: .main)
+          func packet(_ kind: UInt8, _ bytes: Data = Data()) -> Data {
+            Data([0, 0, 0, 1, kind, 0, 0, 0, id, 0, kind == 0 ? 21 : 0]) + bytes
+          }
+          let request = Data("OPTIONS".utf8)
+          client.send(content: request, contentContext: order == .hostFirst ? .defaultMessage : .finalMessage,
+            completion: .idempotent)
+          try await receive(.with { $0.misc.meetdeskMoonlightRelay = packet(0) })
+          try await receive(.with { $0.misc.meetdeskMoonlightRelay = packet(1, request) })
+          if order != .hostFirst {
+            try await receive(.with { $0.misc.meetdeskMoonlightRelay = packet(2) })
+          }
+          XCTAssertNotNil(relay.sockets[Int(id)])
+          if order == .reset {
+            relay.receive(packet(3))
+            XCTAssertTrue(relay.sockets.isEmpty)
+            continue
+          }
+          let response = Data(repeating: 42, count: 16384)
+          let done = expectation(description: "response survives FIN")
+          client.receive(minimumIncompleteLength: response.count + 1, maximumLength: response.count + 1) {
+            data, _, complete, error in
+            XCTAssertNil(error)
+            XCTAssertEqual(data, response)
+            XCTAssertTrue(complete)
+            done.fulfill()
+          }
+          relay.receive(packet(1, response))
+          relay.receive(packet(2))
+          relay.receive(packet(2))
+          relay.receive(packet(1, request))
+          await fulfillment(of: [done], timeout: 3)
+          if order == .hostFirst {
+            let tail = Data("end".utf8)
+            client.send(content: tail, contentContext: .finalMessage, completion: .idempotent)
+            try await receive(.with { $0.misc.meetdeskMoonlightRelay = packet(1, tail) })
+            try await receive(.with { $0.misc.meetdeskMoonlightRelay = packet(2) })
+          }
+          for _ in 0..<100 where !relay.sockets.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+          XCTAssertTrue(relay.sockets.isEmpty)
+        }
+        return
+      }
+      XCTFail("无法分配本地串流端口")
+    }
+  }
+
   func testSwitchDropsQueuedSunshineSetupButKeepsActivationOrder() async throws {
     for mode in [Mode.control, .view] {
       let s = try makeSession(TestBoard(), mode: mode)
