@@ -290,7 +290,7 @@ extension Session {
     }
     preferStream = enabled
     if !enabled {
-      let paused = streaming ? moon.map {
+      let paused = streaming && moon?.ended == false ? moon.map {
         PausedStream(offer: $0.offer, display: index, hdrPreference: streamHDRPreference,
           requestedHDR: requestedHDR, pausedAt: .now, handshake: $0.takeHandshake())
       } : nil

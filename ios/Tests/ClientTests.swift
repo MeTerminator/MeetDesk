@@ -1398,6 +1398,47 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testNativeTerminationBeforeCleanupCannotPauseOrReplaceNewStream() throws {
+    let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios")
+    guard let pem = try? String(contentsOf: root.appending(path: "host.pem"), encoding: .utf8)
+    else { throw XCTSkip("未启动本地测试环境") }
+    let s = try padSession()
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(20)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    let offer = Hbb_MeetdeskStreamOffer.with {
+      $0.id = 7
+      $0.port = 43790
+      $0.certificate = pem
+      $0.token = String(repeating: "a", count: 64)
+    }
+    let old = try Moonlight(s, offer)
+    s.moon = old
+    s.streaming = true
+    XCTAssertFalse(old.ended)
+    old.terminated(-101)
+    XCTAssertTrue(old.ended)
+    XCTAssertEqual(old.stopSignal.wait(timeout: .now()), .success)
+    s.selectKernel(false)
+    XCTAssertNil(s.pausedStream)
+    let current = try Moonlight(s, offer)
+    s.preferStream = true
+    s.moon = current
+    s.streaming = true
+    old.nativeEnded(0)
+    XCTAssertTrue(s.moon === current && s.streaming)
+    current.terminated(-101)
+    current.nativeEnded(0)
+    XCTAssertTrue(current.stopped)
+    XCTAssertNil(s.moon)
+    XCTAssertFalse(s.streaming)
+    XCTAssertTrue(s.canRetryStream)
+    XCTAssertEqual(s.streamIssue, StreamWatchdog.reason(-101))
+  }
+
   @MainActor func testSupersededStreamDeadlineCannotAbortNextAttempt() async throws {
     let s = try padSession()
     defer { s.finish() }

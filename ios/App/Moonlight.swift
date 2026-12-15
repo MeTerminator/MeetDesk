@@ -109,6 +109,20 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
   }
   private var tcpState = [Int: TCPState]()
   var stopped = false, native = false
+  private let termination = OSAllocatedUnfairLock<Int32?>(initialState: nil)
+  var ended: Bool { stopped || termination.withLock { $0 != nil } }
+
+  nonisolated func terminated(_ code: Int32) {
+    termination.withLock { $0 = code }
+    stopSignal.signal()
+  }
+
+  func nativeEnded(_ code: Int32) {
+    native = false
+    let reason = termination.withLock { $0 }.map(StreamWatchdog.reason)
+    fail(reason ?? "Sunshine 启动失败（\(code)）")
+  }
+
   var task: Task<Void, Never>?, receiver: Task<Void, Never>?
   let stopSignal = DispatchSemaphore(value: 0)
   private let sequence = OSAllocatedUnfairLock(initialState: StreamSequence())
@@ -161,11 +175,11 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
     owner.streamEnded(reason)
   }
   private func monitorFrames() {
-    guard !stopped, owner?.moon === self else { return }
+    guard !ended, owner?.moon === self else { return }
     monitor = Task { [weak self] in
       var watchdog = StreamWatchdog()
       while !Task.isCancelled {
-        guard let self, !self.stopped, self.owner?.moon === self else { return }
+        guard let self, !self.ended, self.owner?.moon === self else { return }
         // Packets can keep arriving while the decoder stops producing images.
         switch watchdog.check(decoded: self.pictures, now: ProcessInfo.processInfo.systemUptime) {
         case .wait: break
@@ -224,7 +238,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
     listeners.append(server)
     server.newConnectionHandler = { [weak self] c in
       Task { @MainActor in
-        guard let self, !self.stopped, self.sockets.count < 20 else {
+        guard let self, !self.ended, self.sockets.count < 20 else {
           c.cancel()
           return
         }
@@ -441,7 +455,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
       var misses = 0
       var startup = VideoMetrics()
       for await (data, hevc, color, hdr) in frames {
-        guard let self, !self.stopped else { return }
+        guard let self, !self.ended else { return }
         do {
           let start = ProcessInfo.processInfo.systemUptime
           let starting = !s.streaming || misses > 0
@@ -450,11 +464,11 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
           do {
             decoded = try await self.video.decodeStream(data, hevc: hevc, color: color, present: present)
           } catch AnnexDecoder.DecodeError.sessionLost {
-            guard !self.stopped else { return }
+            guard !self.ended else { return }
             if misses == 0 { mdRequestIDR() }
             decoded = nil
           }
-          guard !self.stopped else { return }
+          guard !self.ended else { return }
           let detail = color.description(hevc: hevc, hostHDR: hdr)
           s.metrics.recordSunshine(
             detail, bytes: data.count, start: start, now: ProcessInfo.processInfo.systemUptime,
@@ -493,7 +507,6 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
       }
     }
     let sequence = self.sequence
-    let termination = OSAllocatedUnfairLock<Int32?>(initialState: nil)
     native = true
     Self.worker.async { [weak self] in
       if signal.wait(timeout: .now()) == .success { return }
@@ -517,24 +530,19 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
         { [weak self] player, low, high in
           Task { @MainActor in self?.rumble(Int(player), low, high) }
         },
-        { reason in
-          termination.withLock { $0 = reason }
-          signal.signal()
+        { [weak self] reason in
+          guard let self else { signal.signal(); return }
+          self.terminated(reason)
         })
       if code == 0 {
         Task { @MainActor in self?.monitorFrames() }
         signal.wait()
       }
-      // Only stop() signals without a termination reason, after closing the relay.
-      let localStop = termination.withLock { $0 == nil }
-      mdStop(code == 0 ? 1 : 0, localStop ? 1 : 0)
+      // Only the serial worker waits here, never the native callback. Detach
+      // input and resume RustDesk before draining the old control connection.
+      DispatchQueue.main.sync { self?.nativeEnded(code) }
+      mdStop(code == 0 ? 1 : 0, 1)
       producer.finish()
-      let reason =
-        termination.withLock { $0 }.map(StreamWatchdog.reason) ?? "Sunshine 启动失败（\(code)）"
-      Task { @MainActor in
-        self?.native = false
-        self?.fail(reason)
-      }
     }
   }
 }

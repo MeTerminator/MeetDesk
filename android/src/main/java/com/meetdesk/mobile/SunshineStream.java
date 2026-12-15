@@ -214,6 +214,7 @@ final class SunshineStream implements AutoCloseable {
 
     private void run() {
         String problem = "";
+        boolean reported = false;
         try {
             java.util.Map<String, String> info = request("serverinfo").fields;
             if ("500".equals(info.get("meetdeskMinLiveKbps"))) minLiveKbps = 500;
@@ -295,6 +296,10 @@ final class SunshineStream implements AutoCloseable {
                     while (!end.await(2, TimeUnit.SECONDS)) {
                         checkVideoProgress(watchdog, android.os.SystemClock.elapsedRealtime());
                     }
+                    // Resume RustDesk before waiting for the native transport to drain.
+                    // The worker owns NATIVE_RUN, so a retry cannot overlap native teardown.
+                    desktop.streamEnded(this, failure.get());
+                    reported = true;
                 } finally {
                     synchronized (this) {
                         nativeOwner = false;
@@ -308,8 +313,10 @@ final class SunshineStream implements AutoCloseable {
             problem = e.getMessage();
         } finally {
             relay.close();
-            String cause = failure.get();
-            desktop.streamEnded(this, cause != null ? cause : problem);
+            if (!reported) {
+                String cause = failure.get();
+                desktop.streamEnded(this, cause != null ? cause : problem);
+            }
         }
     }
 
@@ -319,6 +326,10 @@ final class SunshineStream implements AutoCloseable {
         hostHdr = hdr;
         stream444 = yuv444;
         return !closed && desktop.streamFrame(this, data, pts, key, hevc, w, h);
+    }
+
+    boolean ended() {
+        return closed || end.getCount() == 0;
     }
 
     // A stream has one decoder output thread at a time. It is joined before replacement.
@@ -350,7 +361,7 @@ final class SunshineStream implements AutoCloseable {
     }
 
     private synchronized void checkVideoProgress(VideoWatchdog watchdog, long now) {
-        if (!connected || closed || end.getCount() == 0) return;
+        if (!connected || ended()) return;
         switch (watchdog.check(pictures, now)) {
             case KEY_FRAME:
                 requestIdrNative();
@@ -390,7 +401,7 @@ final class SunshineStream implements AutoCloseable {
     synchronized boolean supportsTouch() {
         return offer.getTouchscreen()
                 && connected
-                && !closed
+                && !ended()
                 && desktop.control
                 && supportsTouchNative();
     }
@@ -444,7 +455,7 @@ final class SunshineStream implements AutoCloseable {
     final ControllerSlots controllers = new ControllerSlots(this::gamepad);
 
     synchronized boolean supportsGamepad() {
-        return offer.getGamepad() && connected && !closed && desktop.control;
+        return offer.getGamepad() && connected && !ended() && desktop.control;
     }
 
     private synchronized boolean gamepad(int player, int present, ControllerSlots.Pad pad) {

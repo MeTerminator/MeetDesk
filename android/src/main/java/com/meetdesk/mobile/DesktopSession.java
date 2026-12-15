@@ -1286,7 +1286,7 @@ final class DesktopSession implements AutoCloseable {
         streamIssue = "";
         boolean hdr = preferHdr && hdrDisplay;
         if (!enabled) {
-            PausedStream paused = streaming && sunshine != null
+            PausedStream paused = streaming && sunshine != null && !sunshine.ended()
                     ? new PausedStream(sunshine.handshake, currentDisplay, hdr, SystemClock.elapsedRealtime())
                     : null;
             stopStream();
@@ -1369,7 +1369,7 @@ final class DesktopSession implements AutoCloseable {
 
     synchronized boolean streamFrame(
             SunshineStream source, ByteBuffer data, long pts, boolean key, boolean hevc, int w, int h) {
-        if (sunshine != source || isClosed() || w < 2 || h < 2 || w > 4096 || h > 4096)
+        if (sunshine != source || source.ended() || isClosed() || w < 2 || h < 2 || w > 4096 || h > 4096)
             return false;
         try {
             if (decoderSource != source) {
@@ -1401,7 +1401,7 @@ final class DesktopSession implements AutoCloseable {
 
     private synchronized void streamPictureReady(MediaCodec codec, SunshineStream source) {
         if (isClosed() || streaming || codec != decoder || decoderSource != source
-                || sunshine != source || decodeError != null) return;
+                || sunshine != source || source.ended() || decodeError != null) return;
         clearStreamDeadline();
         streaming = true;
         ui.fps(surfaceFps());
