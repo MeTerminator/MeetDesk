@@ -560,7 +560,7 @@ namespace platf::dxgi {
   }
 
   int display_base_t::init(const ::video::config_t &config, const std::string &display_name) {
-    std::once_flag windows_cpp_once_flag;
+    static std::once_flag windows_cpp_once_flag;
 
     std::call_once(windows_cpp_once_flag, []() {
       DECLARE_HANDLE(DPI_AWARENESS_CONTEXT);
@@ -1206,7 +1206,7 @@ namespace platf {
     return nullptr;
   }
 
-  std::vector<std::string> display_names(mem_type_e) {
+  static std::vector<std::string> capture_outputs(std::string_view target) {
     std::vector<std::string> display_names;
 
     HRESULT status;
@@ -1228,9 +1228,9 @@ namespace platf {
     }
 
     dxgi::adapter_t::pointer adapter_p;
-    for (int x = 0; factory->EnumAdapters1(x, &adapter_p) != DXGI_ERROR_NOT_FOUND; ++x) {
+    for (int x = 0; SUCCEEDED(factory->EnumAdapters1(x, &adapter_p)); ++x) {
       dxgi::adapter_t adapter {adapter_p};
-      DXGI_ADAPTER_DESC1 adapter_desc;
+      DXGI_ADAPTER_DESC1 adapter_desc {};
       adapter->GetDesc1(&adapter_desc);
 
       BOOST_LOG(debug)
@@ -1246,13 +1246,20 @@ namespace platf {
         << "    ====== OUTPUT ======"sv << std::endl;
 
       dxgi::output_t::pointer output_p {};
-      for (int y = 0; adapter->EnumOutputs(y, &output_p) != DXGI_ERROR_NOT_FOUND; ++y) {
+      for (int y = 0; SUCCEEDED(adapter->EnumOutputs(y, &output_p)); ++y) {
         dxgi::output_t output {output_p};
 
-        DXGI_OUTPUT_DESC desc;
-        output->GetDesc(&desc);
+        DXGI_OUTPUT_DESC desc {};
+        if (FAILED(output->GetDesc(&desc))) {
+          continue;
+        }
 
         auto device_name = utf_utils::to_utf8(desc.DeviceName);
+        // Each duplication test creates a D3D device and may retry a sleeping
+        // monitor. A managed stream can only use the host-selected output.
+        if (!target.empty() && device_name != target) {
+          continue;
+        }
 
         auto width = desc.DesktopCoordinates.right - desc.DesktopCoordinates.left;
         auto height = desc.DesktopCoordinates.bottom - desc.DesktopCoordinates.top;
@@ -1266,11 +1273,22 @@ namespace platf {
         // Don't include the display in the list if we can't actually capture it
         if (desc.AttachedToDesktop && dxgi::test_dxgi_duplication(adapter, output, true)) {
           display_names.emplace_back(std::move(device_name));
+          if (!target.empty()) {
+            return display_names;
+          }
         }
       }
     }
 
     return display_names;
+  }
+
+  std::vector<std::string> display_names(mem_type_e) {
+    return capture_outputs({});
+  }
+
+  bool can_capture_output(const std::string &name) {
+    return !name.empty() && !capture_outputs(name).empty();
   }
 
   /**

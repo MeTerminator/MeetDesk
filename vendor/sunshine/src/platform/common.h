@@ -932,6 +932,11 @@ namespace platf {
    */
   std::vector<std::string> display_names(mem_type_e hwdevice_type);
 
+#ifdef _WIN32
+  // Probe only the selected DXGI output during managed encoder selection.
+  bool can_capture_output(const std::string &name);
+#endif
+
   /**
    * @brief Check if GPUs/drivers have changed since the last call to this function.
    * @return `true` if a change has occurred or if it is unknown whether a change occurred.

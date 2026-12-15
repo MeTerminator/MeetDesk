@@ -3346,8 +3346,13 @@ namespace video {
     config_t config_autoselect {1920, 1080, 60, 6000, 1000, 1, 0, 1, 0, 0, 0, 0};
 
     if (!disp && managed) {
+#ifdef _WIN32
+      const bool available = platf::can_capture_output(output_name);
+#else
       const auto displays = platf::display_names(encoder.platform_formats->dev_type);
-      if (output_name.empty() || std::ranges::find(displays, output_name) == displays.end()) {
+      const bool available = !output_name.empty() && std::ranges::find(displays, output_name) != displays.end();
+#endif
+      if (!available) {
         BOOST_LOG(warning) << "The selected MeetDesk display is unavailable for this capture backend"sv;
         return false;
       }
