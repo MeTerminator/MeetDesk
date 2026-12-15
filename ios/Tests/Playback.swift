@@ -100,6 +100,60 @@ final class Playback: XCTestCase {
     }
   }
 
+  func testStreamBurstPreservesReferencePictures() async throws {
+    // Synthetic 128x96 moving bar. One H.264 IDR followed by seven dependent P frames.
+    let packets = [
+      "AAAAAQkQAAAAAWdCwAraCDbARAAAAwAEAAADAPA8SJqAAAAAAWjOD8gAAAFliIQ6JigACKBJwhgOAAIBwAMDgABHxTAOAAeABgHXMOAAeABgHXPw4AB4AGAdcw4AB4AGAdc/JycnJydddeuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuuvA",
+      "AAAAAQkwAAABQZogLrxMUAAR34oAAjvxQABHfigACO/FAAEd+KAAI78UAAR34oAAjv1AgxUjGRiRiRj////n6PhumT+fz+fz+fo+HFMn8/n8/n8/R8N0yfz+fz+fz9Hw4pk/n8/n8/n6PhumT+fz+fz+",
+      "AAAAAQkwAAABQZpALrAg//+JkYyMSMSMf//+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+fz+",
+      "AAAAAQkwAAABQZpgLpQIP////+j+fz+fz+fz9H8/n8/n8/n6P5/P5/P5/P0fz+fz+fz+fo/n8/n8/n8/gA==",
+      "AAAAAQkwAAABQZqAKpCehPwIP//0fo/n8/n8/R+j+fz+fz9H6P5/P5/P0fo/n8/n8/R+j+fz+fz+",
+      "AAAAAQkwAAABQZqgKpwIP////Z/P5/P5/P2fz+fz+fz9n8/n8/n8/Z/P5/P5/P2fz+fz+fz+",
+      "AAAAAQkwAAABQZrAKpiehPwIP/7P0fz+fz9n6P5/P5+z9H8/n8/Z+j+fz+fs/R/P5/P4",
+      "AAAAAQkwAAABQZrgKokCD///5D+fz+fz8h/P5/P5+Q/n8/n8/Ifz+fz+fkP5/P5/P4A=",
+    ]
+    func pixels(_ image: CGImage) throws -> Data {
+      let context = try XCTUnwrap(CGContext(data: nil, width: 128, height: 96,
+        bitsPerComponent: 8, bytesPerRow: 512, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+      context.draw(image, in: CGRect(x: 0, y: 0, width: 128, height: 96))
+      return Data(bytes: try XCTUnwrap(context.data), count: 512 * 96)
+    }
+    let normal = Video()
+    let burst = Video()
+    var queue = StreamBacklog()
+    for _ in packets { queue.enqueued() }
+    var shown = [Int]()
+    var first: Data?
+    var last: Data?
+    for (index, packet) in packets.enumerated() {
+      let data = try XCTUnwrap(Data(base64Encoded: packet))
+      let present = queue.shouldPresent(starting: index == 0)
+      let baseline = try await normal.decodeStream(data, hevc: false, color: .standard)
+      guard case .picture(let expected, _) = baseline else { return XCTFail("Missing baseline") }
+      let result = try await burst.decodeStream(data, hevc: false, color: .standard, present: present)
+      switch result {
+      case .picture(let image, _):
+        let actual = try pixels(image)
+        XCTAssertEqual(actual, try pixels(expected))
+        if first == nil { first = actual }
+        last = actual
+        shown.append(index)
+      case .reference:
+        XCTAssertFalse(present)
+      case nil: XCTFail("Lost a reference frame")
+      }
+    }
+    XCTAssertNotEqual(first, last)
+    XCTAssertEqual(shown, [0, 3, 6, 7])
+    XCTAssertEqual(queue.waiting, 0)
+    // A small burst still presents every frame.
+    queue.enqueued()
+    queue.enqueued()
+    XCTAssertTrue(queue.shouldPresent(starting: false))
+    XCTAssertTrue(queue.shouldPresent(starting: false))
+  }
+
   func testProfileFrames() async throws {
     let video = Video()
     for color in [StreamColor.main10, .high444] {
@@ -121,9 +175,10 @@ final class Playback: XCTestCase {
       let frame = try color.probe()
       XCTAssertEqual(CVPixelBufferGetPixelFormatType(frame), color.pixel)
       let picture = try await video.decodeStream(packet, hevc: color == .main10, color: color)
-      let result = try XCTUnwrap(picture)
-      XCTAssertEqual(result.pq, color == .main10)
-      let decoded = result.image
+      guard case .picture(let decoded, let pq) = picture else {
+        return XCTFail("Expected a converted color sample")
+      }
+      XCTAssertEqual(pq, color == .main10)
       XCTAssertEqual(decoded.width, 128)
       XCTAssertEqual(decoded.height, 96)
       if color == .main10 {

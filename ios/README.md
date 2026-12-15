@@ -155,4 +155,6 @@ Playback.swift 使用合成视频和 GameController 快照，检查 Main10、4:4
 xcodebuild -scheme MeetDesk -destination "platform=iOS Simulator,id=$UDID" -only-testing:MeetDeskTests/Playback test
 ```
 
+Moonlight 积压至少三帧时仍按顺序解码所有参考帧，每次最多连续省去两帧的图像转换，优先显示较新的画面。首帧、解码恢复时的首个有效帧和队列末尾两帧正常显示。
+
 「网络状态」和顶部状态栏按最近两秒的压缩视频数据量和视频输入、输出次数计算平均码率和帧率。帧率显示到小数点后一位。切换内核或编码后重新采样，满两秒后显示新速率。耗时包括客户端解码和图像转换，截至提交应用画面，未测量显示器扫描延迟。主机允许时可在该页切换本次连接的中继策略。

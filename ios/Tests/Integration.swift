@@ -612,10 +612,12 @@ extension Integration {
         throw XCTSkip("未生成测试视频")
       }
       let result = try await video.decodeStream(bytes, hevc: ext == "hevc", color: .standard)
-      let frame = try XCTUnwrap(result)
-      XCTAssertEqual(frame.image.width, 128)
-      XCTAssertEqual(frame.image.height, 96)
-      XCTAssertFalse(frame.pq)
+      guard case .picture(let image, let pq) = result else {
+        return XCTFail("Missing standard frame")
+      }
+      XCTAssertEqual(image.width, 128)
+      XCTAssertEqual(image.height, 96)
+      XCTAssertFalse(pq)
     }
   }
 

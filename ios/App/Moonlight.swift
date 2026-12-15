@@ -390,6 +390,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
     try Task.checkCancellation()
     let endpoint = scheme + "://127.0.0.1:\(offer.port+21)"
     let signal = stopSignal
+    let backlog = OSAllocatedUnfairLock(initialState: StreamBacklog())
     let (frames, producer) = AsyncStream<(Data, Bool, StreamColor, Bool)>.makeStream(
       bufferingPolicy: .bufferingOldest(8))
     receiver = Task { [weak self] in
@@ -399,9 +400,11 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
         guard let self, !self.stopped else { return }
         do {
           let start = ProcessInfo.processInfo.systemUptime
-          let decoded: (image: CGImage, pq: Bool)?
+          let starting = !s.streaming || misses > 0
+          let present = backlog.withLock { $0.shouldPresent(starting: starting) }
+          let decoded: Video.StreamOutput?
           do {
-            decoded = try await self.video.decodeStream(data, hevc: hevc, color: color)
+            decoded = try await self.video.decodeStream(data, hevc: hevc, color: color, present: present)
           } catch AnnexDecoder.DecodeError.sessionLost {
             guard !self.stopped else { return }
             if misses == 0 { mdRequestIDR() }
@@ -411,8 +414,11 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
           let detail = color.description(hevc: hevc, hostHDR: hdr)
           s.metrics.recordSunshine(
             detail, bytes: data.count, start: start, now: ProcessInfo.processInfo.systemUptime,
-            delivered: decoded != nil, startup: &startup)
-          if let picture = decoded {
+            delivered: present && decoded != nil, startup: &startup)
+          switch decoded {
+          case .reference:
+            misses = 0
+          case .picture(let image, let pq):
             let firstFrame = !s.streaming
             if firstFrame {
               s.clearResumeDeadline()
@@ -423,14 +429,14 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
               self.attachController()
             }
             misses = 0
-            let output = color.outputDescription(requested: negotiated.color, pq: picture.pq)
+            let output = color.outputDescription(requested: negotiated.color, pq: pq)
             if s.streamOutput != output { s.streamOutput = output }
             if s.streamColor != detail { s.streamColor = detail }
             if s.activeColor != color { s.activeColor = color }
             if s.hostHDR != (color == .main10 && hdr) { s.hostHDR = color == .main10 && hdr }
             if firstFrame && s.covered { s.profile() }
-            s.display(picture.image)
-          } else if !self.stopped {
+            s.display(image)
+          case nil:
             misses += 1
             if misses == 5 { mdRequestIDR() }
             if misses >= 30 { throw Failure("连续多帧无法解码") }
@@ -453,12 +459,15 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
           guard let ptr else { return 0 }
           sequence.withLock { $0.record(number, host: host, assembly: assembly) }
           let color: StreamColor = ten != 0 ? .main10 : full != 0 ? .high444 : .standard
-          if case .enqueued = producer.yield(
-            (Data(bytes: ptr, count: Int(n)), hevc != 0, color, hdr != 0))
-          {
+          let data = Data(bytes: ptr, count: Int(n))
+          // The consumer may resume immediately, so publish and count atomically.
+          return backlog.withLock { queue in
+            guard case .enqueued = producer.yield((data, hevc != 0, color, hdr != 0)) else {
+              return 0
+            }
+            queue.enqueued()
             return 1
           }
-          return 0
         },
         { [weak self] player, low, high in
           Task { @MainActor in self?.rumble(Int(player), low, high) }

@@ -1,5 +1,25 @@
 import Foundation
 
+// Account only for packets accepted by the bounded stream. Keep decoding every
+// reference, but avoid converting stale pictures when a burst is already queued.
+struct StreamBacklog: Sendable {
+  private(set) var waiting = 0
+  private var skipped = 0
+
+  mutating func enqueued() { waiting += 1 }
+
+  mutating func shouldPresent(starting: Bool) -> Bool {
+    precondition(waiting > 0)
+    waiting -= 1
+    if !starting && waiting >= 2 && skipped < 2 {
+      skipped += 1
+      return false
+    }
+    skipped = 0
+    return true
+  }
+}
+
 /// Frame numbers are unsigned counters on the wire, exposed as signed 32-bit values.
 struct StreamSequence: Sendable {
   private struct Sample: Sendable {
