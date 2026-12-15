@@ -1799,6 +1799,16 @@ struct Desktop: View {
         $0.keyEvent.press = true
       })
   }
+  var canvasFocused: Bool {
+    !keyboard && !extra && child == nil
+      && visible == nil && !panel && !pinEditor && !pickShortcuts && !padOptions && !s.inPip
+      && !guidance && message.isEmpty
+  }
+  var barTimer: Int? {
+    guard autoHide, !hiddenBar, barFocus == nil, canvasFocused, !padLayout,
+      !restart, !shutdown, !s.closed, s.image != nil else { return nil }
+    return barReset
+  }
   func canvas(_ image: CGImage, _ size: CGSize) -> some View {
     let picture = Viewport.fit(CGSize(width: image.width, height: image.height), in: size)
     let rect = viewport.frame(picture, in: size)
@@ -1810,9 +1820,7 @@ struct Desktop: View {
       RemoteInput(
         session: s, trackpad: trackpad && control, multitouch: tabletSelected && control,
         forwardKeys: hardware,
-        physicalKeys: !keyboard && !extra && child == nil
-          && visible == nil && !panel && !pinEditor && !pickShortcuts && !padOptions && !s.inPip
-          && !guidance && message.isEmpty,
+        physicalKeys: canvasFocused,
         toolbarFocused: barFocus != nil,
         viewport: Binding(get: { s.viewport }, set: { s.viewport = $0 }), picture: picture,
         canvasSize: size,
@@ -2608,10 +2616,13 @@ struct Desktop: View {
       barFocus = nil
       barReset += 1
     }
-    .task(id: barReset) {
-      guard autoHide && !panel && !extra && barFocus == nil && !s.inPip else { return }
-      try? await Task.sleep(for: .milliseconds(5500))
-      if !Task.isCancelled { hiddenBar = true }
+    .task(id: barTimer) {
+      guard let generation = barTimer else { return }
+      repeat {
+        do { try await Task.sleep(for: .milliseconds(5500)) } catch { return }
+        guard !Task.isCancelled, barTimer == generation else { return }
+      } while s.surface?.pointerActive == true
+      hiddenBar = true
     }
     .accessibilityHidden(pinEditor)
     .overlay {

@@ -2621,6 +2621,26 @@ extension ClientTests {
     XCTAssertEqual(pad.last.x, 0.6, accuracy: 0.0001)
   }
 
+  @MainActor func testToolbarWaitsForLastPointerRelease() throws {
+    let s = try padSession()
+    let canvas = RemoteInput.Surface()
+    s.surface = canvas
+    canvas.s = s
+    s.ready = true
+    defer { s.finish() }
+    XCTAssertFalse(canvas.pointerActive)
+    canvas.button(false, down: true, source: "mouse")
+    canvas.button(true, down: true, source: "overlay")
+    XCTAssertTrue(canvas.pointerActive)
+    canvas.button(false, down: false, source: "mouse")
+    XCTAssertTrue(canvas.pointerActive)
+    canvas.button(true, down: false, source: "overlay")
+    XCTAssertFalse(canvas.pointerActive)
+    canvas.button(false, down: true, source: "mouse")
+    canvas.releaseAll()
+    XCTAssertFalse(canvas.pointerActive)
+  }
+
   @MainActor func testTrackpadSourceHandoff() async throws {
     let s = try padSession()
     let canvas = RemoteInput.Surface()

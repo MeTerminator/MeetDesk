@@ -173,6 +173,10 @@ struct RemoteInput: UIViewRepresentable {
         })
     }
     var buttonHeld: Bool { buttons.held }
+    // A stationary drag produces no move events. Keep the viewport stable until lift.
+    var pointerActive: Bool {
+      buttonHeld || !contacts.isEmpty || !fingers.isEmpty || trackpadOwner?.fingers.isEmpty == false
+    }
     func updateButtons(_ source: String, mask: Int, modifiers: [Hbb_ControlKey]? = nil) {
       guard mask == 0 || (s?.acceptsInput == true && !watch) else { return }
       for event in buttons.update(source, mask: mask) {
@@ -547,7 +551,7 @@ struct RemoteInput: UIViewRepresentable {
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
       main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
       defer { main.pointerFlags = [] }
-      interaction?()
+      main.interaction?()
       let touches = gestureTouches(touches, kind: 1)
       guard !touches.isEmpty else { return }
       let fresh = fingers.isEmpty
@@ -583,6 +587,7 @@ struct RemoteInput: UIViewRepresentable {
     override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) {
       main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
       defer { main.pointerFlags = [] }
+      main.interaction?()
       let touches = gestureTouches(touches, kind: 2)
       guard !touches.isEmpty else { return }
       if fingers.count == 1, let t = touches.first, fingers[t] != nil {
@@ -606,6 +611,7 @@ struct RemoteInput: UIViewRepresentable {
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {
       main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
       defer { main.pointerFlags = [] }
+      main.interaction?()
       let touches = gestureTouches(touches, kind: 4)
       guard !touches.isEmpty else { return }
       fingers.removeAll()

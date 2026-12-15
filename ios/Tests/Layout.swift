@@ -181,6 +181,40 @@ final class Layout: XCTestCase {
     try await mount("compact-composer", height: 104, composing: true)
   }
 
+  @MainActor func testToolbarKeepsViewportStableDuringStationaryDrag() async throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    let suite = UUID().uuidString
+    let store = try XCTUnwrap(UserDefaults(suiteName: suite))
+    let device = Device(id: "drag", name: "Test", platform: "windows", arch: "x64",
+      online: true, sharing: true)
+    let s = Session(try Account("https://localhost", ca: nil), device, .control, false)
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(30)) }
+    s.writer = gate
+    defer { gate.cancel() }
+    defer { window.isHidden = true; s.finish(); store.removePersistentDomain(forName: suite) }
+    s.ready = true
+    s.image = UIGraphicsImageRenderer(size: CGSize(width: 160, height: 90)).image { _ in }.cgImage
+    store.set(true, forKey: "hideBar")
+    let desktop = Desktop(s: s, exit: {}, switchRole: {}, pinStore: store)
+    window.rootViewController = UIHostingController(rootView:
+      desktop.frame(width: 360, height: 240).defaultAppStorage(store))
+    window.makeKeyAndVisible()
+    try await Task.sleep(for: .milliseconds(450))
+    let canvas = try XCTUnwrap(s.surface)
+    let width = canvas.bounds.width
+    XCTAssertLessThan(width, 360)
+    canvas.button(false, down: true, source: "mouse")
+    XCTAssertTrue(canvas.pointerActive)
+    try await Task.sleep(for: .seconds(6))
+    XCTAssertEqual(canvas.bounds.width, width)
+    XCTAssertFalse(s.closed)
+    XCTAssertTrue(canvas.pointerActive)
+    canvas.button(false, down: false, source: "mouse")
+    try await Task.sleep(for: .seconds(6))
+    XCTAssertEqual(try XCTUnwrap(s.surface).bounds.width, 360, accuracy: 1)
+  }
+
   @MainActor func testCompactDesktopRail() async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)
