@@ -72,6 +72,7 @@ replace("Cargo.lock", ' "termios 0.3.3",\n "tiny-skia",', ' "tempfile",\n "termi
 write("src/account_http.rs", "use hbb_common::anyhow;\n" + (root / "src/account_http.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_debug.rs", (root / "native/session_debug.rs").read_text(encoding="utf-8"))
 write("src/sunshine_frames.rs", (root / "native/windows/sunshine_frames.rs").read_text(encoding="utf-8"))
+write("src/sunshine_startup.rs", (root / "native/sunshine_startup.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_sunshine.rs", (root / "native/sunshine.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_video_profile.rs", (root / "native/video_profile.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight.rs", (root / "native/moonlight.rs").read_text(encoding="utf-8"))

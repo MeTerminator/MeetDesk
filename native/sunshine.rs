@@ -13,6 +13,9 @@ use hbb_common::{
 
 use crate::meetdesk_moonlight_relay::{endpoint, Relay, Sender, VideoQueueBytes, TCP, UDP};
 
+#[path = "sunshine_startup.rs"]
+mod startup;
+
 #[cfg(any(windows, test))]
 #[path = "sunshine_frames.rs"]
 pub(crate) mod helper_frames;
@@ -93,24 +96,16 @@ impl Host {
             process.id().map(|pid| helper_frames::Bridge::start(pipe, pid, display, _grant_id))
         });
 
-        let certificate = time::timeout(Duration::from_secs(40), async {
-            let cert_path = data.path().join("credentials/cacert.pem");
-            loop {
-                if process.try_wait()?.is_some() {
-                    return Err(io::Error::other(
-                        "Sunshine exited before opening the stream",
-                    ));
-                }
-                if let Ok(cert) = tokio::fs::read_to_string(&cert_path).await {
-                    if TcpStream::connect(endpoint(address, -5)).await.is_ok()
-                        && TcpStream::connect(endpoint(address, 21)).await.is_ok()
-                    {
-                        return Ok(cert);
-                    }
-                }
-                time::sleep(Duration::from_millis(100)).await;
-            }
-        })
+        let certificate = time::timeout(
+            Duration::from_secs(40),
+            startup::wait(
+                &data.path().join("credentials/cacert.pem"),
+                endpoint(address, 21),
+                endpoint(address, -5),
+                || process.try_wait().map(|status| status.is_some()),
+                TcpStream::connect,
+            ),
+        )
         .await??;
         let relay = Relay::host(address, id, output, batch_video).await?;
         Ok(Self {
