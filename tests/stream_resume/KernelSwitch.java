@@ -28,7 +28,7 @@ import java.util.function.BooleanSupplier;
 /** Test-only package with a private output surface and no account or device permissions. */
 public final class KernelSwitch extends Instrumentation implements DesktopSession.Listener {
     private int port, cycles;
-    private boolean control, changeCodec, stall;
+    private boolean control, changeCodec, stall, rates;
     private DesktopViewport viewport;
     private DesktopPointer pointer;
     private View floatingPad;
@@ -39,6 +39,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         control = "1".equals(args.getString("pointer"));
+        rates = "1".equals(args.getString("rates"));
         stall = "1".equals(args.getString("stall"));
         changeCodec = "1".equals(args.getString("changeCodec"));
         cycles = Integer.parseInt(args.getString("cycles"));
@@ -99,6 +100,10 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         }
     }
 
+    private void waitForRate(int receipt) throws Exception {
+        waitFor(() -> session.diagnostics().contains("控制连接往返延迟 " + receipt + " ms"));
+    }
+
     private void hover(float x) {
         long now = SystemClock.uptimeMillis();
         MotionEvent event = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, x, 180, 0);
@@ -142,7 +147,8 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         field("height").setInt(session, 720);
         field("decoding").set(session, method("decoderAbilities", boolean.class, int.class, int.class)
                 .invoke(session, false, 1280, 720));
-        session.peerInfo = PeerInfo.newBuilder().setMeetdeskEmbeddedStream(true).build();
+        session.peerInfo = PeerInfo.newBuilder().setMeetdeskEmbeddedStream(true)
+                .setMeetdeskLiveDisplay(rates).build();
         field("useSunshine").setBoolean(session, false);
         field("ready").setBoolean(session, true);
         Method handle = method("handle", Message.class, Surface.class);
@@ -263,6 +269,27 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                     } else if (session.sunshine != null || !report.contains("vp9")
                             || field("fallbackDecoder").get(session) != null || fallback.get() < start) {
                         throw new AssertionError(report);
+                    }
+                    if (rates && i == 1) {
+                        if (sunshine) {
+                            session.setBitrateKbps(8000);
+                            waitForRate(501);
+                            session.setProfile(DesktopSession.VideoProfile.LOW_BANDWIDTH);
+                            waitForRate(502);
+                            waitFor(() -> session.diagnostics().contains("串流 960 × 540"));
+                            session.setBitrateKbps(8000);
+                            waitForRate(503);
+                            session.setProfile(DesktopSession.VideoProfile.BALANCED);
+                            waitForRate(504);
+                            waitFor(() -> session.diagnostics().contains("串流 1280 × 720"));
+                            session.setVideoCovered(true);
+                            waitForRate(505);
+                            session.setVideoCovered(false);
+                            waitForRate(506);
+                        } else {
+                            session.setBitrateKbps(12000);
+                            waitForRate(507);
+                        }
                     }
                     if (control) {
                         for (boolean upper : new boolean[] {true, false}) {

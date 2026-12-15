@@ -21,6 +21,9 @@ extension Integration {
     s.preferStream = false
     s.ready = true
     s.peer.meetdeskEmbeddedStream = true
+    let rates = FileManager.default.fileExists(atPath: path + ".rates")
+    s.peer.meetdeskLiveDisplay = rates
+    if rates { s.preset = Preset.get(60) }
     s.screen.width = 1280
     s.screen.height = 720
     s.pictureTiming.begin(at: ProcessInfo.processInfo.systemUptime)
@@ -136,6 +139,25 @@ extension Integration {
           XCTAssertEqual(s.metrics.codec, "VP9")
           XCTAssertTrue(s.pausedStream?.handshake === handshake)
           XCTAssertNil(s.moon)
+        }
+        if rates && i == 0 {
+          if sunshine {
+            s.setVideoRate(8000)
+            try await waitFor { s.delay == 501 }
+            s.selectPreset(Preset.get(20))
+            try await waitFor { s.delay == 502 && s.image?.width == 960 && s.image?.height == 540 }
+            s.setVideoRate(8000)
+            try await waitFor { s.delay == 503 }
+            s.selectPreset(Preset.get(30))
+            try await waitFor { s.delay == 504 && s.image?.width == 1280 && s.image?.height == 720 }
+            s.coverVideo(true)
+            try await waitFor { s.delay == 505 }
+            s.coverVideo(false)
+            try await waitFor { s.delay == 506 }
+          } else {
+            s.setVideoRate(12000)
+            try await waitFor { s.delay == 507 }
+          }
         }
         if control {
           for (from, to) in [(CGPoint(x: 240, y: 100), CGPoint(x: 400, y: 100)),

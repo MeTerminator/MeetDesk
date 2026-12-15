@@ -8,6 +8,7 @@ and loopback relay with an actual VP9 fallback frame and a Sunshine encoder.
 Both --switch and android.py accept these environment variables:
 MEETDESK_TEST_CYCLES=20 runs 20 Sunshine/RustDesk pairs (default 4, maximum 20).
 MEETDESK_TEST_POINTER=1 checks portrait bars, native touch and controller packets.
+MEETDESK_TEST_RATES=1 checks rate edits, cover/uncover and RTSP resume (at least two pairs).
 MEETDESK_TEST_STALL=1 or 2 withholds video until the first or second IDR request.
 MEETDESK_DEFER_RTSP_FIN=1 holds RTSP closes until control traffic starts.
 MEETDESK_SPLIT_RTSP=1 fragments replies across relay messages.
@@ -63,6 +64,13 @@ def build_host(work, switch):
             "rtsp.cpp": [('std::format("server_port={}", static_cast<int>(port))',
                           'std::format("server_port={}", static_cast<int>(port) + 10000)', 1)],
         }
+        if os.getenv("MEETDESK_TEST_RATES") == "1":
+            marker = 'configuredBitrateKbps = util::from_view(args.at("x-ml-video.configuredBitrateKbps"sv));'
+            patches["rtsp.cpp"].append((marker, marker + r"""
+      std::fprintf(stderr, "TEST_RATES %d %d %d %lld\n", config.monitor.width, config.monitor.height,
+                   config.monitor.framerate, static_cast<long long>(configuredBitrateKbps));
+      std::fflush(stderr);
+            """, 1))
         # Inspect the deadline at publication under the same lock as the control
         # worker. This covers the first possible read without relying on scheduling.
         marker = "session.broadcast_ref->control_server.session_change.raise(true);"
@@ -147,6 +155,8 @@ def exercise(work, test, switch):
     env = dict(os.environ, MEETDESK_SUNSHINE_DATA=str(work), MEETDESK_SUNSHINE_SESSION=token,
                MEETDESK_H264_ONLY_444="1", MEETDESK_SUNSHINE_DISPLAY="1",
                MEETDESK_TOUCHSCREEN="0", MEETDESK_GAMEPAD="0")
+    if os.getenv("MEETDESK_TEST_RATES") == "1":
+        env.pop("MEETDESK_LIVE_500_KBPS", None)
     log = work / "host.log"
     with log.open("wb") as output:
         host = subprocess.Popen([work / "PatternHost", f"port={port}", "--meetdesk-display-stream"],
@@ -168,6 +178,10 @@ def exercise(work, test, switch):
             cycles = int(os.getenv("MEETDESK_TEST_CYCLES", "4"))
             if not 1 <= cycles <= 20:
                 raise ValueError("MEETDESK_TEST_CYCLES must be in 1..20")
+            if os.getenv("MEETDESK_TEST_RATES") == "1":
+                if cycles < 2:
+                    raise ValueError("Rate tests require a warm resume")
+                (work / "fixture.json.rates").touch()
             (work / "fixture.json.cycles").write_text(str(cycles))
             ios = ROOT / ".build/ios"
             with subprocess.Popen(

@@ -72,6 +72,7 @@ def instrument(work):
         output = adb("shell", "am", "instrument", "-w", "-e", "port", str(port),
                      "-e", "pointer", "1" if (work / "fixture.json.pointer").exists() else "0",
                      "-e", "stall", "1" if (work / "fixture.json.stall").exists() else "0",
+                     "-e", "rates", "1" if (work / "fixture.json.rates").exists() else "0",
                      "-e", "cycles", str(cycles),
                      "-e", "changeCodec", os.getenv("MEETDESK_TEST_CODEC_CHANGE", "0"),
                      PACKAGE + "/com.meetdesk.mobile.KernelSwitch")

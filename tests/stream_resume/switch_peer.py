@@ -40,6 +40,15 @@ def run(conn, port, token, cert, picture):
     cycles = int(Path("fixture.json.cycles").read_text())
     transitions = []
     check_pointer = os.getenv("MEETDESK_TEST_POINTER") == "1"
+    check_rates = Path("fixture.json.rates").exists()
+    # FPS, Sunshine budget, RustDesk quality before the 8-bit shift, live size.
+    # RustDesk keeps the 1280x720 desktop even while Sunshine is downscaled.
+    rates = [(60, 8000, 434, 0, 0), (20, 1000, 54, 960, 540),
+             (20, 8000, 434, 960, 540), (30, 8000, 434, 1280, 720),
+             (5, 1000, 27, 1280, 720), (30, 8000, 434, 1280, 720),
+             (30, 0, 651, 0, 0)]
+    rate_step = 0
+    seen = set()
     recover_after = int(os.getenv("MEETDESK_TEST_STALL", "0"))
     requests = 0
     stall = resume_at = None
@@ -187,6 +196,31 @@ def run(conn, port, token, cert, picture):
                 send(m.Message(test_delay=m.TestDelay(last_delay=moves)))
                 continue
             misc = message.misc
+            if check_rates and (misc.HasField("meetdesk_stream_profile") or misc.HasField("option")):
+                if rate_step >= len(rates) or len(transitions) != (1 if rate_step < len(rates) - 1 else 2):
+                    raise RuntimeError("Rate update outside the expected kernel")
+                fps, budget, quality, width, height = rates[rate_step]
+                if misc.HasField("option"):
+                    kind = "desktop"
+                    if misc.option != m.OptionMessage(custom_fps=fps, custom_image_quality=quality << 8):
+                        raise RuntimeError(f"Unexpected RustDesk options at step {rate_step}")
+                else:
+                    kind = "stream"
+                    if not budget or misc.meetdesk_stream_profile != m.MeetdeskStreamProfile(
+                            id=1, fps=fps, bitrate_kbps=budget, width=width, height=height):
+                        raise RuntimeError(f"Unexpected Sunshine profile at step {rate_step}")
+                if kind in seen:
+                    raise RuntimeError(f"Duplicate {kind} rate update")
+                seen.add(kind)
+                if len(seen) == (2 if budget else 1):
+                    if width:
+                        print(f"video {fps} {budget} {width} {height} 0 0", flush=True)
+                    elif budget:
+                        print(f"profile {fps} {budget}", flush=True)
+                    rate_step += 1
+                    seen.clear()
+                    send(m.Message(test_delay=m.TestDelay(last_delay=500 + rate_step)))
+                continue
             if misc.HasField("meetdesk_embedded_request"):
                 if offered or misc.meetdesk_embedded_request.id != 1:
                     # Record only timing and stage names, never relay payloads or credentials.
@@ -268,6 +302,11 @@ def run(conn, port, token, cert, picture):
                         channels[channel].shutdown(socket.SHUT_WR)
                     elif kind == 3:
                         close(channel)
+    if check_rates:
+        launches = re.findall(rb"TEST_RATES ([0-9 ]+)\n", Path("host.log").read_bytes())
+        if rate_step != len(rates) or launches != [b"1280 720 60 14000"] + [b"1280 720 30 12000"] * (cycles - 1):
+            raise RuntimeError(f"Rate step {rate_step}, unexpected RTSP settings {launches}")
+        print(f"Verified live resize, rate changes, cover, restore and {cycles - 1} warm resumes", file=sys.stderr)
     if check_pointer:
         print(f"Verified {moves} portrait letterbox moves across {len(transitions)} switches", file=sys.stderr)
 
