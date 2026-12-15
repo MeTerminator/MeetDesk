@@ -88,9 +88,13 @@ int mdStart(const char *version, const char *gfe, const char *url, int modes,
   return LiStartConnection(&host, &config, &events, &video, NULL, NULL, 0, NULL,
                            0);
 }
-void mdStop(int started) {
-  if (started)
-    LiStopConnection();
+void mdStop(int started, int relayClosed) {
+  if (started) {
+    if (relayClosed)
+      LiStopConnectionAfterRelayClosed();
+    else
+      LiStopConnection();
+  }
   Block_release(motors);
   motors = NULL;
   Block_release(sink);

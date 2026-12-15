@@ -441,7 +441,9 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
         Task { @MainActor in self?.monitorFrames() }
         signal.wait()
       }
-      mdStop(code == 0 ? 1 : 0)
+      // Only stop() signals without a termination reason, after closing the relay.
+      let localStop = termination.withLock { $0 == nil }
+      mdStop(code == 0 ? 1 : 0, localStop ? 1 : 0)
       producer.finish()
       let reason =
         termination.withLock { $0 }.map(StreamWatchdog.reason) ?? "Sunshine 启动失败（\(code)）"

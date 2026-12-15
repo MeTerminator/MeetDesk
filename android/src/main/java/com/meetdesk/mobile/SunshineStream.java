@@ -293,7 +293,7 @@ final class SunshineStream implements AutoCloseable {
                         connected = false;
                     }
                     inputThread.post(controllers::clear);
-                    finishNative(started);
+                    finishNative(started, closed);
                 }
             }
         } catch (Exception e) {
@@ -432,8 +432,8 @@ final class SunshineStream implements AutoCloseable {
     public synchronized void close() {
         closed = true;
         if (nativeOwner && !connected) interruptNative();
-        end.countDown();
         relay.close();
+        end.countDown();
     }
 
     static native int videoFormats(int modes, boolean hevc, boolean high444, boolean hdr);
@@ -452,7 +452,7 @@ final class SunshineStream implements AutoCloseable {
             byte[] key,
             byte[] iv);
 
-    private static native void finishNative(boolean started);
+    private static native void finishNative(boolean started, boolean relayClosed);
 
     private static native void interruptNative();
 

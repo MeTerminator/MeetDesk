@@ -43,6 +43,13 @@ int serviceEnetHost(ENetHost* client, ENetEvent* event, enet_uint32 timeoutMs) {
 // This function performs a graceful disconnect, including lingering until outbound
 // traffic is acked (up until the linger timeout elapses).
 int gracefullyDisconnectEnetPeer(ENetHost* host, ENetPeer* peer, enet_uint32 lingerTimeoutMs) {
+    // A removed loopback relay cannot return an ACK. Do not send even a
+    // disconnect datagram to a port that may now belong to the next stream.
+    if (lingerTimeoutMs == 0) {
+        enet_peer_reset(peer);
+        return 0;
+    }
+
     // Check if this peer is currently alive. We won't get another ENET_EVENT_TYPE_DISCONNECT
     // event from ENet if the peer is dead. In that case, we'll do an abortive disconnect.
     if (peer->state == ENET_PEER_STATE_CONNECTED) {

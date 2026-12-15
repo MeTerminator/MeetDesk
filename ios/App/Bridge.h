@@ -25,7 +25,7 @@ void mdRequestIDR(void);
 int mdStart(const char *version, const char *gfe, const char *url, int modes,
             int w, int h, int fps, int rate, int profile, const uint8_t *key,
             const uint8_t *iv, MDFrame frame, MDRumble rumble, void (^ended)(int));
-void mdStop(int started);
+void mdStop(int started, int relayClosed);
 void mdInterrupt(void);
 void mdPad(short number, short active, int buttons, uint8_t lt, uint8_t rt, int16_t lx, int16_t ly,
            int16_t rx, int16_t ry);

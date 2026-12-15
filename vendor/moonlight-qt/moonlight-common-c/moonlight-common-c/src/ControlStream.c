@@ -1640,7 +1640,7 @@ static void requestIdrFrameFunc(void* context) {
 }
 
 // Stops the control stream
-int stopControlStream(void) {
+int stopControlStream(bool relayClosed) {
     stopping = true;
     LbqSignalQueueShutdown(&referenceFrameControlQueue);
     LbqSignalQueueShutdown(&frameFecStatusQueue);
@@ -1673,7 +1673,7 @@ int stopControlStream(void) {
     if (peer != NULL) {
         // Gracefully disconnect to ensure the remote host receives all of our final
         // outbound traffic, including any key up events that might be sent.
-        gracefullyDisconnectEnetPeer(client, peer, CONTROL_STREAM_LINGER_TIMEOUT_SEC * 1000);
+        gracefullyDisconnectEnetPeer(client, peer, relayClosed ? 0 : CONTROL_STREAM_LINGER_TIMEOUT_SEC * 1000);
         peer = NULL;
     }
     if (client != NULL) {

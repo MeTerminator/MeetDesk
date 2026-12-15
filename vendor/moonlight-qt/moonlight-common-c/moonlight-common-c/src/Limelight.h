@@ -555,6 +555,10 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
 // This function stops streaming. This function is not thread-safe.
 void LiStopConnection(void);
 
+// MeetDesk: same serialization rules as LiStopConnection. Only use after
+// removing the loopback relay, when no final control packets can be delivered.
+void LiStopConnectionAfterRelayClosed(void);
+
 // This function interrupts a pending LiStartConnection() call. This interruption happens asynchronously
 // so it is not safe to start another connection before the first LiStartConnection() call returns.
 void LiInterruptConnection(void);

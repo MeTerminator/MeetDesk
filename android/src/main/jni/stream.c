@@ -158,8 +158,11 @@ JNIEXPORT jint JNICALL Java_com_meetdesk_mobile_SunshineStream_startNative(
     return ret;
 }
 
-JNIEXPORT void JNICALL Java_com_meetdesk_mobile_SunshineStream_finishNative(JNIEnv *env, jclass cls, jboolean started) {
-    if (started) LiStopConnection();
+JNIEXPORT void JNICALL Java_com_meetdesk_mobile_SunshineStream_finishNative(JNIEnv *env, jclass cls, jboolean started, jboolean relayClosed) {
+    if (started) {
+        if (relayClosed) LiStopConnectionAfterRelayClosed();
+        else LiStopConnection();
+    }
     free(frame_buffer);
     frame_buffer = NULL;
     frame_capacity = 0;

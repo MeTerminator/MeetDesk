@@ -66,7 +66,17 @@ void LiInterruptConnection(void) {
 }
 
 // Stop the connection by undoing the step at the current stage and those before it
+static void stopConnection(bool relayClosed);
+
 void LiStopConnection(void) {
+    stopConnection(false);
+}
+
+void LiStopConnectionAfterRelayClosed(void) {
+    stopConnection(true);
+}
+
+static void stopConnection(bool relayClosed) {
     // Disable termination callbacks now
     alreadyTerminated = true;
 
@@ -93,7 +103,7 @@ void LiStopConnection(void) {
     }
     if (stage == STAGE_CONTROL_STREAM_START) {
         Limelog("Stopping control stream...");
-        stopControlStream();
+        stopControlStream(relayClosed);
         stage--;
         Limelog("done\n");
     }
