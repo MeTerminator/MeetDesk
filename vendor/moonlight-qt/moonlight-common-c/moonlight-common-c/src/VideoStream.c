@@ -77,7 +77,7 @@ static void VideoPingThreadProc(void* context) {
             sendto(rtpSocket, legacyPingData, sizeof(legacyPingData), 0, (struct sockaddr*)&saddr, AddrLen);
         }
 
-        PltSleepMsInterruptible(&udpPingThread, 500);
+        PltSleepMsInterruptible(&udpPingThread, mediaPingIntervalMs(pingCount));
     }
 }
 
