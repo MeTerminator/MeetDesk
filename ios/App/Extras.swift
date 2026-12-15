@@ -444,6 +444,7 @@ extension Session {
       $0.id = round
       $0.display = UInt32(index)
       $0.batchVideo = true
+      $0.h264Only444 = true
       $0.hdr = requestedHDR
       $0.gamepad = requestedGamepad
       $0.touchscreen = mode == .control

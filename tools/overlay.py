@@ -516,6 +516,7 @@ replace(
                                                     let id = request.id;
                                                     let hdr = request.hdr;
                                                     let batch_video = request.batch_video;
+                                                    let h264_only_444 = request.h264_only_444;
                                                     let control = conn.meetdesk_grant.as_ref()
                                                         .is_some_and(|g| g.mode == crate::meetdesk_protocol::Mode::Control);
                                                     let grant_id = conn.meetdesk_grant.as_ref().unwrap().id.clone();
@@ -523,7 +524,7 @@ replace(
                                                     let touchscreen = control && request.touchscreen;
                                                     stream_start.spawn(async move {
                                                         let result = match display {
-                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, grant_id, hdr, batch_video, gamepad, touchscreen, output).await,
+                                                            Some(display) => crate::meetdesk_sunshine::Host::start(id, display, grant_id, hdr, batch_video, gamepad, touchscreen, h264_only_444, output).await,
                                                             None => Err(std::io::Error::other("selected display is unavailable")),
                                                         };
                                                         (id, result)

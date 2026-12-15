@@ -1,6 +1,7 @@
 package com.meetdesk.mobile;
 
 import hbb.MessageOuterClass.MeetdeskStreamOffer;
+import hbb.MessageOuterClass.MeetdeskStreamRequest;
 import hbb.MessageOuterClass.Message;
 import com.google.protobuf.ByteString;
 import java.net.BindException;
@@ -15,6 +16,22 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class PausedStreamTest {
+    @Test public void mobileOfferLimitsOnlyChromaAndKeepsHdrAndInputFlags() throws Exception {
+        for (boolean control : new boolean[] {false, true}) {
+            Message sent = DesktopSession.streamRequest(13, 2, true, control, control);
+            MeetdeskStreamRequest request = Message.parseFrom(sent.toByteArray())
+                    .getMisc().getMeetdeskEmbeddedRequest();
+            assertEquals(13, request.getId());
+            assertEquals(2, request.getDisplay());
+            assertTrue(request.getH264Only444());
+            assertTrue(request.getHdr());
+            assertTrue(request.getBatchVideo());
+            assertEquals(control, request.getGamepad());
+            assertEquals(control, request.getTouchscreen());
+        }
+        assertFalse(MeetdeskStreamRequest.getDefaultInstance().getH264Only444());
+    }
+
     @Test public void firstFrameReconcilesOnlyOutstandingRateOrCoverChanges() {
         assertFalse(DesktopSession.StreamUpdates.needsInitialProfile(false, 60, 8000, 60, 8000));
         assertTrue(DesktopSession.StreamUpdates.needsInitialProfile(false, 60, 8000, 60, 6000));

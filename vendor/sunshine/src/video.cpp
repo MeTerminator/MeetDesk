@@ -3451,7 +3451,10 @@ namespace video {
 #else
     constexpr bool reuse_capture = false;
 #endif
-    probe_color_modes(encoder, encoder.flags & YUV444_SUPPORT, reuse_capture, [&](int format, bool hdr, bool yuv444, bool reopen) {
+    // Mobile decoders negotiate H.264 High 4:4:4 and HEVC Main/Main10 only.
+    const char *limit_444 = std::getenv("MEETDESK_H264_ONLY_444");
+    const bool h264_only_444 = managed && limit_444 && std::string_view(limit_444) == "1"sv;
+    probe_color_modes(encoder, encoder.flags & YUV444_SUPPORT, reuse_capture, h264_only_444, [&](int format, bool hdr, bool yuv444, bool reopen) {
       const config_t config {1920, 1080, 60, 6000, 1000, 1, 0, hdr ? 3 : 1, format, hdr, yuv444, 0};
       if (reopen) {
         reset_display(disp, encoder.platform_formats->dev_type, output_name, config);

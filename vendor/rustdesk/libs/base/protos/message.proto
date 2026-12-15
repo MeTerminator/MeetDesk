@@ -863,6 +863,8 @@ message MeetdeskStreamRequest {
   bool batch_video = 4;
   bool gamepad = 5;
   bool touchscreen = 6;
+  // Only H.264 can carry 4:4:4 on this client. Absent keeps all legacy probes.
+  bool h264_only_444 = 7;
 }
 
 message MeetdeskStreamProfile {

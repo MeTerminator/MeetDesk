@@ -24,10 +24,10 @@ namespace video {
   // Called once per candidate, after a successful SDR test on its selected display.
   // Reuse only the capture device, never an encoder session or its test result.
   template<class Encoder, class Probe>
-  void probe_color_modes(Encoder &encoder, bool supports_444, bool reuse_capture, Probe probe) {
+  void probe_color_modes(Encoder &encoder, bool supports_444, bool reuse_capture, bool h264_only_444, Probe probe) {
     int capture_range = 0;
     auto check = [&](auto &codec, int format, bool hdr, bool yuv444) {
-      if (!codec[Encoder::PASSED] || (yuv444 && !supports_444)) {
+      if (!codec[Encoder::PASSED] || (yuv444 && (!supports_444 || (h264_only_444 && format != 0)))) {
         return false;
       }
 

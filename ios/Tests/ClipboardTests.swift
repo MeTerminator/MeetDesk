@@ -1408,6 +1408,7 @@ import os
       try await receive(.with {
         $0.misc.meetdeskEmbeddedRequest.id = 4
         $0.misc.meetdeskEmbeddedRequest.batchVideo = true
+        $0.misc.meetdeskEmbeddedRequest.h264Only444 = true
         $0.misc.meetdeskEmbeddedRequest.gamepad = s.requestedGamepad
         $0.misc.meetdeskEmbeddedRequest.touchscreen = true
       })
@@ -1434,6 +1435,7 @@ import os
         try await receive(.with {
           $0.misc.meetdeskEmbeddedRequest.id = s.round
           $0.misc.meetdeskEmbeddedRequest.batchVideo = true
+          $0.misc.meetdeskEmbeddedRequest.h264Only444 = true
           $0.misc.meetdeskEmbeddedRequest.gamepad = s.requestedGamepad
           $0.misc.meetdeskEmbeddedRequest.touchscreen = mode == .control
         })

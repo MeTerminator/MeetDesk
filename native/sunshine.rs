@@ -39,6 +39,7 @@ impl Host {
         batch_video: bool,
         gamepad: bool,
         touchscreen: bool,
+        h264_only_444: bool,
         output: Sender,
     ) -> io::Result<Self> {
         let executable = crate::meetdesk_streaming_paths::sunshine().ok_or_else(|| {
@@ -81,6 +82,7 @@ impl Host {
             .env("MEETDESK_SUNSHINE_DATA", data.path())
             .env("MEETDESK_SUNSHINE_SESSION", &token)
             .env("MEETDESK_LIVE_500_KBPS", "1")
+            .env("MEETDESK_H264_ONLY_444", if h264_only_444 { "1" } else { "0" })
             .env("MEETDESK_SUNSHINE_DISPLAY", &display)
             .env("MEETDESK_TOUCHSCREEN", if touchscreen { "1" } else { "0" })
             .env("MEETDESK_GAMEPAD", if gamepad { "1" } else { "0" })

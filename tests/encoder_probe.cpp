@@ -52,7 +52,7 @@ int main() {
   for (bool reuse : {false, true}) {
     Encoder e;
     std::vector<Mode> calls;
-    video::probe_color_modes(e, true, reuse, [&](int format, bool hdr, bool yuv444, bool reopen) {
+    video::probe_color_modes(e, true, reuse, false, [&](int format, bool hdr, bool yuv444, bool reopen) {
       calls.push_back({format, hdr, yuv444, reopen});
       return true;
     });
@@ -66,10 +66,23 @@ int main() {
     assert(e.h264.to_ulong() == 3 && e.hevc.all() && e.av1.none());
   }
 
+  // Mobile clients still negotiate every supported 4:2:0 mode, including HDR.
+  for (bool reuse : {false, true}) {
+    Encoder mobile;
+    std::vector<Mode> mobile_calls;
+    video::probe_color_modes(mobile, true, reuse, true, [&](int format, bool hdr, bool yuv444, bool reopen) {
+      mobile_calls.push_back({format, hdr, yuv444, reopen});
+      return true;
+    });
+    const std::vector<Mode> expected {{0, false, true, !reuse}, {1, true, false, true}};
+    assert(mobile_calls == expected);
+    assert(mobile.h264.to_ulong() == 3 && mobile.hevc.to_ulong() == 5 && mobile.av1.none());
+  }
+
   // VideoToolbox and other 4:2:0-only encoders must still probe Main10.
   Encoder only420;
   int attempts = 0;
-  video::probe_color_modes(only420, false, true, [&](int format, bool hdr, bool yuv444, bool reopen) {
+  video::probe_color_modes(only420, false, true, false, [&](int format, bool hdr, bool yuv444, bool reopen) {
     ++attempts;
     assert(format == 1 && hdr && !yuv444 && reopen);
     return true;
@@ -80,7 +93,7 @@ int main() {
   Encoder lost;
   lost.av1.set();
   std::vector<Mode> calls;
-  video::probe_color_modes(lost, true, true, [&](int format, bool hdr, bool yuv444, bool reopen) {
+  video::probe_color_modes(lost, true, true, false, [&](int format, bool hdr, bool yuv444, bool reopen) {
     calls.push_back({format, hdr, yuv444, reopen});
     return format != 0 && !(format == 1 && hdr && !yuv444);
   });
@@ -90,6 +103,6 @@ int main() {
   assert(lost.hevc[Encoder::DYNAMIC_RANGE_YUV444] && lost.av1.all());
 
   Encoder failed;
-  video::probe_color_modes(failed, true, true, [](int, bool, bool, bool) { return false; });
+  video::probe_color_modes(failed, true, true, false, [](int, bool, bool, bool) { return false; });
   assert(failed.h264.to_ulong() == 1 && failed.hevc.to_ulong() == 1 && failed.av1.none());
 }

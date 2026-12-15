@@ -1147,19 +1147,19 @@ final class DesktopSession implements AutoCloseable {
             }
         };
         main.postDelayed(pendingOfferTimeout, 42000);
-        transmitStreamUpdate(
-                Message.newBuilder()
-                        .setMisc(
-                                Misc.newBuilder()
-                                        .setMeetdeskEmbeddedRequest(
-                                                MeetdeskStreamRequest.newBuilder()
-                                                        .setId(round)
-                                                        .setDisplay(currentDisplay)
-                                                        .setHdr(requestHdr)
-                                                        .setBatchVideo(true)
-                                                        .setGamepad(requestedGamepad)
-                                                        .setTouchscreen(control)))
-                        .build());
+        transmitStreamUpdate(streamRequest(round, currentDisplay, requestHdr, requestedGamepad, control));
+    }
+
+    static Message streamRequest(int round, int display, boolean hdr, boolean gamepad, boolean control) {
+        MeetdeskStreamRequest.Builder request = MeetdeskStreamRequest.newBuilder()
+                .setId(round)
+                .setDisplay(display)
+                .setHdr(hdr)
+                .setBatchVideo(true)
+                .setH264Only444(true)
+                .setGamepad(gamepad)
+                .setTouchscreen(control);
+        return Message.newBuilder().setMisc(Misc.newBuilder().setMeetdeskEmbeddedRequest(request)).build();
     }
 
     // A profile is a complete snapshot and can only follow an accepted offer.
