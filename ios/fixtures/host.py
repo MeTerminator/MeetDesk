@@ -213,6 +213,7 @@ def relay(read, send):
     revision = time.time_ns()
     attempts = {}
     offsets = {}
+    awaiting_cancel = None
     upload = bytearray()
     upload_id = None
     upload_name = None
@@ -318,9 +319,31 @@ def relay(read, send):
                     )
                 )
             )
+        if msg.file_action.HasField("cancel") and msg.file_action.cancel.id == awaiting_cancel:
+            print("CANCEL DOWNLOAD", awaiting_cancel, flush=True)
+            awaiting_cancel = None
+            continue
         if msg.file_action.HasField("send"):
+            assert awaiting_cancel is None, "failed download must be cancelled before the next request"
             i = msg.file_action.send.id
             path = msg.file_action.send.path
+            if path == "/test/grew.bin":
+                offsets[i] = (path, path in attempts, False)
+                attempts[path] = i
+                digest = m.FileTransferDigest(id=i, file_size=3, last_modified=revision)
+                put(m.Message(file_response=m.FileResponse(digest=digest)))
+                continue
+            if path in ("/test/wrong-index.bin", "/test/broken.zst", "/test/blank.bin") and path not in attempts:
+                attempts[path] = i
+                if path == "/test/blank.bin":
+                    put(m.Message(file_response=m.FileResponse(error=m.FileTransferError(id=i, error="  "))))
+                    continue
+                awaiting_cancel = i
+                block = m.FileTransferBlock(id=i, file_num=int(path == "/test/wrong-index.bin"),
+                                            compressed=path == "/test/broken.zst",
+                                            data=b"abc")
+                put(m.Message(file_response=m.FileResponse(block=block)))
+                continue
             if path in ("/test/short.bin", "/test/changed.bin", "/test/pause.bin"):
                 retry = path in attempts
                 attempts[path] = i
@@ -341,6 +364,17 @@ def relay(read, send):
         if msg.file_action.HasField("send_confirm"):
             confirm = msg.file_action.send_confirm
             path, retry, changed = offsets.pop(confirm.id)
+            if path == "/test/grew.bin":
+                # An overrun invalidates even an otherwise matching checkpoint.
+                assert confirm.offset_blk == 0
+                if not retry:
+                    awaiting_cancel = confirm.id
+                for chunk in ([b"abc"] if retry else [b"XX", b"YY"]):
+                    block = m.FileTransferBlock(id=confirm.id, data=chunk)
+                    put(m.Message(file_response=m.FileResponse(block=block)))
+                if retry:
+                    put(m.Message(file_response=m.FileResponse(done=m.FileTransferDone(id=confirm.id))))
+                continue
             expected = 3 if retry and not changed else 0
             print("OFFSET", path, confirm.offset_blk, flush=True)
             assert confirm.offset_blk == expected

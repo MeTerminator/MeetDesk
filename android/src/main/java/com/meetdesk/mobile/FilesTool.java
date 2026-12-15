@@ -2115,8 +2115,14 @@ final class FilesTool implements DesktopSession.Tool {
                 synchronized (j) {
                     if (j.stopped || j.out != null) return;
                     FileTransferDigest digest = r.getDigest();
-                    if (digest.getFileNum() != 0) throw new IOException("文件序号无效");
-                    long offset = openDownload(j, digest.getFileSize(), digest.getLastModified());
+                    long offset;
+                    try {
+                        if (digest.getFileNum() != 0) throw new IOException("文件序号无效");
+                        offset = openDownload(j, digest.getFileSize(), digest.getLastModified());
+                    } catch (IOException error) {
+                        cancel(j, false, error.getMessage());
+                        return;
+                    }
                     action(FileAction.newBuilder().setSendConfirm(FileTransferSendConfirmRequest.newBuilder()
                             .setId(j.id).setOffsetBlk((int) offset)));
                 }
@@ -2146,15 +2152,15 @@ final class FilesTool implements DesktopSession.Tool {
                 });
             }
         } else if (!j.upload && r.hasBlock() && r.getBlock().getId() == j.id) {
-            FileTransferBlock block = r.getBlock();
-            synchronized (j) {
-                if (j.stopped) return;
-                if (j.out == null) openDownload(j, j.size, 0);
-                if (block.getFileNum() != 0) throw new IOException("文件序号无效");
-                byte[] bytes = ToolData.decode(block.getData(), block.getCompressed());
-                if (j.size < 0 || bytes.length > j.size - j.received) throw new IOException("远端文件已改变");
-                j.out.write(bytes);
-                progress(j, bytes.length);
+            try {
+                synchronized (j) {
+                    if (j.stopped || j.finishing) return;
+                    if (j.out == null) openDownload(j, j.size, 0);
+                    progress(j, writeDownloadBlock(j.out, r.getBlock(), j.size, j.received));
+                }
+            } catch (IOException error) {
+                // Drop this staged file and let the existing queue advance after Cancel.
+                cancel(j, false, error.getMessage());
             }
         } else if (r.hasDone() && r.getDone().getId() == j.id) {
             synchronized (j) {
@@ -2172,9 +2178,14 @@ final class FilesTool implements DesktopSession.Tool {
                 refreshDirectory();
                 return;
             }
-            if (j.out == null) openDownload(j, j.size, 0);
-            j.out.close();
-            j.out = null;
+            try {
+                if (j.out == null) openDownload(j, j.size, 0);
+                j.out.close();
+                j.out = null;
+            } catch (IOException error) {
+                failTransfer(j, error.getMessage());
+                return;
+            }
             if (j.received != j.size) {
                 failTransfer(j, "接收长度不完整");
                 return;
@@ -2220,6 +2231,16 @@ final class FilesTool implements DesktopSession.Tool {
                         location(directory));
             });
         }
+    }
+
+    static int writeDownloadBlock(OutputStream out, FileTransferBlock block, long size, long received)
+            throws IOException {
+        if (block.getFileNum() != 0) throw new IOException("文件序号无效");
+        byte[] bytes = ToolData.decode(block.getData(), block.getCompressed());
+        if (received < 0 || received > size || bytes.length > size - received)
+            throw new IOException("远端文件已改变");
+        out.write(bytes);
+        return bytes.length;
     }
 
     private long openDownload(Transfer j, long size, long modified) throws IOException {

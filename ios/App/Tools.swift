@@ -814,7 +814,8 @@ struct UploadVersion {
       next()
     }
   }
-  private func failed(_ reason: String, source: Source? = nil, cancelRemote: Bool = false) {
+  private func failed(_ message: String, source: Source? = nil, cancelRemote: Bool = false) {
+    let reason = message.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? "未知错误" : message
     let current = activeMedia.map { Source.media($0.source) } ?? source
       ?? activeUpload.map(Source.upload) ?? activeDownload.map(Source.download)
     if let current {
@@ -823,7 +824,7 @@ struct UploadVersion {
           source: current, path: transferPath, reason: reason, batch: retryBatch,
           destination: destination))
     }
-    notice = reason
+    notice = current.map { "传输失败 · " + $0.name + " · " + reason } ?? reason
     if cancelRemote && busy { action(.with { $0.cancel.id = job }) }
     stop()
     retryBatch = nil
@@ -1641,15 +1642,21 @@ struct UploadVersion {
         confirmDownload()
       }
     case .block(let b) where busy && !upload && b.id == job && !needsSaveLocation && !saving:
-      let bytes = try unpack(b.data, b.compressed)
-      guard b.fileNum == 0, progress <= size, UInt64(bytes.count) <= size - progress else {
-        throw Failure("文件大小不匹配")
-      }
-      do { try file?.write(contentsOf: bytes) } catch {
+      do {
+        guard b.fileNum == 0 else { throw Failure("文件序号无效") }
+        let bytes = try unpack(b.data, b.compressed)
+        guard progress <= size, UInt64(bytes.count) <= size - progress else {
+          throw Failure("远端文件已改变")
+        }
+        guard let file else { throw Failure("下载临时文件不可用") }
+        try file.write(contentsOf: bytes)
+        progress += UInt64(bytes.count)
+      } catch {
+        // A bad block invalidates the staged version, not the file session.
+        // Do not resume a retry from a prefix of a possibly changed file.
+        checkpoint = nil
         failed(error.localizedDescription, cancelRemote: true)
-        return
       }
-      progress += UInt64(bytes.count)
     case .done(let d):
       if finishEdit(d.id) { return }
       if busy, d.id == job {

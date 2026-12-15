@@ -63,6 +63,25 @@ final class Integration: XCTestCase {
                            ("changed.bin", "XYZ789"), ("pause.bin", "abc123")] {
         XCTAssertEqual(try Data(contentsOf: folder.appending(path: name)), Data(body.utf8))
       }
+      // Bad blocks are scoped to one job. Later files and retries keep the same session.
+      let names = ["wrong-index.bin", "broken.zst", "grew.bin", "blank.bin", "valid.bin"]
+      files.enqueueDownloads(names.map { name in
+        .with { $0.entryType = .file; $0.name = name; $0.size = 3 }
+      }, to: DownloadTarget(folder: folder))
+      try await wait { files.pendingCount == 0 }
+      XCTAssertEqual(files.batchSaved, 1)
+      XCTAssertEqual(files.failures.map { $0.source.name }, Array(names.dropLast()))
+      XCTAssertEqual(files.failures.map(\.reason), ["文件序号无效", "数据解压失败", "远端文件已改变", "未知错误"])
+      for item in files.failures {
+        XCTAssertFalse(FileManager.default.fileExists(atPath: folder.appending(path: item.source.name).path))
+        files.retryFailed(item)
+        try await wait { files.pendingCount == 0 }
+      }
+      XCTAssertEqual(files.batchSaved, names.count)
+      XCTAssertTrue(files.failures.isEmpty)
+      for name in names {
+        XCTAssertEqual(try Data(contentsOf: folder.appending(path: name)), Data("abc".utf8))
+      }
     } catch {
       _ = try? await account.call("POST", "logout")
       throw error
