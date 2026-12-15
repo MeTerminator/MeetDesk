@@ -23,6 +23,7 @@ def arch = System.getProperty('os.arch') == 'aarch64' ? 'aarch_64' : 'x86_64'
 def classifier = os.contains('mac') ? "osx-${arch}" : os.contains('win') ? 'windows-x86_64' : "linux-${arch}"
 dependencies {
     testImplementation 'junit:junit:4.13.2'
+    testImplementation 'net.sf.kxml:kxml2:2.3.0'
     protocolCompiler "com.google.protobuf:protoc:3.25.5:${classifier}@exe"
     implementation 'com.google.protobuf:protobuf-javalite:3.25.5'
     terminalAssets 'org.webjars.npm:xterm__xterm:5.5.0@jar'

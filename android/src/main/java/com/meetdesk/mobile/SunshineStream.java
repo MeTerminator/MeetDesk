@@ -151,7 +151,7 @@ final class SunshineStream implements AutoCloseable {
         new Thread(this::run, "meetdesk-gamestream").start();
     }
 
-    private java.util.Map<String, String> request(String path) throws Exception {
+    private SunshineResponse request(String path) throws Exception {
         if (closed) throw new EOFException();
         URL url =
                 new URL(
@@ -184,23 +184,7 @@ final class SunshineStream implements AutoCloseable {
         try (InputStream in = c.getInputStream()) {
             XmlPullParser xml = Xml.newPullParser();
             xml.setInput(in, "UTF-8");
-            java.util.Map<String, String> fields = new java.util.HashMap<>();
-            String tag = "";
-            int chars = 0;
-            for (int event = xml.next(); event != XmlPullParser.END_DOCUMENT; event = xml.next()) {
-                if (event == XmlPullParser.START_TAG) {
-                    tag = xml.getName();
-                    if ("root".equals(tag)
-                            && !"200".equals(xml.getAttributeValue(null, "status_code")))
-                        throw new IOException("串流主机拒绝请求");
-                } else if (event == XmlPullParser.TEXT) {
-                    String value = xml.getText();
-                    chars += value.length();
-                    if (chars > 262144) throw new IOException("串流响应过大");
-                    if (!tag.isEmpty()) fields.put(tag, value);
-                } else if (event == XmlPullParser.END_TAG) tag = "";
-            }
-            return fields;
+            return SunshineResponse.parse(xml);
         } catch (IOException failure) {
             throw new IOException(operation + " · " + failure.getMessage(), failure);
         } finally {
@@ -211,7 +195,7 @@ final class SunshineStream implements AutoCloseable {
     private void run() {
         String problem = "";
         try {
-            java.util.Map<String, String> info = request("serverinfo");
+            java.util.Map<String, String> info = request("serverinfo").fields;
             if ("500".equals(info.get("meetdeskMinLiveKbps"))) minLiveKbps = 500;
             if (info.get("appversion") == null) throw new IOException("串流主机未报告版本");
             int app = 0;
@@ -221,10 +205,8 @@ final class SunshineStream implements AutoCloseable {
                 // Older hosts advertise the desktop only in their application list.
             }
             if (app <= 0) {
-                java.util.Map<String, String> apps = request("applist");
-                if (!"Desktop".equals(apps.get("AppTitle"))) throw new IOException("缺少桌面串流入口");
-                app = Integer.parseInt(apps.get("ID"));
-                if (app <= 0) throw new IOException("无效的桌面串流入口");
+                app = request("applist").desktopId;
+                if (app <= 0) throw new IOException("缺少桌面串流入口");
             }
             int running = Integer.parseInt(info.getOrDefault("currentgame", "0"));
             if (running != 0 && running != app) throw new IOException("主机正在串流其他应用");
@@ -254,7 +236,7 @@ final class SunshineStream implements AutoCloseable {
                             + keyId
                             + (requestedMain10 ? "&hdrMode=1" : "")
                             + "&localAudioPlayMode=1&surroundAudioInfo=196610&remoteControllersBitmap=0&gcmap=0&gcpersist=0&corever=1";
-            String endpoint = request(path).get("sessionUrl0");
+            String endpoint = request(path).fields.get("sessionUrl0");
             URI rtsp = new URI(endpoint);
             if (rtsp.getPort() != offer.getPort() + 21
                     || !("rtsp".equals(rtsp.getScheme()) || "rtspenc".equals(rtsp.getScheme())))

@@ -25,23 +25,52 @@ private final class SunshineTrust: NSObject, URLSessionTaskDelegate, @unchecked 
     completionHandler(.useCredential, URLCredential(trust: trust))
   }
 }
-private final class ResponseXML: NSObject, XMLParserDelegate {
-  var current = "", fields = [String: String](), success = false
+final class SunshineResponse: NSObject, XMLParserDelegate {
+  private var depth = 0
+  private var success = false
+  private var current = "", text = ""
+  private var app: [String: String]?
+  private(set) var fields = [String: String]()
+  private(set) var desktopID: Int32?
+
+  static func parse(_ data: Data) throws -> SunshineResponse {
+    let response = SunshineResponse()
+    let parser = XMLParser(data: data)
+    parser.delegate = response
+    parser.shouldResolveExternalEntities = false
+    guard parser.parse(), response.success else { throw Failure("串流主机拒绝请求") }
+    return response
+  }
+
   func parser(
     _ parser: XMLParser, didStartElement elementName: String, namespaceURI: String?,
     qualifiedName: String?, attributes attributeDict: [String: String]
   ) {
+    depth += 1
+    if depth == 1 { success = elementName == "root" && attributeDict["status_code"] == "200" }
+    if depth == 2 && elementName == "App" { app = [:] }
     current = elementName
-    fields[current] = ""
-    if current == "root" { success = attributeDict["status_code"] == "200" }
+    text = ""
   }
-  func parser(_ parser: XMLParser, foundCharacters string: String) {
-    fields[current, default: ""] += string
-  }
+  func parser(_ parser: XMLParser, foundCharacters string: String) { text += string }
+  func parser(_ parser: XMLParser, foundCDATA data: Data) { text += String(decoding: data, as: UTF8.self) }
   func parser(
     _ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?,
     qualifiedName: String?
-  ) { current = "" }
+  ) {
+    // A title and ID must come from the same App, regardless of field or list order.
+    if depth == 2 && elementName == "App" {
+      if desktopID == nil, app?["AppTitle"] == "Desktop", let id = Int32(app?["ID"] ?? ""), id > 0 {
+        desktopID = id
+      }
+      app = nil
+    } else if current == elementName {
+      if depth == 2 { fields[elementName] = text }
+      if depth == 3 { app?[elementName] = text }
+    }
+    current = ""
+    depth -= 1
+  }
 }
 
 @MainActor final class Moonlight {
@@ -300,7 +329,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
       if kind == 2 { finishWriting(id, c) }
     }
   }
-  func request(_ path: String) async throws -> [String: String] {
+  func request(_ path: String) async throws -> SunshineResponse {
     let query = path.contains("?") ? "&" : "?"
     let address =
       "https://127.0.0.1:\(offer.port-5)/" + path + query + "uniqueid=0123456789ABCDEF&uuid="
@@ -313,21 +342,16 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
     guard raw.count < 262144, (response as? HTTPURLResponse)?.statusCode == 200 else {
       throw Failure("串流请求失败")
     }
-    let xml = ResponseXML()
-    let parser = XMLParser(data: raw)
-    parser.delegate = xml
-    parser.shouldResolveExternalEntities = false
-    guard parser.parse(), xml.success else { throw Failure("串流主机拒绝请求") }
-    return xml.fields
+    return try SunshineResponse.parse(raw)
   }
   func launch() async throws {
-    let info = try await request("serverinfo")
+    let info = try await request("serverinfo").fields
     guard let version = info["appversion"], let s = owner else { throw Failure("无串流版本") }
     s.minLiveRate = info["meetdeskMinLiveKbps"] == "500" ? 500 : 1000
-    var app = Int(info["meetdeskDesktopAppId"] ?? "") ?? 0
+    var app = Int32(info["meetdeskDesktopAppId"] ?? "") ?? 0
     if app <= 0 {
       let apps = try await request("applist")
-      guard apps["AppTitle"] == "Desktop", let parsed = Int(apps["ID"] ?? ""), parsed > 0 else {
+      guard let parsed = apps.desktopID else {
         throw Failure("缺少桌面入口")
       }
       app = parsed
@@ -352,7 +376,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
     let profile = negotiated.color.rawValue
     let args =
       "?appid=\(app)&mode=\(w)x\(h)x\(fps)&additionalStates=1&sops=0&rikey=\(hex)&rikeyid=\(kid)&localAudioPlayMode=1&surroundAudioInfo=196610&remoteControllersBitmap=0&gcmap=0&gcpersist=0&corever=1"
-    let result = try await request(action + args + (profile == 1 ? "&hdrMode=1" : ""))
+    let result = try await request(action + args + (profile == 1 ? "&hdrMode=1" : "")).fields
     guard let url = URL(string: result["sessionUrl0"] ?? ""), let scheme = url.scheme,
       ["rtsp", "rtspenc"].contains(scheme), url.port == Int(offer.port) + 21
     else { throw Failure("串流协商地址无效") }

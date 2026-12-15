@@ -831,6 +831,35 @@ extension ClientTests {
     print("Moonlight handshake cancellation", start.duration(to: .now))
   }
 
+  func testSunshineDesktopCanAppearAnywhereInLegacyList() throws {
+    let other = "<App><AppTitle>Editor</AppTitle><ID>91</ID></App>"
+    let desktop = "<App><ID>42</ID><IsHdrSupported>1</IsHdrSupported><AppTitle>Desk&#116;op</AppTitle></App>"
+    for body in [desktop + other, other + desktop, other + desktop + other,
+      desktop + "<App><AppTitle>Desktop</AppTitle><ID>55</ID></App>"]
+    {
+      let xml = "<root status_code='200'>" + body + "</root>"
+      XCTAssertEqual(try SunshineResponse.parse(Data(xml.utf8)).desktopID, 42)
+    }
+  }
+
+  func testSunshineKeepsEachAppSeparateFromServerFields() throws {
+    let xml = """
+      <root status_code="200"><meetdeskDesktopAppId>17</meetdeskDesktopAppId>
+      <App><ID>7</ID><meetdeskDesktopAppId>1</meetdeskDesktopAppId></App>
+      <App><AppTitle>Desktop</AppTitle></App>
+      <App><AppTitle>Desktop</AppTitle><ID>-4</ID></App>
+      <App><AppTitle>Desktop</AppTitle><ID>2147483648</ID></App>
+      <App><AppTitle>Desktop Tools</AppTitle><ID>74</ID></App>
+      <sessionUrl0>rtsp://127.0.0.1:44021</sessionUrl0></root>
+      """
+    let response = try SunshineResponse.parse(Data(xml.utf8))
+    XCTAssertNil(response.desktopID)
+    XCTAssertEqual(response.fields, ["meetdeskDesktopAppId": "17", "sessionUrl0": "rtsp://127.0.0.1:44021"])
+    for invalid in ["<root status_code='403'/>", "<root status_code='200'>", "<other status_code='200'/>"] {
+      XCTAssertThrowsError(try SunshineResponse.parse(Data(invalid.utf8)))
+    }
+  }
+
   @MainActor func testMoonlightRelayListeners() async throws {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")
