@@ -112,6 +112,62 @@ final class Integration: XCTestCase {
     try await account.call("POST", "logout")
   }
 
+  @MainActor func testGrantFailureReasonsAndReconnect() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let ca = try? Data(contentsOf: path) else { throw XCTSkip("未启动本地测试环境") }
+    let account = try Account("https://127.0.0.1:43781", ca: ca)
+    do {
+      try await account.pulse()
+      XCTFail("匿名心跳不应成功")
+    } catch {
+      XCTAssertEqual(error.localizedDescription, "账号登录已失效，请重新登录（401）")
+    }
+    try await account.login("fixture", "fixture-test", "iPhone")
+    addTeardownBlock { _ = try? await account.call("POST", "logout") }
+    let list = try JSONDecoder().decode([Device].self, from: await account.call("GET", "devices"))
+    let host = try XCTUnwrap(list.first { $0.name == "Fixture" })
+    let missing = Device(id: String(repeating: "0", count: 64), name: "Removed", platform: "android",
+      arch: "arm64", online: true, sharing: true)
+    let stale = Session(account, missing, .control, false)
+    await stale.run()
+    XCTAssertEqual(stale.failure, "无法访问此设备，请返回设备列表刷新（404）")
+
+    func waitForState(_ session: Session) async throws {
+      for _ in 0..<140 {
+        if session.ready || session.closed { return }
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      throw Failure("等待授权超时")
+    }
+    let group = Session(account, host, .tunnel, false)
+    let running = Task { await group.run(group: true) }
+    defer { group.finish(); running.cancel() }
+    try await waitForState(group)
+    let grant = try XCTUnwrap(group.mappingGrant)
+    let duplicate = Session(account, host, .tunnel, false)
+    let second = Task { await duplicate.run(group: true) }
+    defer { duplicate.finish(); second.cancel() }
+    try await waitForState(duplicate)
+    XCTAssertEqual(duplicate.failure, "请确认两端在线、主机已开启共享，并关闭已有的同类会话后重试（409）")
+    XCTAssertTrue(group.ready)
+    try await account.call("DELETE", "sessions/" + grant.id)
+    for _ in 0..<140 {
+      if group.closed { break }
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertTrue(group.closed)
+    XCTAssertNil(group.mappingGrant)
+    XCTAssertEqual(group.failure, "会话授权已失效，请重新连接（404）")
+
+    let retry = Session(account, host, .tunnel, false)
+    let reconnect = Task { await retry.run(group: true) }
+    defer { retry.finish(); reconnect.cancel() }
+    try await waitForState(retry)
+    XCTAssertNotEqual(try XCTUnwrap(retry.mappingGrant).id, grant.id)
+    XCTAssertNil(retry.failure)
+  }
+
   @MainActor func testSessions() async throws {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")

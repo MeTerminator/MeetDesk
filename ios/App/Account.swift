@@ -154,21 +154,30 @@ final class Account {
     }
     let (data, response) = try await http.data(for: request)
     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-    return try Self.checkedResponse(data, status: code, path: path)
+    return try Self.checkedResponse(data, status: code, method: method, path: path)
   }
-  static func checkedResponse(_ data: Data, status code: Int, path: String) throws -> Data {
-    switch code {
-    case 200..<300:
-      guard data.count <= 1_048_576 else { throw Failure("响应过大") }
-      return data
-    case 401:
-      if path == "login" { throw LoginFailure.invalidCredentials }
-      throw Failure("登录已失效，请重新登录")
-    case 409:
-      if path == "login" { throw Failure("已达到账号设备上限，请移除不用的设备后重试") }
-      throw Failure("设备状态冲突，请检查共享状态及已有会话")
-    default: throw Failure("账号服务返回 \(code)")
+  struct ServiceError: LocalizedError {
+    let errorDescription: String?
+    init(_ code: Int, method: String, path: String) {
+      switch (code, method, path) {
+      case (401, _, _): errorDescription = "账号登录已失效，请重新登录（401）"
+      case (409, "POST", "login"): errorDescription = "已达到账号设备上限，请移除不用的设备后重试"
+      case (404, "POST", "sessions"): errorDescription = "无法访问此设备，请返回设备列表刷新（404）"
+      case (409, "POST", "sessions"):
+        errorDescription = "请确认两端在线、主机已开启共享，并关闭已有的同类会话后重试（409）"
+      case (404, "GET", _) where path.hasPrefix("sessions/")
+        && !path.dropFirst("sessions/".count).isEmpty && !path.dropFirst("sessions/".count).contains("/"):
+        errorDescription = "会话授权已失效，请重新连接（404）"
+      case (409, _, _): errorDescription = "账号服务返回 409，设备或会话状态已改变"
+      default: errorDescription = "账号服务返回 \(code)"
+      }
     }
+  }
+  static func checkedResponse(_ data: Data, status code: Int, method: String, path: String) throws -> Data {
+    if code == 401 && path == "login" { throw LoginFailure.invalidCredentials }
+    guard (200..<300).contains(code) else { throw ServiceError(code, method: method, path: path) }
+    guard data.count <= 1_048_576 else { throw Failure("响应过大") }
+    return data
   }
   func login(_ user: String, _ password: String, _ model: String) async throws {
     let install = try Vault.installationKey()

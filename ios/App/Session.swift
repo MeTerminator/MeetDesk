@@ -602,7 +602,10 @@ private struct DesktopInputWrites {
               try await account.pulse()
               try await account.call("GET", active)
             }
-          } catch { if !Task.isCancelled { finish("会话授权中断 · " + error.localizedDescription) } }
+          } catch {
+            guard !Task.isCancelled else { return }
+            finish(error is Account.ServiceError ? error.localizedDescription : "与授权服务的连接已中断")
+          }
         }
       }
       if group && mode == .tunnel {

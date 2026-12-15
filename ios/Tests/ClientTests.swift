@@ -20,16 +20,26 @@ private extension Video {
 
 final class ClientTests: XCTestCase {
   func testDeviceLimitDoesNotInvalidateSavedPassword() {
-    XCTAssertThrowsError(try Account.checkedResponse(Data(), status: 409, path: "login")) { error in
+    XCTAssertThrowsError(try Account.checkedResponse(Data(), status: 409, method: "POST", path: "login")) { error in
       XCTAssertFalse(error is LoginFailure)
       XCTAssertTrue(error.localizedDescription.contains("账号设备上限"))
     }
-    XCTAssertThrowsError(try Account.checkedResponse(Data(), status: 409, path: "sessions")) { error in
+    XCTAssertThrowsError(try Account.checkedResponse(Data(), status: 409, method: "POST", path: "sessions")) { error in
       XCTAssertTrue(error.localizedDescription.contains("会话"))
     }
-    XCTAssertThrowsError(try Account.checkedResponse(Data(), status: 401, path: "login")) { error in
+    XCTAssertThrowsError(try Account.checkedResponse(Data(), status: 401, method: "POST", path: "login")) { error in
       XCTAssertTrue(error is LoginFailure)
     }
+  }
+
+  func testOnlyLeaseRenewalReportsExpiredAuthorization() {
+    for (method, path) in [("GET", "sessions/abc/direct"), ("DELETE", "sessions/abc"),
+                           ("GET", "devices/abc"), ("GET", "sessions/")] {
+      let error = Account.ServiceError(404, method: method, path: path)
+      XCTAssertEqual(error.localizedDescription, "账号服务返回 404")
+    }
+    XCTAssertEqual(Account.ServiceError(409, method: "DELETE", path: "devices/abc").localizedDescription,
+      "账号服务返回 409，设备或会话状态已改变")
   }
 
   @MainActor func testFraming() async throws {
