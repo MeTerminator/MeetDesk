@@ -574,29 +574,39 @@ struct ShellView: View {
     }
   }
   @ViewBuilder var sessions: some View {
+    let item = target
     ForEach(t.ids, id: \.self) { id in Button(t.sessionLabel(id)) { t.select(id) } }
     if !t.frozen {
-      if t.ids.count < 8 { Button("新建会话") { t.create() } }
+      if t.ids.count < 8 { Button("新建会话") { t.create() }.disabled(!t.canCreate) }
       if running {
         Button("重命名会话") {
-          title = t.title(t.selected)
-          prompt = target
+          guard t.accepts(item.id) else { return }
+          title = item.title
+          prompt = item
           renaming = true
         }
       }
-      if t.canClose(t.selected) {
-        Button("关闭当前会话", role: .destructive) { prompt = target; ending = true }
+      if t.canClose(item.id) {
+        Button("关闭当前会话", role: .destructive) {
+          guard t.canClose(item.id) else { return }
+          prompt = item
+          ending = true
+        }
       }
     }
   }
   @ViewBuilder var tools: some View {
+    let item = target
+    let keyAction: (String) -> Void = { key in
+      if t.accepts(item.id) { t.key(key) }
+    }
     if !t.frozen {
-      Button("Esc") { t.key("Esc") }
-      Button("Tab") { t.key("Tab") }
+      Button("Esc") { keyAction("Esc") }
+      Button("Tab") { keyAction("Tab") }
       Menu("更多按键") {
-        ForEach(TerminalKeys.extra, id: \.self) { key in Button(key) { t.key(key) } }
+        ForEach(TerminalKeys.extra, id: \.self) { key in Button(key) { keyAction(key) } }
         Section {
-          ForEach(TerminalKeys.controls, id: \.self) { key in Button(key) { t.key(key) } }
+          ForEach(TerminalKeys.controls, id: \.self) { key in Button(key) { keyAction(key) } }
         }
       }
     }
@@ -605,8 +615,15 @@ struct ShellView: View {
       searching.toggle(); composer = nil
     }
     if !t.frozen {
-      Button("清屏") { t.script("if(active) active.clear()") }
-      Button("结束进程", role: .destructive) { prompt = target; ending = true }.disabled(!running)
+      Button("清屏") {
+        guard t.accepts(item.id) else { return }
+        t.script("if(active && activeId===\(item.id)) active.clear()")
+      }
+      Button("结束进程", role: .destructive) {
+        guard t.accepts(item.id) else { return }
+        prompt = item
+        ending = true
+      }.disabled(!running)
     }
   }
   func compose() {
@@ -706,16 +723,25 @@ struct ShellView: View {
             Button("Ctrl+C") { sendKey("Ctrl+C") }.frame(width: 52, height: 48).disabled(!running)
           }
           Menu {
+            let item = target
             Menu(sessionName) { sessions }
-            if !t.frozen { Button("输入行", action: compose).disabled(!running) }
-            Button("复制输出", action: copyOutput)
+            if !t.frozen {
+              Button("输入行") {
+                if t.accepts(item.id) { compose() }
+              }.disabled(!running)
+            }
+            Button("复制输出") {
+              if t.selected == item.id { copyOutput() }
+            }
             Menu("更多") { tools }
             if t.frozen {
               if let reconnect { Button(reconnectLabel, action: reconnect) }
               Button("关闭", action: exit)
             } else {
               ForEach(TerminalKeys.arrows, id: \.self) { key in
-                Button(key) { sendKey(key) }.disabled(!running)
+                Button(key) {
+                  if t.accepts(item.id) { sendKey(key) }
+                }.disabled(!running)
               }
               if let hide { Button("桌面", action: hide) }
               Button(disconnectLabel, action: exit)

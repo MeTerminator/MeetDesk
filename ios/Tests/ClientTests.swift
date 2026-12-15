@@ -3613,6 +3613,10 @@ extension ClientTests {
 
   @MainActor func testTerminalIgnoresLateResizeAndClosedTab() throws {
     let t = Terminal()
+    t.select(1)
+    t.create()
+    XCTAssertFalse(t.canClose(1))
+    XCTAssertEqual(t.ids, [1])
     t.resize(1, columns: 0, lines: 1, initial: true)
     XCTAssertEqual(t.cols, 10)
     XCTAssertEqual(t.rows, 2)
@@ -3629,6 +3633,12 @@ extension ClientTests {
     XCTAssertEqual(t.cols, 500)
     XCTAssertEqual(t.rows, 300)
     try t.handle(.with { $0.closed.terminalID = 9 })
+    t.select(9)
+    XCTAssertEqual(t.ids, [1, 5, 8])
+    XCTAssertEqual(t.selected, 1)
+    let status = t.status
+    try t.handle(.with { $0.error.terminalID = 9; $0.error.message = "expired" })
+    XCTAssertEqual(t.status, status)
     t.create()
     XCTAssertEqual(t.selected, 10)
     try t.handle(.with { $0.closed.terminalID = 9 })

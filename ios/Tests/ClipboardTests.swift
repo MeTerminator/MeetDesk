@@ -169,6 +169,53 @@ import os
     try await test(connection, receive)
   }
 
+  func testQueuedInputStaysWithOriginalLiveTerminal() async throws {
+    let s = try makeSession(TestBoard(), mode: .terminal)
+    try await withLoopback(s) { _, receive in
+      let t = s.terminal
+      t.owner = s
+      t.ids = [1, 2]
+      t.active = [1, 2]
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      s.writer = gate
+      t.input("original")
+      t.select(2)
+      t.input("current")
+      gate.cancel()
+      for (id, text) in [(Int32(1), "original"), (Int32(2), "current")] {
+        try await receive(.with {
+          $0.terminalAction.data.terminalID = id
+          $0.terminalAction.data.data = Data(text.utf8)
+        })
+      }
+    }
+  }
+
+  func testQueuedTerminalActionsExpireWithProcess() async throws {
+    let s = try makeSession(TestBoard(), mode: .terminal)
+    try await withLoopback(s) { _, receive in
+      let t = s.terminal
+      t.owner = s
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      t.resize(1, columns: 80, lines: 24, initial: true)
+      try t.handle(.with { $0.opened.terminalID = 1; $0.opened.success = true })
+      t.input("expired")
+      t.resize(1, columns: 90, lines: 25, initial: false)
+      t.endProcess(1)
+      try t.handle(.with { $0.closed.terminalID = 1 })
+      XCTAssertTrue(t.ids.isEmpty)
+      t.create()
+      gate.cancel()
+      try await receive(.with {
+        $0.terminalAction.open.terminalID = 2
+        $0.terminalAction.open.cols = 90
+        $0.terminalAction.open.rows = 25
+      })
+    }
+  }
+
   func testAndroidClipboardOptOutWhileInputIsPaused() async throws {
     let board = TestBoard()
     let s = try makeSession(board)

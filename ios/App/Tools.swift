@@ -44,11 +44,16 @@ enum TerminalKeys {
   var selected: Int32 = 1
   var ids: [Int32] = [1]
   private var nextID: Int32 = 2
+  var canCreate: Bool {
+    // The first open reports existing processes and reserves their IDs.
+    !frozen && !pendingReconnect && ids.count < 8 && (ids.isEmpty || !active.isEmpty)
+  }
   func create() {
-    guard !frozen, ids.count < 8 else { return }
+    guard canCreate else { return }
     if nextID == .max { nextID = 1 }
     while ids.contains(nextID) { nextID += 1 }
-    select(nextID)
+    ids.append(nextID)
+    show(nextID)
   }
   func key(_ name: String) {
     if let suffix = TerminalKeys.cursors[name] {
@@ -167,16 +172,29 @@ enum TerminalKeys {
       in: .page, completionHandler: nil)
   }
   func script(_ js: String) { web?.evaluateJavaScript(js) }
+  func canSend(_ action: Hbb_TerminalAction) -> Bool {
+    guard !frozen else { return false }
+    // Selection can change while a valid command waits for the writer.
+    switch action.union {
+    case .open(let o): return opening.contains(o.terminalID)
+    case .data(let d): return active.contains(d.terminalID)
+    case .resize(let r): return ids.contains(r.terminalID)
+    case .close(let c): return ids.contains(c.terminalID)
+    case nil: return false
+    }
+  }
   func action(_ a: Hbb_TerminalAction) {
     guard !frozen else { return }
     owner?.post(.with { $0.terminalAction = a })
   }
   func select(_ id: Int32) {
-    guard id > 0, id < Int32.max, ids.contains(id) || (!frozen && ids.count < 8) else { return }
+    guard ids.contains(id), frozen || active.contains(id) || opening.contains(id) else { return }
+    show(id)
+  }
+  private func show(_ id: Int32) {
     selected = id
     nextID = max(nextID, id + 1)
     openError = nil
-    if !ids.contains(id) { ids.append(id) }
     script("show(\(id))")
     if frozen { return }
     status = state(id)
@@ -229,7 +247,7 @@ enum TerminalKeys {
     rows = max(2, min(lines, 300))
     if initial {
       script("size(\(font))")
-      select(selected)
+      show(selected)
     } else if active.contains(id) || opening.contains(id) {
       action(
         .with {
@@ -305,6 +323,7 @@ enum TerminalKeys {
       remove(c.terminalID)
       status = "会话 \(c.terminalID) 已退出 · \(c.exitCode)"
     case .error(let e):
+      guard e.terminalID == 0 || ids.contains(e.terminalID) else { return }
       status = e.message
       if active.isEmpty { openError = status }
     default: break
