@@ -111,6 +111,7 @@ final class DesktopSession implements AutoCloseable {
     volatile boolean clipboardEnabled;
     private volatile int width, height;
     private MediaCodec decoder;
+    private SunshineStream decoderSource;
     DesktopCursor cursor;
     private boolean embeddedCursor;
     private Surface videoSurface;
@@ -981,7 +982,8 @@ final class DesktopSession implements AutoCloseable {
             }
             for (EncodedVideoFrame frame : frames.getFramesList()) {
                 synchronized (this) {
-                    if (!streaming && softwareDecode && ((video.hasH265S() && decoding.getAbilityH265() == 0)
+                    if (streaming || isClosed() || decoderSource != null) return;
+                    if (softwareDecode && ((video.hasH265S() && decoding.getAbilityH265() == 0)
                             || (video.hasH264S() && decoding.getAbilityH264() == 0)
                             || (video.hasVp8S() && decoding.getAbilityVp8() == 0)
                             || (video.hasVp9S() && decoding.getAbilityVp9() == 0))) {
@@ -992,15 +994,9 @@ final class DesktopSession implements AutoCloseable {
                         }
                         return;
                     }
-                    if (!streaming)
-                        decode(
-                                mime,
-                                frame.getData().asReadOnlyByteBuffer(),
-                                frame.getKey(),
-                                frame.getPts() * 1000,
-                                width,
-                                height,
-                                null);
+                    if (decoder == null && !frame.getKey()) continue;
+                    if (!decode(mime, frame.getData().asReadOnlyByteBuffer(), frame.getKey(),
+                            frame.getPts() * 1000, width, height, null)) return;
                 }
             }
         }
@@ -1050,6 +1046,7 @@ final class DesktopSession implements AutoCloseable {
                                     android.media.MediaCodecInfo.CodecCapabilities
                                             .FEATURE_LowLatency))
                 format.setInteger(MediaFormat.KEY_LOW_LATENCY, 1);
+            decoderSource = source;
             decoder.configure(format, videoSurface, null, 0);
             decoderWidth = w;
             decoderHeight = h;
@@ -1066,14 +1063,22 @@ final class DesktopSession implements AutoCloseable {
             outputThread = new Thread(() -> render(running, source), "meetdesk-video-output");
             outputThread.start();
         }
-        int index;
-        long waitingSince = System.nanoTime();
-        while ((index = decoder.dequeueInputBuffer(10000)) < 0 && !isClosed()) {
-            if (decodeError != null) throw decodeError;
-            if (source != null && System.nanoTime() - waitingSince >= TimeUnit.SECONDS.toNanos(2))
-                throw new IOException("等待解码输入缓冲区超时");
+        MediaCodec active = decoder;
+        int index = DecoderInput.await(this,
+                () -> !isClosed() && decoder == active && (source == null || sunshine == source),
+                () -> {
+                    if (decodeError != null) throw decodeError;
+                    return active.dequeueInputBuffer(1000);
+                },
+                () -> source == null && streamStarting());
+        if (index == DecoderInput.CANCELLED || isClosed()) return false;
+        if (index == DecoderInput.TIMEOUT) {
+            if (source != null) throw new IOException("等待解码输入缓冲区超时");
+            // A missing reference frame invalidates subsequent delta frames.
+            releaseDecoder();
+            transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
+            return false;
         }
-        if (isClosed()) return false;
         ByteBuffer buffer = decoder.getInputBuffer(index);
         int length = payload.remaining();
         if (buffer == null || length > buffer.capacity()) throw new IOException("解码缓冲区不足");
@@ -1182,6 +1187,12 @@ final class DesktopSession implements AutoCloseable {
         SunshineStream old = sunshine;
         sunshine = null;
         if (old != null) old.close();
+        // A first IDR can be waiting for input before streaming becomes true.
+        if (!streaming && decoderSource != null) {
+            releaseDecoder();
+            // The fallback decoder was discarded before the active notification.
+            transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
+        }
         if (streaming) {
             streaming = false;
             ui.fps(surfaceFps());
@@ -1470,7 +1481,8 @@ final class DesktopSession implements AutoCloseable {
         return mime.isEmpty() ? "" : mime.substring("video/".length());
     }
 
-    private void releaseDecoder() {
+    private synchronized void releaseDecoder() {
+        decoderSource = null;
         stopOutput = true;
         boolean interrupted = false;
         while (outputThread != null && outputThread.isAlive()) {
