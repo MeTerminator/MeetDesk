@@ -385,6 +385,45 @@ extension ClientTests {
     XCTAssertTrue(sent == [3] || sent == [4])
   }
 
+  @MainActor func testSilentLANCandidatesShareOneDeadlineBeforeRelay() async throws {
+    let params = NWParameters.tcp
+    params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: params)
+    let ready = expectation(description: "listener ready")
+    let disconnected = expectation(description: "all candidates closed without client data")
+    disconnected.expectedFulfillmentCount = 4
+    let peers = OSAllocatedUnfairLock<[NWConnection]>(initialState: [])
+    let parent = Wire()
+    defer {
+      parent.close()
+      listener.cancel()
+      peers.withLock { $0.forEach { $0.cancel() } }
+    }
+    listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+    listener.newConnectionHandler = { connection in
+      peers.withLock { $0.append(connection) }
+      connection.start(queue: .main)
+      connection.receive(minimumIncompleteLength: 1, maximumLength: 1024) { bytes, _, _, _ in
+        XCTAssertTrue(bytes?.isEmpty ?? true)
+        disconnected.fulfill()
+      }
+    }
+    listener.start(queue: .main)
+    await fulfillment(of: [ready], timeout: 2)
+    let port = try XCTUnwrap(listener.port).rawValue
+    let start = ContinuousClock.now
+    let winner = await parent.direct(["a", "b", "c", "d"], target: "target",
+      key: Data(repeating: 1, count: 32)) { wire, _ in
+        try wire.connect("127.0.0.1", port, .shared, seconds: 12)
+      }
+    let elapsed = start.duration(to: .now)
+    print("Silent LAN fallback", elapsed)
+    XCTAssertNil(winner)
+    XCTAssertGreaterThanOrEqual(elapsed, .seconds(4.9))
+    XCTAssertLessThan(elapsed, .seconds(7))
+    await fulfillment(of: [disconnected], timeout: 2)
+  }
+
   @MainActor func testDirectStopsAfterCancellationOrFourFailures() async throws {
     for cancel in [true, false] {
       let parent = Wire()

@@ -323,6 +323,25 @@ public class InteroperabilityTest {
         }
     }
 
+    @Test public void silentLanCandidatesShareOneDeadlineBeforeRelay() throws Exception {
+        try (ServerSocket listener = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
+                LanDial dial = new LanDial(4, null)) {
+            String endpoint = "127.0.0.1:" + listener.getLocalPort();
+            listener.setSoTimeout(3000);
+            long start = System.nanoTime();
+            assertNull(dial.connect(java.util.Collections.nCopies(4, endpoint), "peer", new byte[32]));
+            long elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - start);
+            System.out.println("Silent LAN fallback " + elapsed + " ms");
+            assertTrue(elapsed >= 4900 && elapsed < 7000);
+            for (int i = 0; i < 4; ++i) {
+                try (Socket peer = listener.accept()) {
+                    peer.setSoTimeout(2000);
+                    assertEquals(-1, peer.getInputStream().read());
+                }
+            }
+        }
+    }
+
     @Test public void cancelledDialReleasesSilentSocket() throws Exception {
         try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
                 LanDial dial = new LanDial(1, null)) {

@@ -299,6 +299,7 @@ struct LANSubnet {
     return peer
   }
   private enum DialEvent {
+    case expired
     case advance(Int)
     case identity(Wire, Hbb_IdPk?)
   }
@@ -321,6 +322,11 @@ struct LANSubnet {
         var next = 0
         var pending = 0
         var advance = true
+        // All candidates share the identity deadline. Keep the login timeout on the winner.
+        group.addTask {
+          try? await Task.sleep(for: .seconds(5))
+          return .expired
+        }
         while !Task.isCancelled && stopReason == nil {
           if advance && next < min(endpoints.count, 4) {
             let wire = Wire()
@@ -346,6 +352,7 @@ struct LANSubnet {
           guard pending > 0, let event = await group.next(), !Task.isCancelled,
             stopReason == nil else { break }
           switch event {
+          case .expired: return nil
           case .advance(let index):
             advance = index == next
           case .identity(let wire, let peer):

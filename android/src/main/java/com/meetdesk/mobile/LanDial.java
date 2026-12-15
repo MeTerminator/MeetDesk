@@ -33,7 +33,8 @@ final class LanDial implements Closeable {
         Wire winner = null;
         try {
             int next = 0, pending = 0;
-            while (!closed) {
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+            while (!closed && deadline - System.nanoTime() > 0) {
                 if (next < candidates.length) {
                     Wire wire = candidates[next];
                     String endpoint = addresses.get(next++);
@@ -49,8 +50,11 @@ final class LanDial implements Closeable {
                     pending++;
                 }
                 if (pending == 0) break;
-                Future<Verified> result = next < candidates.length
-                        ? results.poll(120, TimeUnit.MILLISECONDS) : results.take();
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) break;
+                long wait = next < candidates.length
+                        ? Math.min(remaining, TimeUnit.MILLISECONDS.toNanos(120)) : remaining;
+                Future<Verified> result = results.poll(wait, TimeUnit.NANOSECONDS);
                 if (result == null) continue;
                 pending--;
                 try {
