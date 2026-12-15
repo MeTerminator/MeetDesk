@@ -2616,19 +2616,25 @@ private struct FileRecordPage<Content: View>: View {
   let title: String
   var compact = false
   @ViewBuilder var content: () -> Content
+  @Environment(\.verticalSizeClass) private var vertical
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      if !compact {
-        HStack {
-          Back()
-          Text("文件传输").font(.system(size: 22, weight: .bold))
-          Spacer()
-          Text(files.owner?.device.name ?? "").font(.system(size: 15))
+    HStack(alignment: .top, spacing: 8) {
+      if compact { Back() }
+      VStack(alignment: .leading, spacing: 6) {
+        if !compact {
+          HStack {
+            Back()
+            Text(vertical == .compact ? title : "文件传输").font(.system(size: 22, weight: .bold))
+            Spacer()
+            Text(files.owner?.device.name ?? "").font(.system(size: 15)).lineLimit(1)
+          }
+          if vertical != .compact {
+            if let route = files.owner?.route, !route.isEmpty { Text(route).font(.system(size: 14)) }
+            Text(title).font(.system(size: 20)).padding(.top, 8).padding(.bottom, 12)
+          }
         }
-        if let route = files.owner?.route, !route.isEmpty { Text(route).font(.system(size: 14)) }
-        Text(title).font(.system(size: 20)).padding(.top, 8).padding(.bottom, 12)
-      }
-      content()
+        content()
+      }.frame(maxWidth: .infinity, alignment: .leading)
     }.padding(.horizontal, 16).padding(.vertical, 10).pageStyle()
   }
 }
@@ -2651,7 +2657,9 @@ struct DownloadReview: View {
   }
   @FocusState private var filtering: Bool
   @Environment(\.verticalSizeClass) private var vertical
-  private var compact: Bool { vertical == .compact && filtering }
+  // A hardware keyboard keeps the filter focused without covering the actions.
+  @State private var shortViewport = false
+  private var compact: Bool { vertical == .compact && shortViewport && filtering }
   @State var localName = ""
   @State private var choosing = false
   @State private var error = ""
@@ -2665,19 +2673,27 @@ struct DownloadReview: View {
           .lineLimit(1).truncationMode(.middle)
       }
       if let single {
-        Text(single.name + " · " + fileAmount(single.size)).lineLimit(2)
-        TextField("文件名", text: $localName).mdField().autocorrectionDisabled()
-          .textInputAutocapitalization(.never)
-        if let problem = Files.nameError(localName, windows: false) {
-          Text(problem).foregroundStyle(.red)
+        if !compact { Text(single.name + " · " + fileAmount(single.size)).lineLimit(2) }
+        let layout = compact ? AnyLayout(HStackLayout(spacing: 12)) : AnyLayout(VStackLayout(spacing: 6))
+        layout {
+          VStack(alignment: .leading, spacing: 2) {
+            TextField("文件名", text: $localName).mdField().autocorrectionDisabled()
+              .textInputAutocapitalization(.never).focused($filtering).submitLabel(.done)
+              .onSubmit { filtering = false }
+            if let problem = Files.nameError(localName, windows: false) {
+              Text(problem).font(.footnote).foregroundStyle(.red)
+            }
+          }
+          if !compact { Spacer() }
+          Button {
+            filtering = false
+            choosing = true
+          } label: {
+            Text("选择保存目录").mdButton(true)
+          }
+          .frame(width: compact ? 152 : nil)
+          .disabled(Files.nameError(localName, windows: false) != nil)
         }
-        Spacer()
-        Button {
-          choosing = true
-        } label: {
-          Text("选择保存目录").mdButton(true)
-        }
-        .disabled(Files.nameError(localName, windows: false) != nil)
       } else {
         choices
       }
@@ -2692,6 +2708,7 @@ struct DownloadReview: View {
         if let message = Files.pickerError(error, folder: true) { self.error = message }
       }
     }
+    .onGeometryChange(for: Bool.self) { $0.size.height < 290 } action: { shortViewport = $0 }
     .interactiveDismissDisabled(choosing)
     .onAppear { if single == nil { files.activeReview = review } }
   }
@@ -2871,6 +2888,7 @@ struct HistoryView: View {
   @State private var query: String
   typealias ScrollTracker = HistoryTracker
   @State private var tracker: ScrollTracker
+  @State private var shortViewport = false
   @FocusState private var filtering: Bool
   @Environment(\.verticalSizeClass) private var vertical
   @Environment(\.dismiss) private var dismiss
@@ -2936,7 +2954,7 @@ struct HistoryView: View {
   var body: some View {
     let all = files.history.filter { upload == nil || $0.upload == upload }
     let matches = all.filter { $0.matches(query) }
-    let compact = filtering && vertical == .compact
+    let compact = filtering && shortViewport && vertical == .compact
     let title = upload.map { $0 ? "已发送" : "已接收" } ?? "传输记录"
     return FileRecordPage(files: files, title: title, compact: compact) {
       GeometryReader { geo in
@@ -2975,6 +2993,7 @@ struct HistoryView: View {
       }
       .quickLookPreview($preview)
     }
+    .onGeometryChange(for: Bool.self) { $0.size.height < 220 } action: { shortViewport = $0 }
     .onAppear {
       tracker.position.upload = upload
       tracker.position.fromQueue = fromQueue

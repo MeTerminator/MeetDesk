@@ -301,8 +301,24 @@ final class Navigation: XCTestCase {
       XCTAssertTrue(names.element(boundBy: 0).isSelected && names.element(boundBy: 1).isSelected)
       snap("distinct-names")
       let filter = app.textFields["按文件名筛选"]
+      XCUIDevice.shared.orientation = .landscapeLeft
+      let landscapePicker = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+        app.frame.width > app.frame.height && filter.isHittable && app.buttons["下载到手机"].isHittable
+      }, object: filter)
+      XCTAssertEqual(XCTWaiter.wait(for: [landscapePicker], timeout: 5), .completed)
       filter.tap()
-      filter.typeText("txt\n")
+      filter.typeText("txt")
+      XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+      XCTAssertTrue(names.element(boundBy: 0).isHittable)
+      XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label == '返回'"))
+        .allElementsBoundByIndex.contains(where: { $0.isHittable }))
+      snap("download-filter-landscape")
+      filter.typeText("\n")
+      XCTAssertTrue(app.buttons["下载到手机"].waitForExistence(timeout: 5))
+      XCTAssertTrue(names.element(boundBy: 0).isSelected && names.element(boundBy: 1).isSelected)
+      snap("download-landscape")
+      XCUIDevice.shared.orientation = .portrait
+      XCTAssertTrue(review.waitForExistence(timeout: 5))
       tap("只看已选")
       func reconnectFiles() {
         XCUIDevice.shared.press(.home)

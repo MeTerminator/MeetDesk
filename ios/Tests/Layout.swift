@@ -348,7 +348,7 @@ final class Layout: XCTestCase {
     defer { window.isHidden = true }
     func capture<V: View>(
       _ name: String, _ content: V, focusSearch: Bool = false,
-      afterMount: (() async throws -> Void)? = nil
+      wideField: Bool = false, afterMount: (() async throws -> Void)? = nil
     ) async throws {
       let controller = UIHostingController(rootView: content.preferredColorScheme(.light))
       window.rootViewController = controller
@@ -370,7 +370,8 @@ final class Layout: XCTestCase {
         XCTAssertTrue(field.becomeFirstResponder())
         try await Task.sleep(for: .milliseconds(450))
         XCTAssertTrue(field.isFirstResponder)
-        XCTAssertTrue(field.bounds.width < 240)
+        if wideField { XCTAssertGreaterThan(field.bounds.width, 360) }
+        else { XCTAssertLessThan(field.bounds.width, 240) }
       }
       let frame = window.bounds
       XCTAssertGreaterThan(frame.width, 300)
@@ -649,6 +650,28 @@ final class Layout: XCTestCase {
     try await capture(
       "file-select-compact",
       DownloadReview(files: transfers, query: "txt", started: {})
+        .environment(\.verticalSizeClass, .compact)
+        .frame(width: 720, height: 160).scaleEffect(0.5)
+        .frame(width: 360, height: 80).frame(maxHeight: .infinity, alignment: .top),
+      focusSearch: true)
+    try await capture(
+      "file-select-hardware",
+      DownloadReview(files: transfers, query: "txt", started: {})
+        .environment(\.verticalSizeClass, .compact)
+        .frame(width: 720, height: 340).scaleEffect(0.5)
+        .frame(width: 360, height: 170).frame(maxHeight: .infinity, alignment: .top),
+      focusSearch: true, wideField: true)
+    try await capture(
+      "file-save-compact",
+      DownloadReview(files: transfers, single: transfers.directory.entries[0],
+        localName: "test.txt", started: {})
+        .environment(\.verticalSizeClass, .compact)
+        .frame(width: 720, height: 140).scaleEffect(0.5)
+        .frame(width: 360, height: 70).frame(maxHeight: .infinity, alignment: .top),
+      focusSearch: true, wideField: true)
+    try await capture(
+      "history-compact",
+      HistoryView(files: transfers, upload: true)
         .environment(\.verticalSizeClass, .compact)
         .frame(width: 720, height: 160).scaleEffect(0.5)
         .frame(width: 360, height: 80).frame(maxHeight: .infinity, alignment: .top),
