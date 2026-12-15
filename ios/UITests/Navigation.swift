@@ -263,6 +263,37 @@ final class Navigation: XCTestCase {
         XCTAssertTrue(quality.isHittable)
         XCTAssertTrue(quality.isSelected)
         quality.tap()
+        func bitrateMenu() {
+          XCTAssertTrue(pointer.waitForExistence(timeout: 5))
+          tap("操作")
+          tap("会话设置")
+          display.tap()
+          tap("自定义码率")
+        }
+        bitrateMenu()
+        tap("高清 · 8 Mbps")
+        bitrateMenu()
+        tap("输入自定义码率")
+        let rate = app.textFields.firstMatch
+        let apply = app.buttons["应用"]
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        XCTAssertEqual(rate.value as? String, "8")
+        rate.typeText("12")
+        snap("rate-wide")
+        XCTAssertEqual(rate.value as? String, "12")
+        let estimate = app.staticTexts["预计视频流量 · 约 5.40 GB/小时"]
+        XCTAssertTrue(estimate.waitForExistence(timeout: 4))
+        XCTAssertTrue(rate.isHittable && apply.isHittable && estimate.isHittable)
+        XCTAssertLessThanOrEqual(rate.frame.maxX, estimate.frame.minX)
+        rate.typeText("00")
+        XCTAssertFalse(apply.isEnabled)
+        XCTAssertTrue(app.staticTexts["请输入 0.5 至 500 Mbps，最多三位小数"].isHittable)
+        rate.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 2))
+        XCTAssertTrue(apply.isEnabled)
+        apply.tap()
+        bitrateMenu()
+        XCTAssertTrue(app.buttons["输入自定义码率 · 12 Mbps"].isSelected)
+        tap("自动 · 跟随画质与分辨率")
         XCTAssertTrue(pointer.waitForExistence(timeout: 5))
         XCUIDevice.shared.orientation = .portrait
         let tall = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in

@@ -1221,6 +1221,41 @@ final class Layout: XCTestCase {
     XCTAssertEqual(child.tunnel.bound, 0)
   }
 
+  @MainActor func testRateDraftSurvivesCompactLayout() async throws {
+    let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+    let window = UIWindow(windowScene: scene)
+    let session = Session(try Account("https://localhost", ca: nil),
+      Device(id: "rate", name: "Test", platform: "windows", arch: "x64", online: true, sharing: true),
+      .control, false)
+    defer { window.isHidden = true; session.finish() }
+    func editor(_ wide: Bool) -> some View {
+      DesktopOptions(s: session, root: "输入自定义码率", toggleRelay: {}, close: {}, rate: "14")
+        .frame(width: wide ? 640 : 360, height: wide ? 140 : 360)
+    }
+    func find(_ view: UIView) -> UITextField? {
+      if let field = view as? UITextField, field.accessibilityIdentifier == "desktop.bitrate" { return field }
+      return view.subviews.lazy.compactMap { find($0) }.first
+    }
+    let controller = UIHostingController(rootView: editor(false))
+    window.rootViewController = controller
+    window.makeKeyAndVisible()
+    try await Task.sleep(for: .milliseconds(450))
+    let field = try XCTUnwrap(find(window))
+    XCTAssertTrue(field.isFirstResponder)
+    XCTAssertEqual(field.keyboardType, .decimalPad)
+    XCTAssertEqual(field.text(in: try XCTUnwrap(field.selectedTextRange)), "14")
+    field.insertText("0.5")
+    for wide in [true, false] {
+      controller.rootView = editor(wide)
+      try await Task.sleep(for: .milliseconds(250))
+      XCTAssertTrue(find(window) === field)
+      XCTAssertTrue(field.isFirstResponder)
+      XCTAssertTrue(try XCTUnwrap(field.selectedTextRange).isEmpty)
+      XCTAssertEqual(field.text, "0.5")
+    }
+    XCTAssertEqual(session.customKbps, 0)
+  }
+
   @MainActor func testDesktopChoiceScrollsToCurrentResolutionAndQuality() async throws {
     let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
     let window = UIWindow(windowScene: scene)

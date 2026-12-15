@@ -527,7 +527,6 @@ struct DesktopOptions: View {
   @State private var unlockSaved = false
   @State var notice = ""
   @State var rate = ""
-  @FocusState private var enteringRate: Bool
   var rateTitle: String { s.streaming ? "目标视频码率" : "参考视频码率" }
   var selectedRate: Int32 { s.streaming ? s.videoPlan.target : s.budget }
   var currentRate: String { selectedRate > 0 ? VideoRate.format(selectedRate) : "自动" }
@@ -567,7 +566,6 @@ struct DesktopOptions: View {
   }
   func back() {
     if page == "输入自定义码率" {
-      enteringRate = false
       selected = root == "自定义码率" ? "" : "自定义码率"
     } else if selected.isEmpty {
       (returnToPanel ?? close)()
@@ -588,7 +586,7 @@ struct DesktopOptions: View {
     s.setVideoRate(value)
     close()
   }
-  @ViewBuilder var contents: some View {
+  @ViewBuilder func contents(wideRate: Bool) -> some View {
     switch page {
     case "显示":
       ForEach(displays, id: \.self) { item in
@@ -644,14 +642,18 @@ struct DesktopOptions: View {
         selected = "输入自定义码率"
       }
     case "输入自定义码率":
-      TextField("0.5–500 Mbps", text: $rate).keyboardType(.decimalPad).mdField()
-        .focused($enteringRate).submitLabel(.done)
-        .onSubmit { if let value = VideoRate.parse(rate) { applyBudget(value) } }
-        .onAppear { enteringRate = true }
-      if let value = VideoRate.parse(rate) {
-        Text("预计视频流量 · " + VideoRate.usage(value)).font(.system(size: 14))
-      } else {
-        Text("请输入 0.5 至 500 Mbps，最多三位小数").font(.system(size: 14)).foregroundStyle(.red)
+      let layout = wideRate ? AnyLayout(HStackLayout(spacing: 12))
+        : AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
+      layout {
+        SelectedTextField(text: rate, prompt: "0.5–500 Mbps", identifier: "desktop.bitrate",
+          keyboard: .decimalPad, selection: NSRange(location: 0, length: rate.utf16.count),
+          change: { rate = $0 }, submit: { if let value = VideoRate.parse($0) { applyBudget(value) } })
+          .mdField().frame(width: wideRate ? 126 : nil)
+        if let value = VideoRate.parse(rate) {
+          Text("预计视频流量 · " + VideoRate.usage(value)).font(.system(size: 14))
+        } else {
+          Text("请输入 0.5 至 500 Mbps，最多三位小数").font(.system(size: 14)).foregroundStyle(.red)
+        }
       }
     case "网络状态":
       VideoReadout(session: s, detailed: true).font(.system(size: 16))
@@ -867,14 +869,16 @@ struct DesktopOptions: View {
       let picker = page == "启动 Windows 应用" && s.menu.state == .loaded
       let compactPicker = picker && geo.size.height < 300
       let wide = !picker && geo.size.width > geo.size.height
-      let width =
+      let wideRate = page == "输入自定义码率" && wide && geo.size.width >= 420
+      let compactHeader = compactPicker || (wideRate && geo.size.height < 240)
+      let width = wideRate ? min(520, geo.size.width) :
         wide ? min(geo.size.width * 0.5, max(300, min(420, geo.size.width * 0.36))) : geo.size.width
       ZStack(alignment: picker || page == "麦克风" ? .center : wide ? .trailing : .bottom) {
         Color.black.opacity(page == "网络状态" ? 0.001 : 0.54).ignoresSafeArea().onTapGesture {
           back()
         }
         VStack(alignment: .leading, spacing: 0) {
-          if compactPicker {
+          if compactHeader {
             HStack {
               Text(pageTitle).font(.headline)
               footer
@@ -890,7 +894,7 @@ struct DesktopOptions: View {
             ScrollViewReader { reader in
               ScrollView {
                 VStack(alignment: .leading, spacing: page == "外设" ? 4 : 0) {
-                  contents
+                  contents(wideRate: wideRate)
                   if !notice.isEmpty { Text(notice).font(.footnote) }
                 }.frame(maxWidth: .infinity, alignment: .leading)
               }.frame(maxHeight: .infinity)
@@ -903,8 +907,8 @@ struct DesktopOptions: View {
                 }
             }.id(page)
           }
-          if !compactPicker { footer }
-        }.padding(.horizontal, 22).tile(4).padding(compactPicker ? 4 : 16)
+          if !compactHeader { footer }
+        }.padding(.horizontal, 22).tile(4).padding(compactHeader ? 4 : 16)
           .frame(
             width: page == "麦克风" ? min(geo.size.width, 392) : width,
             height: page == "麦克风"

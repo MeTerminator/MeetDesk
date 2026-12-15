@@ -834,14 +834,18 @@ struct ShellView: View {
   }
 }
 // Keep the native editor mounted while validation and keyboard geometry change.
-private struct RemoteNameField: UIViewRepresentable {
-  let name: String
+// Select once on presentation, without reselecting a draft on keyboard resize or rotation.
+struct SelectedTextField: UIViewRepresentable {
+  let text: String
+  let prompt: String
+  let identifier: String
+  var keyboard: UIKeyboardType = .default
   let selection: NSRange?
   let change: (String) -> Void
   let submit: (String) -> Void
 
   final class Field: UITextField, UITextFieldDelegate {
-    var editor: RemoteNameField?
+    var editor: SelectedTextField?
     private var initialized = false
     override func didMoveToWindow() {
       super.didMoveToWindow()
@@ -865,10 +869,11 @@ private struct RemoteNameField: UIViewRepresentable {
   func makeUIView(context: Context) -> Field {
     let field = Field()
     field.delegate = field
-    field.text = name
-    field.placeholder = "名称"
-    field.accessibilityLabel = "名称"
-    field.accessibilityIdentifier = "files.name"
+    field.text = text
+    field.placeholder = prompt
+    field.accessibilityLabel = prompt
+    field.accessibilityIdentifier = identifier
+    field.keyboardType = keyboard
     field.autocorrectionType = .no
     field.autocapitalizationType = .none
     field.smartQuotesType = .no
@@ -1482,8 +1487,8 @@ struct Browser: View {
         VStack(alignment: .leading, spacing: 4) {
           if !compact { Text(title).font(.headline).accessibilityAddTraits(.isHeader) }
           layout {
-            RemoteNameField(name: name, selection: entry?.renameSelection, change: { name = $0 },
-              submit: submitName)
+            SelectedTextField(text: name, prompt: "名称", identifier: "files.name",
+              selection: entry?.renameSelection, change: { name = $0 }, submit: submitName)
               .frame(height: 44).overlay(alignment: .bottom) { Color.accentMD.frame(height: 1) }
             HStack(spacing: 8) {
               if !compact { Spacer() }
