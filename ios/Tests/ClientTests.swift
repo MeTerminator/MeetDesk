@@ -546,6 +546,59 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testCancelledMoonlightHandshakeReleasesWorker() async throws {
+    // A second handshake must not inherit the first one's interrupt.
+    for _ in 0..<2 { try await cancelPendingHandshake() }
+  }
+
+  @MainActor private func cancelPendingHandshake() async throws {
+    let params = NWParameters.tcp
+    params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
+    let listener = try NWListener(using: params)
+    let ready = expectation(description: "RTSP listener ready")
+    let received = expectation(description: "RTSP OPTIONS received")
+    let released = expectation(description: "next Moonlight start can run")
+    let finished = OSAllocatedUnfairLock(initialState: false)
+    let peer = OSAllocatedUnfairLock<NWConnection?>(initialState: nil)
+    defer {
+      peer.withLock { $0 }?.cancel()
+      listener.cancel()
+    }
+    listener.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+    listener.newConnectionHandler = { connection in
+      connection.start(queue: .main)
+      connection.receive(minimumIncompleteLength: 7, maximumLength: 4096) { data, _, _, _ in
+        guard let data, data.starts(with: "OPTIONS".utf8) else { connection.cancel(); return }
+        peer.withLock { $0 = connection }
+        received.fulfill()
+      }
+    }
+    listener.start(queue: .main)
+    await fulfillment(of: [ready], timeout: 3)
+    let url = "rtsp://127.0.0.1:\(try XCTUnwrap(listener.port).rawValue)"
+    Moonlight.worker.async {
+      let bytes = [UInt8](repeating: 0, count: 16)
+      let code = mdStart(
+        "7.1.431.-1", "", url, 1, 1280, 720, 60, 5000, 0, bytes, bytes,
+        { _, _, _, _, _, _, _, _, _ in 1 }, { _, _, _ in }, { _ in })
+      mdStop(code == 0 ? 1 : 0, 1)
+      XCTAssertNotEqual(code, 0)
+    }
+    Moonlight.worker.async {
+      finished.withLock { $0 = true }
+      released.fulfill()
+    }
+    await fulfillment(of: [received], timeout: 3)
+    // Several poll intervals without data must not trigger a premature timeout.
+    try await Task.sleep(for: .milliseconds(175))
+    XCTAssertFalse(finished.withLock { $0 })
+    // Keep the socket open. A delayed FIN must not hold up the next session.
+    let start = ContinuousClock.now
+    mdInterrupt()
+    await fulfillment(of: [released], timeout: 0.5)
+    print("Moonlight handshake cancellation", start.duration(to: .now))
+  }
+
   @MainActor func testMoonlightRelayListeners() async throws {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")

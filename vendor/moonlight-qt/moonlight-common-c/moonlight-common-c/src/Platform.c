@@ -114,6 +114,31 @@ void PltSleepMs(int ms) {
 #endif
 }
 
+// Startup runs on the caller's thread, not a PLT_THREAD. Check the connection
+// interrupt even when the relay has not delivered a FIN. NULL is a retry delay.
+int waitForConnectionActivity(struct pollfd* socketEvent, int timeoutMs) {
+    uint64_t start = PltGetMillis();
+    while (!ConnectionInterrupted) {
+        uint64_t elapsed = PltGetMillis() - start;
+        if (elapsed >= (uint64_t)timeoutMs) {
+            return 0;
+        }
+        int remaining = timeoutMs - (int)elapsed;
+        int slice = remaining < INTERRUPT_PERIOD_MS ? remaining : INTERRUPT_PERIOD_MS;
+        if (socketEvent != NULL) {
+            int result = pollSockets(socketEvent, 1, slice);
+            if (result != 0) {
+                return result;
+            }
+        }
+        else {
+            PltSleepMs(slice);
+        }
+    }
+    SetLastSocketError(EINTR);
+    return -1;
+}
+
 void PltSleepMsInterruptible(PLT_THREAD* thread, int ms) {
     while (ms > 0 && !PltIsThreadInterrupted(thread)) {
         int msToSleep = ms < INTERRUPT_PERIOD_MS ? ms : INTERRUPT_PERIOD_MS;

@@ -409,7 +409,10 @@ static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response
             *error = LastSocketError();
             if (*error == ECONNREFUSED) {
                 // Try again after 500 ms on ECONNREFUSED
-                PltSleepMs(RTSP_RETRY_DELAY_MS);
+                if (waitForConnectionActivity(NULL, RTSP_RETRY_DELAY_MS) < 0) {
+                    *error = EINTR;
+                    return false;
+                }
             }
             else {
                 // Fail if we get some other error
@@ -466,7 +469,7 @@ static bool transactRtspMessageTcp(PRTSP_MESSAGE request, PRTSP_MESSAGE response
 
         pfd.fd = sock;
         pfd.events = POLLIN;
-        err = pollSockets(&pfd, 1, RTSP_RECEIVE_TIMEOUT_SEC * 1000);
+        err = waitForConnectionActivity(&pfd, RTSP_RECEIVE_TIMEOUT_SEC * 1000);
         if (err == 0) {
             *error = ETIMEDOUT;
             Limelog("RTSP request timed out\n");
