@@ -46,6 +46,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
 
 @MainActor final class Moonlight {
   static let worker = DispatchQueue(label: "com.meetdesk.moonlight")
+  let relayID = UUID()
   let offer: Hbb_MeetdeskStreamOffer
   let http: URLSession
   weak var owner: Session?
@@ -89,7 +90,11 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
     monitor?.cancel()
     http.invalidateAndCancel()
     for server in listeners { server.cancel() }
-    for socket in sockets.values { socket.cancel() }
+    // The host relay survives a warm switch. Release its TCP slots as well.
+    for (id, socket) in sockets {
+      if id > 0 { send(3, id, 0) }
+      socket.cancel()
+    }
     sockets.removeAll()
     tcpState.removeAll()
     listeners.removeAll()
@@ -239,7 +244,9 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
     append(Int32(id))
     append(Int16(offset))
     packet.append(data)
-    owner?.post(.with { $0.misc.meetdeskMoonlightRelay = packet })
+    // FIN and RESET refer to unique TCP channel IDs and must survive teardown.
+    let closing = kind == 2 || kind == 3
+    owner?.post(.with { $0.misc.meetdeskMoonlightRelay = packet }, relayID: closing ? nil : relayID)
   }
   func receive(_ data: Data) {
     guard !stopped, data.count >= 11 else { return }

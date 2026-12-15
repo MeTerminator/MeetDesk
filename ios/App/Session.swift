@@ -726,7 +726,7 @@ private struct DesktopInputWrites {
     let option = options()
     post(.with { $0.misc.option = option })
   }
-  func post(_ msg: Hbb_Message, voiceRequest: Int64? = nil) {
+  func post(_ msg: Hbb_Message, voiceRequest: Int64? = nil, relayID: UUID? = nil) {
     guard ready, !closed else { return }
     if let deviceCommand {
       guard case .misc(let misc) = msg.union else { return }
@@ -794,6 +794,10 @@ private struct DesktopInputWrites {
     writer = Task {
       await previous?.value
       guard !closed else { return }
+      // A resumed stream can share the old offer ID, but never the same relay.
+      if let relayID {
+        guard let moon, !moon.stopped, moon.relayID == relayID else { return }
+      }
       if let streamUpdate {
         guard queuedStreamUpdate == streamUpdate else { return }
         queuedStreamUpdate = nil

@@ -500,6 +500,51 @@ import os
     }
   }
 
+  func testWarmResumeDropsPreviousRelayWritesWithSameOffer() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let pem = try? String(contentsOf: path, encoding: .utf8) else { throw XCTSkip("未启动本地测试环境") }
+    for mode in [Mode.control, .view] {
+      let s = try makeSession(TestBoard(), mode: mode)
+      try await withLoopback(s) { _, receive in
+        let offer = Hbb_MeetdeskStreamOffer.with {
+          $0.id = 12
+          $0.token = String(repeating: "a", count: 64)
+          $0.certificate = pem
+          $0.port = 42100
+        }
+        let first = try Moonlight(s, offer)
+        s.moon = first
+        s.round = offer.id
+        s.streaming = true
+        first.sockets[1] = NWConnection(host: "127.0.0.1", port: 42121, using: .tcp)
+        first.send(0, 1, 21)
+        try await receive(.with {
+          $0.misc.meetdeskMoonlightRelay = Data([0, 0, 0, 12, 0, 0, 0, 0, 1, 0, 21])
+        })
+        let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+        defer { gate.cancel() }
+        s.writer = gate
+        first.send(1, 1, 0, Data(repeating: 10, count: 16384))
+        first.send(0, 2, -5)
+        first.send(4, 0, 10, Data([22]))
+        s.selectKernel(false)
+        XCTAssertEqual(s.pausedStream?.offer, offer)
+        let resumed = try Moonlight(s, offer)
+        s.moon = resumed
+        resumed.send(4, 0, 10, Data([33]))
+        gate.cancel()
+        try await receive(.with {
+          $0.misc.meetdeskMoonlightRelay = Data([0, 0, 0, 12, 3, 0, 0, 0, 1, 0, 0])
+        })
+        try await receive(.with { $0.misc.meetdeskEmbeddedActive = 0 })
+        try await receive(.with {
+          $0.misc.meetdeskMoonlightRelay = Data([0, 0, 0, 12, 4, 0, 0, 0, 0, 0, 10, 33])
+        })
+      }
+    }
+  }
+
   func testSwitchDropsQueuedSunshineSetupButKeepsActivationOrder() async throws {
     for mode in [Mode.control, .view] {
       let s = try makeSession(TestBoard(), mode: mode)
