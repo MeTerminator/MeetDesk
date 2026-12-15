@@ -10,6 +10,7 @@ struct RemoteInput: UIViewRepresentable {
   let toolbarFocused: Bool
   @Binding var viewport: Viewport
   let picture: CGSize
+  let canvasSize: CGSize
   var toolbar: () -> Void
   var toolbarInput: (Int, Bool, Bool) -> Bool
   var interaction: () -> Void
@@ -28,6 +29,7 @@ struct RemoteInput: UIViewRepresentable {
     v.trackpad = trackpad
     v.viewport = viewport
     v.picture = picture
+    v.canvasSize = canvasSize
     v.changed = { viewport = $0 }
     v.toolbar = toolbar
     v.toolbarInput = toolbarInput
@@ -97,7 +99,14 @@ struct RemoteInput: UIViewRepresentable {
     private weak var trackpadOwner: Surface?
     private var hoverPoint: CGPoint?
     private var main: Surface { small ? s?.surface ?? self : self }
-    var rect: CGRect { picture.width > 0 ? viewport.frame(picture, in: bounds.size) : bounds }
+    var canvasSize: CGSize?
+    var rect: CGRect {
+      guard picture.width > 0 else { return bounds }
+      // The portrait trackpad extends above the canvas into the safe area.
+      // Its bottom edge is still aligned with the rendered picture's container.
+      let size = canvasSize ?? bounds.size
+      return viewport.frame(picture, in: size).offsetBy(dx: 0, dy: bounds.height - size.height)
+    }
     override var canBecomeFirstResponder: Bool { true }
     override func didMoveToWindow() {
       super.didMoveToWindow()

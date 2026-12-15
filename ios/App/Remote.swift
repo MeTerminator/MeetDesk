@@ -1663,15 +1663,15 @@ struct Desktop: View {
   @State var showCancelText = false
   @State var keyboard = false
   @State var keyboardDraft = RemoteTextDraft()
-  @AppStorage("trackpad") var trackpad = false
+  @AppStorage("trackpad") var preferredTrackpad = false
+  var trackpad: Bool { s.pointerMode.map { $0 == .trackpad } ?? preferredTrackpad }
   @State private var pointerHint = ""
-  @State var multi = false
   @AppStorage("hardware") var hardware = false
   @State var extra = false
   @State var restart = false
   @State var child: Session?
   @State var shutdown = false
-  var nativeTouch: Bool { multi && canTouch }
+  var nativeTouch: Bool { s.pointerMode == .tablet && canTouch }
   func shortcut(_ key: Hbb_ControlKey, _ modifiers: [Hbb_ControlKey]) {
     s.post(
       .with {
@@ -1717,6 +1717,7 @@ struct Desktop: View {
           && !guidance && message.isEmpty,
         toolbarFocused: barFocus != nil,
         viewport: Binding(get: { s.viewport }, set: { s.viewport = $0 }), picture: picture,
+        canvasSize: size,
         toolbar: {
           hiddenBar = false
           barFocus = barItems.first
@@ -1896,14 +1897,14 @@ struct Desktop: View {
   }
   func selectPointerMode(trackpad enabled: Bool) {
     guard control else { return }
-    if nativeTouch && !enabled {
+    if s.pointerMode == .tablet && !enabled {
       // Exiting tablet mode from the selector keeps the other settings accessible.
-      multi = false
+      s.pointerMode = .screen
       return
     }
     guard trackpad != enabled else { return }
-    multi = false
-    trackpad = enabled
+    s.pointerMode = enabled ? .trackpad : .screen
+    preferredTrackpad = enabled
     panel = false
     pointerHint = enabled ? "单指移动指针，双指滚动" : "轻点操作，按住拖动，双指缩放"
     UIAccessibility.post(notification: .announcement, argument: pointerHint)
@@ -1934,8 +1935,7 @@ struct Desktop: View {
     case "pointer": selectPointerMode(trackpad: !trackpad)
     case "pad": shortcuts.toggle()
     case "multi":
-      trackpad = false
-      multi.toggle()
+      s.pointerMode = nativeTouch ? .screen : .tablet
     case "auto": autoHide.toggle()
     case "mapping": s.mapping.set(!s.mapping.enabled)
     case "guide":
@@ -2200,10 +2200,7 @@ struct Desktop: View {
         touchTitle,
         isOn: Binding(
           get: { nativeTouch },
-          set: {
-            if $0 { trackpad = false }
-            multi = $0
-          })
+          set: { s.pointerMode = $0 ? .tablet : .screen })
       ).font(.system(size: 13)).frame(minHeight: 48).disabled(!available("multi"))
     }
     if !pins.contains("mouse") {
@@ -2382,9 +2379,11 @@ struct Desktop: View {
     }.overlay { overlayButtons }
       .overlay(alignment: .bottom) {
         if !pointerHint.isEmpty && control && !panel && !s.inPip {
+          let bottomActions = viewport.zoom > 1 || hiddenBar || showCancelText
           Text(pointerHint).font(.subheadline).foregroundStyle(.white)
-            .padding(12).tile(10, .black.opacity(0.8)).padding(.bottom, 16)
+            .padding(12).tile(10, .black.opacity(0.8))
             .allowsHitTesting(false).accessibilityIdentifier("desktop.pointer.hint")
+            .padding(.bottom, bottomActions ? 68 : 16)
             .task(id: pointerHint) {
               do { try await Task.sleep(for: .seconds(2)) } catch { return }
               pointerHint = ""
@@ -2543,12 +2542,6 @@ struct Desktop: View {
       Button("关闭") { message = "" }
     } message: {
       Text(message)
-    }
-    .onChange(of: trackpad) {
-      viewport = Viewport()
-    }
-    .onChange(of: multi) {
-      viewport = Viewport()
     }
     .onReceive(NotificationCenter.default.publisher(for: .GCControllerDidConnect)) { _ in
       s.refreshControllers()

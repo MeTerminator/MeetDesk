@@ -242,6 +242,38 @@ final class Layout: XCTestCase {
       XCTAssertGreaterThan(canvas.last.y, last.y)
       XCTAssertFalse(canvas.buttonHeld)
     }
+
+    // Switching input changes the gesture handler, not the visible region.
+    var zoomed = Viewport()
+    let origin = CGPoint(x: box.midX, y: box.midY)
+    zoomed.move(picture.size, in: box.size, from: origin,
+      to: CGPoint(x: origin.x + 35, y: origin.y), scale: 2.1)
+    XCTAssertNotEqual(zoomed.pan, .zero)
+    session.viewport = zoomed
+    try await Task.sleep(for: .milliseconds(150))
+    let zoomedRect = canvas.convert(canvas.rect, to: window)
+    let center = CGPoint(x: zoomedRect.midX, y: zoomedRect.midY)
+    canvas.button(false, down: true, source: "test")
+    XCTAssertTrue(canvas.buttonHeld)
+    for mode in [Session.PointerMode.tablet, .screen, .trackpad] {
+      session.pointerMode = mode
+      try await Task.sleep(for: .milliseconds(160))
+      XCTAssertFalse(canvas.buttonHeld)
+      XCTAssertEqual(canvas.trackpad, mode == .trackpad)
+      XCTAssertEqual(session.viewport, zoomed)
+      let frame = canvas.convert(canvas.rect, to: window)
+      XCTAssertEqual(frame.minX, zoomedRect.minX, accuracy: 0.01)
+      XCTAssertEqual(frame.minY, zoomedRect.minY, accuracy: 0.01)
+      XCTAssertEqual(frame.size, zoomedRect.size)
+      let normalized = canvas.normalize(canvas.convert(center, from: window))
+      XCTAssertEqual(normalized.x, 0.5, accuracy: 0.0001)
+      XCTAssertEqual(normalized.y, 0.5, accuracy: 0.0001)
+      XCTAssertTrue(store.bool(forKey: "trackpad"))
+    }
+    session.pointerMode = .screen
+    let replacement = session.replacement()
+    defer { replacement.finish() }
+    XCTAssertNil(replacement.pointerMode)
   }
 
   @MainActor func testDesktopDisplayLinkTracksSceneAndStopsWhenIdle() async throws {

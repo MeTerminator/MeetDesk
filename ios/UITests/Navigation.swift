@@ -155,6 +155,10 @@ final class Navigation: XCTestCase {
         let hint = app.staticTexts["desktop.pointer.hint"]
         let editor = app.buttons["编辑快捷栏"]
         if pointer.label != "屏幕触控" { pointer.tap() }
+        desktop.pinch(withScale: 2.1, velocity: 1.8)
+        let zoomButton = app.buttons["remote.fit"]
+        XCTAssertTrue(zoomButton.waitForExistence(timeout: 4))
+        let zoomBeforeToggle = zoomButton.label
         tap("操作")
         XCTAssertTrue(editor.waitForExistence(timeout: 4))
         let activeMode = app.buttons.matching(NSPredicate(
@@ -169,10 +173,16 @@ final class Navigation: XCTestCase {
         XCTAssertEqual(hint.label, "单指移动指针，双指滚动")
         XCTAssertFalse(editor.exists)
         XCTAssertEqual(pointer.label, "鼠标指针")
-        snap("pointer-hint")
+        XCTAssertTrue(zoomButton.exists)
+        XCTAssertEqual(zoomButton.label, zoomBeforeToggle)
+        XCTAssertFalse(hint.frame.intersects(zoomButton.frame))
+        snap("pointer-zoom")
         pointer.tap()
         XCTAssertEqual(hint.label, "轻点操作，按住拖动，双指缩放")
         XCTAssertEqual(pointer.label, "屏幕触控")
+        XCTAssertEqual(zoomButton.label, zoomBeforeToggle)
+        zoomButton.tap()
+        XCTAssertTrue(zoomButton.waitForNonExistence(timeout: 4))
         tap("操作")
         tap("编辑快捷栏")
         select("choice.pointer")
@@ -182,6 +192,7 @@ final class Navigation: XCTestCase {
         XCTAssertEqual(hint.label, "单指移动指针，双指滚动")
         XCTAssertFalse(editor.exists)
         XCTAssertEqual(pointer.label, "鼠标指针")
+        snap("pointer-hint")
         func swipeBar(_ y: CGFloat, right: Bool) {
           // The fixture video is 4:3. Both endpoints must lie outside the image.
           let inset = (desktop.frame.height - desktop.frame.width * 0.75) / 2

@@ -151,6 +151,9 @@ private struct DesktopInputWrites {
       if clipboard && oldValue != inputAllowed { clipSync.reset(active: canSyncClipboard) }
     }
   }
+  // Tablet input is temporary. A new desktop starts with the saved two-way preference.
+  enum PointerMode { case screen, trackpad, tablet }
+  var pointerMode: PointerMode?
   var viewport = Viewport()
   private struct ViewingPosition {
     let index: Int
