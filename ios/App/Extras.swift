@@ -249,11 +249,13 @@ extension Session {
     configureVideo()
   }
   func display(_ picture: CGImage) {
+    guard !closed, !displayMissing else { return }
     if image == nil { restoreViewingPosition() }
     if let surface, !inPip, !closed {
       surface.refresh.submit(in: surface.window, fps: Int(displayFPS))
     }
     image = picture
+    displayPictureReceived()
     if resizeCheck != nil, picture.width == Int(videoPlan.width),
       picture.height == Int(videoPlan.height)
     {

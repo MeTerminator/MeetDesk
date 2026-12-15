@@ -83,8 +83,6 @@ final class PadFeedback {
 }
 
 extension Session {
-  var needsGamepad: Bool { controllerConnected && acceptsInput && !mapping.enabled }
-
   func refreshControllers() {
     updateControllers(GCController.controllers().compactMap(\.extendedGamepad))
   }

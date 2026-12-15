@@ -224,7 +224,10 @@ private struct DesktopInputWrites {
   var watchdog: Task<Void, Never>?
   var closed = false
   var peer = Hbb_PeerInfo()
-  private(set) var displayMissing = false
+  private enum DisplayState { case available, missing, awaitingPicture }
+  private var displayState = DisplayState.available
+  var displayMissing: Bool { displayState == .missing }
+  @ObservationIgnored private var displayRequest: UUID?
   private var displayRecovery: Task<Void, Never>?
   var pendingDisplay: Int?
   var displayNotice = ""
@@ -233,6 +236,7 @@ private struct DesktopInputWrites {
     switchTimeout?.cancel()
     switchTimeout = nil
     pendingDisplay = nil
+    displayRequest = nil
     displayNotice = ""
   }
   func displayTitle(_ i: Int) -> String {
@@ -262,8 +266,8 @@ private struct DesktopInputWrites {
     guard target != index else { return }
     displayNotice = ""
     pendingDisplay = target
+    displayRequest = UUID()
     post(.with { $0.misc.switchDisplay.display = Int32(target) })
-    post(.with { $0.misc.captureDisplays.set = [Int32(target)] })
     switchTimeout = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(5)) } catch { return }
       guard let self, self.pendingDisplay == target else { return }
@@ -417,7 +421,13 @@ private struct DesktopInputWrites {
   var requestedGamepad = false
   @ObservationIgnored weak var surface: RemoteInput.Surface?
   private(set) var inPip = false
-  var controlEnabled: Bool { !displayMissing && mode == .control && !commandOnly && inputAllowed && !inPip && !closed }
+  private var mayControl: Bool {
+    !displayMissing && mode == .control && !commandOnly && inputAllowed && !inPip && !closed
+  }
+  // Negotiate native gamepad support before playback, but never send input
+  // to a replacement monitor until a picture has actually arrived.
+  var needsGamepad: Bool { controllerConnected && mayControl && foreground && !covered && !mapping.enabled }
+  var controlEnabled: Bool { mayControl && displayState == .available }
   var acceptsInput: Bool { controlEnabled && foreground && !covered }
   var allowsDesktopShortcuts: Bool {
     ready && mode.desktop && !commandOnly && foreground && !covered && !inPip && !closed
@@ -781,7 +791,7 @@ private struct DesktopInputWrites {
     if !displayMissing {
       leaveDisplay()
       interruptQueuedLaunch()
-      displayMissing = true
+      displayState = .missing
       cursor = nil
       let active = streaming
       stopStream()
@@ -808,7 +818,12 @@ private struct DesktopInputWrites {
     displayRecovery?.cancel()
     displayRecovery = nil
     clearDisplayRequest()
-    displayMissing = false
+    displayState = .awaitingPicture
+  }
+
+  func displayPictureReceived() {
+    guard displayState == .awaitingPicture, !closed else { return }
+    displayState = .available
     resumeDesktopInputIfAvailable()
   }
 
@@ -942,10 +957,16 @@ private struct DesktopInputWrites {
       queuedStreamUpdate = streamUpdate
     default: streamUpdate = nil
     }
+    let switchRequest: UUID?
+    if case .switchDisplay = msg.misc.union {
+      guard let displayRequest else { return }
+      switchRequest = displayRequest
+    } else { switchRequest = nil }
     let previous = writer
     writer = Task {
       await previous?.value
       guard !closed else { return }
+      if let switchRequest, displayRequest != switchRequest { return }
       if mode == .files {
         guard await files.prepareWrite(msg), !closed else { return }
       }
@@ -979,6 +1000,13 @@ private struct DesktopInputWrites {
           outgoing.misc.option.disableClipboard = .yes
         }
         try await wire.send(outgoing)
+        // Commit the subscription together with the switch. An immediate
+        // acknowledgement may already have cleared the request during send.
+        if switchRequest != nil, !closed {
+          try await wire.send(Hbb_Message.with {
+            $0.misc.captureDisplays.set = [msg.misc.switchDisplay.display]
+          })
+        }
         if let voiceRequest, case .audioFrame = msg.union { voiceFrameSent(voiceRequest) }
       } catch {
         if voiceRequest != nil { stopVoice(notify: false, reason: "麦克风通道已断开") }
@@ -1030,7 +1058,7 @@ private struct DesktopInputWrites {
       try await handle(msg)
       return
     }
-    guard !streaming, !skippedFrames, frame.display == index else { return }
+    guard !displayMissing, !streaming, !skippedFrames, frame.display == index else { return }
     let decoder = video
     if pendingFrame != nil {
       await withCheckedContinuation {

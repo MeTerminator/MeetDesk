@@ -605,7 +605,7 @@ import os
     }
   }
 
-  func testUnpluggedDisplayWaitsForConfirmationBeforeResumingInput() async throws {
+  func testUnpluggedDisplayWaitsForPictureBeforeResumingInput() async throws {
     let s = try makeSession(TestBoard())
     let panel = Hbb_DisplayInfo.with { $0.name = "panel"; $0.width = 128; $0.height = 96 }
     var external = panel
@@ -635,9 +635,85 @@ import os
         $0.misc.switchDisplay.height = 96
       })
       try await receive(.with { $0.misc.refreshVideo = true })
+      XCTAssertFalse(s.displayMissing)
+      XCTAssertFalse(s.acceptsInput)
+      XCTAssertEqual(DesktopConnecting.message(s), "已连接，正在等待首帧")
+      s.controllerConnected = true
+      s.mapping.enabled = false
+      XCTAssertTrue(s.needsGamepad)
+      s.sendText("not visible")
+      s.post(.with { $0.mouseEvent.mask = 9 })
+      try await s.receive(.with { $0.videoFrame.display = 1 })
+      XCTAssertFalse(s.acceptsInput)
+      let picture = try XCTUnwrap(
+        UIGraphicsImageRenderer(size: CGSize(width: 128, height: 96)).image { _ in }.cgImage)
+      s.display(picture)
+      s.sendText("visible")
+      try await receive(.with { $0.keyEvent.seq = "visible"; $0.keyEvent.press = true })
       XCTAssertTrue(s.acceptsInput)
       XCTAssertNil(s.pendingDisplay)
       XCTAssertEqual(s.screen.name, "panel")
+    }
+  }
+
+  func testRepeatedUnplugIgnoresStalePictureAndPreservesInputDenial() async throws {
+    let s = try makeSession(TestBoard())
+    s.preferStream = false
+    s.peer.platform = "Android"
+    let panel = Hbb_DisplayInfo.with { $0.name = "panel"; $0.width = 128; $0.height = 96 }
+    s.peer.displays = [panel]
+    s.screen = panel
+    let picture = try XCTUnwrap(
+      UIGraphicsImageRenderer(size: CGSize(width: 128, height: 96)).image { _ in }.cgImage)
+    try await withLoopback(s) { _, receive in
+      for _ in 0..<2 {
+        try await s.handle(.with { $0.peerInfo.displays = [] })
+        s.display(picture)
+        XCTAssertNil(s.image)
+        try await s.handle(.with { $0.peerInfo.displays = [panel] })
+        try await receive(.with { $0.misc.refreshVideo = true })
+        XCTAssertFalse(s.acceptsInput)
+      }
+      try await s.handle(.with {
+        $0.misc.permissionInfo.permission = .keyboard
+        $0.misc.permissionInfo.enabled = false
+      })
+      s.display(picture)
+      XCTAssertNotNil(s.image)
+      XCTAssertFalse(s.acceptsInput)
+      s.controllerConnected = true
+      XCTAssertFalse(s.needsGamepad)
+      try await s.handle(.with {
+        $0.misc.permissionInfo.permission = .keyboard
+        $0.misc.permissionInfo.enabled = true
+      })
+      XCTAssertTrue(s.acceptsInput)
+    }
+  }
+
+  func testHostRecoverySupersedesQueuedDisplaySubscription() async throws {
+    let s = try makeSession(TestBoard(), mode: .view)
+    s.preferStream = false
+    let panel = Hbb_DisplayInfo.with { $0.name = "panel"; $0.width = 128; $0.height = 96 }
+    var external = panel
+    external.name = "external"
+    s.index = 1
+    s.screen = external
+    s.peer.displays = [panel, external]
+    try await withLoopback(s) { _, receive in
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      try await s.handle(.with { $0.peerInfo.displays = [panel] })
+      s.recoverDisplay()
+      XCTAssertEqual(s.pendingDisplay, 0)
+      try await s.handle(.with { $0.peerInfo.displays = [panel, external] })
+      XCTAssertNil(s.pendingDisplay)
+      gate.cancel()
+      try await receive(.with { $0.misc.refreshVideo = true })
+      s.selectDisplay(0)
+      try await receive(.with { $0.misc.switchDisplay.display = 0 })
+      try await receive(.with { $0.misc.captureDisplays.set = [0] })
     }
   }
 
