@@ -106,18 +106,27 @@ final class Navigation: XCTestCase {
         let connected = app.buttons["保留会话并断开"]
         XCTAssertTrue(connected.waitForExistence(timeout: 15))
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
-        tap("会话 1")
+        // The controller test can leave the renamed second shell selected.
+        // Wait for its PID before reading the restored title.
+        XCTAssertTrue(app.staticTexts["已连接 · PID 42"].waitForExistence(timeout: 5))
+        let current = app.buttons.matching(
+          NSPredicate(format: "label == %@ OR label CONTAINS %@", "会话 1", "qa")
+        ).firstMatch
+        XCTAssertTrue(current.waitForExistence(timeout: 5))
+        let original = current.label
+        let created = original == "会话 1" ? "会话 2" : "会话 3"
+        current.tap()
         tap("新建会话")
-        XCTAssertTrue(app.buttons["会话 2"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons[created].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["已连接 · PID 42"].waitForExistence(timeout: 5))
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 3))
         snap("terminal-touch")
         app.webViews.firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
         XCTAssertTrue(keyboard.waitForExistence(timeout: 5))
         snap("terminal-keyboard")
-        tap("会话 2")
-        tap("会话 1")
-        XCTAssertTrue(app.buttons["会话 1"].waitForExistence(timeout: 5))
+        tap(created)
+        tap(original)
+        XCTAssertTrue(app.buttons[original].waitForExistence(timeout: 5))
         snap("terminal-switch")
         XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
         tap("保留会话并断开")
