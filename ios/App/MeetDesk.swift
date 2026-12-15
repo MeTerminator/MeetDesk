@@ -157,6 +157,7 @@ struct Home: View {
   private enum Field { case server, user, password }
   @FocusState private var field: Field?
   @State var pick = false
+  @State private var certificateTask: Task<Void, Never>?
   @State var profile = false
   @State var onlyOnline = false
   @State var error = ""
@@ -246,7 +247,8 @@ struct Home: View {
           text: Binding(
             get: { login.server },
             set: {
-              if login.server != $0 {
+              if !login.server.utf8.elementsEqual($0.utf8) {
+                cancelCertificate()
                 login.ca = nil
                 retrySaved = false
               }
@@ -280,7 +282,7 @@ struct Home: View {
           }.padding(.leading, 6).frame(height: 32)
         }
         .accessibilityValue(remember ? "已选中" : "未选中")
-        if retrySaved && remember {
+        if retrySaved && remember && certificateTask == nil {
           Button {
             Task { await connect(usingSaved: true) }
           } label: {
@@ -291,9 +293,12 @@ struct Home: View {
           Task { await connect() }
         } label: {
           Text(busy ? "正在登录…" : "登录").mdButton(true)
-        }
+        }.disabled(certificateTask != nil)
         Button {
-          if login.ca == nil {
+          if certificateTask != nil {
+            cancelCertificate()
+          } else if login.ca == nil {
+            field = nil
             pick = true
           } else {
             retrySaved = false
@@ -301,7 +306,7 @@ struct Home: View {
             error = ""
           }
         } label: {
-          Text(login.ca == nil ? "选用私有 CA" : "移除私有 CA").mdButton().shadow(
+          Text(certificateTask != nil ? "正在读取 CA 证书，点按取消" : login.ca == nil ? "选用私有 CA" : "移除私有 CA").mdButton().shadow(
             color: .black.opacity(0.16), radius: 1, y: 2)
         }
       }.disabled(busy).padding(.horizontal, 16).padding(.top, 18).autocorrectionDisabled()
@@ -310,15 +315,29 @@ struct Home: View {
       .fileImporter(isPresented: $pick, allowedContentTypes: [.data]) { result in
         do {
           let url = try result.get()
-          let access = url.startAccessingSecurityScopedResource()
-          defer { if access { url.stopAccessingSecurityScopedResource() } }
-          login.ca = try Login.readCertificate(url)
-          retrySaved = false
+          cancelCertificate()
           error = ""
+          certificateTask = Task { @MainActor in
+            defer { if !Task.isCancelled { certificateTask = nil } }
+            do {
+              let data = try await Login.importCertificate(url)
+              try Task.checkCancellation()
+              login.ca = data
+              retrySaved = false
+            } catch CocoaError.userCancelled {
+              return
+            } catch {
+              if !Task.isCancelled { self.error = error.localizedDescription }
+            }
+          }
         } catch CocoaError.userCancelled {
           return
         } catch { self.error = error.localizedDescription }
       }
+  }
+  private func cancelCertificate() {
+    certificateTask?.cancel()
+    certificateTask = nil
   }
   private func credential(_ key: WritableKeyPath<Login, String>) -> Binding<String> {
     Binding(
@@ -342,7 +361,7 @@ struct Home: View {
   }
 
   func connect(usingSaved: Bool = false) async {
-    guard !busy, account == nil, !usingSaved || remember else { return }
+    guard !busy, certificateTask == nil, account == nil, !usingSaved || remember else { return }
     loginSubmission += 1
     retrySaved = false
     field = nil

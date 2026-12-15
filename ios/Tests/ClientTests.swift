@@ -3893,6 +3893,19 @@ extension ClientTests {
     }
   }
 
+  func testSavedLoginMatchesExactBrokerIdentity() throws {
+    let saved = Login(server: "https://example.invalid/café", user: "café", password: "fixture")
+    let data = try JSONEncoder().encode(saved)
+    var form = saved.withoutPassword
+    form.user = "cafe\u{301}"
+    XCTAssertEqual(form.user, saved.user)
+    XCTAssertThrowsError(try form.savedAttempt(data))
+    form = saved.withoutPassword
+    form.server = "https://example.invalid/cafe\u{301}"
+    XCTAssertEqual(form.server, saved.server)
+    XCTAssertThrowsError(try form.savedAttempt(data))
+  }
+
   func testLoginRetryBoundToSavedServerAccountAndCertificate() throws {
     let saved = Login(
       server: "  https://example.invalid/base/// ", user: "  demo  ", password: "  spaces  ",

@@ -14,6 +14,31 @@ struct Login: Codable, Equatable {
   var server = "", user = "", password = ""
   var ca: Data?
 
+  // Access and coordinate on a worker so a remote provider never stalls the login form.
+  static func importCertificate(_ url: URL) async throws -> Data {
+    let worker = Task.detached(priority: .userInitiated) {
+      try Task.checkCancellation()
+      let scoped = url.startAccessingSecurityScopedResource()
+      defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+      var coordination: NSError?
+      var result: Result<Data, Error>?
+      NSFileCoordinator().coordinate(readingItemAt: url, options: [], error: &coordination) { source in
+        result = Result {
+          try Task.checkCancellation()
+          return try readCertificate(source)
+        }
+      }
+      if let result { return try result.get() }
+      if let coordination { throw coordination }
+      throw Failure("无法读取 CA 证书")
+    }
+    let data = try await withTaskCancellationHandler {
+      try await worker.value
+    } onCancel: { worker.cancel() }
+    try Task.checkCancellation()
+    return data
+  }
+
   // File providers may omit the size or change it between inspection and reading.
   static func readCertificate(_ url: URL) throws -> Data {
     let file = try FileHandle(forReadingFrom: url)
@@ -44,9 +69,16 @@ struct Login: Codable, Equatable {
 
   func savedAttempt(_ data: Data?) throws -> Self {
     guard password.isEmpty, let data, let saved = try? JSONDecoder().decode(Login.self, from: data),
-      !saved.password.isEmpty, saved.withoutPassword.normalized == normalized
+      !saved.password.isEmpty
     else { throw LoginFailure.missingSavedPassword }
-    return saved.normalized
+    // The broker keys accounts by their exact UTF-8 spelling. Swift String equality
+    // also accepts canonically equivalent spellings, including distinct URL paths.
+    let stored = saved.normalized
+    let form = normalized
+    guard stored.user.utf8.elementsEqual(form.user.utf8),
+      stored.server.utf8.elementsEqual(form.server.utf8), stored.ca == form.ca
+    else { throw LoginFailure.missingSavedPassword }
+    return stored
   }
 
   // A failed write must not silently leave an older account set to auto-login.

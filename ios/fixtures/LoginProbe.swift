@@ -3,7 +3,35 @@ import Foundation
 @main struct Probe {
   static func main() async throws {
     let host = CommandLine.arguments[1]
-    let certificate = try Data(contentsOf: URL(fileURLWithPath: "root.pem"))
+    let file = URL(fileURLWithPath: "root.pem")
+    // Simulate a document provider holding the file while it prepares the certificate.
+    let (ready, started) = AsyncStream<Void>.makeStream()
+    let release = DispatchSemaphore(value: 0)
+    let writer = Task.detached {
+      var error: NSError?
+      NSFileCoordinator().coordinate(writingItemAt: file, options: [], error: &error) { _ in
+        started.yield(())
+        precondition(release.wait(timeout: .now() + 5) == .success)
+      }
+      started.finish()
+      if let error { throw error }
+    }
+    for await _ in ready { break }
+    let pending = Task { @MainActor in try await Login.importCertificate(file) }
+    try await Task.sleep(for: .milliseconds(100))
+    pending.cancel()
+    release.signal()
+    try await writer.value
+    do {
+      _ = try await pending.value
+      fatalError("cancelled provider read returned a certificate")
+    } catch is CancellationError {
+      print("cancelled CA read OK")
+    }
+    let certificate = try await Login.importCertificate(file)
+    let original = try Data(contentsOf: file)
+    precondition(certificate == original)
+    print("coordinated CA retry OK")
     let saved = Login(server: host, user: "fixture", password: "dummy", ca: certificate)
     let form = saved.withoutPassword
     let encoded = try JSONEncoder().encode(saved)
