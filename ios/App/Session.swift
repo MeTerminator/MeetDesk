@@ -224,6 +224,8 @@ private struct DesktopInputWrites {
   var watchdog: Task<Void, Never>?
   var closed = false
   var peer = Hbb_PeerInfo()
+  private(set) var displayMissing = false
+  private var displayRecovery: Task<Void, Never>?
   var pendingDisplay: Int?
   var displayNotice = ""
   private var switchTimeout: Task<Void, Never>?
@@ -415,7 +417,7 @@ private struct DesktopInputWrites {
   var requestedGamepad = false
   @ObservationIgnored weak var surface: RemoteInput.Surface?
   private(set) var inPip = false
-  var controlEnabled: Bool { mode == .control && !commandOnly && inputAllowed && !inPip && !closed }
+  var controlEnabled: Bool { !displayMissing && mode == .control && !commandOnly && inputAllowed && !inPip && !closed }
   var acceptsInput: Bool { controlEnabled && foreground && !covered }
   var allowsDesktopShortcuts: Bool {
     ready && mode.desktop && !commandOnly && foreground && !covered && !inPip && !closed
@@ -530,6 +532,8 @@ private struct DesktopInputWrites {
     clipboard = false
     clipSync.reset(active: false)
     clearDisplayRequest()
+    displayRecovery?.cancel()
+    displayRecovery = nil
     surface?.stopCapture()
     surface?.refresh.stop()
     mapping.release()
@@ -771,6 +775,41 @@ private struct DesktopInputWrites {
     stalledFrames = 0
     decoderNotice = ""
     metrics = VideoMetrics()
+  }
+
+  private func lostDisplay() {
+    if !displayMissing {
+      leaveDisplay()
+      interruptQueuedLaunch()
+      displayMissing = true
+      cursor = nil
+      let active = streaming
+      stopStream()
+      if !active { resetDesktopDecoder() }
+    }
+    guard displayRecovery == nil, pendingDisplay == nil, !peer.displays.isEmpty else { return }
+    // A host-initiated switch may follow the topology on the video channel.
+    displayRecovery = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+      self?.recoverDisplay()
+    }
+  }
+
+  func recoverDisplay() {
+    displayRecovery?.cancel()
+    displayRecovery = nil
+    guard displayMissing, pendingDisplay == nil, !peer.displays.isEmpty else { return }
+    let same = peer.displays.firstIndex { !screen.name.isEmpty && $0.name == screen.name }
+    let primary = peer.displays.firstIndex { $0.x == 0 && $0.y == 0 }
+    selectDisplay(same ?? primary ?? 0)
+  }
+
+  private func displayReturned() {
+    displayRecovery?.cancel()
+    displayRecovery = nil
+    clearDisplayRequest()
+    displayMissing = false
+    resumeDesktopInputIfAvailable()
   }
 
   private func leaveDisplay() {
@@ -1110,7 +1149,7 @@ private struct DesktopInputWrites {
     case .tunnel: tunnel.handle(msg.portForwardChannel)
     default:
       switch msg.union {
-      case .videoFrame(let frame) where frame.display == index && !streaming:
+      case .videoFrame(let frame) where !displayMissing && frame.display == index && !streaming:
         let codec: String
         let requiresVideoToolbox: Bool
         let group: Hbb_EncodedVideoFrames
@@ -1227,8 +1266,9 @@ private struct DesktopInputWrites {
           try validateDesktopSize(d.width, d.height)
           let previous = videoOptions()
           let switched = index != Int(d.display)
-          if switched { leaveDisplay() }
-          let changed = switched || screen.width != d.width || screen.height != d.height
+          let recovering = displayMissing
+          if switched && !recovering { leaveDisplay() }
+          let changed = recovering || switched || screen.width != d.width || screen.height != d.height
           index = Int(d.display)
           if pendingDisplay == index { clearDisplayRequest() }
           if d.hasResolutions { peer.resolutions = d.resolutions }
@@ -1242,12 +1282,16 @@ private struct DesktopInputWrites {
           screen.width = d.width
           screen.height = d.height
           screen.cursorEmbedded = d.cursorEmbedded
+          if recovering { displayReturned() }
           if changed { desktopDisplayChanged() }
           if previous != videoOptions() { configureVideo() }
         default: break
         }
       case .peerInfo(let info):
-        if peer.displays != info.displays { clearDisplayRequest() }
+        if let pendingDisplay, !info.displays.indices.contains(pendingDisplay)
+          || !peer.displays.indices.contains(pendingDisplay)
+          || peer.displays[pendingDisplay].name != info.displays[pendingDisplay].name
+        { clearDisplayRequest() }
         peer.displays = info.displays
         if info.displays.indices.contains(index) {
           let previous = videoPlan
@@ -1258,14 +1302,18 @@ private struct DesktopInputWrites {
           // An unnamed display may simply be waiting for its first topology.
           let replaced = !screen.name.isEmpty && !next.name.isEmpty && screen.name != next.name
           let resized = screen.width != next.width || screen.height != next.height
-          if replaced { leaveDisplay() }
+          let recovering = displayMissing
+          if replaced && !recovering { leaveDisplay() }
           screen = next
-          if replaced || resized {
+          if recovering { displayReturned() }
+          if recovering || replaced || resized {
             desktopDisplayChanged()
             if rates != videoOptions() { configureVideo() }
           } else if videoPlan != previous {
             updateVideo(previous)
           }
+        } else {
+          lostDisplay()
         }
       case .clipboard(let c) where canSyncClipboard: clipSync.receive(c)
       case .multiClipboards(let clips) where canSyncClipboard:

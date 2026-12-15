@@ -237,6 +237,7 @@ def relay(read, send):
     mouse_masks = []
     keyboard = None
     clipboard_pause = None
+    display_phase = "panel"
     listed_name = "test.txt"
     while True:
         msg = get()
@@ -245,6 +246,37 @@ def relay(read, send):
             assert not msg.HasField("key_event")
             assert not msg.HasField("mouse_event")
             assert not msg.HasField("pointer_device_event")
+            # A viewer refresh starts the hot-unplug scenario. Only publish
+            # the restored picture after the viewer resubscribes to display 0.
+            if not windows:
+                panel = m.DisplayInfo(name="panel", width=128, height=96)
+                if msg.misc.refresh_video:
+                    if display_phase == "panel":
+                        second = m.DisplayInfo(name="external", x=128, width=128, height=96)
+                        put(m.Message(peer_info=m.PeerInfo(displays=[panel, second])))
+                        put(m.Message(misc=m.Misc(switch_display=m.SwitchDisplay(
+                            display=1, x=128, width=128, height=96))))
+                        display_phase = "switching"
+                    elif display_phase == "switching":
+                        frame.display = 1
+                        put(m.Message(video_frame=frame))
+                        display_phase = "external"
+                    elif display_phase == "external":
+                        put(m.Message(peer_info=m.PeerInfo(displays=[panel])))
+                        display_phase = "unplugged"
+                    elif display_phase == "restoring":
+                        frame.display = 0
+                        put(m.Message(video_frame=frame))
+                        display_phase = "restored"
+                        print("DISPLAY restored panel", flush=True)
+                elif msg.misc.HasField("switch_display") and display_phase == "unplugged":
+                    assert msg.misc.switch_display.display == 0
+                    display_phase = "pending"
+                elif msg.misc.HasField("capture_displays") and display_phase == "pending":
+                    assert list(msg.misc.capture_displays.set) == [0]
+                    put(m.Message(misc=m.Misc(switch_display=m.SwitchDisplay(
+                        display=0, width=128, height=96))))
+                    display_phase = "restoring"
         # The UI flow uses opt-in and a manual refresh to bracket a temporary input denial.
         if mode == "control" and not windows:
             if msg.misc.option.disable_clipboard == m.OptionMessage.No and clipboard_pause is None:

@@ -266,6 +266,7 @@ extension Session {
   }
   var streamStartRequirement: String {
     if !ready || !mode.desktop || closed || commandOnly || index < 0 { return "等待桌面会话就绪" }
+    if displayMissing { return "等待可用显示屏" }
     if !peer.meetdeskEmbeddedStream { return "主机未提供 Sunshine" }
     if secure { return "安全桌面使用 RustDesk" }
     if software { return "请先将解码方式改为自动选择" }

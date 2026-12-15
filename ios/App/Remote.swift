@@ -221,6 +221,10 @@ struct DesktopConnecting: View {
   var message: String { Self.message(session, cancelling: cancelling) }
   static func message(_ session: Session, cancelling: Bool = false) -> String {
     if cancelling { return "正在取消连接" }
+    if session.displayMissing {
+      if session.peer.displays.isEmpty { return "等待主机连接显示屏" }
+      return session.pendingDisplay == nil ? "原显示屏已断开" : "正在切换显示屏"
+    }
     if session.ready { return "已连接，正在等待首帧" }
     return session.mode == .control ? "正在连接远控桌面" : "正在连接观看会话"
   }
@@ -234,6 +238,11 @@ struct DesktopConnecting: View {
         .onChange(of: message) {
           UIAccessibility.post(notification: .announcement, argument: message)
         }
+      if session.displayMissing && !session.peer.displays.isEmpty && session.pendingDisplay == nil {
+        Button("连接可用显示屏") { session.recoverDisplay() }
+          .buttonStyle(.bordered).padding(.top, 8).disabled(cancelling)
+          .accessibilityIdentifier("desktop.connection.recoverDisplay")
+      }
       Button {
         guard !cancelling else { return }
         cancelling = true

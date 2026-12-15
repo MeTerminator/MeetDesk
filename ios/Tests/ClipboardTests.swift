@@ -605,6 +605,68 @@ import os
     }
   }
 
+  func testUnpluggedDisplayWaitsForConfirmationBeforeResumingInput() async throws {
+    let s = try makeSession(TestBoard())
+    let panel = Hbb_DisplayInfo.with { $0.name = "panel"; $0.width = 128; $0.height = 96 }
+    var external = panel
+    external.name = "external"
+    s.peer.displays = [panel, external]
+    s.screen = external
+    s.index = 1
+    s.preferStream = false
+    s.peer.resolutions.resolutions = [.with { $0.width = 128; $0.height = 96 }]
+    try await withLoopback(s) { _, receive in
+      try await s.handle(.with { $0.peerInfo.displays = [] })
+      XCTAssertTrue(s.displayMissing)
+      XCTAssertFalse(s.acceptsInput)
+      XCTAssertFalse(s.peer.hasResolutions)
+      XCTAssertEqual(DesktopConnecting.message(s), "等待主机连接显示屏")
+      s.post(.with { $0.keyEvent.seq = "stale"; $0.keyEvent.press = true })
+      try await s.handle(.with { $0.videoFrame.display = 1 })
+      try await s.handle(.with { $0.peerInfo.displays = [panel] })
+      try await s.handle(.with { $0.peerInfo.displays = [panel] })
+      try await receive(.with { $0.misc.switchDisplay.display = 0 })
+      try await receive(.with { $0.misc.captureDisplays.set = [0] })
+      XCTAssertEqual(s.pendingDisplay, 0)
+      XCTAssertFalse(s.acceptsInput)
+      try await s.handle(.with {
+        $0.misc.switchDisplay.display = 0
+        $0.misc.switchDisplay.width = 128
+        $0.misc.switchDisplay.height = 96
+      })
+      try await receive(.with { $0.misc.refreshVideo = true })
+      XCTAssertTrue(s.acceptsInput)
+      XCTAssertNil(s.pendingDisplay)
+      XCTAssertEqual(s.screen.name, "panel")
+    }
+  }
+
+  func testReturningMonitorCancelsFallbackEvenAtSameSize() async throws {
+    let s = try makeSession(TestBoard(), mode: .view)
+    let panel = Hbb_DisplayInfo.with { $0.name = "panel"; $0.width = 128; $0.height = 96 }
+    var external = panel
+    external.name = "external"
+    s.peer.displays = [panel, external]
+    s.screen = external
+    s.index = 1
+    s.streaming = true
+    s.peer.meetdeskEmbeddedStream = true
+    try await withLoopback(s) { _, receive in
+      try await s.handle(.with { $0.peerInfo.displays = [panel] })
+      XCTAssertFalse(s.streaming)
+      XCTAssertEqual(s.streamStartRequirement, "等待可用显示屏")
+      try await receive(.with { $0.misc.meetdeskEmbeddedActive = 0 })
+      s.preferStream = false
+      try await s.handle(.with { $0.peerInfo.displays = [panel, external] })
+      try await receive(.with { $0.misc.refreshVideo = true })
+      try await Task.sleep(for: .milliseconds(450))
+      XCTAssertFalse(s.displayMissing)
+      XCTAssertNil(s.pendingDisplay)
+      XCTAssertFalse(s.acceptsInput)
+      XCTAssertEqual(s.index, 1)
+    }
+  }
+
   func testMonitorChangeDropsQueuedInputButReleasesHeldButtons() async throws {
     for replacement in [false, true] {
       let s = try makeSession(TestBoard())

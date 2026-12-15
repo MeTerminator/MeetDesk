@@ -405,6 +405,19 @@ final class Integration: XCTestCase {
           try await wait { s.cursor?.x == 48.0 / 127.0 }
         } else {
           XCTAssertNil(s.writer)
+          let original = s.image
+          s.refreshPicture()
+          try await wait { s.index == 1 && s.image != nil && s.image !== original }
+          XCTAssertEqual(s.screen.name, "external")
+          let external = s.image
+          s.refreshPicture()
+          try await wait { s.displayMissing }
+          XCTAssertNil(s.image)
+          try await wait { s.index == 0 && s.image != nil && s.image !== external }
+          XCTAssertEqual(s.screen.name, "panel")
+          XCTAssertEqual(s.metrics.codec, "H.264")
+          XCTAssertFalse(s.acceptsInput)
+          XCTAssertNil(s.pendingDisplay)
         }
       case .files:
         try await wait { !s.files.directory.entries.isEmpty }
