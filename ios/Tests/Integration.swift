@@ -352,6 +352,7 @@ extension Integration {
     let base = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios")
     let video = Video()
+    var frames = [Hbb_VideoFrame]()
     for ext in ["h264", "hevc", "vp9"] {
       guard let bytes = try? Data(contentsOf: base.appending(path: "test." + ext)) else {
         throw XCTSkip("未生成测试视频")
@@ -367,8 +368,23 @@ extension Integration {
       } else {
         f.vp9S.frames = [packet]
       }
-      let image = try await video.decode(f)
-      XCTAssertEqual(image?.width, 128, ext)
+      frames.append(f)
+    }
+    // Switch both ways between VideoToolbox and libvpx. A parameterless
+    // keyframe after a switch must not reuse the previous stream's SPS/PPS.
+    let units = AnnexDecoder.units(frames[0].h264S.frames[0].data)
+    let idr = try XCTUnwrap(units.first { $0.first.map { $0 & 31 == 5 } == true })
+    let bare = Hbb_VideoFrame.with {
+      $0.h264S.frames = [.with { $0.data = Data([0, 0, 0, 1]) + idr }]
+    }
+    for _ in 0..<4 {
+      for i in [0, 1, 0, 2] {
+        let image = try await video.decode(frames[i])
+        XCTAssertEqual(image?.width, 128)
+        XCTAssertEqual(image?.height, 96)
+      }
+      let stale = try await video.decode(bare)
+      XCTAssertNil(stale)
     }
   }
 }

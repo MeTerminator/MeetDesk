@@ -1,5 +1,6 @@
 import AVFoundation
 import CoreImage
+import os
 
 actor Video {
   private var decoder: UnsafeMutableRawPointer?
@@ -14,6 +15,10 @@ actor Video {
   func setColor(_ color: StreamColor) { annex.color = color }
   private let ci = CIContext()
   func h26x(_ group: Hbb_EncodedVideoFrames, _ hevc: Bool) throws -> CGImage? {
+    if decoder != nil {
+      vpFree(decoder)
+      decoder = nil
+    }
     var last: CVPixelBuffer?
     for frame in group.frames {
       if let buf = try annex.decode(frame.data, hevc: hevc) { last = buf }
@@ -42,6 +47,7 @@ actor Video {
     default: throw Failure("主机未协商 VP8 或 VP9 编码")
     }
     if decoder == nil || nine != vp9 {
+      annex.reset()
       vpFree(decoder)
       decoder = vpCreate(nine ? 1 : 0)
       vp9 = nine
@@ -117,15 +123,36 @@ final class AnnexDecoder {
       throw DecodeError.sessionLost
     }
   }
+  // annexDecode completes synchronously. Once detached, only the cleanup
+  // queue owns the old session. Bound the backlog during rapid format changes.
+  private static let cleanup = DispatchQueue(label: "com.meetdesk.video.cleanup", qos: .utility)
+  private static let pending = OSAllocatedUnfairLock(initialState: 0)
   private func invalidate() {
-    if let session { VTDecompressionSessionInvalidate(session) }
-    session = nil
     format = nil
+    guard let old = session else { return }
+    session = nil
+    let queued = Self.pending.withLock { count in
+      guard count < 2 else { return false }
+      count += 1
+      return true
+    }
+    guard queued else {
+      VTDecompressionSessionInvalidate(old)
+      return
+    }
+    Self.cleanup.async {
+      VTDecompressionSessionInvalidate(old)
+      AnnexDecoder.pending.withLock { $0 -= 1 }
+    }
+  }
+  func reset() {
+    sets.removeAll()
+    invalidate()
   }
   private var hevc = false
   private var session: VTDecompressionSession?
   private var format: CMVideoFormatDescription?
-  deinit { if let session { VTDecompressionSessionInvalidate(session) } }
+  deinit { invalidate() }
 
   static func units(_ bytes: Data) -> [Data] {
     let raw = [UInt8](bytes)
@@ -148,9 +175,8 @@ final class AnnexDecoder {
   }
   func decode(_ data: Data, hevc: Bool) throws -> CVPixelBuffer? {
     if self.hevc != hevc {
-      sets.removeAll()
+      reset()
       self.hevc = hevc
-      invalidate()
     }
     var sample = Data()
     for unit in Self.units(data) {
@@ -182,12 +208,19 @@ final class AnnexDecoder {
       }
       format = desc
       let attrs = [kCVPixelBufferPixelFormatTypeKey: color.pixel] as CFDictionary
-      guard
+      func create() -> OSStatus {
         VTDecompressionSessionCreate(
           allocator: nil, formatDescription: desc, decoderSpecification: nil,
           imageBufferAttributes: attrs, outputCallback: nil, decompressionSessionOut: &session)
-          == noErr
-      else { throw Failure("无法启动视频解码器") }
+      }
+      var status = create()
+      // Some devices have only one hardware slot. Drain retired sessions
+      // and retry once only if VideoToolbox reports temporary exhaustion.
+      if status == kVTVideoDecoderNotAvailableNowErr || status == kVTAllocationFailedErr {
+        Self.cleanup.sync {}
+        status = create()
+      }
+      guard status == noErr else { throw Failure("无法启动视频解码器") }
     }
     guard let session, let format, !sample.isEmpty else { return nil }
     var status: OSStatus = noErr
