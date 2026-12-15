@@ -408,6 +408,75 @@ extension ClientTests {
     XCTAssertEqual(s.image?.width, 128)
   }
 
+  @MainActor func testStreamOfferBehindSecondRustDeskGroup() async throws {
+    let s = try padSession(.view)
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.screen.width = 128
+    s.screen.height = 96
+    let writer = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = writer
+    let release = DispatchSemaphore(value: 0)
+    defer { release.signal(); s.finish(); writer.cancel() }
+    s.requestStream()
+    let round = s.round
+    let started = expectation(description: "RustDesk decoder busy")
+    let stall = Task.detached { [decoder = s.video] in await decoder.stall(started, until: release) }
+    await fulfillment(of: [started], timeout: 2)
+    let old = s.video
+    let start = ContinuousClock.now
+    for _ in 0..<6 { try await s.receive(blueFrame(display: 0)) }
+    try await s.receive(.with { $0.misc.meetdeskStreamOffer.id = round })
+    let elapsed = ContinuousClock.now - start
+    print("Stream offer behind six video groups", elapsed)
+    XCTAssertLessThan(elapsed, .milliseconds(300))
+    XCTAssertTrue(s.streamFailed)
+    XCTAssertTrue(old === s.video)
+    let pending = s.pendingFrame
+    release.signal()
+    await stall.value
+    await pending?.value
+    XCTAssertFalse(old === s.video)
+    try await s.receive(blueFrame(display: 0))
+    await s.pendingFrame?.value
+    XCTAssertEqual(s.image?.width, 128)
+    XCTAssertEqual(s.metrics.rates(at: ProcessInfo.processInfo.systemUptime).output, 1)
+  }
+
+  @MainActor func testSwitchWhileReaderAlreadyWaitsForDesktopFrame() async throws {
+    for active in [true, false] {
+      let s = try padSession(.view)
+      s.ready = true
+      s.preferStream = false
+      s.peer.meetdeskEmbeddedStream = true
+      let writer = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      s.writer = writer
+      let release = DispatchSemaphore(value: 0)
+      defer { release.signal(); s.finish(); writer.cancel() }
+      let started = expectation(description: "desktop decoder busy")
+      let stall = Task.detached { [decoder = s.video] in await decoder.stall(started, until: release) }
+      await fulfillment(of: [started], timeout: 2)
+      try await s.receive(blueFrame(display: 0))
+      let old = try XCTUnwrap(s.pendingFrame)
+      let second = try blueFrame(display: 0)
+      let reader = Task { try await s.receive(second) }
+      try await Task.sleep(for: .milliseconds(15))
+      let start = ContinuousClock.now
+      s.selectKernel(true)
+      if active { s.streaming = true }
+      try await reader.value
+      XCTAssertLessThan(ContinuousClock.now - start, .milliseconds(300))
+      XCTAssertEqual(old.isCancelled, active)
+      if !active { s.selectKernel(false) }
+      release.signal()
+      await stall.value
+      await old.value
+      XCTAssertNil(s.pendingFrame)
+      if active { XCTAssertNil(s.image) }
+      XCTAssertFalse(s.closed)
+    }
+  }
+
   @MainActor func testQueuedDesktopFramesRespectOrderAndDisplayChanges() async throws {
     let s = try padSession()
     let writer = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }

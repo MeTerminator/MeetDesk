@@ -445,6 +445,7 @@ extension Session {
       $0.gamepad = requestedGamepad
       $0.touchscreen = mode == .control
     }
+    limitFrameWaitForStream()
     post(.with { $0.misc.meetdeskEmbeddedRequest = request })
   }
   func stopStream() {
@@ -487,6 +488,7 @@ extension Session {
   private func startMoonlight(_ offer: Hbb_MeetdeskStreamOffer) {
     do {
       moon = try Moonlight(self, offer)
+      limitFrameWaitForStream()
       moon?.start()
     } catch { streamEnded(error.localizedDescription) }
   }

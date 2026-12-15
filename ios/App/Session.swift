@@ -285,6 +285,9 @@ private struct DesktopInputWrites {
   }()
   @ObservationIgnored private(set) var video = Video()
   @ObservationIgnored private(set) var pendingFrame: Task<Void, Never>?
+  @ObservationIgnored private var frameWaiter: CheckedContinuation<Void, Never>?
+  @ObservationIgnored private var frameDeadline: Task<Void, Never>?
+  @ObservationIgnored private var skippedFrames = false
   let audio = AudioPlayer()
   var muted = false {
     didSet { if muted && !oldValue { audio.stop() } }
@@ -384,7 +387,9 @@ private struct DesktopInputWrites {
   var chroma444 = false
   var software = false
   var preferStream = true
-  var streaming = false
+  var streaming = false {
+    didSet { if streaming { discardDesktopFrame() } }
+  }
   var secure = false
   var round: UInt32 = 0
   var moon: Moonlight?
@@ -525,8 +530,7 @@ private struct DesktopInputWrites {
     watchdog?.cancel()
     lease?.cancel()
     writer?.cancel()
-    pendingFrame?.cancel()
-    pendingFrame = nil
+    discardDesktopFrame()
     stopStream()
     wire.close()
     stopVoice(notify: false)
@@ -698,8 +702,7 @@ private struct DesktopInputWrites {
   // Frames on a different display can have the same dimensions and codec but
   // reference a different picture. Never carry decoder state between them.
   func resetDesktopDecoder() {
-    pendingFrame?.cancel()
-    pendingFrame = nil
+    discardDesktopFrame()
     video = Video()
     stalledFrames = 0
     decoderNotice = ""
@@ -855,19 +858,62 @@ private struct DesktopInputWrites {
       }
     }
   }
-  // Keep reading control and Moonlight relay messages during RustDesk decoding.
-  // Wait at the next video group so references stay ordered and memory is bounded.
+  private func releaseFrameWaiter() {
+    frameDeadline?.cancel()
+    frameDeadline = nil
+    frameWaiter?.resume()
+    frameWaiter = nil
+  }
+
+  private func discardDesktopFrame() {
+    pendingFrame?.cancel()
+    pendingFrame = nil
+    skippedFrames = false
+    releaseFrameWaiter()
+  }
+
+  // The single wire reader can already be waiting when the user selects Moonlight.
+  func limitFrameWaitForStream() {
+    guard frameWaiter != nil, frameDeadline == nil, streamStarting else { return }
+    frameDeadline = Task { [weak self] in
+      do { try await Task.sleep(for: .milliseconds(50)) } catch { return }
+      guard let self, !Task.isCancelled else { return }
+      self.frameDeadline = nil
+      guard self.streamStarting else { return }
+      // Keep just one decode in flight even if the underlying codec is stuck.
+      self.skippedFrames = true
+      self.releaseFrameWaiter()
+    }
+  }
+
+  private func desktopFrameFinished() {
+    pendingFrame = nil
+    releaseFrameWaiter()
+    if skippedFrames {
+      // Skipped deltas break the reference chain. Refresh once the codec drains.
+      resetDesktopDecoder()
+      post(.with { $0.misc.refreshVideo = true })
+    }
+  }
+
+  // Normally wait at the next video group to keep references ordered and memory bounded.
   func receive(_ msg: Hbb_Message) async throws {
     guard ready, mode.desktop, !commandOnly, case .videoFrame(let frame) = msg.union else {
       try await handle(msg)
       return
     }
-    guard !streaming, frame.display == index else { return }
+    guard !streaming, !skippedFrames, frame.display == index else { return }
     let decoder = video
-    await pendingFrame?.value
+    if pendingFrame != nil {
+      await withCheckedContinuation {
+        frameWaiter = $0
+        limitFrameWaitForStream()
+      }
+    }
     try check()
-    guard !streaming, decoder === video else { return }
+    guard !streaming, !skippedFrames, decoder === video else { return }
     pendingFrame = Task {
+      defer { if !Task.isCancelled { desktopFrameFinished() } }
       guard !Task.isCancelled, !closed, !streaming, decoder === video else { return }
       do {
         try await handle(msg)
