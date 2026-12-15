@@ -142,6 +142,16 @@ final class Integration: XCTestCase {
           surface.forwardKeyDown(8, characters: "e\u{301}", unmodified: "e", flags: [])
           surface.forwardKeyDown(27, characters: "x\u{301}", unmodified: "x", flags: [])
           surface.releaseAll()
+          let platform = s.peer.platform
+          s.peer.platform = "Windows"
+          s.sendText("cancel\nthis")
+          surface.forwardKeyDown(41, characters: "", flags: [])
+          XCTAssertFalse(s.sendingText)
+          surface.forwardKeyDown(41, characters: "", flags: [])
+          surface.forwardKeyUp(41, flags: [])
+          s.peer.platform = platform
+          surface.forwardKeyDown(41, characters: "", flags: [.control, .shift])
+          surface.forwardKeyUp(41, flags: [])
           s.post(.with { $0.keyEvent.seq = "check keyboard"; $0.keyEvent.press = true })
           try await wait { s.cursor?.x == 48.0 / 127.0 }
         } else {

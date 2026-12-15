@@ -61,6 +61,8 @@ struct RemoteInput: UIViewRepresentable {
     var toolbarFocused = false
     private var pageKey = DisplayPageKey()
     private var toolbarPending = false
+    // nil until the first down. Repeats and the matching up keep that destination.
+    private var localEscape: Bool?
     var interaction: (() -> Void)?
     private var lastActivity: TimeInterval = 0
     private func ongoingInteraction() {
@@ -612,6 +614,8 @@ struct RemoteInput: UIViewRepresentable {
     @objc private func releaseKeyboard() {
       pageKey = DisplayPageKey()
       toolbarPending = false
+      localEscape = nil
+      capture?.cancelEscape()
       for key in keyboard.releaseAll() {
         s?.post(.with { $0.keyEvent = key })
       }
@@ -721,10 +725,6 @@ struct RemoteInput: UIViewRepresentable {
       for press in presses {
         guard let k = press.key else { continue }
         let n = k.keyCode.rawValue
-        if n == 41, s?.sendingText == true {
-          s?.cancelText()
-          continue
-        }
         if beginToolbarKey(n, flags: k.modifierFlags) { continue }
         forwardKeyDown(n, characters: k.characters, unmodified: k.charactersIgnoringModifiers,
           flags: k.modifierFlags)
@@ -732,8 +732,17 @@ struct RemoteInput: UIViewRepresentable {
     }
     func forwardKeyDown(_ usage: Int, characters: String, unmodified: String? = nil,
       flags: UIKeyModifierFlags) {
-      guard forwardKeys, let s, s.acceptsInput,
-        let key = keyboard.down(
+      guard let s, s.acceptsInput else { return }
+      if usage == 41 {
+        if localEscape == nil {
+          let plain = flags.intersection([.command, .control, .alternate, .shift]).isEmpty
+          let cancel = plain && s.sendingText
+          localEscape = cancel || !forwardKeys
+          if cancel { s.cancelText() }
+        }
+        if localEscape == true { return }
+      }
+      guard forwardKeys, let key = keyboard.down(
           usage, characters: characters, unmodified: unmodified, flags: flags.remoteKeys,
           platform: s.peer.platform)
       else { return }
@@ -749,11 +758,13 @@ struct RemoteInput: UIViewRepresentable {
           _ = toolbarInput?(key.keyCode.rawValue, false, true)
           continue
         }
-        if let k = press.key,
-          let key = keyboard.up(k.keyCode.rawValue, flags: k.modifierFlags.remoteKeys)
-        {
-          s?.post(.with { $0.keyEvent = key })
-        }
+        if let k = press.key { forwardKeyUp(k.keyCode.rawValue, flags: k.modifierFlags) }
+      }
+    }
+    func forwardKeyUp(_ usage: Int, flags: UIKeyModifierFlags) {
+      if usage == 41 { localEscape = nil }
+      if let key = keyboard.up(usage, flags: flags.remoteKeys) {
+        s?.post(.with { $0.keyEvent = key })
       }
     }
     override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {

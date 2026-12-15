@@ -1555,6 +1555,58 @@ extension ClientTests {
     XCTAssertEqual(second.consume(1, 0)?.0, 1)
   }
 
+  @MainActor func testEscapeKeepsInitialDestinationThroughRepeatsAndRelease() throws {
+    let s = try padSession()
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    s.ready = true
+    s.peer.platform = "Windows"
+    let f = RemoteInput.Surface()
+    f.s = s
+    f.forwardKeys = true
+    func escape(_ flags: UIKeyModifierFlags = []) {
+      f.forwardKeyDown(41, characters: "", flags: flags)
+    }
+    s.sendText("first\nsecond")
+    let first = s.writer
+    escape(.alphaShift)
+    XCTAssertFalse(s.sendingText)
+    escape()
+    XCTAssertEqual(s.writer, first)
+    s.sendText("new\ntext")
+    let next = s.writer
+    escape(.control)
+    f.forwardKeyUp(41, flags: [])
+    XCTAssertTrue(s.sendingText)
+    XCTAssertEqual(s.writer, next)
+
+    escape([.control, .shift])
+    XCTAssertNotEqual(s.writer, next)
+    escape()
+    let down = s.writer
+    f.forwardKeyUp(41, flags: [])
+    XCTAssertNotEqual(s.writer, down)
+    XCTAssertTrue(s.sendingText)
+    s.post(.with {
+      $0.keyEvent.controlKey = .escape
+      $0.keyEvent.modifiers = [.control, .shift]
+      $0.keyEvent.press = true
+    })
+    XCTAssertTrue(s.sendingText)
+    f.forwardKeys = false
+    escape()
+    XCTAssertFalse(s.sendingText)
+    f.releaseAll()
+    f.forwardKeys = true
+    escape()
+    s.sendText("late\ntext")
+    let pending = s.writer
+    f.forwardKeyUp(41, flags: [])
+    XCTAssertTrue(s.sendingText)
+    XCTAssertNotEqual(s.writer, pending)
+  }
+
   @MainActor func testCapturedEscapeStopsTextBeforeReleasingPointer() throws {
     let s = try padSession()
     let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
@@ -1582,6 +1634,10 @@ extension ClientTests {
     capture.beginEscape([])
     XCTAssertFalse(s.sendingText)
     capture.beginEscape([])
+    capture.endEscape()
+    XCTAssertTrue(f.capture === capture)
+    capture.beginEscape([])
+    NotificationCenter.default.post(name: .GCKeyboardDidDisconnect, object: nil)
     capture.endEscape()
     XCTAssertTrue(f.capture === capture)
     capture.beginEscape([])
@@ -2049,7 +2105,7 @@ extension ClientTests {
     s.sendText("a\nb")
     s.sendText("c\rd")
     XCTAssertTrue(s.sendingText)
-    s.post(.with { $0.keyEvent.controlKey = .escape })
+    s.post(.with { $0.keyEvent.controlKey = .escape; $0.keyEvent.press = true })
     XCTAssertFalse(s.sendingText)
     s.sendText("e\nf")
     s.setPictureMode(true)

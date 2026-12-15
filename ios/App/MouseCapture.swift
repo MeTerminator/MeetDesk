@@ -129,6 +129,8 @@ final class MouseCapture: UIViewController {
     if releaseOnEscapeUp == false { cancelText() }
   }
 
+  func cancelEscape() { releaseOnEscapeUp = nil }
+
   func endEscape() {
     if releaseOnEscapeUp == true { stop() }
     releaseOnEscapeUp = nil

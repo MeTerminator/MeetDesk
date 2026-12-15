@@ -741,7 +741,10 @@ private struct DesktopInputWrites {
     if sendingText {
       switch msg.union {
       case .mouseEvent(let event) where event.mask & 7 == 1: cancelText()
-      case .keyEvent(let key) where key.controlKey == .escape:
+      // Hardware key pairs are routed at key-down by the input surface.
+      // Only a plain, one-shot Esc from the on-screen keyboard cancels here.
+      case .keyEvent(let key) where key.press && key.controlKey == .escape
+        && key.modifiers.allSatisfy({ $0 == .capsLock || $0 == .numLock }):
         cancelText()
         return
       default: break
