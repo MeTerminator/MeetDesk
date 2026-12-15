@@ -47,6 +47,7 @@ start_peer(){
 }
 start_peer
 cd "$root/ios"
+export TEST_RUNNER_MEETDESK_TUNNEL_IDLE="${MEETDESK_TUNNEL_IDLE:-0}"
 xcodebuild -scheme MeetDesk -derivedDataPath ../.build/ios/dd -destination "platform=iOS Simulator,id=${1:?Pass an iOS simulator UDID}" test
 
 # Optional controller-only UI test on an isolated simulator with the ephemeral fixture trust root.

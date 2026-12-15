@@ -376,26 +376,53 @@ final class Integration: XCTestCase {
         try await wait { second.status == "无法连接目标端口" }
         XCTAssertTrue(second.tunnel.channels.isEmpty)
         XCTAssertTrue(second.ready)
-        let socket = NWConnection(
-          host: "127.0.0.1", port: NWEndpoint.Port(rawValue: second.tunnel.bound)!, using: .tcp)
-        socket.start(queue: .global())
-        defer { socket.cancel() }
-        // Exceed four flow-control windows, including an incomplete final frame.
-        var payload = Data()
-        for index in 0..<32 { payload.append(Data(repeating: UInt8(index), count: 32768)) }
-        payload.append(contentsOf: [0, 42, 255])
-        let expected = payload
-        let done = expectation(description: "multi-window echo")
-        socket.send(content: expected, completion: .idempotent)
-        socket.receive(minimumIncompleteLength: expected.count, maximumLength: expected.count) {
-          data, _, _, error in
-          XCTAssertNil(error)
-          XCTAssertEqual(data, expected)
-          done.fulfill()
+        let port = try XCTUnwrap(NWEndpoint.Port(rawValue: second.tunnel.bound))
+        let clients = (0..<3).map { _ in
+          NWConnection(host: "127.0.0.1", port: port, using: .tcp)
         }
-        await fulfillment(of: [done], timeout: 8)
+        defer { clients.forEach { $0.cancel() } }
+        for client in clients { client.start(queue: .global()) }
+        try await wait {
+          second.tunnel.channels.count == clients.count
+            && second.tunnel.channels.values.allSatisfy { $0.window.opened }
+        }
+        let ids = Set(second.tunnel.channels.keys)
+        func echo(_ client: NWConnection, _ tag: UInt8, blocks: Int) -> XCTestExpectation {
+          // Different patterns and tails expose misrouted frames, even at window boundaries.
+          var payload = Data()
+          for index in 0..<blocks {
+            payload.append(Data(repeating: tag &+ UInt8(index), count: 32768))
+          }
+          payload.append(contentsOf: [0, tag, 255])
+          let expected = payload
+          let done = expectation(description: "mapped echo \(tag)")
+          client.send(content: expected, completion: .idempotent)
+          client.receive(minimumIncompleteLength: expected.count, maximumLength: expected.count) {
+            data, _, _, error in
+            XCTAssertNil(error)
+            XCTAssertEqual(data, expected)
+            done.fulfill()
+          }
+          return done
+        }
+        let transfers = clients.enumerated().map { index, client in
+          echo(client, UInt8(index * 64), blocks: 32 + index)
+        }
+        await fulfillment(of: transfers, timeout: 12)
+        if ProcessInfo.processInfo.environment["MEETDESK_TUNNEL_IDLE"] == "1" {
+          print("Tunnel idle check started")
+          try await Task.sleep(for: .seconds(125))
+          print("Tunnel idle check resumed")
+        }
+        XCTAssertTrue(second.ready)
+        XCTAssertEqual(Set(second.tunnel.channels.keys), ids)
+        clients[1].cancel()
+        try await wait { second.tunnel.channels.count == 2 }
+        let reuse = [echo(clients[0], 42, blocks: 0), echo(clients[2], 255, blocks: 9)]
+        await fulfillment(of: reuse, timeout: 8)
         XCTAssertEqual(second.status, "已连接")
         XCTAssertEqual(s.mappings.count, 1)
+        let socket = clients[0]
         let ended = expectation(description: "Disconnect closes the active client socket")
         socket.receive(minimumIncompleteLength: 1, maximumLength: 1) { _, _, eof, error in
           XCTAssertTrue(eof || error != nil)

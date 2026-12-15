@@ -133,6 +133,8 @@ xcrun simctl list devices available
 bash ios/test.sh <模拟器UDID>
 ```
 
+默认的端口映射测试通过同一监听端口并发收发三路不同数据，关闭其中一路后继续复用另外两路。执行 `MEETDESK_TUNNEL_IDLE=1 bash ios/test.sh <模拟器UDID>` 可在第一次收发后让三路连接空闲 125 秒，再验证复用与断开。测试只使用本机回环地址和合成数据。
+
 需要端到端界面测试时，执行 `MEETDESK_UI_TESTS=1 bash ios/test.sh <模拟器UDID>`。脚本另建一次性模拟器并仅在其中信任临时测试 CA，测试完成后销毁。默认使用 iPhone 18 Pro 和 iOS 27.2，可设置 MEETDESK_UI_DEVICE 和 MEETDESK_UI_RUNTIME 更换设备类型及运行时标识。页面截图写入 .build/ios，使用 i- 和 live- 前缀。
 
 执行 `MEETDESK_UI_TESTS=windows bash ios/test.sh <模拟器UDID>` 可改用 Windows 模拟主机验证快捷应用、横屏搜索、跨搜索多选、保存和取消。脚本检查模拟主机只收到一次指定的启动请求，不运行真实程序。测试会通过操作面板、工具栏和固定快捷键切换鼠标指针与屏幕触控，检查缩放比例、手势提示和面板收起行为，再在竖屏上下黑边滑动，并在横竖屏切换后再次滑动。模拟主机检查三次移动的方向和范围，同时确认没有误触点击或滚轮。
