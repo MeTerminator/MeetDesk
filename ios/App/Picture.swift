@@ -23,6 +23,20 @@ final class FloatingVideo: NSObject, @preconcurrency AVPictureInPictureControlle
   var notify: ((String) -> Void)?
   var running: Task<Void, Never>?
   var paused = false
+  struct Startup {
+    private var nextAttempt = 0
+    mutating func shouldStart(tick: Int, ready: @autoclosure () -> Bool) -> Bool {
+      guard tick >= nextAttempt, ready() else { return false }
+      nextAttempt = tick + 30
+      return true
+    }
+  }
+  struct Frame {
+    let buffer: CVPixelBuffer
+    let format: CMVideoFormatDescription
+  }
+  private weak var sourceImage: CGImage?
+  private var cachedFrame: Frame?
   var frameReady: Bool {
     if #available(iOS 17.4, *) { return layer.isReadyForDisplay }
     return layer.sampleBufferRenderer.status == .rendering
@@ -55,6 +69,7 @@ final class FloatingVideo: NSObject, @preconcurrency AVPictureInPictureControlle
         return
       }
       var tick = 0
+      var startup = Startup()
       var started = false
       while !Task.isCancelled, let self, let s, s.ready {
         if !paused, let image = s.image { enqueue(image) }
@@ -65,8 +80,9 @@ final class FloatingVideo: NSObject, @preconcurrency AVPictureInPictureControlle
             notify("当前无法开启小窗模式")
             end()
             return
-          } else if tick % 30 == 8, !s.inPip, UIApplication.shared.applicationState == .active,
-            frameReady, controller.isPictureInPicturePossible
+          } else if startup.shouldStart(
+            tick: tick, ready: !s.inPip && UIApplication.shared.applicationState == .active
+              && frameReady && controller.isPictureInPicturePossible)
           {
             controller.startPictureInPicture()
           }
@@ -79,6 +95,22 @@ final class FloatingVideo: NSObject, @preconcurrency AVPictureInPictureControlle
   func enqueue(_ image: CGImage) {
     let renderer = layer.sampleBufferRenderer
     guard renderer.isReadyForMoreMediaData else { return }
+    guard let rendered = render(image) else { return }
+    var time = CMSampleTimingInfo(
+      duration: CMTime(value: 1, timescale: 20),
+      presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
+    var sample: CMSampleBuffer?
+    if CMSampleBufferCreateReadyWithImageBuffer(
+      allocator: nil, imageBuffer: rendered.buffer, formatDescription: rendered.format,
+      sampleTiming: &time,
+      sampleBufferOut: &sample) == 0, let sample
+    {
+      renderer.enqueue(sample)
+    }
+  }
+  func render(_ image: CGImage) -> Frame? {
+    // Keep the 20 Hz sample clock, but reuse immutable pixels for an unchanged desktop.
+    if sourceImage === image, let cachedFrame { return cachedFrame }
     var buffer: CVPixelBuffer?
     let w = min(960, image.width)
     let h = max(2, image.height * w / max(1, image.width))
@@ -87,7 +119,7 @@ final class FloatingVideo: NSObject, @preconcurrency AVPictureInPictureControlle
         nil, w, h, kCVPixelFormatType_32BGRA,
         [kCVPixelBufferIOSurfacePropertiesKey: [:] as NSDictionary] as CFDictionary, &buffer) == 0,
       let buffer
-    else { return }
+    else { return nil }
     let frame = CIImage(cgImage: image).transformed(
       by: .init(scaleX: CGFloat(w) / CGFloat(image.width), y: CGFloat(h) / CGFloat(image.height)))
     ci.render(frame, to: buffer)
@@ -95,19 +127,15 @@ final class FloatingVideo: NSObject, @preconcurrency AVPictureInPictureControlle
     guard
       CMVideoFormatDescriptionCreateForImageBuffer(
         allocator: nil, imageBuffer: buffer, formatDescriptionOut: &format) == 0, let format
-    else { return }
-    var time = CMSampleTimingInfo(
-      duration: CMTime(value: 1, timescale: 20),
-      presentationTimeStamp: CMClockGetTime(CMClockGetHostTimeClock()), decodeTimeStamp: .invalid)
-    var sample: CMSampleBuffer?
-    if CMSampleBufferCreateReadyWithImageBuffer(
-      allocator: nil, imageBuffer: buffer, formatDescription: format, sampleTiming: &time,
-      sampleBufferOut: &sample) == 0, let sample
-    {
-      renderer.enqueue(sample)
-    }
+    else { return nil }
+    let rendered = Frame(buffer: buffer, format: format)
+    sourceImage = image
+    cachedFrame = rendered
+    return rendered
   }
   func end() {
+    sourceImage = nil
+    cachedFrame = nil
     running?.cancel()
     running = nil
     session?.setPictureMode(false)

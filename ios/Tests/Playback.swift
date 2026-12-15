@@ -122,6 +122,16 @@ final class Playback: XCTestCase {
       }
     }
   }
+  @MainActor func testPictureStartupChecksEveryFrameUntilReady() {
+    for readyAt in [0, 1, 9, 37] {
+      var startup = FloatingVideo.Startup()
+      let attempts = (0...(readyAt + 30)).filter { tick in
+        startup.shouldStart(tick: tick, ready: tick >= readyAt)
+      }
+      XCTAssertEqual(attempts, [readyAt, readyAt + 30])
+    }
+  }
+
   @MainActor func testPicturePlayback() async throws {
     let account = try Account("https://127.0.0.1", ca: nil)
     let device = Device(
@@ -144,6 +154,16 @@ final class Playback: XCTestCase {
         ctx.fill(CGRect(x: 0, y: 0, width: 160, height: 90))
       }.cgImage)
     s.image = image
+    let first = try XCTUnwrap(picture.render(image))
+    for _ in 0..<20 {
+      XCTAssertTrue(try XCTUnwrap(picture.render(image)).buffer === first.buffer)
+    }
+    let cropped = try XCTUnwrap(image.cropping(to: CGRect(x: 0, y: 0, width: 80, height: 60)))
+    let changed = try XCTUnwrap(picture.render(cropped))
+    XCTAssertFalse(changed.buffer === first.buffer)
+    XCTAssertEqual(CVPixelBufferGetWidth(changed.buffer), 80)
+    picture.end()
+    XCTAssertFalse(try XCTUnwrap(picture.render(cropped)).buffer === changed.buffer)
     for _ in 0..<15 {
       picture.enqueue(image)
       try await Task.sleep(for: .milliseconds(40))
