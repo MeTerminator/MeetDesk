@@ -69,6 +69,9 @@ if [[ "$ui" == 1 || "$ui" == windows ]]; then
  if [[ "$ui" == windows ]]; then
    # The simulated peer must receive exactly one launch, for Beta Viewer.
    [[ "$(grep '^LAUNCH ' "$root/.build/ios/host.log")" == "$(printf 'LAUNCH %064x' 2)" ]]
+   # The final menu interaction mutes audio, shows the desktop and cancels restart.
+   [[ "$(grep '^MENU ' "$root/.build/ios/host.log")" == "$(printf 'MENU mute\nMENU show desktop')" ]]
+   ! grep -q '^POWER ' "$root/.build/ios/host.log" || exit 1
    # Upper bar right, lower bar left, lower bar right again after rotation.
    # Check the wire, including the absence of an accidental click or wheel event.
    awk '

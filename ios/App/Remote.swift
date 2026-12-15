@@ -1802,11 +1802,11 @@ struct Desktop: View {
   var canvasFocused: Bool {
     !keyboard && !extra && child == nil
       && visible == nil && !panel && !pinEditor && !pickShortcuts && !padOptions && !s.inPip
-      && !guidance && message.isEmpty
+      && !guidance && !restart && !shutdown && message.isEmpty
   }
   var barTimer: Int? {
     guard autoHide, !hiddenBar, barFocus == nil, canvasFocused, !padLayout,
-      !restart, !shutdown, !s.closed, s.image != nil else { return nil }
+      !s.closed, s.image != nil else { return nil }
     return barReset
   }
   func canvas(_ image: CGImage, _ size: CGSize) -> some View {
@@ -1962,14 +1962,21 @@ struct Desktop: View {
         "profiles", "keyboard", "apps",
       ].contains(id)
   }
+  private func systemButton(_ title: String, action: @escaping () -> Void) -> some View {
+    Button(title) {
+      guard s.ready, s.acceptsInput else { return }
+      panel = false
+      action()
+    }
+  }
   @ViewBuilder var systemActions: some View {
     if !s.ready || s.peer.platform.isEmpty {
       Text("正在获取主机信息")
     } else if android {
-      Button("远端返回") { key(.escape) }
+      systemButton("远端返回") { key(.escape) }
     } else {
       if s.peer.platform.lowercased() == "windows" {
-        Button("打开运行窗口 · Win + R") {
+        systemButton("打开运行窗口 · Win + R") {
           s.post(
             .with {
               $0.keyEvent.chr = 114
@@ -1978,7 +1985,7 @@ struct Desktop: View {
             })
         }
       }
-      Button("显示桌面") {
+      systemButton("显示桌面") {
         if mac {
           key(.f11)
         } else {
@@ -1990,12 +1997,12 @@ struct Desktop: View {
             })
         }
       }
-      Button("展示所有窗口") { shortcut(mac ? .upArrow : .tab, mac ? [.control] : [.meta]) }
-      Button("任务管理器") { shortcut(.escape, [.control, .shift]) }
-      Button("锁定远程桌面") { key(.lockScreen) }
-      Button("发送 Ctrl+Alt+Del") { key(.ctrlAltDel) }
-      Button("重启远程电脑") { restart = true }
-      if s.peer.meetdeskShutdownSupported { Button("关闭远程电脑") { shutdown = true } }
+      systemButton("展示所有窗口") { shortcut(mac ? .upArrow : .tab, mac ? [.control] : [.meta]) }
+      systemButton("任务管理器") { shortcut(.escape, [.control, .shift]) }
+      systemButton("锁定远程桌面") { key(.lockScreen) }
+      systemButton("发送 Ctrl+Alt+Del") { key(.ctrlAltDel) }
+      systemButton("重启远程电脑") { restart = true }
+      if s.peer.meetdeskShutdownSupported { systemButton("关闭远程电脑") { shutdown = true } }
     }
   }
   func openTool(_ mode: Mode) {
@@ -2034,9 +2041,7 @@ struct Desktop: View {
   func perform(_ action: String) {
     guard available(action) else { return }
     switch action {
-    case "sound":
-      s.muted.toggle()
-      return
+    case "sound": s.muted.toggle()
     case "exit": exit()
     case "watch": switchRole()
     case "pip": pip.begin(s) { message = $0 }

@@ -242,6 +242,13 @@ def relay(read, send):
     while True:
         msg = get()
         print(mode, msg.WhichOneof("union"), flush=True)
+        if windows and mode == "control":
+            if msg.misc.restart_remote_device or msg.misc.meetdesk_shutdown:
+                print("POWER unexpected", flush=True)
+            if msg.misc.option.disable_audio == m.OptionMessage.Yes:
+                print("MENU mute", flush=True)
+            if msg.key_event == m.KeyEvent(chr=ord("d"), modifiers=[m.Meta], press=True):
+                print("MENU show desktop", flush=True)
         if mode == "view":
             assert not msg.HasField("key_event")
             assert not msg.HasField("mouse_event")

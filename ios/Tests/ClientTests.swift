@@ -447,6 +447,14 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  @MainActor func testPowerAlertsKeepInputOffCanvasAfterClosingPanel() throws {
+    let session = try padSession()
+    defer { session.finish() }
+    XCTAssertTrue(Desktop(s: session, exit: {}, switchRole: {}).canvasFocused)
+    XCTAssertFalse(Desktop(s: session, exit: {}, switchRole: {}, restart: true).canvasFocused)
+    XCTAssertFalse(Desktop(s: session, exit: {}, switchRole: {}, shutdown: true).canvasFocused)
+  }
+
   @MainActor func testEditingPinsPreservesHiddenHostActionsAndSeparateViewingChoices() throws {
     let name = "pins-" + UUID().uuidString
     let store = try XCTUnwrap(UserDefaults(suiteName: name))
