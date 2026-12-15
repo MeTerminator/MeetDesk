@@ -19,6 +19,19 @@ private extension Video {
 }
 
 final class ClientTests: XCTestCase {
+  func testDeviceLimitDoesNotInvalidateSavedPassword() {
+    XCTAssertThrowsError(try Account.checkedResponse(Data(), status: 409, path: "login")) { error in
+      XCTAssertFalse(error is LoginFailure)
+      XCTAssertTrue(error.localizedDescription.contains("账号设备上限"))
+    }
+    XCTAssertThrowsError(try Account.checkedResponse(Data(), status: 409, path: "sessions")) { error in
+      XCTAssertTrue(error.localizedDescription.contains("会话"))
+    }
+    XCTAssertThrowsError(try Account.checkedResponse(Data(), status: 401, path: "login")) { error in
+      XCTAssertTrue(error is LoginFailure)
+    }
+  }
+
   @MainActor func testFraming() async throws {
     for count in [0, 1, 63, 64, 16383, 16384, 4_194_303, 4_194_304] {
       let frame = Wire.frame(Data(count: count))

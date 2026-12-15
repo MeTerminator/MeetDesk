@@ -154,6 +154,9 @@ final class Account {
     }
     let (data, response) = try await http.data(for: request)
     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+    return try Self.checkedResponse(data, status: code, path: path)
+  }
+  static func checkedResponse(_ data: Data, status code: Int, path: String) throws -> Data {
     switch code {
     case 200..<300:
       guard data.count <= 1_048_576 else { throw Failure("响应过大") }
@@ -161,7 +164,9 @@ final class Account {
     case 401:
       if path == "login" { throw LoginFailure.invalidCredentials }
       throw Failure("登录已失效，请重新登录")
-    case 409: throw Failure("设备状态冲突，请检查共享状态及已有会话")
+    case 409:
+      if path == "login" { throw Failure("已达到账号设备上限，请移除不用的设备后重试") }
+      throw Failure("设备状态冲突，请检查共享状态及已有会话")
     default: throw Failure("账号服务返回 \(code)")
     }
   }

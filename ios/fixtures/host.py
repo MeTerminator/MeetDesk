@@ -3,6 +3,7 @@
 import http.server
 import urllib.parse
 import signal
+import tempfile
 import sys
 import threading, socket, json, ssl, time, hashlib, subprocess, urllib.request, base64, traceback, atexit
 import message_pb2 as m, rendezvous_pb2 as r
@@ -19,11 +20,14 @@ catalog = [
 ]
 sign, host = SigningKey.generate(), SigningKey.generate()
 addr = "127.0.0.1"
+# Each disposable simulator registers a new installation. Keep its registrations
+# local to the test run so repeated runs cannot exhaust the account device limit.
+registry = tempfile.TemporaryDirectory(prefix="meetdesk-fixture-")
 cfg = dict(
     listen=addr + ":43781",
     tlsCert="host.pem",
     tlsKey="host.key",
-    devicesFile="dev-fixture-windows.json" if windows else "dev-fixture.json",
+    devicesFile=registry.name + "/devices.json",
     accounts={"fixture": "fixture-test"},
     transport=dict(
         rendezvous=addr + ":43782",
