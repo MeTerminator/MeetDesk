@@ -10,7 +10,7 @@
 static JavaVM *vm;
 static pthread_key_t attached;
 static jobject receiver;
-static jmethodID frame_method, ended_method, rumble_method;
+static jmethodID prepare_method, frame_method, ended_method, rumble_method;
 static int video_format, video_width, video_height;
 // VideoDec serializes frame submissions. The Java callback copies the encoded
 // bytes to MediaCodec before returning, while Moonlight still owns the entries.
@@ -38,6 +38,14 @@ static int setup(int format, int width, int height, int rate, void *context, int
     video_format = format;
     video_width = width;
     video_height = height;
+    // The chosen codec is known now, before the first video ping is sent.
+    if (!(format & (VIDEO_FORMAT_MASK_10BIT | VIDEO_FORMAT_MASK_YUV444))) {
+        JNIEnv *env = environment();
+        if (env && receiver) {
+            (*env)->CallVoidMethod(env, receiver, prepare_method, (format & VIDEO_FORMAT_MASK_H265) != 0);
+            if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        }
+    }
     return 0;
 }
 
@@ -147,6 +155,7 @@ JNIEXPORT jint JNICALL Java_com_meetdesk_mobile_SunshineStream_startNative(
     events.rumble = rumble;
     events.connectionTerminated = terminated;
     jclass cls = (*env)->GetObjectClass(env, self);
+    prepare_method = (*env)->GetMethodID(env, cls, "prepareDecoder", "(Z)V");
     frame_method = (*env)->GetMethodID(env, cls, "frame", "(Ljava/nio/ByteBuffer;IJZZZZZIIIJ)Z");
     ended_method = (*env)->GetMethodID(env, cls, "terminated", "(I)V");
     rumble_method = (*env)->GetMethodID(env, cls, "rumble", "(III)V");

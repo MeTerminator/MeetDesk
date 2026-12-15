@@ -1083,7 +1083,8 @@ final class DesktopSession implements AutoCloseable {
                 if (name == null) throw new IOException("软件解码器不支持 " + mime + " " + w + " × " + h);
                 decoder = MediaCodec.createByCodecName(name);
             } else {
-                decoder = MediaCodec.createDecoderByType(mime);
+                if (source != null) decoder = source.takeDecoder(mime);
+                if (decoder == null) decoder = MediaCodec.createDecoderByType(mime);
             }
             format.setInteger(MediaFormat.KEY_PRIORITY, 0);
             if (android.os.Build.VERSION.SDK_INT >= 30

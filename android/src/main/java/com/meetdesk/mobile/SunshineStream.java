@@ -1,5 +1,7 @@
 package com.meetdesk.mobile;
 
+import android.media.MediaCodec;
+import android.media.MediaFormat;
 import android.util.Xml;
 
 import hbb.MessageOuterClass.MeetdeskStreamOffer;
@@ -13,6 +15,7 @@ import java.security.*;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -129,6 +132,31 @@ final class SunshineStream implements AutoCloseable {
         high444Decoder = desktop.trueColor ? desktop.high444Decoder(width, height) : null;
         relay = new StreamRelay(wire, offer.getId(), offer.getPort(), desktop.streamChannels,
                 desktop::transmit);
+    }
+
+    // Allocate only the negotiated SDR decoder. Configuration and Surface
+    // ownership stay with DesktopSession after it sees the first keyframe.
+    private volatile DecoderPreparation<MediaCodec> preparing;
+
+    private synchronized void prepareDecoder(boolean h265) {
+        if (ended() || desktop.softwareDecode || preparing != null) return;
+        String mime = h265 ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
+        preparing = new DecoderPreparation<>(mime, CompletableFuture.supplyAsync(() -> {
+            try {
+                return MediaCodec.createDecoderByType(mime);
+            } catch (IOException | RuntimeException unavailable) {
+                // A limited device may need to release the RustDesk decoder first.
+                return null;
+            }
+        }), MediaCodec::release);
+    }
+
+    MediaCodec takeDecoder(String mime) {
+        return preparing == null ? null : preparing.take(mime);
+    }
+
+    private synchronized void discardDecoder() {
+        if (preparing != null) preparing.close();
     }
 
     void start() {
@@ -316,6 +344,7 @@ final class SunshineStream implements AutoCloseable {
         } catch (Exception e) {
             problem = e.getMessage();
         } finally {
+            discardDecoder();
             relay.close();
             if (!reported) {
                 String cause = failure.get();
@@ -486,6 +515,7 @@ final class SunshineStream implements AutoCloseable {
     public synchronized void close() {
         cancelTouches();
         closed = true;
+        discardDecoder();
         if (nativeOwner && !connected) interruptNative();
         relay.close();
         end.countDown();
