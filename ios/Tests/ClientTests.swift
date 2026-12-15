@@ -5184,6 +5184,58 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testSaveAsKeepsRenamedLocalCopyThroughPauseRetryAndDisconnect() async throws {
+    let owner = try padSession(.files)
+    owner.ready = true
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    owner.writer = gate
+    let f = owner.files
+    f.owner = owner
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer {
+      gate.cancel()
+      f.cancel()
+      owner.finish()
+      try? FileManager.default.removeItem(at: folder)
+    }
+    let blocker = folder.appending(path: "not-a-directory")
+    try Data([42]).write(to: blocker)
+    let entry = Hbb_FileEntry.with { $0.name = "source.txt"; $0.entryType = .file; $0.size = 3 }
+    f.directory.path = "/source"
+    f.enqueueDownloads([entry], to: DownloadTarget(folder: blocker, rename: "local.txt"))
+    f.pauseQueue()
+    f.pauseQueue()
+    try f.handle(.with { $0.fileResponse.error.id = f.job; $0.fileResponse.error.error = "retry" })
+    f.directory.path = "/other"
+    f.retryFailed(try XCTUnwrap(f.failures.first))
+    let id = f.job
+    let temp = try XCTUnwrap(f.temp)
+    let bytes = Data([1, 2, 3])
+    try f.handle(.with { $0.fileResponse.block.id = id; $0.fileResponse.block.data = bytes })
+    try f.handle(.with { $0.fileResponse.done.id = id })
+    XCTAssertTrue(f.saving)
+    owner.finish("连接中断")
+    for _ in 0..<200 where f.saving { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertTrue(f.needsSaveLocation)
+    XCTAssertEqual(f.saveName, "local.txt")
+    XCTAssertTrue(f.recoveryGroups.isEmpty)
+    XCTAssertEqual(try Data(contentsOf: temp), bytes)
+    f.finishSavePicker(.failure(CocoaError(.userCancelled)), job: id)
+    f.finishSavePicker(.success(folder), job: id - 1)
+    XCTAssertFalse(f.saving)
+    f.finishSavePicker(.success(folder), job: id)
+    for _ in 0..<200 where f.saving { try await Task.sleep(for: .milliseconds(10)) }
+    XCTAssertFalse(f.needsSaveLocation)
+    XCTAssertFalse(FileManager.default.fileExists(atPath: temp.path))
+    XCTAssertEqual(try Data(contentsOf: folder.appending(path: "local.txt")), bytes)
+    XCTAssertEqual(f.history.first?.path, "/source")
+    XCTAssertEqual(f.history.first?.name, "local.txt")
+    XCTAssertEqual(f.batchSaved, 1)
+    XCTAssertEqual(f.receivedCount, 1)
+    XCTAssertEqual(f.job, id)
+  }
+
   @MainActor func testBatchSaveErrorDoesNotBlockFollowingDownload() async throws {
     let owner = try padSession(.files)
     owner.ready = true

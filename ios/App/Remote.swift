@@ -3037,7 +3037,7 @@ private struct SaveReceivedFile: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
-      Text(files.filename).lineLimit(1).truncationMode(.middle)
+      Text(files.saveName).lineLimit(1).truncationMode(.middle)
       if files.saving {
         ProgressView("正在保存")
       } else {

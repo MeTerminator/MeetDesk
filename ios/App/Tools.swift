@@ -742,6 +742,7 @@ struct UploadVersion {
   }
   private var pendingSave: PendingSave?
   var needsSaveLocation: Bool { pendingSave != nil }
+  var saveName: String { destination?.rename ?? filename }
 
   nonisolated static func pickerError(_ error: Error, folder: Bool) -> String? {
     switch error {
@@ -764,7 +765,7 @@ struct UploadVersion {
 
   func savePending(in folder: URL, job expected: Int32) {
     guard let pendingSave, job == expected, !saving else { return }
-    export(pendingSave.source, to: DownloadTarget(folder: folder))
+    export(pendingSave.source, to: DownloadTarget(folder: folder, rename: destination?.rename))
   }
 
   func discardPending(job expected: Int32) {
@@ -1482,6 +1483,8 @@ struct UploadVersion {
   func download(_ entry: Hbb_FileEntry) {
     guard !busy else { return }
     singleDownload = retryBatch == nil
+    // Preserve the source directory while a provider is choosing or saving a local copy.
+    retryPath = transferPath
     do {
       try begin(entry.name, entry.size, false)
       activeDownload = entry
@@ -1707,7 +1710,6 @@ struct UploadVersion {
               guard singleDownload, FileManager.default.fileExists(atPath: source.path) else {
                 throw error
               }
-              retryPath = transferPath
               pendingSave = PendingSave(source)
               temp = nil
               checkpoint = nil
@@ -1732,9 +1734,15 @@ struct UploadVersion {
   private func export(_ source: URL, to target: DownloadTarget) {
     let name = filename
     let id = job
-    notice = "正在保存 · " + name
-    // A regular export is one-shot. The fallback can be retried locally.
+    notice = "正在保存 · " + saveName
     let staged = pendingSave ?? PendingSave(source)
+    // A single-file export is local from this point on. Retain it even if the
+    // connection drops mid-copy. Multi-file batches must advance past a failed item.
+    let onlyItem = singleDownload || destination?.rename != nil || (batch == retryBatch && batchTotal == 1)
+    if downloads.isEmpty && onlyItem {
+      pendingSave = staged
+      checkpoint = nil
+    }
     temp = nil
     exporting = Task {
       let copy = Task.detached(priority: .utility) {

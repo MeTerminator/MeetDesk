@@ -82,6 +82,29 @@ final class Integration: XCTestCase {
       for name in names {
         XCTAssertEqual(try Data(contentsOf: folder.appending(path: name)), Data("abc".utf8))
       }
+
+      // A Save As provider can disappear after the remote host has sent the file.
+      let unavailable = folder.appending(path: "unavailable")
+      try Data([9]).write(to: unavailable)
+      let renamed = DownloadTarget(folder: unavailable, rename: "文档.txt")
+      files.enqueueDownloads([batch[2]], to: renamed)
+      let job = files.job
+      try await wait { !files.saving && (files.needsSaveLocation || !files.busy) }
+      XCTAssertTrue(files.needsSaveLocation)
+      XCTAssertTrue(files.failures.isEmpty)
+      guard files.needsSaveLocation else { throw Failure("另存为未保留本地副本") }
+      session.finish("网络中断")
+      XCTAssertTrue(files.recoveryGroups.isEmpty)
+      let existing = folder.appending(path: "文档.txt")
+      try Data([42]).write(to: existing)
+      files.finishSavePicker(.success(folder), job: job)
+      for _ in 0..<200 where files.saving { try await Task.sleep(for: .milliseconds(10)) }
+      XCTAssertEqual(files.job, job)
+      XCTAssertEqual(files.pendingCount, 0)
+      XCTAssertEqual(files.history.first?.path, "/test")
+      XCTAssertEqual(files.history.first?.name, "文档 (1).txt")
+      XCTAssertEqual(try Data(contentsOf: existing), Data([42]))
+      XCTAssertEqual(try Data(contentsOf: folder.appending(path: "文档 (1).txt")), Data("abc".utf8))
     } catch {
       _ = try? await account.call("POST", "logout")
       throw error
