@@ -121,9 +121,35 @@ final class Trust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
     completionHandler(.useCredential, URLCredential(trust: trust))
   }
 }
+// A device refresh already advertises presence. Reuse it only for startup,
+// for at most one list interval, measured from the start of the HTTP request.
+@MainActor final class SessionPulse {
+  private var last: ContinuousClock.Instant?
+  private var pending: Task<Void, Error>?
+
+  func send(starting: Bool, now: ContinuousClock.Instant = .now,
+    request: @escaping () async throws -> Void
+  ) async throws {
+    try Task.checkCancellation()
+    if let pending {
+      try await pending.value
+    } else {
+      if starting, let last, now >= last, now - last < .seconds(4) { return }
+      last = nil
+      let task = Task { try await request() }
+      pending = task
+      defer { pending = nil }
+      try await task.value
+      last = now
+    }
+    try Task.checkCancellation()
+  }
+}
+
 final class Account {
   let wallpapers = WallpaperStore()
   @MainActor lazy var grants = SessionGrants()
+  @MainActor private lazy var presence = SessionPulse()
   let base: URL, http: URLSession
   private(set) var welcome: Welcome?
   init(_ address: String, ca: Data?) throws {
@@ -188,6 +214,11 @@ final class Account {
         "installKey": install.map { String(format: "%02x", $0) }.joined(),
       ])
     welcome = try JSONDecoder().decode(Welcome.self, from: data)
+    await MainActor.run { presence = SessionPulse() }
   }
-  func pulse() async throws { try await call("POST", "pulse", ["signaling_online": true]) }
+  @MainActor func pulse(starting: Bool = false) async throws {
+    try await presence.send(starting: starting) { [self] in
+      _ = try await call("POST", "pulse", ["signaling_online": true])
+    }
+  }
 }

@@ -396,7 +396,7 @@ final class DesktopSession implements AutoCloseable {
         String path = null;
         try {
             if (isClosed()) return;
-            if (ShareService.owner != account) account.pulse();
+            if (ShareService.owner != account) account.pulse(true);
             if (isClosed()) return;
             JSONObject grant =
                     new JSONObject(

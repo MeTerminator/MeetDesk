@@ -19,6 +19,39 @@ private extension Video {
 }
 
 final class ClientTests: XCTestCase {
+  @MainActor func testSessionPulseReusesOnlyFreshSuccessAndAlwaysRenews() async throws {
+    let pulse = SessionPulse()
+    let start = ContinuousClock.now
+    var calls = 0
+    let send: () async throws -> Void = { calls += 1 }
+    try await pulse.send(starting: false, now: start, request: send)
+    try await pulse.send(starting: true, now: start + .seconds(3), request: send)
+    XCTAssertEqual(calls, 1)
+    try await pulse.send(starting: true, now: start + .seconds(4), request: send)
+    try await pulse.send(starting: false, now: start + .seconds(5), request: send)
+    XCTAssertEqual(calls, 3)
+    do {
+      try await pulse.send(starting: false, now: start + .seconds(6)) { throw Failure("offline") }
+      XCTFail("Failed pulse must reach the caller")
+    } catch is Failure {}
+    try await pulse.send(starting: true, now: start + .seconds(7), request: send)
+    XCTAssertEqual(calls, 4)
+  }
+
+  @MainActor func testConcurrentSessionStartsSharePulse() async throws {
+    let pulse = SessionPulse()
+    var calls = 0
+    let send: () async throws -> Void = {
+      calls += 1
+      try await Task.sleep(for: .milliseconds(40))
+    }
+    let refresh = Task { try await pulse.send(starting: false, request: send) }
+    while calls == 0 { await Task.yield() }
+    try await pulse.send(starting: true, request: send)
+    try await refresh.value
+    XCTAssertEqual(calls, 1)
+  }
+
   func testDeviceLimitDoesNotInvalidateSavedPassword() {
     XCTAssertThrowsError(try Account.checkedResponse(Data(), status: 409, method: "POST", path: "login")) { error in
       XCTAssertFalse(error is LoginFailure)

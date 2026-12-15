@@ -18,6 +18,26 @@ import java.nio.file.Path;
 import java.util.concurrent.*;
 
 public class InteroperabilityTest {
+    @Test public void startupPulseUsesOnlyFreshSuccessAndDoesNotSuppressLeaseRenewals() throws Exception {
+        Account.SessionPulse pulse = new Account.SessionPulse();
+        int[] requests = {0};
+        Account.SessionPulse.Request send = () -> requests[0]++;
+        pulse.send(false, () -> 0, send);
+        pulse.send(true, () -> 3999, send);
+        assertEquals(1, requests[0]);
+        pulse.send(true, () -> 4000, send);
+        pulse.send(false, () -> 5000, send);
+        assertEquals(3, requests[0]);
+        try {
+            pulse.send(false, () -> 6000, () -> { throw new IOException("offline"); });
+            fail("Failed pulse must reach the caller");
+        } catch (IOException expected) {}
+        pulse.send(true, () -> 7000, send);
+        assertEquals(4, requests[0]);
+        new Account.SessionPulse().send(true, () -> 7001, send);
+        assertEquals(5, requests[0]);
+    }
+
     @Test
     public void destinationNamesFollowTheRemotePlatform() {
         for (String name : new String[]{"aux", "Con.txt", "NUL.tar.gz", "com¹.pdf", "LpT3", "NUL .txt",

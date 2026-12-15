@@ -590,7 +590,7 @@ private struct DesktopInputWrites {
     if deviceCommand == .catalog { startAppTimeout() }
     guard let welcome = account.welcome else { return finish("请重新登录") }
     do {
-      try await account.pulse()
+      try await account.pulse(starting: true)
       try check()
       let grant: Grant
       defer { releaseGrant() }

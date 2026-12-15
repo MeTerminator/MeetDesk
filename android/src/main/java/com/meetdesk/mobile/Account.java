@@ -125,6 +125,7 @@ final class Account {
                                         .put("platform", "android")
                                         .put("installKey", install)));
         token = reply.getString("token");
+        presence = new SessionPulse();
         device = reply.getString("deviceId");
         transport = reply.getJSONObject("transport");
     }
@@ -144,7 +145,30 @@ final class Account {
         sharingHost = null;
     }
 
+    // Use a dedicated lock so an in-flight device refresh can also satisfy
+    // startup. Lease renewals and device refreshes still send their own pulse.
+    static final class SessionPulse {
+        interface Request { void send() throws Exception; }
+        private long last = -1;
+
+        synchronized void send(boolean starting, java.util.function.LongSupplier clock, Request request)
+                throws Exception {
+            long now = clock.getAsLong();
+            if (starting && last >= 0 && now >= last && now - last < 4000) return;
+            last = -1;
+            request.send();
+            last = now;
+        }
+    }
+
+    private volatile SessionPulse presence = new SessionPulse();
+
     void pulse() throws Exception {
-        call("POST", "pulse", new JSONObject().put("signaling_online", true));
+        pulse(false);
+    }
+
+    void pulse(boolean starting) throws Exception {
+        presence.send(starting, android.os.SystemClock::elapsedRealtime,
+                () -> call("POST", "pulse", new JSONObject().put("signaling_online", true)));
     }
 }
