@@ -112,6 +112,74 @@ final class Integration: XCTestCase {
     try await account.call("POST", "logout")
   }
 
+  @MainActor func testHiddenBatchRecoveryAfterBrowsingAndSecondDisconnect() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let ca = try? Data(contentsOf: path) else { throw XCTSkip("未启动本地测试环境") }
+    let account = try Account("https://127.0.0.1:43781", ca: ca)
+    try await account.login("fixture", "fixture-test", "iPhone")
+    addTeardownBlock { _ = try? await account.call("POST", "logout") }
+    try await account.pulse()
+    let devices = try JSONDecoder().decode([Device].self, from: await account.call("GET", "devices"))
+    let host = try XCTUnwrap(devices.first { $0.name == "Fixture" })
+    func wait(_ session: Session, _ check: () -> Bool) async throws {
+      for _ in 0..<140 {
+        if let failure = session.failure { throw Failure(failure) }
+        if check() { return }
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      throw Failure("等待下载目录超时")
+    }
+    let first = Session(account, host, .files, false)
+    let running = Task { await first.run() }
+    defer { first.finish(); running.cancel() }
+    let files = first.files
+    try await wait(first) { files.directory.path == "/test" }
+    files.browsing = true
+    files.navigate("/hidden", hidden: true)
+    try await wait(first) { files.directory.path == "/hidden" }
+    let entry = try XCTUnwrap(files.directory.entries.first)
+    XCTAssertTrue(entry.isHidden)
+    files.browser.current.query = "notes"
+    files.browser.current.filterOpen = true
+    files.browser.current.order = .largest
+    files.browser.current.position.top = entry.name
+    let review = DownloadReviewState()
+    review.query = "txt"
+    review.checkedTop = entry.fileID
+    files.activeReview = review
+    files.enqueueDownloads([entry])
+    try await wait(first) { files.failures.count == 1 }
+    review.query = "changed"
+    files.browser.current.position.top = nil
+    files.navigate("/unicode", hidden: false)
+    try await wait(first) { files.directory.path == "/unicode" }
+    XCTAssertFalse(files.hidden)
+    files.browser.current.order = .recent
+    first.finish("连接中断")
+
+    let second = first.replacement()
+    second.files.reconnect(from: files, choice: .downloads, path: "/hidden")
+    second.finish("再次断开")
+    let last = second.replacement()
+    last.files.reconnect(from: second.files, choice: .downloads, path: "/hidden")
+    let retry = Task { await last.run() }
+    defer { last.finish(); retry.cancel() }
+    let restored = last.files
+    try await wait(last) { restored.directory.path == "/hidden" }
+    XCTAssertEqual(restored.selected, [entry.fileID])
+    XCTAssertTrue(restored.selecting && restored.hidden)
+    XCTAssertEqual(restored.activeReview?.query, "txt")
+    XCTAssertEqual(restored.activeReview?.checkedTop, entry.fileID)
+    XCTAssertEqual(restored.activeReview?.selectedOnly, true)
+    XCTAssertEqual(restored.browser.current.position.top, entry.name)
+    XCTAssertEqual(restored.browser.current.query, "notes")
+    XCTAssertEqual(restored.browser.current.order, .largest)
+    XCTAssertEqual(restored.browser.past.last?.path, "/test")
+    XCTAssertEqual(restored.pendingCount, 0)
+    XCTAssertTrue(restored.failures.isEmpty)
+  }
+
   @MainActor func testFileReconnectKeepsBrowsingSeparateFromUploadTarget() async throws {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")

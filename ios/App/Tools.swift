@@ -764,7 +764,7 @@ struct UploadVersion {
     let source: Source
     let path: String
     let reason: String
-    let batch: UUID?
+    let batch: DownloadBatch?
     let destination: DownloadTarget?
   }
   private var destination: DownloadTarget?
@@ -812,9 +812,30 @@ struct UploadVersion {
     notice = "已取消保存"
   }
 
-  private var batch: UUID?
-  private var retryBatch: UUID?
-  private var queuedBatch: UUID?
+  // All failed entries in a batch share the directory and review they came
+  // from. Later browsing or starting another batch must not replace either.
+  final class DownloadBatch {
+    let browser: DirectoryNavigation
+    let review: DownloadReviewState?
+
+    @MainActor init(_ files: Files) {
+      var browser = files.browser
+      browser.pending = nil
+      let visit = browser.current
+      browser.current = .init(path: files.directory.path, query: visit.query,
+        filterOpen: visit.filterOpen, hidden: visit.hidden, order: visit.order)
+      let position = browser.current.position
+      position.top = visit.position.top
+      position.index = visit.position.index
+      position.clipped = visit.position.clipped
+      position.height = visit.position.height
+      self.browser = browser
+      review = files.activeReview?.snapshot()
+    }
+  }
+  private var batch: DownloadBatch?
+  private var retryBatch: DownloadBatch?
+  private var queuedBatch: DownloadBatch?
   private var singleDownload = false
   private var failureCount: String { failures.isEmpty ? "" : " · 失败 " + String(failures.count) }
   private var transferStatus: String {
@@ -843,10 +864,9 @@ struct UploadVersion {
   var batchSaved = 0
   func enqueueDownloads(_ entries: [Hbb_FileEntry], to target: DownloadTarget? = nil) {
     guard !occupied, pendingCount == 0, !entries.isEmpty else { return }
-    batchReview = activeReview?.snapshot()
+    batch = DownloadBatch(self)
     activeReview = nil
     destination = target
-    batch = UUID()
     queuedBatch = batch
     singleDownload = false
     batchTotal = entries.count
@@ -858,7 +878,9 @@ struct UploadVersion {
   var sentCount = 0
   var receivedCount = 0
   private var retryPath: String?
-  var transferPath: String { retryPath ?? uploadFolder ?? directory.path }
+  var transferPath: String {
+    retryPath ?? uploadFolder ?? queuedBatch?.browser.current.path ?? directory.path
+  }
   func retryFailed(_ item: FailedItem) {
     guard !occupied, pendingCount == 0,
       let index = failures.firstIndex(where: { $0.id == item.id })
@@ -996,7 +1018,6 @@ struct UploadVersion {
   var selected = Set<RemoteFileID>()
   var selecting = false
   @ObservationIgnored var activeReview: DownloadReviewState?
-  private var batchReview: DownloadReviewState?
   private struct Draft {
     let path: String
     let selected: Set<RemoteFileID>
@@ -1030,13 +1051,14 @@ struct UploadVersion {
     var media = [MediaSelection]()
     var uploadCount: Int { uploads.count + media.count }
     var downloads = [Hbb_FileEntry]()
+    var batch: DownloadBatch?
   }
   var recoveryGroups: [RecoveryGroup] {
     var result = [RecoveryGroup]()
     var indices = [Data: Int]()
     var seenUploads = Set<[Data]>()
     var seenDownloads = Set<[Data]>()
-    func add(_ source: Source, path: String) {
+    func add(_ source: Source, path: String, batch: DownloadBatch? = nil) {
       let key = Data(path.utf8)
       let index = indices[key] ?? result.count
       if index == result.count {
@@ -1051,6 +1073,10 @@ struct UploadVersion {
           result[index].uploads.append(url)
         }
       case .download(let item):
+        if let batch, batch.browser.current.path.utf8.elementsEqual(path.utf8) {
+          // Prefer an interrupted queue over an older failure in the same folder.
+          if result[index].batch == nil { result[index].batch = batch }
+        }
         if seenDownloads.insert([key, Data(item.name.utf8)]).inserted {
           result[index].downloads.append(item)
         }
@@ -1059,8 +1085,8 @@ struct UploadVersion {
     let path = transferPath.isEmpty ? initial : transferPath
     for item in mediaQueue { add(.media(item), path: path) }
     for url in uploads { add(.upload(url), path: path) }
-    for item in downloads { add(.download(item), path: path) }
-    for failure in failures { add(failure.source, path: failure.path) }
+    for item in downloads { add(.download(item), path: path, batch: retryBatch ?? queuedBatch) }
+    for failure in failures { add(failure.source, path: failure.path, batch: failure.batch) }
     return result
   }
 
@@ -1109,8 +1135,13 @@ struct UploadVersion {
     browser = previous.browser
     browser.pending = nil
     defer {
-      if !initial.utf8.elementsEqual(browsePath.utf8) {
+      if let queuedBatch {
+        browser = queuedBatch.browser
+      } else if !initial.utf8.elementsEqual(browsePath.utf8) {
         browser.current = .init(path: initial, hidden: previous.hidden, order: previous.browser.current.order)
+      }
+      if choice == .downloads && downloads.contains(where: { $0.isHidden || $0.name.hasPrefix(".") }) {
+        hidden = true
       }
     }
     browsing = previous.browsing
@@ -1144,9 +1175,7 @@ struct UploadVersion {
       uploadFolder = group.path
     } else {
       downloads = group.downloads
-      if group.path.utf8.elementsEqual(browsePath.utf8) {
-        batchReview = previous.batchReview?.snapshot()
-      }
+      queuedBatch = group.batch
     }
     failures = previous.failures.filter { item in
       guard item.path.utf8.elementsEqual(initial.utf8) else { return true }
@@ -1156,10 +1185,10 @@ struct UploadVersion {
       }
     }
     let prior = previous.transferPath.isEmpty ? previous.initial : previous.transferPath
-    func keep(_ source: Source) {
+    func keep(_ source: Source, batch: DownloadBatch? = nil) {
       failures.append(
         FailedItem(
-          source: source, path: prior, reason: "连接已断开", batch: nil,
+          source: source, path: prior, reason: "连接已断开", batch: batch,
           destination: previous.destination))
     }
     let same = initial.utf8.elementsEqual(prior.utf8)
@@ -1167,7 +1196,9 @@ struct UploadVersion {
       previous.uploads.forEach { keep(.upload($0)) }
       previous.mediaQueue.forEach { keep(.media($0)) }
     }
-    if choice != .downloads || !same { previous.downloads.forEach { keep(.download($0)) } }
+    if choice != .downloads || !same {
+      previous.downloads.forEach { keep(.download($0), batch: previous.retryBatch ?? previous.queuedBatch) }
+    }
   }
 
   func receiveDirectory(_ reply: Hbb_FileDirectory) throws {
@@ -1222,13 +1253,14 @@ struct UploadVersion {
     retry = .browse
     switch choice {
     case .downloads:
+      let review = queuedBatch?.review?.snapshot() ?? DownloadReviewState()
+      queuedBatch = nil
       let wanted = Set(downloads.map(\.fileID))
       downloads = []
       selected = Set(
         d.entries.filter { DownloadSelection.eligible($0) && wanted.contains($0.fileID) }.map(\.fileID))
       selecting = !selected.isEmpty
       if selecting {
-        let review = batchReview ?? DownloadReviewState()
         review.selectedOnly = true
         activeReview = review
       }
@@ -1443,6 +1475,7 @@ struct UploadVersion {
     guard !occupied, owner?.ready == true else { return }
     if !downloads.isEmpty {
       retryBatch = queuedBatch
+      if let retryBatch { retryPath = retryBatch.browser.current.path }
       if downloads.count == 1 { queuedBatch = nil }
       download(downloads.removeFirst())
     } else if !uploads.isEmpty {
@@ -1775,7 +1808,7 @@ struct UploadVersion {
     let staged = pendingSave ?? PendingSave(source)
     // A single-file export is local from this point on. Retain it even if the
     // connection drops mid-copy. Multi-file batches must advance past a failed item.
-    let onlyItem = singleDownload || destination?.rename != nil || (batch == retryBatch && batchTotal == 1)
+    let onlyItem = singleDownload || destination?.rename != nil || (batch === retryBatch && batchTotal == 1)
     if downloads.isEmpty && onlyItem {
       pendingSave = staged
       checkpoint = nil
@@ -1810,7 +1843,7 @@ struct UploadVersion {
       refreshAfterLoad = true
     } else {
       receivedCount += 1
-      if let batch, retryBatch == batch { batchSaved += 1 }
+      if let batch, retryBatch === batch { batchSaved += 1 }
     }
     retryBatch = nil
     retryPath = nil

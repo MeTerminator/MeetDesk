@@ -320,6 +320,12 @@ def relay(read, send):
             put(m.Message(file_response=m.FileResponse(done=m.FileTransferDone(id=edit.id))))
         if msg.file_action.HasField("read_dir"):
             print("READ_DIR", repr(msg.file_action.read_dir.path), flush=True)
+            if msg.file_action.read_dir.path == "/hidden":
+                listing = m.FileDirectory(path="/hidden")
+                if msg.file_action.read_dir.include_hidden:
+                    listing.entries.add(name="notes.txt", is_hidden=True, size=3, entry_type=4)
+                put(m.Message(file_response=m.FileResponse(dir=listing)))
+                continue
             distinct_names = msg.file_action.read_dir.path == "/unicode"
             put(
                 m.Message(
@@ -342,6 +348,9 @@ def relay(read, send):
             assert awaiting_cancel is None, "failed download must be cancelled before the next request"
             i = msg.file_action.send.id
             path = msg.file_action.send.path
+            if path == "/hidden/notes.txt":
+                put(m.Message(file_response=m.FileResponse(error=m.FileTransferError(id=i, error="busy"))))
+                continue
             if path == "/test/grew.bin":
                 offsets[i] = (path, path in attempts, False)
                 attempts[path] = i
