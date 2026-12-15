@@ -37,6 +37,7 @@ def run(conn, port, token, cert, picture):
     conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     conn.settimeout(8)
     channels = {}
+    cycles = int(Path("fixture.json.cycles").read_text())
     transitions = []
     check_pointer = os.getenv("MEETDESK_TEST_POINTER") == "1"
     recover_after = int(os.getenv("MEETDESK_TEST_STALL", "0"))
@@ -78,7 +79,7 @@ def run(conn, port, token, cert, picture):
         udp.connect((LOCAL, port + offset))
         channels[-offset] = udp
     send(picture)
-    while len(transitions) < 8 or (check_pointer and moves < 16):
+    while len(transitions) < cycles * 2 or (check_pointer and moves < cycles * 4):
         if stall is not None:
             elapsed = time.monotonic() - stall
             if resume_at is not None:
@@ -154,6 +155,7 @@ def run(conn, port, token, cert, picture):
                         if stall is not None:
                             continue
                         mark("video")
+                    mark(f"host-udp{-channel}")
                     forwarded.add(-channel)
                     forward(4, 0, -channel, data)
                 else:
@@ -187,7 +189,15 @@ def run(conn, port, token, cert, picture):
             misc = message.misc
             if misc.HasField("meetdesk_embedded_request"):
                 if offered or misc.meetdesk_embedded_request.id != 1:
-                    raise RuntimeError("warm resume requested another offer")
+                    # Record only timing and stage names, never relay payloads or credentials.
+                    tail = Path("host.log").read_bytes().rsplit(b"New streaming session started", 1)[-1]
+                    milestones = {key: tail.count(key.encode()) for key in
+                                  ("Initialized new control", "Received ping", "Session ended", "Error:", ": Ping Timeout")}
+                    origin = stages.get("https", time.monotonic())
+                    timings = {key: round(1000 * (value - origin)) for key, value in stages.items()}
+                    elapsed = round(1000 * (time.monotonic() - origin))
+                    raise RuntimeError(f"Another offer after {len(transitions)} switches, "
+                                       f"{elapsed} ms since discovery, host {milestones}, stages {timings}")
                 request = misc.meetdesk_embedded_request
                 if request.gamepad != check_pointer or request.touchscreen != check_pointer:
                     raise RuntimeError("unexpected control capabilities requested")
@@ -243,6 +253,7 @@ def run(conn, port, token, cert, picture):
                                 forward(2, completed, 0)
                             pending_fin.clear()
                         mark("control")
+                    mark(f"client-udp{offset}")
                     received.add(offset)
                     try:
                         channels[-offset].send(data)

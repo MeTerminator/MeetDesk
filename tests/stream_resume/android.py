@@ -65,15 +65,17 @@ def instrument(work):
         if time.monotonic() > deadline:
             raise TimeoutError("waiting for the loopback peer")
         time.sleep(.02)
+    cycles = int((work / "fixture.json.cycles").read_text())
     remote = int((work / "fixture.json").read_text())
     port = int(adb("reverse", "tcp:0", f"tcp:{remote}"))
     try:
         output = adb("shell", "am", "instrument", "-w", "-e", "port", str(port),
                      "-e", "pointer", "1" if (work / "fixture.json.pointer").exists() else "0",
                      "-e", "stall", "1" if (work / "fixture.json.stall").exists() else "0",
+                     "-e", "cycles", str(cycles),
                      "-e", "changeCodec", os.getenv("MEETDESK_TEST_CODEC_CHANGE", "0"),
                      PACKAGE + "/com.meetdesk.mobile.KernelSwitch")
-        if "INSTRUMENTATION_RESULT: PASS=" not in output or output.count("Switch ") != 8:
+        if "INSTRUMENTATION_RESULT: PASS=" not in output or output.count("Switch ") != cycles * 2:
             raise RuntimeError(output)
         results = output.split("PASS=", 1)[1].split("INSTRUMENTATION_CODE:", 1)[0]
         (work / "fixture.json.results").write_text(results.strip())

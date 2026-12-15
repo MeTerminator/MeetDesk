@@ -6,6 +6,7 @@ python3 tests/stream_resume/run.py <booted iOS simulator UDID>.
 Add --switch after running ios/test.sh to test the mobile kernel selector
 and loopback relay with an actual VP9 fallback frame and a Sunshine encoder.
 Both --switch and android.py accept these environment variables:
+MEETDESK_TEST_CYCLES=20 runs 20 Sunshine/RustDesk pairs (default 4, maximum 20).
 MEETDESK_TEST_POINTER=1 checks portrait bars, native touch and controller packets.
 MEETDESK_TEST_STALL=1 or 2 withholds video until the first or second IDR request.
 MEETDESK_DEFER_RTSP_FIN=1 holds RTSP closes until control traffic starts.
@@ -62,6 +63,15 @@ def build_host(work, switch):
             "rtsp.cpp": [('std::format("server_port={}", static_cast<int>(port))',
                           'std::format("server_port={}", static_cast<int>(port) + 10000)', 1)],
         }
+        # Inspect the deadline at publication under the same lock as the control
+        # worker. This covers the first possible read without relying on scheduling.
+        marker = "session.broadcast_ref->control_server.session_change.raise(true);"
+        patches["stream.cpp"] = [(marker, marker + r"""
+        if (std::chrono::steady_clock::now() >= session.pingTimeout) {
+          std::fprintf(stderr, "TEST_EXPIRED_PING_DEADLINE\n");
+          std::fflush(stderr);
+        }
+        """, 1)]
         if os.getenv("MEETDESK_TEST_POINTER") == "1":
             # Advertise touch only inside the disposable host. Observe validated
             # decrypted input before the disabled OS backend, never inject it.
@@ -155,6 +165,10 @@ def exercise(work, test, switch):
     try:
         wait_for(listening, host, 9, "Sunshine startup")
         if switch:
+            cycles = int(os.getenv("MEETDESK_TEST_CYCLES", "4"))
+            if not 1 <= cycles <= 20:
+                raise ValueError("MEETDESK_TEST_CYCLES must be in 1..20")
+            (work / "fixture.json.cycles").write_text(str(cycles))
             ios = ROOT / ".build/ios"
             with subprocess.Popen(
                 [ios / "test-env/bin/python", HERE / "switch_peer.py", str(port)],
@@ -165,11 +179,16 @@ def exercise(work, test, switch):
                     peer.stdin.write(token.encode() + b"\n")
                     peer.stdin.close()
                     if test.wait(timeout=95) != 0 or peer.wait(timeout=10) != 0:
+                        events = log.read_bytes()
+                        if b": Ping Timeout" in events:
+                            raise RuntimeError("Sunshine control worker reported a ping timeout")
                         raise RuntimeError("kernel switch test failed")
                 finally:
                     stop(peer)
+            if b"TEST_EXPIRED_PING_DEADLINE" in log.read_bytes():
+                raise RuntimeError("Session published with an expired ping deadline")
             counts = re.findall(rb"New streaming session started .active sessions: (\d+)", log.read_bytes())
-            if counts != [b"1"] * 4:
+            if counts != [b"1"] * cycles:
                 raise RuntimeError(f"Unexpected simultaneous session counts: {counts}")
             print((work / "fixture.json.results").read_text())
             return

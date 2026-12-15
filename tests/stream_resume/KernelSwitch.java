@@ -27,7 +27,7 @@ import java.util.function.BooleanSupplier;
 
 /** Test-only package with a private output surface and no account or device permissions. */
 public final class KernelSwitch extends Instrumentation implements DesktopSession.Listener {
-    private int port;
+    private int port, cycles;
     private boolean control, changeCodec, stall;
     private DesktopViewport viewport;
     private final AtomicReference<Throwable> error = new AtomicReference<>();
@@ -39,6 +39,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         control = "1".equals(args.getString("pointer"));
         stall = "1".equals(args.getString("stall"));
         changeCodec = "1".equals(args.getString("changeCodec"));
+        cycles = Integer.parseInt(args.getString("cycles"));
         port = Integer.parseInt(args.getString("port"));
         start();
     }
@@ -141,7 +142,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
             int moves = 0;
             SunshineStream.Handshake handshake = null;
             StringBuilder results = new StringBuilder();
-            for (int i = 1; i <= 4; i++) {
+            for (int i = 1; i <= cycles; i++) {
                 for (boolean sunshine : new boolean[] {true, false}) {
                     String kernel = sunshine ? "Sunshine" : "RustDesk";
                     int before = pictures.get();

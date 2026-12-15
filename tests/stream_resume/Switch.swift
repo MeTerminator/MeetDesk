@@ -58,7 +58,8 @@ extension Integration {
     var moves: UInt32 = 0
     var handshake: SunshineHandshake?
     var results = [String]()
-    for i in 0..<4 {
+    let cycles = try JSONDecoder().decode(Int.self, from: Data(contentsOf: URL(fileURLWithPath: path + ".cycles")))
+    for i in 0..<cycles {
       for sunshine in [true, false] {
         let before = s.image
         let start = ProcessInfo.processInfo.systemUptime
