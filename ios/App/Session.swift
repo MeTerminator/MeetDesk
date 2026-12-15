@@ -918,11 +918,12 @@ private struct DesktopInputWrites {
       case .videoFrame(let frame) where frame.display == index && !streaming:
         let codec: String
         let requiresVideoToolbox: Bool
+        let group: Hbb_EncodedVideoFrames
         switch frame.union {
-        case .vp8S: (codec, requiresVideoToolbox) = ("VP8", false)
-        case .vp9S: (codec, requiresVideoToolbox) = ("VP9", false)
-        case .h264S: (codec, requiresVideoToolbox) = ("H.264", true)
-        case .h265S: (codec, requiresVideoToolbox) = ("HEVC", true)
+        case .vp8S(let frames): (codec, requiresVideoToolbox, group) = ("VP8", false, frames)
+        case .vp9S(let frames): (codec, requiresVideoToolbox, group) = ("VP9", false, frames)
+        case .h264S(let frames): (codec, requiresVideoToolbox, group) = ("H.264", true, frames)
+        case .h265S(let frames): (codec, requiresVideoToolbox, group) = ("HEVC", true, frames)
         default: throw Failure("主机未提供支持的视频格式")
         }
         // H.26x frames already in flight can arrive after requesting libvpx.
@@ -947,12 +948,14 @@ private struct DesktopInputWrites {
           return
         }
         guard decoder === video, !streaming, !closed else { return }
-        let bytes =
-          (frame.vp8S.frames + frame.vp9S.frames + frame.h264S.frames + frame.h265S.frames).reduce(
-            0
-          ) { $0 + $1.data.count }
+        // The decoder consumes each encoded frame but submits only the last image.
+        var bytes = 0, inputs = 0
+        for packet in group.frames where !packet.data.isEmpty {
+          bytes += packet.data.count
+          inputs += 1
+        }
         metrics.record(
-          codec, stream: false, bytes: bytes, start: start,
+          codec, stream: false, bytes: bytes, inputs: inputs, start: start,
           now: ProcessInfo.processInfo.systemUptime, delivered: decoded != nil)
         if let next = decoded {
           stalledFrames = 0

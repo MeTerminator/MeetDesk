@@ -370,6 +370,47 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testNetworkReadoutCountsGroupedFramesAndKeepsActiveKernel() async throws {
+    let s = try padSession(.view)
+    // Hold the active-to-zero notification until the synthetic session is closed.
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    s.ready = true
+    var message = try blueFrame(display: 0)
+    let frame = try XCTUnwrap(message.videoFrame.vp9S.frames.first)
+    message.videoFrame.vp9S.frames = [frame, .init(), frame, frame]
+    try await s.handle(message)
+    let now = ProcessInfo.processInfo.systemUptime
+    let rates = s.metrics.rates(at: now)
+    XCTAssertEqual(rates.input, 3)
+    XCTAssertEqual(rates.output, 1)
+    XCTAssertEqual(rates.kbps, Double(frame.data.count * 3) * 0.008, accuracy: 0.0001)
+    XCTAssertTrue(s.diagnostics(at: now).contains("送入解码器 3 FPS · 输出 1 FPS"))
+    XCTAssertTrue(s.videoSummary(at: now).contains("128 × 96"))
+
+    var startup = VideoMetrics()
+    s.metrics.recordSunshine("HEVC", bytes: 200, start: now, now: now + 0.01,
+      delivered: false, startup: &startup)
+    XCTAssertTrue(s.videoSummary(at: now + 0.01).contains("RustDesk VP9"))
+    XCTAssertEqual(s.metrics.rates(at: now + 0.01).input, 3)
+    s.metrics.recordSunshine("HEVC", bytes: 300, start: now + 0.01, now: now + 0.02,
+      delivered: true, startup: &startup)
+    s.streaming = true
+    XCTAssertTrue(s.videoSummary(at: now + 0.02).contains("Sunshine HEVC"))
+    XCTAssertEqual(s.metrics.rates(at: now + 0.02).input, 2)
+    XCTAssertEqual(s.metrics.rates(at: now + 0.02).output, 1)
+    XCTAssertEqual(s.metrics.rates(at: now + 0.02).kbps, 4)
+    XCTAssertTrue(startup.path.isEmpty)
+    s.selectKernel(false)
+    XCTAssertNotNil(s.image)
+    XCTAssertFalse(s.diagnostics(at: now + 0.03).contains("串流 128 × 96"))
+    XCTAssertTrue(s.videoSummary(at: now + 0.03).contains("等待画面尺寸"))
+    try await s.handle(blueFrame(display: 0))
+    XCTAssertTrue(s.videoSummary(at: now + 0.04).contains("RustDesk VP9"))
+    XCTAssertEqual(s.metrics.rates(at: now + 0.04).input, 1)
+  }
+
   @MainActor func testSameSizeMonitorChangeStartsIndependentDecoder() async throws {
     let s = try padSession(.view)
     let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }

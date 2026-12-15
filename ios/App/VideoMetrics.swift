@@ -7,6 +7,7 @@ struct VideoMetrics {
   struct Sample {
     let time: Double
     let bytes: Int
+    let inputs: Int
     let decodeMS: Double
     let delivered: Bool
   }
@@ -16,14 +17,15 @@ struct VideoMetrics {
   private var first = 0
   private(set) var recent = [Double]()
   mutating func record(
-    _ codec: String, stream: Bool, bytes: Int, start: Double, now: Double, delivered: Bool
+    _ codec: String, stream: Bool, bytes: Int, inputs: Int = 1, start: Double, now: Double, delivered: Bool
   ) {
+    guard inputs > 0 else { return }
     let path = stream ? "Sunshine" : "RustDesk"
     if self.codec != codec || self.path != path { self = VideoMetrics() }
     self.codec = codec
     self.path = path
     let ms = max(0, (now - start) * 1000)
-    samples.append(Sample(time: now, bytes: bytes, decodeMS: ms, delivered: delivered))
+    samples.append(Sample(time: now, bytes: bytes, inputs: inputs, decodeMS: ms, delivered: delivered))
     while first < samples.count && samples[first].time <= now - 1 { first += 1 }
     if first > 256 {
       samples.removeFirst(first)
@@ -34,13 +36,28 @@ struct VideoMetrics {
       if recent.count > 120 { recent.removeFirst() }
     }
   }
+  // Keep startup samples separate while the RustDesk decoder is still presenting.
+  mutating func recordSunshine(
+    _ codec: String, bytes: Int, start: Double, now: Double, delivered: Bool,
+    startup: inout VideoMetrics
+  ) {
+    if path != "Sunshine" {
+      startup.record(codec, stream: true, bytes: bytes, start: start, now: now, delivered: delivered)
+      if delivered {
+        self = startup
+        startup = VideoMetrics()
+      }
+      return
+    }
+    record(codec, stream: true, bytes: bytes, start: start, now: now, delivered: delivered)
+  }
   func rates(at now: Double) -> (input: Int, output: Int, kbps: Double) {
     var input = 0
     var output = 0
     var bytes = 0
     for sample in samples.reversed() {
       if sample.time <= now - 1 { break }
-      input += 1
+      input += sample.inputs
       if sample.delivered { output += 1 }
       bytes += sample.bytes
     }
@@ -118,10 +135,14 @@ struct VideoMetrics {
 }
 
 extension Session {
+  // A frozen last picture can outlive its decoder while the next path starts.
+  private var measuredImage: CGImage? {
+    metrics.path == (streaming ? "Sunshine" : "RustDesk") && !metrics.recent.isEmpty ? image : nil
+  }
   func videoSummary(at now: Double) -> String {
     if !streaming && !decoderNotice.isEmpty { return decoderNotice }
     let kernel = streaming ? "Sunshine" : "RustDesk"
-    let size = image.map { "\($0.width) × \($0.height)" } ?? "等待画面尺寸"
+    let size = measuredImage.map { "\($0.width) × \($0.height)" } ?? "等待画面尺寸"
     guard metrics.path == kernel else { return "\(route) · \(size) · \(kernel)" }
     let rates = metrics.rates(at: now)
     return
@@ -142,7 +163,7 @@ extension Session {
     }
     let kernel = streaming ? "Sunshine" : "RustDesk"
     let codec = metrics.path == kernel && !metrics.codec.isEmpty ? metrics.codec : "等待视频帧"
-    let size = image.map { " · 串流 \($0.width) × \($0.height)" } ?? ""
+    let size = measuredImage.map { " · 串流 \($0.width) × \($0.height)" } ?? ""
     let decoder = metrics.codec.hasPrefix("VP") ? "libvpx" : "VideoToolbox"
     var lines = [
       [route, kernel, codec].filter { !$0.isEmpty }.joined(separator: " · "),
@@ -182,9 +203,15 @@ extension Session {
 struct VideoReadout: View {
   let session: Session
   let detailed: Bool
+  private struct ReadoutID: Equatable {
+    let session: ObjectIdentifier
+    let streaming: Bool
+    let display: Int
+  }
   @State private var value = ""
   var body: some View {
-    Text(value).task(id: ObjectIdentifier(session)) {
+    let id = ReadoutID(session: ObjectIdentifier(session), streaming: session.streaming, display: session.index)
+    Text(value).task(id: id) {
       while !Task.isCancelled {
         let now = ProcessInfo.processInfo.systemUptime
         value = detailed ? session.diagnostics(at: now) : session.videoSummary(at: now)

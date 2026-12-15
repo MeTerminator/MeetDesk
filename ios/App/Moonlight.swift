@@ -363,6 +363,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
       bufferingPolicy: .bufferingOldest(8))
     receiver = Task { [weak self] in
       var misses = 0
+      var startup = VideoMetrics()
       for await (data, hevc, color, hdr) in frames {
         guard let self, !self.stopped else { return }
         do {
@@ -380,9 +381,9 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
           }
           guard !self.stopped else { return }
           let detail = color.description(hevc: hevc, hostHDR: hdr)
-          s.metrics.record(
-            detail, stream: true, bytes: data.count, start: start,
-            now: ProcessInfo.processInfo.systemUptime, delivered: decoded != nil)
+          s.metrics.recordSunshine(
+            detail, bytes: data.count, start: start, now: ProcessInfo.processInfo.systemUptime,
+            delivered: decoded != nil, startup: &startup)
           if let picture = decoded {
             let firstFrame = !s.streaming
             if firstFrame {
