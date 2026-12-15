@@ -2320,6 +2320,10 @@ public final class MainActivity extends Activity {
         phase.setGravity(Gravity.CENTER);
         phase.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         connecting.addView(phase);
+        Button recoverScreen = new Button(this);
+        recoverScreen.setText("连接可用显示屏");
+        recoverScreen.setVisibility(View.GONE);
+        connecting.addView(recoverScreen);
         Button cancelConnection = new Button(this);
         cancelConnection.setText("取消连接");
         cancelConnection.setTextSize(14);
@@ -2396,6 +2400,25 @@ public final class MainActivity extends Activity {
                                 });
                             }
 
+                            public void displayRecovery(String message, boolean retry) {
+                                main.post(() -> {
+                                    if (page != canvas.getParent() || !cancelConnection.isEnabled()) return;
+                                    if (message.isEmpty()) {
+                                        canvas.removeView(connecting);
+                                        return;
+                                    }
+                                    if (desktopKeyboard != null) desktopKeyboard.release();
+                                    if (desktopPointer != null) desktopPointer.suspendInput();
+                                    // Cover the stale buffer without destroying the decoder surface.
+                                    connecting.setBackgroundColor(Color.BLACK);
+                                    if (connecting.getParent() == null)
+                                        canvas.addView(connecting, 1, new FrameLayout.LayoutParams(-1, -1));
+                                    else connecting.setLayoutParams(new FrameLayout.LayoutParams(-1, -1));
+                                    phase.setText(message);
+                                    recoverScreen.setVisibility(retry ? View.VISIBLE : View.GONE);
+                                });
+                            }
+
                             public void screensChanged(boolean switched) {
                                 main.post(() -> {
                                     if (page != canvas.getParent() || displaySwitcher == null) return;
@@ -2427,6 +2450,7 @@ public final class MainActivity extends Activity {
                             public void firstFrame() {
                                 main.post(() -> {
                                     if (page != canvas.getParent() || !cancelConnection.isEnabled() || session == null) return;
+                                    if (session.pictureObscured()) return;
                                     if (retryPosition != null) viewport.restorePosition(retryPosition, session);
                                     canvas.removeView(connecting);
                                 });
@@ -2533,6 +2557,7 @@ public final class MainActivity extends Activity {
                                         });
                             }
                         });
+        recoverScreen.setOnClickListener(v -> active.retryDisplay());
         cancelConnection.setOnClickListener(v -> {
             cancelConnection.setEnabled(false);
             phase.setText("正在取消连接");

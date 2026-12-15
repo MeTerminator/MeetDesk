@@ -49,6 +49,7 @@ final class DesktopSession implements AutoCloseable {
         default void displayError(String message) {}
         default void screensChanged(boolean switched) {}
         default void firstFrame() {}
+        default void displayRecovery(String message, boolean retry) {}
         default void voiceChanged() {}
         default void kernelChanged() {}
         default void gamepadsReady() {}
@@ -86,6 +87,13 @@ final class DesktopSession implements AutoCloseable {
     private volatile LanDial pendingDial;
     private volatile boolean ready;
     volatile boolean hostInputEnabled = true;
+    private volatile boolean hostPermission = true;
+    private volatile int inputGeneration;
+    private final DisplayRecovery recovery = new DisplayRecovery();
+    private boolean recoveryScheduled;
+    private volatile int displayRequest;
+    private final Runnable recoverDisplay = this::retryDisplay;
+    private final Runnable displayTimeout = this::displayTimedOut;
     private volatile int x, y;
     volatile int currentDisplay, displayCount;
     volatile boolean muted;
@@ -111,7 +119,7 @@ final class DesktopSession implements AutoCloseable {
 
     volatile boolean clipboardEnabled;
     private volatile int width, height;
-    private MediaCodec decoder;
+    private volatile MediaCodec decoder;
     private SunshineStream decoderSource;
     DesktopCursor cursor;
     private boolean embeddedCursor;
@@ -190,6 +198,7 @@ final class DesktopSession implements AutoCloseable {
 
     synchronized String streamStartRequirement() {
         if (!ready || tool != null || isClosed()) return "等待桌面会话就绪";
+        if (recovery.missing()) return "等待可用显示屏";
         if (!peerInfo.getMeetdeskEmbeddedStream()) return "主机未提供 Sunshine";
         if (secureDesktop) return "安全桌面使用 RustDesk";
         if (decoding.getAbilityH264() == 0 && decoding.getAbilityH265() == 0)
@@ -848,12 +857,14 @@ final class DesktopSession implements AutoCloseable {
             if (misc.hasPermissionInfo() && "Android".equalsIgnoreCase(peerInfo.getPlatform())) {
                 PermissionInfo permission = misc.getPermissionInfo();
                 if (permission.getPermission() == PermissionInfo.Permission.Keyboard
-                        && hostInputEnabled != permission.getEnabled()) {
+                        && hostPermission != permission.getEnabled()) {
                     synchronized (this) {
-                        hostInputEnabled = permission.getEnabled();
+                        hostPermission = permission.getEnabled();
+                        hostInputEnabled = hostPermission && !recovery.obscured();
+                        if (!hostPermission) inputGeneration++;
                         if (hostInputEnabled) setNativeGamepad(nativeGamepad);
                     }
-                    if (control) ui.status(hostInputEnabled ? "被控端已允许输入" : "被控端已关闭远端输入");
+                    if (control) ui.status(hostPermission ? "被控端已允许输入" : "被控端已关闭远端输入");
                 }
             }
             if (misc.hasMeetdeskStartMenuReply()) {
@@ -954,7 +965,7 @@ final class DesktopSession implements AutoCloseable {
             if (!muted) audio.frame(msg.getAudioFrame().getData());
         } else if (msg.hasVideoFrame() && ready) {
             VideoFrame video = msg.getVideoFrame();
-            if (video.getDisplay() != currentDisplay) return;
+            if (recovery.missing() || video.getDisplay() != currentDisplay) return;
             EncodedVideoFrames frames;
             String mime;
             if (video.hasH265S()) {
@@ -1045,7 +1056,9 @@ final class DesktopSession implements AutoCloseable {
             decoderMime = mime;
             decoder.setOnFrameRenderedListener(
                     (codec, presentationUs, time) -> {
-                        if (rendered.incrementAndGet() == 1 && !isClosed()) ui.firstFrame();
+                        if (codec != decoder || isClosed()) return;
+                        if (recovery.obscured()) displayRendered(codec);
+                        if (rendered.incrementAndGet() == 1) ui.firstFrame();
                     }, main);
             decoder.start();
             decoderComponent = decoder.getName();
@@ -1523,7 +1536,7 @@ final class DesktopSession implements AutoCloseable {
         // The low three protocol bits identify the action. A button press can
         // select another field while a paced multiline send is in progress.
         if ((mask & 7) == 1) cancelText();
-        if (!hostInputEnabled) return;
+        if (!hostInputEnabled && (mask & 7) != 2) return;
         if (mask == 0 && cursor != null && ready) cursor.position(u, v);
         mouse(mask, x + Math.round(u * (width - 1)), y + Math.round(v * (height - 1)), meta);
     }
@@ -1725,8 +1738,9 @@ final class DesktopSession implements AutoCloseable {
     private synchronized void switchDisplay(SwitchDisplay d) throws IOException {
         if (d.getDisplay() < 0) throw new IOException("显示屏编号无效");
         boolean switched = currentDisplay != d.getDisplay();
-        boolean changed = switched || width != d.getWidth() || height != d.getHeight();
-        int previousFps = targetFps();
+        boolean recovering = restoreDisplay();
+        boolean changed = recovering || switched || width != d.getWidth() || height != d.getHeight();
+        int previousFps = recovering ? -1 : targetFps();
         currentDisplay = d.getDisplay();
         if (switched || d.hasResolutions()) resolutions = d.getResolutions();
         ui.screensChanged(switched);
@@ -1762,19 +1776,87 @@ final class DesktopSession implements AutoCloseable {
         return previousFps != nextFps ? DisplayChange.RATE : DisplayChange.NONE;
     }
 
+    boolean pictureObscured() {
+        return recovery.obscured();
+    }
+
+    private synchronized void displayRendered(MediaCodec codec) {
+        if (codec != decoder || isClosed() || !recovery.rendered()) return;
+        hostInputEnabled = hostPermission;
+        ui.displayRecovery("", false);
+        ui.screensChanged(false);
+        if (hostInputEnabled) setNativeGamepad(nativeGamepad);
+    }
+
+    private boolean restoreDisplay() {
+        if (!recovery.restored()) return false;
+        displayRequest++;
+        main.removeCallbacks(recoverDisplay);
+        recoveryScheduled = false;
+        main.removeCallbacks(displayTimeout);
+        ui.displayRecovery("已连接，正在等待首帧", false);
+        return true;
+    }
+
+    synchronized void retryDisplay() {
+        main.removeCallbacks(recoverDisplay);
+        recoveryScheduled = false;
+        if (isClosed() || !ready) return;
+        int target = recovery.request(peerInfo);
+        if (target < 0) return;
+        ui.displayRecovery("正在切换显示屏", false);
+        selectDisplay(target);
+        main.postDelayed(displayTimeout, 5000);
+    }
+
+    private synchronized void displayTimedOut() {
+        if (isClosed() || !recovery.pending()) return;
+        displayRequest++;
+        recovery.timeout();
+        ui.displayRecovery("未收到切屏确认", displayCount > 0);
+    }
+
+    private void lostDisplay(PeerInfo previous) {
+        boolean first = recovery.lost(previous, currentDisplay);
+        if (first) {
+            hostInputEnabled = false;
+            inputGeneration++;
+            main.post(this::cancelText);
+            resolutions = SupportedResolutions.getDefaultInstance();
+            stopStream();
+            releaseDecoder();
+        }
+        ui.screensChanged(first);
+        if (recovery.stillPending(peerInfo)) return;
+        displayRequest++;
+        recovery.timeout();
+        main.removeCallbacks(displayTimeout);
+        if (displayCount == 0) {
+            main.removeCallbacks(recoverDisplay);
+            recoveryScheduled = false;
+            ui.displayRecovery("等待主机连接显示屏", false);
+        } else {
+            ui.displayRecovery("原显示屏已断开", true);
+            // Give the host's own SwitchDisplay, sent on the video channel, priority.
+            if (!recoveryScheduled) recoveryScheduled = main.postDelayed(recoverDisplay, 350);
+        }
+    }
+
     private synchronized void updateTopology(PeerInfo topology) throws IOException {
         PeerInfo previous = peerInfo;
         int previousFps = targetFps();
         peerInfo = withDisplayList(previous, topology);
         displayCount = topology.getDisplaysCount();
         if (currentDisplay < 0 || currentDisplay >= displayCount) {
-            ui.screensChanged(false);
+            lostDisplay(previous);
             return;
         }
         DisplayInfo next = topology.getDisplays(currentDisplay);
         DisplayChange change = displayChange(previous, currentDisplay, width, height, next,
                 previousFps, targetFps());
-        boolean replaced = change == DisplayChange.REPLACE;
+        boolean recovering = restoreDisplay();
+        if (recovering) previousFps = -1;
+        boolean replaced = recovering || change == DisplayChange.REPLACE;
         if (replaced) resolutions = SupportedResolutions.getDefaultInstance();
         ui.screensChanged(replaced);
         embeddedCursor = next.getCursorEmbedded();
@@ -2007,7 +2089,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     synchronized void resolution(Resolution size) {
-        if (!control || !ready || isClosed()) return;
+        if (recovery.obscured() || !control || !ready || isClosed()) return;
         if (useSunshine && (width != size.getWidth() || height != size.getHeight())) {
             // Older hosts suspend native desktop capture and its mode notifications during Sunshine.
             // Resume it until the host reports the actual desktop geometry.
@@ -2116,20 +2198,21 @@ final class DesktopSession implements AutoCloseable {
         transmit(Message.newBuilder().setMisc(Misc.newBuilder().setOption(options)).build());
     }
 
-    void selectDisplay(int index) {
-        if (index >= 0 && index < displayCount) {
-            transmit(
-                    Message.newBuilder()
-                            .setMisc(
-                                    Misc.newBuilder()
-                                            .setSwitchDisplay(
-                                                    SwitchDisplay.newBuilder().setDisplay(index)))
-                            .build());
-            // Multi-display hosts retain earlier subscriptions until the client
-            // supplies the complete set of screens it will actually render.
-            transmit(Message.newBuilder().setMisc(Misc.newBuilder()
+    synchronized void selectDisplay(int index) {
+        if (index < 0 || index >= peerInfo.getDisplaysCount()) return;
+        int request = ++displayRequest;
+        String name = peerInfo.getDisplays(index).getName();
+        transmit(() -> {
+            PeerInfo current = peerInfo;
+            if (request != displayRequest || index >= current.getDisplaysCount()
+                    || !current.getDisplays(index).getName().equals(name)) return;
+            // Keep both messages together. A late recovery request must not
+            // redirect capture after a host-initiated switch has won the race.
+            wire.send(Message.newBuilder().setMisc(Misc.newBuilder()
+                    .setSwitchDisplay(SwitchDisplay.newBuilder().setDisplay(index))).build());
+            wire.send(Message.newBuilder().setMisc(Misc.newBuilder()
                     .setCaptureDisplays(CaptureDisplays.newBuilder().addSet(index))).build());
-        }
+        });
     }
 
     long startMenuRequest(String request) {
@@ -2167,6 +2250,8 @@ final class DesktopSession implements AutoCloseable {
     }
 
     void text(String value) {
+        int displayGeneration = inputGeneration;
+        if (!hostInputEnabled) return;
         if ("Windows".equalsIgnoreCase(peerInfo.getPlatform())
                 && (value.indexOf('\n') >= 0 || value.indexOf('\r') >= 0)) {
             if (!control || !ready || isClosed()) return;
@@ -2174,7 +2259,7 @@ final class DesktopSession implements AutoCloseable {
             if (++pendingText == 1 && textSendingChanged != null) textSendingChanged.accept(true);
             transmit(() -> {
                 try {
-                    sendWindowsLines(value, generation);
+                    sendWindowsLines(value, generation, displayGeneration);
                 } finally {
                     main.post(() -> {
                         if (generation != textGeneration) return;
@@ -2192,8 +2277,9 @@ final class DesktopSession implements AutoCloseable {
                         .build());
     }
 
-    private void sendWindowsLines(String text, int generation) throws IOException {
-        for (int offset = 0; offset < text.length() && generation == textGeneration && !isClosed();) {
+    private void sendWindowsLines(String text, int generation, int displayGeneration) throws IOException {
+        for (int offset = 0; offset < text.length() && generation == textGeneration
+                && displayGeneration == inputGeneration && hostInputEnabled && !isClosed();) {
             int ch = text.codePointAt(offset);
             offset += Character.charCount(ch);
             KeyEvent.Builder key = KeyEvent.newBuilder().setPress(true);
@@ -2212,9 +2298,25 @@ final class DesktopSession implements AutoCloseable {
         void run() throws IOException;
     }
 
+    static boolean isInputRelease(Message msg) {
+        if (msg.hasMouseEvent()) return (msg.getMouseEvent().getMask() & 7) == 2;
+        return msg.hasKeyEvent() && !msg.getKeyEvent().getPress() && !msg.getKeyEvent().getDown()
+                && !msg.getKeyEvent().hasSeq();
+    }
+
     private void send(Message msg) {
-        if (!hostInputEnabled && (msg.hasKeyEvent() || msg.hasMouseEvent())) return;
-        if (control) transmit(msg);
+        if (!control) return;
+        if (!msg.hasKeyEvent() && !msg.hasMouseEvent()) {
+            transmit(msg);
+            return;
+        }
+        int generation = inputGeneration;
+        boolean release = isInputRelease(msg);
+        if (!hostInputEnabled && !release) return;
+        transmit(() -> {
+            if (hostPermission && (release || (generation == inputGeneration && hostInputEnabled)))
+                wire.send(msg);
+        });
     }
 
     void transmit(Message msg) {
@@ -2249,6 +2351,8 @@ final class DesktopSession implements AutoCloseable {
         stopStream();
         stopMicrophone();
         main.removeCallbacks(sampleVideo);
+        main.removeCallbacks(recoverDisplay);
+        main.removeCallbacks(displayTimeout);
         stopped.countDown();
         LanDial dial = pendingDial;
         if (dial != null) dial.close();
