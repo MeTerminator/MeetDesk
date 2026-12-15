@@ -179,6 +179,13 @@ final class Integration: XCTestCase {
         }
         let previousSent = s.files.sentCount
         s.files.enqueueUploads(batch, to: "/test")
+        s.files.pauseQueue()
+        try await Task.sleep(for: .milliseconds(300))
+        XCTAssertTrue(s.files.paused)
+        XCTAssertFalse(s.files.overwrite)
+        XCTAssertNil(s.files.file)
+        XCTAssertEqual(s.files.pendingCount, batch.count)
+        s.files.pauseQueue()
         try await wait { s.files.overwrite }
         XCTAssertEqual(s.files.filename, "conflict.bin")
         XCTAssertNil(s.files.sending)

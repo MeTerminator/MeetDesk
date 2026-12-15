@@ -606,6 +606,80 @@ import os
     }
   }
 
+  func testPausedUploadCancelAndResumeOnWire() async throws {
+    let s = try makeSession(TestBoard(), mode: .files)
+    let files = s.files
+    files.owner = s
+    files.directory.path = "/test"
+    let source = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    let bytes = Data([1, 2, 3])
+    try bytes.write(to: source)
+    defer { try? FileManager.default.removeItem(at: source) }
+    try await withLoopback(s) { _, receive in
+      files.send(source)
+      let preparing = try XCTUnwrap(files.preparing)
+      XCTAssertEqual(files.transferState, "正在准备")
+      XCTAssertNil(files.transferPercent)
+      files.pauseQueue()
+      try await Task.sleep(for: .milliseconds(50))
+      XCTAssertEqual(files.transferState, "已暂停")
+      XCTAssertNil(files.file)
+      files.cancel()
+      await preparing.value
+      XCTAssertFalse(files.occupied)
+      XCTAssertTrue(files.failures.isEmpty)
+
+      // The first job never reached the host, so the next packet must be
+      // the replacement's Receive, without a stale Cancel or Digest.
+      for cancel in [true, false] {
+        files.send(source)
+        let id = files.job
+        await files.preparing?.value
+        XCTAssertEqual(files.transferState, "正在发送")
+        XCTAssertEqual(files.transferPercent, 0)
+        let entry = Hbb_FileEntry.with {
+          $0.entryType = .file
+          $0.name = source.lastPathComponent
+          $0.size = 3
+          $0.modifiedTime = files.modified
+        }
+        try await receive(.with {
+          $0.fileAction.receive.id = id
+          $0.fileAction.receive.path = "/test"
+          $0.fileAction.receive.files = [entry]
+          $0.fileAction.receive.totalSize = 3
+        })
+        try await receive(.with {
+          $0.fileResponse.digest.id = id
+          $0.fileResponse.digest.fileSize = 3
+          $0.fileResponse.digest.lastModified = files.modified
+        })
+        files.pauseQueue()
+        try files.handle(.with { $0.fileAction.sendConfirm.id = id })
+        let sending = try XCTUnwrap(files.sending)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(files.progress, 0)
+        if cancel {
+          files.cancel()
+          try await receive(.with { $0.fileAction.cancel.id = id })
+        } else {
+          files.pauseQueue()
+          try await receive(.with {
+            $0.fileResponse.block.id = id
+            $0.fileResponse.block.data = bytes
+          })
+          try await receive(.with { $0.fileResponse.block.id = id })
+          try await receive(.with {
+            $0.fileResponse.done.id = id
+            $0.fileResponse.done.fileNum = 1
+          })
+          XCTAssertEqual(files.transferPercent, 100)
+        }
+        await sending.value
+      }
+    }
+  }
+
   func testTopologyResizeSendsFreshOfferRequestBeforeTimeout() async throws {
     let s = try makeSession(TestBoard())
     s.peer.meetdeskEmbeddedStream = true

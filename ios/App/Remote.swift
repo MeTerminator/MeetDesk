@@ -1328,7 +1328,10 @@ struct Browser: View {
           Text(files.owner?.device.name ?? "").font(.system(size: 15))
         }
         Text(files.owner?.route ?? "").font(.system(size: 14))
-        if !files.notice.isEmpty { Text(files.notice).font(.footnote) }
+        if files.busy && !files.needsSaveLocation && files.notice == files.filename {
+          Text(files.transferState + " " + files.filename).font(.footnote)
+            .lineLimit(1).truncationMode(.middle)
+        } else if !files.notice.isEmpty { Text(files.notice).font(.footnote) }
         if let url = files.saved { ShareLink("存储到文件或分享", item: url) }
         if files.needsSaveLocation {
           SaveReceivedFile(files: files, job: files.job).id(files.job)
@@ -1340,9 +1343,11 @@ struct Browser: View {
               ProgressView("正在读取所选文件…")
             } else if files.paused && !files.mediaQueue.isEmpty && !files.busy {
               Text("等待发送 · \(files.mediaQueue.count) 项")
-            } else {
-              ProgressView(value: Double(files.progress), total: Double(max(1, files.size)))
-              Text("\(Int(Double(files.progress)/Double(max(1,files.size))*100))%")
+            } else if let ratio = files.transferRatio, let percent = files.transferPercent {
+              ProgressView(value: ratio)
+              Text("\(percent)%")
+            } else if !files.paused {
+              ProgressView()
             }
             if !files.browsing || files.directoryTransferTitle == nil || details {
               Button(files.paused ? "已暂停" : "查看传输") { queue = true }
@@ -3053,8 +3058,8 @@ extension View {
     return self.alert(
       offset > 0 ? "继续发送" : "覆盖远端同名文件？",
       isPresented: Binding(
-        get: { enabled && files.overwrite },
-        set: { if enabled && files.job == job { files.overwrite = $0 } })
+        get: { enabled && !files.paused && files.overwrite },
+        set: { if enabled && !files.paused && files.job == job { files.overwrite = $0 } })
     ) {
       if offset > 0 {
         Button("继续发送") { if files.job == job { files.confirm(offset) } }
@@ -3084,12 +3089,11 @@ struct TransferQueue: View {
     VStack(alignment: .leading, spacing: 6) {
       Text(files.filename).font(.system(size: 17)).foregroundStyle(Color.ink).lineLimit(1)
         .truncationMode(.middle)
-      let state = files.saving ? "正在保存" : files.paused ? "已暂停" : files.upload ? "正在发送" : "正在接收"
-      if files.size > 0 {
-        let ratio = min(1, Double(files.progress) / Double(files.size))
+      let state = files.transferState
+      if let ratio = files.transferRatio, let percent = files.transferPercent {
         ProgressView(value: ratio)
         Text(
-          "\(state) · \(fileAmount(files.progress)) / \(fileAmount(files.size)) · \(Int((100 * ratio).rounded()))%"
+          "\(state) · \(fileAmount(files.progress)) / \(fileAmount(files.size)) · \(percent)%"
         )
       } else {
         if !files.paused { ProgressView() }

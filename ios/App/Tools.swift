@@ -604,7 +604,35 @@ struct UploadVersion {
   }
   var notice = ""
   var busy = false
-  var paused = false
+  private(set) var paused = false
+  // Preparation and block sending run consecutively for the same job.
+  @ObservationIgnored private var uploadWaiter: CheckedContinuation<Void, Never>?
+
+  private func waitForUpload() async throws {
+    while paused {
+      try Task.checkCancellation()
+      await withCheckedContinuation { uploadWaiter = $0 }
+    }
+    try Task.checkCancellation()
+  }
+
+  private func wakeUpload() {
+    let waiter = uploadWaiter
+    uploadWaiter = nil
+    waiter?.resume()
+  }
+
+  var transferState: String {
+    if saving { return "正在保存" }
+    if paused { return "已暂停" }
+    if preparing != nil { return "正在准备" }
+    return upload ? "正在发送" : "正在接收"
+  }
+  var transferRatio: Double? {
+    guard size > 0, preparing == nil else { return nil }
+    return min(1, Double(progress) / Double(size))
+  }
+  var transferPercent: Int? { transferRatio.map { Int((100 * $0).rounded()) } }
   var activeDownload: Hbb_FileEntry?
   var activeUpload: URL?
   struct MediaSelection: Identifiable {
@@ -1165,6 +1193,7 @@ struct UploadVersion {
     guard !saving, !needsSaveLocation, pendingCount > 0 else { return }
     if paused {
       paused = false
+      wakeUpload()
       next()
       return
     }
@@ -1324,6 +1353,7 @@ struct UploadVersion {
     preparing = nil
     sending?.cancel()
     sending = nil
+    wakeUpload()
     try? file?.close()
     file = nil
     if let temp {
@@ -1404,7 +1434,9 @@ struct UploadVersion {
     downloads = []
     uploads = []
     mediaQueue = []
-    if busy && !needsSaveLocation && !saving { action(.with { $0.cancel.id = job }) }
+    if busy && preparing == nil && !needsSaveLocation && !saving {
+      action(.with { $0.cancel.id = job })
+    }
     stop()
   }
   func begin(_ name: String, _ length: UInt64, _ up: Bool) throws {
@@ -1455,13 +1487,16 @@ struct UploadVersion {
     let id = job
     preparing = Task {
       do {
+        try await waitForUpload()
         let resume = owner?.supportsUploadResume == true
         let worker = Task.detached(priority: .utility) {
           try Self.copySource(url, copy, fingerprint: resume)
         }
         let hash = try await withTaskCancellationHandler(
           operation: { try await worker.value }, onCancel: { worker.cancel() })
-        try Task.checkCancellation()
+        // A file provider can finish while the user has the queue paused.
+        // Do not announce the file or request an overwrite decision until resume.
+        try await waitForUpload()
         guard id == job, busy else { throw CancellationError() }
         temp = copy
         let attrs = try copy.resourceValues(forKeys: [
@@ -1483,6 +1518,7 @@ struct UploadVersion {
           UserDefaults.standard.set(resumeValue, forKey: resumeKey)
         }
         file = try FileHandle(forReadingFrom: copy)
+        preparing = nil
         let entry = Hbb_FileEntry.with {
           $0.name = filename
           $0.entryType = .file
@@ -1512,7 +1548,7 @@ struct UploadVersion {
     }
   }
   func confirm(_ start: UInt32 = 0) {
-    guard busy, upload, file != nil, sending == nil, start == 0 || start == offset else { return }
+    guard busy, upload, !paused, file != nil, sending == nil, start == 0 || start == offset else { return }
     do { try file?.seek(toOffset: UInt64(start)) } catch {
       failed(error.localizedDescription, cancelRemote: true)
       return
@@ -1535,8 +1571,7 @@ struct UploadVersion {
         // A matching file needs no blocks, but the host still waits for Done to
         // release its write job and acknowledge the transfer.
         while !skipPayload && !Task.isCancelled {
-          while self.paused { try await Task.sleep(for: .milliseconds(100)) }
-          try Task.checkCancellation()
+          try await waitForUpload()
           let block: Data
           do { block = try file.read(upToCount: 65536) ?? Data() } catch {
             failed(error.localizedDescription, cancelRemote: true)
@@ -1551,8 +1586,7 @@ struct UploadVersion {
           progress += UInt64(block.count)
           if block.isEmpty { break }
         }
-        while self.paused { try await Task.sleep(for: .milliseconds(100)) }
-        try Task.checkCancellation()
+        try await waitForUpload()
         try await owner.wire.send(
           Hbb_Message.with {
             $0.fileResponse.done.id = id
