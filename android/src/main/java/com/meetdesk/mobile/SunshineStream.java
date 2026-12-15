@@ -197,7 +197,8 @@ final class SunshineStream implements AutoCloseable {
             c.setRequestProperty("Connection", discovery ? "keep-alive" : "close");
             android.util.Log.d("MeetDeskStream", operation);
             c.setRequestProperty("X-MeetDesk-Session", offer.getToken());
-            c.setReadTimeout(operation.equals("launch") || operation.equals("resume") ? 120000 : 12000);
+            c.setReadTimeout(operation.equals("launch") || operation.equals("resume")
+                    ? DesktopSession.StreamDeadline.LAUNCH_MS : 12000);
             c.setConnectTimeout(4000);
             try (InputStream in = c.getInputStream()) {
                 XmlPullParser xml = Xml.newPullParser();

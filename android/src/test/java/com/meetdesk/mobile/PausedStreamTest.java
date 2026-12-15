@@ -16,6 +16,25 @@ import org.junit.Test;
 import static org.junit.Assert.*;
 
 public class PausedStreamTest {
+    @Test public void streamDeadlineFiresOnceAndCancelsOnFirstFrameOrReplacement() {
+        for (boolean resume : new boolean[]{true, false}) {
+            AtomicInteger fired = new AtomicInteger();
+            DesktopSession.StreamDeadline old =
+                    new DesktopSession.StreamDeadline(resume, fired::incrementAndGet);
+            old.cancel();
+            old.run();
+            assertEquals(0, fired.get());
+            DesktopSession.StreamDeadline current =
+                    new DesktopSession.StreamDeadline(resume, fired::incrementAndGet);
+            assertEquals(resume, current.resume);
+            assertEquals(resume ? 5000 : 18000, current.delayMillis());
+            current.run();
+            current.run();
+            current.cancel();
+            assertEquals(1, fired.get());
+        }
+    }
+
     @Test public void mobileOfferLimitsOnlyChromaAndKeepsHdrAndInputFlags() throws Exception {
         for (boolean control : new boolean[] {false, true}) {
             Message sent = DesktopSession.streamRequest(13, 2, true, control, control);

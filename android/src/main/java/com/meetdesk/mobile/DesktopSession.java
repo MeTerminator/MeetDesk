@@ -160,12 +160,44 @@ final class DesktopSession implements AutoCloseable {
         return "当前主机或串流内核未提供原生手柄透传";
     }
 
-    private Runnable resumeTimeout;
+    // Covers the entire attempt after the host offer, including HTTPS and native RTSP.
+    static final class StreamDeadline implements Runnable {
+        static final int LAUNCH_MS = 18000;
+        final boolean resume;
+        private Runnable timeout;
+
+        StreamDeadline(boolean resume, Runnable timeout) {
+            this.resume = resume;
+            this.timeout = timeout;
+        }
+
+        int delayMillis() {
+            return resume ? 5000 : LAUNCH_MS;
+        }
+
+        synchronized void cancel() {
+            timeout = null;
+        }
+
+        @Override public void run() {
+            Runnable action;
+            synchronized (this) {
+                action = timeout;
+                timeout = null;
+            }
+            if (action != null) action.run();
+        }
+    }
+
+    private StreamDeadline streamDeadline;
     private Runnable pendingOfferTimeout;
 
-    private void clearResumeTimeout() {
-        if (resumeTimeout != null) main.removeCallbacks(resumeTimeout);
-        resumeTimeout = null;
+    private void clearStreamDeadline() {
+        if (streamDeadline != null) {
+            streamDeadline.cancel();
+            main.removeCallbacks(streamDeadline);
+            streamDeadline = null;
+        }
     }
 
     synchronized boolean streamStarting() {
@@ -1211,7 +1243,7 @@ final class DesktopSession implements AutoCloseable {
         streamUpdates.cancel();
         main.removeCallbacks(expirePause);
         pausedStream = null;
-        clearResumeTimeout();
+        clearStreamDeadline();
         clearOfferTimeout();
         waitingForDisplayMode = false;
         main.removeCallbacks(resumeAfterResolutionChange);
@@ -1294,14 +1326,14 @@ final class DesktopSession implements AutoCloseable {
             SunshineStream next =
                     new SunshineStream(this, wire, handshake, size.getWidth(), size.getHeight(), targetFps(), bitrate, decoding.getAbilityH265() != 0);
             sunshine = next;
-            if (resume) {
-                resumeTimeout = () -> {
-                    synchronized (this) {
-                        if (sunshine == next && !streaming && !isClosed()) requestStream();
-                    }
-                };
-                main.postDelayed(resumeTimeout, 5000);
-            }
+            streamDeadline = new StreamDeadline(resume, () -> {
+                synchronized (this) {
+                    if (sunshine != next || streaming || isClosed()) return;
+                    streamEnded(next, "Sunshine 连接超时，未收到首帧");
+                    ui.kernelChanged();
+                }
+            });
+            main.postDelayed(streamDeadline, streamDeadline.delayMillis());
             next.start();
         } catch (SocketException e) {
             // A port available to Sunshine on the host can be reserved on Android.
@@ -1357,7 +1389,7 @@ final class DesktopSession implements AutoCloseable {
                     h,
                     source)) return false;
             if (!streaming) {
-                clearResumeTimeout();
+                clearStreamDeadline();
                 streaming = true;
                 ui.fps(surfaceFps());
                 ui.kernelChanged();
@@ -1380,7 +1412,8 @@ final class DesktopSession implements AutoCloseable {
 
     synchronized void streamEnded(SunshineStream source, String reason) {
         if (sunshine != source) return;
-        boolean retry = resumeTimeout != null || (resizingStream && !hasRequestedSize());
+        boolean retry = (streamDeadline != null && streamDeadline.resume)
+                || (resizingStream && !hasRequestedSize());
         stopStream();
         if (retry && !isClosed()) {
             requestStream();

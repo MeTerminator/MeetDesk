@@ -379,7 +379,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
       "https://127.0.0.1:\(offer.port-5)/" + path + query + "uniqueid=0123456789ABCDEF&uuid="
       + UUID().uuidString
     guard let url = URL(string: address) else { throw Failure("串流地址无效") }
-    var req = URLRequest(url: url, timeoutInterval: path.contains("?") ? 120 : 12)
+    var req = URLRequest(url: url, timeoutInterval: path.contains("?") ? 18 : 12)
     req.setValue(offer.token, forHTTPHeaderField: "X-MeetDesk-Session")
     // Reuse the pinned session only through discovery. Release it after launch/resume.
     let discovery = path == "serverinfo" || path == "applist"
@@ -465,7 +465,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
           case .picture(let image, let pq):
             let firstFrame = !s.streaming
             if firstFrame {
-              s.clearResumeDeadline()
+              s.clearStreamDeadline()
               s.streaming = true
               s.status = "Sunshine"
               s.streamIssue = ""
@@ -536,7 +536,5 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
         self?.fail(reason)
       }
     }
-    try await Task.sleep(for: .seconds(18))
-    if !s.streaming { fail("等待画面超时") }
   }
 }

@@ -305,19 +305,25 @@ extension Session {
       updateHDRNotice()
       portRetries = 0
       streamIssue = "正在恢复 Sunshine"
-      resumeDeadline = Task { [weak self] in
-        do { try await Task.sleep(for: .seconds(5)) } catch { return }
-        guard let self, !self.closed, !self.streaming else { return }
-        self.requestStream()
-      }
-      startMoonlight(paused.offer, reusing: paused.handshake)
+      startMoonlight(paused.offer, resume: true, reusing: paused.handshake)
     } else {
       requestStream()
     }
   }
-  func clearResumeDeadline() {
-    resumeDeadline?.cancel()
-    resumeDeadline = nil
+  // Bound the entire post-offer attempt, including a silent HTTPS launch
+  // or RTSP negotiation. A warm failure gets one fresh offer via streamEnded.
+  func armStreamDeadline(resume: Bool, timeout: Duration? = nil) {
+    clearStreamDeadline()
+    let delay = timeout ?? .seconds(resume ? 5 : 18)
+    streamDeadline = (resume, Task { [weak self] in
+      do { try await Task.sleep(for: delay) } catch { return }
+      guard !Task.isCancelled, let self, !self.closed, !self.streaming else { return }
+      self.streamEnded("Sunshine 连接超时，未收到首帧")
+    })
+  }
+  func clearStreamDeadline() {
+    streamDeadline?.timer.cancel()
+    streamDeadline = nil
   }
   var supportsDisplayHDR: Bool {
     let screen =
@@ -380,7 +386,7 @@ extension Session {
     requestStreamOffer()
   }
   func streamEnded(_ reason: String) {
-    let restarting = resizeCheck != nil || resumeDeadline != nil
+    let restarting = resizeCheck != nil || streamDeadline?.resume == true
     stopStream()
     guard !closed, ready, preferStream else { return }
     if restarting {
@@ -457,7 +463,7 @@ extension Session {
   func stopStream() {
     queuedStreamUpdate = nil
     pausedStream = nil
-    clearResumeDeadline()
+    clearStreamDeadline()
     resolutionTimeout?.cancel()
     resolutionTimeout = nil
     streamFailed = false
@@ -494,7 +500,10 @@ extension Session {
     streamPreparation = nil
     startMoonlight(offer)
   }
-  private func startMoonlight(_ offer: Hbb_MeetdeskStreamOffer, reusing previous: SunshineHandshake? = nil) {
+  private func startMoonlight(
+    _ offer: Hbb_MeetdeskStreamOffer, resume: Bool = false, reusing previous: SunshineHandshake? = nil
+  ) {
+    armStreamDeadline(resume: resume)
     do {
       moon = try Moonlight(self, offer, reusing: previous)
       limitFrameWaitForStream()

@@ -428,7 +428,7 @@ private struct DesktopInputWrites {
       }
     }
   }
-  var resumeDeadline: Task<Void, Never>?
+  @ObservationIgnored var streamDeadline: (resume: Bool, timer: Task<Void, Never>)?
   var streamChannel = 0
   var controllerConnected = false
   var requestedGamepad = false

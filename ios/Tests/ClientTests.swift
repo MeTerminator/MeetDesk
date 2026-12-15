@@ -1361,6 +1361,59 @@ extension ClientTests {
     XCTFail("无法分配本地串流端口")
   }
 
+  @MainActor func testSilentSunshineLaunchReleasesRelayAndAllowsRetry() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let pem = try? String(contentsOf: path, encoding: .utf8) else { throw XCTSkip("未启动本地测试环境") }
+    for resume in [false, true] {
+      let s = try padSession(.view)
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { s.finish(); gate.cancel() }
+      s.writer = gate
+      s.ready = true
+      s.peer.meetdeskEmbeddedStream = true
+      s.round = 7
+      let relay = try Moonlight(s, .with {
+        $0.id = 7
+        $0.port = UInt32.random(in: 35005...47000)
+        $0.certificate = pem
+        $0.token = String(repeating: "a", count: 64)
+      })
+      s.moon = relay
+      // The local relay accepts HTTPS but the gated writer never forwards the request.
+      relay.start()
+      for _ in 0..<200 where relay.sockets.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+      XCTAssertFalse(relay.sockets.isEmpty)
+      s.armStreamDeadline(resume: resume, timeout: .milliseconds(10))
+      for _ in 0..<100 where !relay.stopped { try await Task.sleep(for: .milliseconds(5)) }
+      XCTAssertTrue(relay.stopped)
+      XCTAssertTrue(relay.listeners.isEmpty && relay.sockets.isEmpty)
+      XCTAssertNil(s.moon)
+      XCTAssertNil(s.streamDeadline)
+      XCTAssertEqual(s.round, resume ? 8 : 7)
+      XCTAssertEqual(s.streamStarting, resume)
+      XCTAssertEqual(s.canRetryStream, !resume)
+      if !resume { XCTAssertEqual(s.streamIssue, "Sunshine 连接超时，未收到首帧") }
+      XCTAssertFalse(s.closed)
+    }
+  }
+
+  @MainActor func testSupersededStreamDeadlineCannotAbortNextAttempt() async throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.round = 2
+    s.armStreamDeadline(resume: true, timeout: .milliseconds(1))
+    s.armStreamDeadline(resume: false)
+    try await Task.sleep(for: .milliseconds(30))
+    XCTAssertEqual(s.streamDeadline?.resume, false)
+    XCTAssertEqual(s.round, 2)
+    XCTAssertFalse(s.streamFailed)
+    s.clearStreamDeadline()
+    XCTAssertNil(s.streamDeadline)
+  }
+
   @MainActor func testPausedStreamScopeAndFailedReuse() throws {
     let now = ContinuousClock.now
     let paused = PausedStream(offer: .with { $0.id = 7 }, display: 1, hdrPreference: true,
@@ -1384,7 +1437,7 @@ extension ClientTests {
     // No certificate or ports. A failed resume must request a new offer exactly once.
     s.selectKernel(true)
     XCTAssertNil(s.pausedStream)
-    XCTAssertNil(s.resumeDeadline)
+    XCTAssertNil(s.streamDeadline)
     XCTAssertTrue(s.streamStarting)
     XCTAssertEqual(s.round, 8)
     s.selectKernel(true)
@@ -1417,12 +1470,12 @@ extension ClientTests {
       if changed {
         XCTAssertEqual(s.round, offer.id + 1)
         XCTAssertNil(s.moon)
-        XCTAssertNil(s.resumeDeadline)
+        XCTAssertNil(s.streamDeadline)
         XCTAssertNotNil(s.streamPreparation)
       } else {
         XCTAssertEqual(s.round, offer.id)
         XCTAssertNotNil(s.moon)
-        XCTAssertNotNil(s.resumeDeadline)
+        XCTAssertEqual(s.streamDeadline?.resume, true)
         XCTAssertEqual(s.streamNote,
           s.supportsDisplayHDR ? "本机解码器不支持 HDR10" : "当前显示屏不支持 HDR")
       }
