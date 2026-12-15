@@ -9,6 +9,7 @@ Both --switch and android.py accept these environment variables:
 MEETDESK_TEST_CYCLES=20 runs 20 Sunshine/RustDesk pairs (default 4, maximum 20).
 MEETDESK_TEST_POINTER=1 checks portrait bars, native touch and controller packets.
 MEETDESK_TEST_RATES=1 checks rate edits, cover/uncover and RTSP resume (at least two pairs).
+MEETDESK_TEST_FALLBACK=1 withholds the first RustDesk keyframe after a manual switch.
 MEETDESK_TEST_STALL=1 or 2 withholds video until the first or second IDR request.
 MEETDESK_DEFER_RTSP_FIN=1 holds RTSP closes until control traffic starts.
 MEETDESK_SPLIT_RTSP=1 fragments replies across relay messages.

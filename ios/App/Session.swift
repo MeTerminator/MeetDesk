@@ -442,6 +442,7 @@ private struct DesktopInputWrites {
   var moon: Moonlight?
   // The host keeps its process alive while RustDesk supplies the picture.
   // This offer is scoped to this authenticated session and this display.
+  @ObservationIgnored var fallbackRefresh: Task<Void, Never>?
   @ObservationIgnored private var pauseExpiry: Task<Void, Never>?
   var pausedStream: PausedStream? {
     didSet {

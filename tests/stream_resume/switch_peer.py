@@ -49,6 +49,8 @@ def run(conn, port, token, cert, picture):
              (30, 0, 651, 0, 0)]
     rate_step = 0
     seen = set()
+    check_fallback = os.getenv("MEETDESK_TEST_FALLBACK") == "1"
+    fallback_since = None
     recover_after = int(os.getenv("MEETDESK_TEST_STALL", "0"))
     requests = 0
     stall = resume_at = None
@@ -88,7 +90,9 @@ def run(conn, port, token, cert, picture):
         udp.connect((LOCAL, port + offset))
         channels[-offset] = udp
     send(picture)
-    while len(transitions) < cycles * 2 or (check_pointer and moves < cycles * 4):
+    while len(transitions) < cycles * 2 or (check_pointer and moves < cycles * 4) or fallback_since is not None:
+        if fallback_since is not None and time.monotonic() - fallback_since > 2.5:
+            raise TimeoutError("No refresh after missing first RustDesk keyframe")
         if stall is not None:
             elapsed = time.monotonic() - stall
             if resume_at is not None:
@@ -137,8 +141,9 @@ def run(conn, port, token, cert, picture):
                 waiting_touch = False
                 waiting_pad = 1
         by_socket = {s: i for i, s in channels.items()}
-        ready, _, _ = select.select([conn, *by_socket], [], [], .01 if waiting_touch or waiting_pad else 15)
-        if not ready and (waiting_touch or waiting_pad):
+        polling = waiting_touch or waiting_pad or fallback_since is not None
+        ready, _, _ = select.select([conn, *by_socket], [], [], .01 if polling else 15)
+        if not ready and polling:
             continue
         if not ready:
             raise TimeoutError("no traffic during kernel switch")
@@ -196,6 +201,16 @@ def run(conn, port, token, cert, picture):
                 send(m.Message(test_delay=m.TestDelay(last_delay=moves)))
                 continue
             misc = message.misc
+            if check_fallback and misc.HasField("refresh_video"):
+                if fallback_since is None or not misc.refresh_video:
+                    raise RuntimeError("Unexpected RustDesk refresh")
+                elapsed = time.monotonic() - fallback_since
+                if not .65 <= elapsed <= 2.5:
+                    raise RuntimeError(f"Unexpected RustDesk refresh after {elapsed:.3f}s")
+                fallback_since = None
+                send(picture)
+                print(f"Recovered missing RustDesk picture after {elapsed:.3f}s", file=sys.stderr)
+                continue
             if check_rates and (misc.HasField("meetdesk_stream_profile") or misc.HasField("option")):
                 if rate_step >= len(rates) or len(transitions) != (1 if rate_step < len(rates) - 1 else 2):
                     raise RuntimeError("Rate update outside the expected kernel")
@@ -250,7 +265,10 @@ def run(conn, port, token, cert, picture):
                     received.clear()
                     forwarded.clear()
                     print("pause", flush=True)  # stdout feeds PatternHost stdin
-                    send(picture)
+                    if check_fallback and len(transitions) == 2:
+                        fallback_since = time.monotonic()
+                    else:
+                        send(picture)
                     stages.clear()
                     rtsp.clear()
                 else:
@@ -313,6 +331,8 @@ def run(conn, port, token, cert, picture):
         def expect_mouse(x, mask):
             while True:
                 message = read_frame(conn)
+                if check_fallback and message.misc.HasField("refresh_video"):
+                    raise RuntimeError("Unexpected refresh after RustDesk picture")
                 if message.HasField("mouse_event"):
                     break
             event = message.mouse_event
@@ -335,6 +355,13 @@ def run(conn, port, token, cert, picture):
         # Double-tap and drag in the lower black bar at 2x zoom.
         for x, mask in ((959, 0), (959, 9), (799, 0), (799, 10)):
             expect_mouse(x, mask)
+        if check_fallback:
+            # Keep the final static desktop open beyond the one-second retry.
+            deadline = time.monotonic() + 1.2
+            while select.select([conn], [], [], max(0, deadline - time.monotonic()))[0]:
+                if read_frame(conn).misc.HasField("refresh_video"):
+                    raise RuntimeError("Unnecessary refresh on a static desktop")
+            print("Verified no refresh after successful fallback", file=sys.stderr)
         send(m.Message(test_delay=m.TestDelay(last_delay=402)))
         print("Verified zoomed portrait letterbox drag", file=sys.stderr)
     # Keep the control connection alive until the client verifies the final picture.

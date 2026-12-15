@@ -133,6 +133,7 @@ final class DesktopSession implements AutoCloseable {
     // Keep TCP channel numbers distinct across reconnects to the same relay.
     final AtomicInteger streamChannels = new AtomicInteger();
     private PausedStream pausedStream;
+    private final AtomicReference<Object> fallbackRefresh = new AtomicReference<>();
     private final Runnable expirePause = () -> {
         synchronized (this) {
             if (pausedStream != null && pausedStream.expired(SystemClock.elapsedRealtime()))
@@ -1262,6 +1263,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private synchronized boolean stopStream() {
+        fallbackRefresh.set(null);
         discardFallback();
         streamUpdates.cancel();
         main.removeCallbacks(expirePause);
@@ -1315,14 +1317,31 @@ final class DesktopSession implements AutoCloseable {
         if (enabled && !streamStartRequirement().isEmpty()) return;
         pictureTiming.select(enabled, streaming, SystemClock.uptimeMillis());
         useSunshine = enabled;
-        if (enabled) discardFallback();
+        if (enabled) {
+            fallbackRefresh.set(null);
+            discardFallback();
+        }
         streamIssue = "";
         boolean hdr = preferHdr && hdrDisplay;
         if (!enabled) {
+            boolean switching = streaming;
             PausedStream paused = streaming && sunshine != null && !sunshine.ended()
                     ? new PausedStream(sunshine.handshake, currentDisplay, hdr, SystemClock.elapsedRealtime())
                     : null;
             stopStream();
+            if (switching && !isClosed()) {
+                // Deactivation normally produces a keyframe. A still desktop may
+                // never send another picture if that first one is missing.
+                Object ticket = new Object();
+                fallbackRefresh.set(ticket);
+                main.postDelayed(() -> {
+                    synchronized (this) {
+                        if (fallbackRefresh.compareAndSet(ticket, null) && !isClosed() && !useSunshine) {
+                            transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
+                        }
+                    }
+                }, 1000);
+            }
             pausedStream = paused;
             if (paused != null) main.postDelayed(expirePause, PausedStream.LIFETIME_MS);
             return;
@@ -1560,7 +1579,10 @@ final class DesktopSession implements AutoCloseable {
                 if (source != null) source.pictureDecoded();
                 if (firstPicture) {
                     firstPicture = false;
-                    if (!stopOutput) pictureTiming.submit(source != null, SystemClock.uptimeMillis());
+                    if (!stopOutput) {
+                        if (source == null) fallbackRefresh.set(null);
+                        pictureTiming.submit(source != null, SystemClock.uptimeMillis());
+                    }
                     if (source != null) {
                         // releaseDecoder joins this thread under the session lock.
                         main.post(() -> streamPictureReady(codec, source));

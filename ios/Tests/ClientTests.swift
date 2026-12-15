@@ -1696,6 +1696,36 @@ extension ClientTests {
     XCTAssertEqual(s.round, round + 1)
   }
 
+  @MainActor func testManualFallbackRetryBelongsToOneSwitch() throws {
+    let s = try padSession(.view)
+    defer { s.finish() }
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.screen.width = 128
+    s.screen.height = 96
+    // Cancelling an offer while RustDesk is still playing needs no refresh.
+    s.requestStream()
+    s.selectKernel(false)
+    XCTAssertNil(s.fallbackRefresh)
+    s.selectKernel(true)
+    s.stopStream()
+    s.streaming = true
+    s.selectKernel(false)
+    let pending = try XCTUnwrap(s.fallbackRefresh)
+    s.selectKernel(false)
+    XCTAssertEqual(s.fallbackRefresh, pending)
+    s.selectKernel(true)
+    XCTAssertTrue(pending.isCancelled)
+    XCTAssertNil(s.fallbackRefresh)
+    s.stopStream()
+    s.streaming = true
+    s.selectKernel(false)
+    let last = try XCTUnwrap(s.fallbackRefresh)
+    s.finish()
+    XCTAssertTrue(last.isCancelled)
+    XCTAssertNil(s.fallbackRefresh)
+  }
+
   @MainActor func testRepeatedKernelSelectionAndDisplayEventsKeepNegotiation() async throws {
     let s = try padSession()
     defer { s.finish() }

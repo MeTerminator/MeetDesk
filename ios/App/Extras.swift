@@ -255,6 +255,7 @@ extension Session {
     if let surface, !inPip, !closed {
       surface.refresh.submit(in: surface.window, fps: Int(displayFPS))
     }
+    if fallbackRefresh != nil { cancelFallbackRefresh() }
     image = picture
     pictureTiming.submit(streaming, at: ProcessInfo.processInfo.systemUptime)
     displayPictureReceived()
@@ -282,6 +283,10 @@ extension Session {
   var streamStarting: Bool {
     !streaming && (streamPreparation != nil || moon != nil)
   }
+  private func cancelFallbackRefresh() {
+    fallbackRefresh?.cancel()
+    fallbackRefresh = nil
+  }
   func selectKernel(_ enabled: Bool) {
     if enabled {
       guard !streaming, !streamStarting, streamStartRequirement.isEmpty else { return }
@@ -290,13 +295,25 @@ extension Session {
     }
     pictureTiming.select(enabled, active: streaming, at: ProcessInfo.processInfo.systemUptime)
     preferStream = enabled
+    cancelFallbackRefresh()
     if !enabled {
+      let switching = streaming
       let paused = streaming && moon?.ended == false ? moon.map {
         PausedStream(offer: $0.offer, display: index, hdrPreference: streamHDRPreference,
           requestedHDR: requestedHDR, pausedAt: .now, handshake: $0.takeHandshake())
       } : nil
       stopStream()
       pausedStream = paused
+      if switching && !closed {
+        // A still desktop may never send another picture if the first keyframe
+        // requested by deactivation is missing. Retry once after a quiet second.
+        fallbackRefresh = Task { [weak self] in
+          do { try await Task.sleep(for: .seconds(1)) } catch { return }
+          guard !Task.isCancelled, let self, !self.closed, !self.preferStream else { return }
+          self.fallbackRefresh = nil
+          self.post(.with { $0.misc.refreshVideo = true })
+        }
+      }
     } else if let paused = pausedStream, !needsGamepad || requestedGamepad,
       paused.matches(round: round, display: index, hdr: hdr && supportsDisplayHDR, now: .now)
     {
@@ -464,6 +481,7 @@ extension Session {
     post(.with { $0.misc.meetdeskEmbeddedRequest = request })
   }
   func stopStream() {
+    cancelFallbackRefresh()
     queuedStreamUpdate = nil
     pausedStream = nil
     clearStreamDeadline()
