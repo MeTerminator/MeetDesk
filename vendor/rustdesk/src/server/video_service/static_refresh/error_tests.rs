@@ -1,7 +1,7 @@
 use super::{tests::new_refresh, *};
 use crate::server::{connection::ConnInner, service::Service};
 use base::message_proto::VideoFrame;
-use hbb_common::tokio::sync::mpsc;
+use hbb_common::{bail, tokio::sync::mpsc};
 use scrap::{
     codec::{EncoderApi, EncoderCfg, BR_BALANCED},
     EncodeYuvFormat,

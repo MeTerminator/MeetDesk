@@ -1,3 +1,6 @@
+mod restart;
+pub(super) use restart::VideoRefresh;
+
 use super::*;
 use std::{
     collections::HashSet,
@@ -308,11 +311,20 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
         let mut callback = callback;
         let thread = thread::spawn(move || {
             let mut error_timeout = HIBERNATE_TIMEOUT;
+            let mut refresh = restart::RefreshLimiter::default();
             while sp.active() {
                 if sp.has_subscribes() {
                     log::debug!("Enter {} service inner loop", sp.name());
                     let tm = time::Instant::now();
                     if let Err(err) = callback(sp.clone()) {
+                        if err.is::<VideoRefresh>() && refresh.immediate(tm.elapsed()) {
+                            // A normal switch should not wait for either the error
+                            // backoff or the idle poll before delivering its keyframe.
+                            error_timeout = HIBERNATE_TIMEOUT;
+                            #[cfg(windows)]
+                            crate::platform::windows::try_change_desktop();
+                            continue;
+                        }
                         log::error!("Error of {} service: {}", sp.name(), err);
                         if tm.elapsed() > time::Duration::from_millis(MAX_ERROR_TIMEOUT) {
                             error_timeout = HIBERNATE_TIMEOUT;
@@ -327,7 +339,10 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
                         crate::platform::windows::try_change_desktop();
                     } else {
                         log::debug!("Exit {} service inner loop", sp.name());
+                        refresh = restart::RefreshLimiter::default();
                     }
+                } else {
+                    refresh = restart::RefreshLimiter::default();
                 }
                 thread::sleep(time::Duration::from_millis(HIBERNATE_TIMEOUT));
             }

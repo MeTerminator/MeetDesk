@@ -772,7 +772,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 let _ = try_broadcast_display_changed(&sp, display_idx, &c, true);
             }
             log::info!("switch to refresh");
-            bail!("SWITCH");
+            return Err(super::service::VideoRefresh.into());
         }
         if codec_format != Encoder::negotiated_codec() {
             log::info!(
@@ -780,7 +780,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 codec_format,
                 Encoder::negotiated_codec()
             );
-            bail!("SWITCH");
+            return Err(super::service::VideoRefresh.into());
         }
         #[cfg(windows)]
         if last_portable_service_running != crate::portable_service::client::running() {
@@ -789,7 +789,7 @@ fn run(vs: VideoService) -> ResultType<()> {
         }
         if Encoder::use_i444(&encoder_cfg) != use_i444 {
             log::info!("switch due to i444 changed");
-            bail!("SWITCH");
+            return Err(super::service::VideoRefresh.into());
         }
         #[cfg(all(windows, feature = "vram"))]
         if c.is_gdi() && encoder.input_texture() {
@@ -1336,7 +1336,7 @@ fn handle_one_frame(
         // so that new sub and old sub share the same encoder after switch
         if sps.has_subscribes() {
             log::info!("switch due to new subscriber");
-            bail!("SWITCH");
+            return Err(super::service::VideoRefresh.into());
         }
         Ok(())
     })?;

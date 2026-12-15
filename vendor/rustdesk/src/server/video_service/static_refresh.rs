@@ -1,6 +1,6 @@
 use super::{GenericService, VideoFrameController, VideoSource};
 use base::message_proto::Message;
-use hbb_common::{bail, ResultType};
+use hbb_common::ResultType;
 use scrap::{
     codec::{Encoder, EncoderCfg, BR_BALANCED, BR_BEST, BR_SPEED},
     record::Recorder,
@@ -231,7 +231,7 @@ impl<'a> StaticRefresh<'a> {
         if let Some(frame) = frame {
             self.sp.snapshot(|sps| {
                 if sps.has_subscribes() {
-                    bail!("SWITCH");
+                    return Err(super::super::service::VideoRefresh.into());
                 }
                 Ok(())
             })?;
