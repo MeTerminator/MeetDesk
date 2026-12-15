@@ -211,7 +211,14 @@ final class Layout: XCTestCase {
     XCTAssertFalse(s.closed)
     XCTAssertTrue(canvas.pointerActive)
     canvas.button(false, down: false, source: "mouse")
-    try await Task.sleep(for: .seconds(6))
+    s.peer.platform = "Windows"
+    s.peer.version = "1.5.1"
+    XCTAssertTrue(s.canCaptureMouse)
+    try await Task.sleep(for: .seconds(3))
+    canvas.relativeMouse(14, -8)
+    try await Task.sleep(for: .seconds(3))
+    XCTAssertEqual(canvas.bounds.width, width)
+    try await Task.sleep(for: .seconds(3))
     XCTAssertEqual(try XCTUnwrap(s.surface).bounds.width, 360, accuracy: 1)
   }
 

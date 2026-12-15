@@ -66,12 +66,14 @@ struct RemoteInput: UIViewRepresentable {
     // nil until the first down. Repeats and the matching up keep that destination.
     private var localEscape: Bool?
     var interaction: (() -> Void)?
-    private var lastActivity: TimeInterval = 0
-    private func ongoingInteraction() {
-      let now = ProcessInfo.processInfo.systemUptime
-      guard now - lastActivity > 0.5 else { return }
-      lastActivity = now
-      interaction?()
+    // Sample activity at timer expiry instead of rebuilding SwiftUI for every mouse report.
+    static let toolbarTimeout: Duration = .milliseconds(5500)
+    private var lastActivity: ContinuousClock.Instant?
+    func notePointerActivity() { main.lastActivity = .now }
+    func remainingToolbarDelay(at now: ContinuousClock.Instant = .now) -> Duration {
+      if pointerActive { return Self.toolbarTimeout }
+      guard let lastActivity else { return .zero }
+      return max(.zero, now.duration(to: lastActivity + Self.toolbarTimeout))
     }
     var last = CGPoint(x: 0.5, y: 0.5)
     var contacts = [UITouch: UInt32]()
@@ -157,6 +159,7 @@ struct RemoteInput: UIViewRepresentable {
     }
     func pointer(_ mask: Int32, _ pos: CGPoint, modifiers snapshot: [Hbb_ControlKey]? = nil) {
       guard let s, s.acceptsInput, !watch else { return }
+      notePointerActivity()
       last = pos
       if mask == 0 { s.cursor = pos }
       let x = Int32(
@@ -176,6 +179,7 @@ struct RemoteInput: UIViewRepresentable {
     // A stationary drag produces no move events. Keep the viewport stable until lift.
     var pointerActive: Bool {
       buttonHeld || !contacts.isEmpty || !fingers.isEmpty || trackpadOwner?.fingers.isEmpty == false
+        || s?.mapping.mouseDrags.isEmpty == false
     }
     func updateButtons(_ source: String, mask: Int, modifiers: [Hbb_ControlKey]? = nil) {
       guard mask == 0 || (s?.acceptsInput == true && !watch) else { return }
@@ -215,8 +219,9 @@ struct RemoteInput: UIViewRepresentable {
           y: max(0, min(1, last.y + delta.y / max(1, r.height)))))
     }
     func scroll(_ delta: CGPoint, source: WheelSteps.Source = .touch) {
-      guard let s, s.acceptsInput, !watch,
-        let (mask, x, y) = wheel.consume(
+      guard let s, s.acceptsInput, !watch else { return }
+      if delta != .zero { notePointerActivity() }
+      guard let (mask, x, y) = wheel.consume(
           delta, windows: s.peer.platform.lowercased().contains("windows"), source: source,
           modifiers: mouseModifiers)
       else { return }
@@ -308,7 +313,6 @@ struct RemoteInput: UIViewRepresentable {
       }
     }
     @objc func scrollWheel(_ g: UIPanGestureRecognizer) {
-      ongoingInteraction()
       let delta = g.translation(in: self)
       g.setTranslation(.zero, in: self)
       hardwareScroll(delta, discrete: g.allowedScrollTypesMask == .discrete,
@@ -317,6 +321,7 @@ struct RemoteInput: UIViewRepresentable {
     func hardwareScroll(_ delta: CGPoint, discrete: Bool, focus: CGPoint,
       modifiers: UIKeyModifierFlags = []) {
       if watch {
+        if delta != .zero { notePointerActivity() }
         if discrete {
           transform(focus, focus, pow(1.25, delta.y / 24))
         } else {
@@ -568,7 +573,7 @@ struct RemoteInput: UIViewRepresentable {
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
       main.pointerFlags = event?.modifierFlags.remoteKeys ?? []
       defer { main.pointerFlags = [] }
-      ongoingInteraction()
+      notePointerActivity()
       let touches = gestureTouches(touches, kind: 3)
       guard !touches.isEmpty else { return }
       for t in touches where fingers[t] != nil { fingers[t] = t.location(in: self) }
@@ -638,6 +643,7 @@ struct RemoteInput: UIViewRepresentable {
     func stopCapture() { capture?.stop() }
     func relativeMouse(_ x: Int32, _ y: Int32) {
       guard let s, s.canCaptureMouse, !watch else { return }
+      notePointerActivity()
       let modifiers = mouseModifiers
       s.post(.with {
         $0.mouseEvent.mask = 5
@@ -902,6 +908,7 @@ struct RemoteInput: UIViewRepresentable {
   func endMouse(_ key: String, id: UUID) {
     guard mouseDrags[key] == id else { return }
     mouseDrags[key] = nil
+    session?.surface?.notePointerActivity()
     if key != "滚轮" { session?.surface?.button(key == "右键", down: false, source: "mapped") }
   }
   func reconcile() {

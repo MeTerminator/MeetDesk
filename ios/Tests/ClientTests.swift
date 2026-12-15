@@ -2621,6 +2621,31 @@ extension ClientTests {
     XCTAssertEqual(pad.last.x, 0.6, accuracy: 0.0001)
   }
 
+  @MainActor func testToolbarExtendsIdleTimeForHardwareAndMappedMouse() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    let canvas = RemoteInput.Surface()
+    canvas.s = s
+    s.surface = canvas
+    s.mapping.session = s
+    XCTAssertEqual(canvas.remainingToolbarDelay(), .zero)
+    canvas.scroll(CGPoint(x: 0, y: 0.01), source: .hardware)
+    XCTAssertGreaterThan(canvas.remainingToolbarDelay(), .seconds(5))
+    let future = ContinuousClock.now + .seconds(10)
+    XCTAssertEqual(canvas.remainingToolbarDelay(at: future), .zero)
+    let drag = UUID()
+    s.mapping.beginMouse("滚轮", id: drag)
+    XCTAssertEqual(canvas.remainingToolbarDelay(at: future), .milliseconds(5500))
+    s.mapping.endMouse("滚轮", id: drag)
+    XCTAssertEqual(canvas.remainingToolbarDelay(at: future), .zero)
+    canvas.updateButtons("capture-0-1", mask: 2)
+    XCTAssertTrue(canvas.pointerActive)
+    let beforeRelease = ContinuousClock.now
+    canvas.updateButtons("capture-0-1", mask: 0)
+    XCTAssertFalse(canvas.pointerActive)
+    XCTAssertGreaterThanOrEqual(canvas.remainingToolbarDelay(at: beforeRelease), .milliseconds(5500))
+  }
+
   @MainActor func testToolbarWaitsForLastPointerRelease() throws {
     let s = try padSession()
     let canvas = RemoteInput.Surface()

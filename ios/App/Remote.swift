@@ -2618,10 +2618,12 @@ struct Desktop: View {
     }
     .task(id: barTimer) {
       guard let generation = barTimer else { return }
-      repeat {
-        do { try await Task.sleep(for: .milliseconds(5500)) } catch { return }
+      var delay = RemoteInput.Surface.toolbarTimeout
+      while delay > .zero {
+        do { try await Task.sleep(for: delay) } catch { return }
         guard !Task.isCancelled, barTimer == generation else { return }
-      } while s.surface?.pointerActive == true
+        delay = s.surface?.remainingToolbarDelay() ?? .zero
+      }
       hiddenBar = true
     }
     .accessibilityHidden(pinEditor)
