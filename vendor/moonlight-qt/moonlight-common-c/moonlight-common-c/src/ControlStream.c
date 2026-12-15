@@ -1657,6 +1657,11 @@ int stopControlStream(bool relayClosed) {
     PltInterruptThread(&lossStatsThread);
     PltInterruptThread(&requestIdrFrameThread);
     PltInterruptThread(&controlReceiveThread);
+    // After the local relay closes, no peer packet can wake enet_socket_wait().
+    // Interrupt its ping/RTO wait before joining the serial connection worker.
+    if (relayClosed && client != NULL) {
+        wakeRelayReceiver(client->socket);
+    }
     PltInterruptThread(&asyncCallbackThread);
 
     PltJoinThread(&lossStatsThread);
