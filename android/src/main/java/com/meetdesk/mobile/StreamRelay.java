@@ -237,6 +237,9 @@ final class StreamRelay implements AutoCloseable {
             else if (kind == FIN && !b.hasRemaining() || kind == DATA && b.hasRemaining()) {
                 byte[] data = new byte[b.remaining()];
                 b.get(data);
+                // A sender buffering the rest of an HTTPS/RTSP reply can otherwise
+                // wait a delayed-ACK interval on every negotiation round trip.
+                if (kind == DATA) wire.acknowledgeHandshakeData();
                 if (!channel.queue.offer(data)) channel.abort();
             }
         }

@@ -117,10 +117,25 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         field("ready").setBoolean(session, true);
         Method handle = method("handle", Message.class, Surface.class);
         AtomicLong fallback = new AtomicLong();
+        AtomicInteger gaps = new AtomicInteger();
         Thread reader = new Thread(() -> {
+            long last = 0;
+            int previous = 0;
             try {
                 while (!Thread.interrupted()) {
                     Message next = wire.readMessage();
+                    // Measure gaps between DATA frames on the same TCP channel.
+                    // Keep-alive HTTPS can carry more than one reply. Never log payloads.
+                    if (next.getMisc().hasMeetdeskMoonlightRelay()) {
+                        com.google.protobuf.ByteString packet = next.getMisc().getMeetdeskMoonlightRelay();
+                        if (packet.size() >= 11 && packet.byteAt(4) == 1) {
+                            long t = SystemClock.uptimeMillis();
+                            int id = packet.asReadOnlyByteBuffer().slice().getInt(5);
+                            if (id == previous && t - last >= 30) gaps.incrementAndGet();
+                            last = t;
+                            previous = id;
+                        }
+                    }
                     if (next.hasVideoFrame()) fallback.compareAndSet(0, SystemClock.uptimeMillis());
                     handle.invoke(session, next, surface);
                 }
@@ -143,6 +158,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
             SunshineStream.Handshake handshake = null;
             StringBuilder results = new StringBuilder();
             for (int i = 1; i <= cycles; i++) {
+                gaps.set(0);
                 for (boolean sunshine : new boolean[] {true, false}) {
                     String kernel = sunshine ? "Sunshine" : "RustDesk";
                     int before = pictures.get();
@@ -228,6 +244,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                     results.append("Switch ").append(i).append(" ").append(kernel)
                             .append(" submitted ").append(submitted).append(" ms, observed ")
                             .append(elapsed).append(" ms, selection ").append(selection).append(" ms");
+                    if (sunshine) results.append(", TCP gaps >=30 ms: ").append(gaps.get());
                     if (!sunshine) results.append(", VP9 arrived ").append(fallback.get() - start).append(" ms");
                     results.append("\n");
                 }

@@ -71,6 +71,23 @@ final class Wire implements Closeable {
         output = new BufferedOutputStream(socket.getOutputStream());
     }
 
+    // Linux TCP_QUICKACK (linux/tcp.h). Android exposes setsockoptInt but
+    // does not export this constant. The hint is temporary, not a socket mode.
+    private static final int TCP_QUICKACK = 12;
+    private boolean quickAckUnavailable;
+
+    void acknowledgeHandshakeData() {
+        if (ws != null || quickAckUnavailable || socket.isClosed()) return;
+        // Duplicate the fd only for handshake records. Never retain an extra
+        // reference that could prevent shutdown of a blocked session reader.
+        try (android.os.ParcelFileDescriptor fd = android.os.ParcelFileDescriptor.fromSocket(socket)) {
+            android.system.Os.setsockoptInt(fd.getFileDescriptor(),
+                    android.system.OsConstants.IPPROTO_TCP, TCP_QUICKACK, 1);
+        } catch (IOException | android.system.ErrnoException | RuntimeException unavailable) {
+            quickAckUnavailable = true;
+        }
+    }
+
     void hostTimeout() throws IOException {
         setReadTimeout(0);
     }
