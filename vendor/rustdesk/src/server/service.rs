@@ -29,6 +29,7 @@ pub trait Subscriber: Default + Send + Sync + 'static {
 pub struct ServiceInner<T: Subscriber + From<ConnInner>> {
     name: String,
     handle: Option<JoinHandle<()>>,
+    idle_wake: Option<std::sync::mpsc::Sender<()>>,
     subscribes: HashMap<i32, T>,
     new_subscribes: HashMap<i32, T>,
     active: bool,
@@ -125,6 +126,7 @@ impl<T: Subscriber + From<ConnInner>> Service for ServiceTmpl<T> {
         } else {
             lock.subscribes.insert(sub.id(), sub.into());
         }
+        lock.idle_wake = None;
     }
 
     fn on_unsubscribe(&self, id: i32) {
@@ -135,8 +137,12 @@ impl<T: Subscriber + From<ConnInner>> Service for ServiceTmpl<T> {
     }
 
     fn join(&self) {
-        self.0.write().unwrap().active = false;
-        let handle = self.0.write().unwrap().handle.take();
+        let handle = {
+            let mut lock = self.0.write().unwrap();
+            lock.active = false;
+            lock.idle_wake = None;
+            lock.handle.take()
+        };
         if let Some(handle) = handle {
             if let Err(e) = handle.join() {
                 log::error!("Failed to join thread for service {}, {:?}", self.name(), e);
@@ -263,6 +269,22 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
         }
     }
 
+    // One worker per service. Register under the subscription lock so a viewer
+    // arriving between the empty check and recv cannot miss the wakeup. The
+    // first subscription or shutdown drops the only sender, even before recv.
+    fn wait_while_idle(&self) {
+        let wake = {
+            let mut lock = self.0.write().unwrap();
+            if !lock.active || lock.has_subscribes() {
+                return;
+            }
+            let (tx, rx) = std::sync::mpsc::channel();
+            lock.idle_wake = Some(tx);
+            rx
+        };
+        let _ = wake.recv();
+    }
+
     pub fn repeat<S, F, Svc>(svc: &Svc, interval_ms: u64, callback: F)
     where
         F: 'static + FnMut(Svc, &mut S) -> ResultType<()> + Send,
@@ -288,9 +310,13 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
                         #[cfg(windows)]
                         crate::platform::windows::try_change_desktop();
                     }
-                } else if may_reset {
-                    state.reset();
-                    may_reset = false;
+                } else {
+                    if may_reset {
+                        state.reset();
+                        may_reset = false;
+                    }
+                    sp.wait_while_idle();
+                    continue;
                 }
                 let elapsed = now.elapsed();
                 if elapsed < interval {
@@ -343,8 +369,12 @@ impl<T: Subscriber + From<ConnInner>> ServiceTmpl<T> {
                     }
                 } else {
                     refresh = restart::RefreshLimiter::default();
+                    sp.wait_while_idle();
+                    continue;
                 }
-                thread::sleep(time::Duration::from_millis(HIBERNATE_TIMEOUT));
+                if sp.ok() {
+                    thread::sleep(time::Duration::from_millis(HIBERNATE_TIMEOUT));
+                }
             }
             log::info!("Service {} exit", sp.name());
         });
@@ -377,6 +407,106 @@ impl<T: Subscriber + From<ConnInner>> ServiceSwap<T> {
 impl<T: Subscriber + From<ConnInner>> Drop for ServiceSwap<T> {
     fn drop(&mut self) {
         (self.0).0.write().unwrap().swap_new_subscribes();
+    }
+}
+
+#[cfg(test)]
+mod idle_tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    const LIMIT: time::Duration = time::Duration::from_secs(3);
+
+    fn wait_for_worker(service: &GenericService) {
+        let start = time::Instant::now();
+        while service.0.read().unwrap().idle_wake.is_none() {
+            assert!(start.elapsed() < LIMIT, "worker never went idle");
+            thread::sleep(time::Duration::from_millis(1));
+        }
+    }
+
+    fn stop(service: EmptyExtraFieldService) {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            service.join();
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(LIMIT).expect("idle join stalled");
+    }
+
+    #[test]
+    fn subscriptions_wake_each_idle_run_and_shutdown() {
+        for snapshot in [true, false] {
+            let service = EmptyExtraFieldService::new("test".into(), snapshot);
+            let (tx, rx) = mpsc::channel();
+            GenericService::run(&service, move |sp| {
+                if snapshot {
+                    sp.snapshot(|_| Ok(()))?;
+                }
+                sp.on_unsubscribe(1);
+                tx.send(time::Instant::now()).unwrap();
+                Ok(())
+            });
+            let mut delays = Vec::new();
+            for _ in 0..20 {
+                wait_for_worker(&service);
+                let viewer = ConnInner::new(1, None, None);
+                let start = time::Instant::now();
+                service.on_subscribe(viewer);
+                delays.push(rx.recv_timeout(LIMIT).unwrap() - start);
+            }
+            delays.sort();
+            println!("snapshot={snapshot} wake median {:?}, max {:?}", delays[10], delays[19]);
+            stop(service);
+        }
+    }
+
+    #[derive(Default)]
+    struct State(bool);
+
+    impl Reset for State {
+        fn init(&mut self) {
+            assert!(!self.0);
+            self.0 = true;
+        }
+        fn reset(&mut self) {
+            assert!(self.0);
+            self.0 = false;
+        }
+    }
+
+    #[test]
+    fn repeat_resets_and_reinitializes_after_idle() {
+        let service = EmptyExtraFieldService::new("repeat".into(), false);
+        let (tx, rx) = mpsc::channel();
+        service.on_subscribe(ConnInner::new(1, None, None));
+        GenericService::repeat::<State, _, _>(&service, 5, move |sp, state| {
+            assert!(state.0);
+            sp.on_unsubscribe(1);
+            tx.send(()).unwrap();
+            Ok(())
+        });
+        rx.recv_timeout(LIMIT).unwrap();
+        wait_for_worker(&service);
+        service.on_subscribe(ConnInner::new(1, None, None));
+        rx.recv_timeout(LIMIT).unwrap();
+        wait_for_worker(&service);
+        stop(service);
+    }
+
+    #[test]
+    fn already_subscribed_or_stopped_workers_skip_wait() {
+        let service = GenericService::new("test".into(), true);
+        service.on_subscribe(ConnInner::new(1, None, None));
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            service.wait_while_idle();
+            service.on_unsubscribe(1);
+            service.join();
+            service.wait_while_idle();
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(LIMIT).unwrap();
     }
 }
 
