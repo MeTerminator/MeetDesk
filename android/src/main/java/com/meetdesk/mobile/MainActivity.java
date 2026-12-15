@@ -2388,6 +2388,7 @@ public final class MainActivity extends Activity {
                                 main.post(() -> {
                                     kernelMenu.refresh();
                                     displayMenus.refresh();
+                                    if (refreshNetwork != null) refreshNetwork.run();
                                 });
                             }
 

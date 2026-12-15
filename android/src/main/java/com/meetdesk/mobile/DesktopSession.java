@@ -1181,10 +1181,10 @@ final class DesktopSession implements AutoCloseable {
                 pendingOfferTimeout = null;
                 streamUpdates.cancel();
                 streamFailure("等待 Sunshine 串流授权超时");
-                ui.kernelChanged();
             }
         };
         main.postDelayed(pendingOfferTimeout, 42000);
+        ui.kernelChanged();
         transmitStreamUpdate(streamRequest(round, currentDisplay, requestHdr, requestedGamepad, control));
     }
 
@@ -1239,7 +1239,7 @@ final class DesktopSession implements AutoCloseable {
         });
     }
 
-    private synchronized void stopStream() {
+    private synchronized boolean stopStream() {
         streamUpdates.cancel();
         main.removeCallbacks(expirePause);
         pausedStream = null;
@@ -1253,8 +1253,9 @@ final class DesktopSession implements AutoCloseable {
         SunshineStream old = sunshine;
         sunshine = null;
         if (old != null) old.close();
-        // A first IDR can be waiting for input before streaming becomes true.
-        if (!streaming && decoderSource != null) {
+        // The new decoder can be primed without having output a picture yet.
+        boolean refreshFallback = !streaming && decoderSource != null;
+        if (refreshFallback) {
             releaseDecoder();
             // The fallback decoder was discarded before the active notification.
             transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
@@ -1270,6 +1271,7 @@ final class DesktopSession implements AutoCloseable {
                             .setMisc(Misc.newBuilder().setMeetdeskEmbeddedActive(0))
                             .build());
         }
+        return refreshFallback;
     }
 
     synchronized boolean kernelSelected(boolean sunshineRequested) {
@@ -1303,6 +1305,7 @@ final class DesktopSession implements AutoCloseable {
         portRetries = 0;
         streamIssue = "正在恢复 Sunshine";
         startMoonlight(resumed, true);
+        ui.kernelChanged();
     }
 
     private synchronized void acceptStream(MeetdeskStreamOffer offer) {
@@ -1330,7 +1333,6 @@ final class DesktopSession implements AutoCloseable {
                 synchronized (this) {
                     if (sunshine != next || streaming || isClosed()) return;
                     streamEnded(next, "Sunshine 连接超时，未收到首帧");
-                    ui.kernelChanged();
                 }
             });
             main.postDelayed(streamDeadline, streamDeadline.delayMillis());
@@ -1362,6 +1364,7 @@ final class DesktopSession implements AutoCloseable {
         streamFailed = true;
         streamIssue = reason == null || reason.isEmpty() ? "Sunshine 未连接" : reason;
         android.util.Log.i("MeetDeskVideo", "Sunshine: " + streamIssue);
+        ui.kernelChanged();
     }
 
     synchronized boolean streamFrame(
@@ -1369,7 +1372,7 @@ final class DesktopSession implements AutoCloseable {
         if (sunshine != source || isClosed() || w < 2 || h < 2 || w > 4096 || h > 4096)
             return false;
         try {
-            if (!streaming) {
+            if (decoderSource != source) {
                 if (!key) return false;
                 releaseDecoder();
             }
@@ -1388,20 +1391,6 @@ final class DesktopSession implements AutoCloseable {
                     w,
                     h,
                     source)) return false;
-            if (!streaming) {
-                clearStreamDeadline();
-                streaming = true;
-                ui.fps(surfaceFps());
-                ui.kernelChanged();
-                if (cursor != null) cursor.display(width, height, true);
-                streamIssue = "";
-                transmit(
-                        Message.newBuilder()
-                                .setMisc(Misc.newBuilder().setMeetdeskEmbeddedActive(streamRound))
-                                .build());
-                if (StreamUpdates.needsInitialProfile(videoCovered, source.fps, source.bitrate,
-                        targetFps(), bitrateKbps())) updateLiveRates();
-            }
             return true;
         } catch (Exception e) {
             source.decoderFailed(e);
@@ -1410,18 +1399,35 @@ final class DesktopSession implements AutoCloseable {
         }
     }
 
+    private synchronized void streamPictureReady(MediaCodec codec, SunshineStream source) {
+        if (isClosed() || streaming || codec != decoder || decoderSource != source
+                || sunshine != source || decodeError != null) return;
+        clearStreamDeadline();
+        streaming = true;
+        ui.fps(surfaceFps());
+        if (cursor != null) cursor.display(width, height, true);
+        streamIssue = "";
+        transmit(
+                Message.newBuilder()
+                        .setMisc(Misc.newBuilder().setMeetdeskEmbeddedActive(streamRound))
+                        .build());
+        if (StreamUpdates.needsInitialProfile(videoCovered, source.fps, source.bitrate,
+                targetFps(), bitrateKbps())) updateLiveRates();
+        ui.kernelChanged();
+    }
+
     synchronized void streamEnded(SunshineStream source, String reason) {
         if (sunshine != source) return;
         boolean retry = (streamDeadline != null && streamDeadline.resume)
                 || (resizingStream && !hasRequestedSize());
-        stopStream();
+        boolean refreshed = stopStream();
         if (retry && !isClosed()) {
             requestStream();
             return;
         }
         if (!isClosed()) {
             streamFailure(reason);
-            transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
+            if (!refreshed) transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
         }
     }
 
@@ -1480,6 +1486,7 @@ final class DesktopSession implements AutoCloseable {
     private void render(MediaCodec codec, SunshineStream source) {
         MediaCodec.BufferInfo info = new MediaCodec.BufferInfo();
         FramePacing pacing = new FramePacing(control);
+        boolean firstPicture = true;
         try {
             while (!stopOutput && !isClosed()) {
                 int fps = source == null ? rustDeskFps() : targetFps();
@@ -1506,11 +1513,23 @@ final class DesktopSession implements AutoCloseable {
                                 ? format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) : 0;
                 }
                 if (index < 0) continue;
+                if ((info.flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                        || (info.size == 0 && (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0)) {
+                    codec.releaseOutputBuffer(index, false);
+                    continue;
+                }
                 long now = System.nanoTime();
                 long scheduled = pacing.schedule(info.presentationTimeUs, now, fps,
                         lanDirect && source != null);
                 codec.releaseOutputBuffer(index, scheduled);
-                if (source != null) source.pictureDecoded();
+                if (source != null) {
+                    source.pictureDecoded();
+                    if (firstPicture) {
+                        firstPicture = false;
+                        // releaseDecoder joins this thread under the session lock.
+                        main.post(() -> streamPictureReady(codec, source));
+                    }
+                }
                 decoderTiming.output(info.presentationTimeUs, now, scheduled);
             }
         } catch (RuntimeException e) {
