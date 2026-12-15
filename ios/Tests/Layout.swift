@@ -928,7 +928,7 @@ final class Layout: XCTestCase {
       try t.handle(.with { $0.data.terminalID = id; $0.data.data = Data(text.utf8) })
     }
     try write(5, "hit\r\nheader")
-    try write(8, "中文HIT\r\nsecond hit\r\ne\u{301}中tail")
+    try write(8, "中文HIT 中Hit\r\nsecond hit\r\ne\u{301}中tail")
     let dimensions = try await web.evaluateJavaScript("[terms.get(8).cols,terms.get(8).rows]")
     XCTAssertEqual(dimensions as? [Int], [Int(t.cols), Int(t.rows)])
     func findHit() async throws -> String {
@@ -946,11 +946,31 @@ final class Layout: XCTestCase {
     let second = try await findHit()
     XCTAssertEqual(second, "HIT")
     let again = try await findHit()
-    XCTAssertEqual(again, "hit")
+    XCTAssertEqual(again, "Hit")
+    let third = try await findHit()
+    XCTAssertEqual(third, "hit")
+    let wrapped = try await findHit()
+    XCTAssertEqual(wrapped, "HIT")
+    for expected in ["hit", "Hit", "HIT"] {
+      let previous = try await web.evaluateJavaScript("searchBuffer('hit',-1); active.getSelection()")
+      XCTAssertEqual(previous as? String, expected)
+    }
+    t.select(5)
+    _ = try await findHit()
+    t.select(8)
+    let afterSwitch = try await findHit()
+    XCTAssertEqual(afterSwitch, "Hit")
     let wide = try await web.evaluateJavaScript("searchBuffer('中文',-1); active.getSelection()")
     XCTAssertEqual(wide as? String, "中文")
     let accent = try await web.evaluateJavaScript("searchBuffer('tail',1); active.getSelection()")
     XCTAssertEqual(accent as? String, "tail")
+    let across = try await web.callAsyncJavaScript(
+      """
+      await new Promise(done=>active.write('\\r\\n'+'x'.repeat(active.cols-2)+'HiT 中文',done))
+      searchBuffer('hit 中文',-1)
+      return active.getSelection()
+      """, arguments: [:], in: nil, contentWorld: .page)
+    XCTAssertEqual(across as? String, "HiT 中文")
     let blink = try await web.evaluateJavaScript("active.options.cursorBlink")
     XCTAssertEqual(blink as? Bool, true)
     try t.handle(.with { $0.closed.terminalID = 8 })

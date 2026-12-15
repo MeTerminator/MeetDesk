@@ -92,36 +92,59 @@ function readableOutput(id) {
     return {text: parts.reverse().join(''), truncated: false};
 }
 
-// String offsets count UTF-16 units. xterm selects columns, including both
-// cells of a wide glyph and just one cell for a base letter with accents.
-function matchColumns(line,start,length){
- let offset=0,first=-1
- for(let col=0;col<line.length;col++){
-  const cell=line.getCell(col)
-  if(!cell.getWidth())continue
-  offset+=(cell.getChars()||' ').toLowerCase().length
-  if(first<0&&offset>start)first=col
-  if(offset>=start+length)return [first,col+cell.getWidth()-first]
+// Map a UTF-16 offset in a logical line back to a physical xterm cell.
+// Wide characters occupy two columns, combining marks share their base cell.
+function matchCell(rows,offset){
+ for(const {line,row,text} of rows){
+  if(offset>=text.length){offset-=text.length;continue}
+  for(let col=0;col<line.length;col++){
+   const cell=line.getCell(col)
+   if(!cell.getWidth())continue
+   offset-=(cell.getChars()||' ').toLowerCase().length
+   if(offset<0)return {row,col,end:col+cell.getWidth()}
+  }
  }
- return null
 }
 const searches=new WeakMap()
 function searchBuffer(query,direction){
  if(!active||!query)return
  const buf=active.buffer.active,needle=query.toLowerCase()
  const last=searches.get(active)
- let position=last?.query===query&&last.buffer===buf?last.position:(direction>0?-1:buf.length)
- for(let i=0;i<buf.length;i++){
-  position=(position+direction+buf.length)%buf.length
-  const line=buf.getLine(position)
-  const start=line.translateToString(true).toLowerCase().indexOf(needle)
-  if(start<0)continue
-  const columns=matchColumns(line,start,needle.length)
-  if(!columns)continue
-  searches.set(active,{query,buffer:buf,position})
-  active.scrollToLine(position)
-  active.select(columns[0],position,columns[1])
-  return
+ const resume=last?.query===query&&last.buffer===buf&&last.cols===active.cols&&last.position<buf.length
+ let row=resume?last.position:(direction>0?0:buf.length-1)
+ // Visit each logical line once. Keep the other end of the starting line
+ // for wraparound so repeated taps need not rescan the entire scrollback.
+ let wrap,match
+ for(let remaining=buf.length;remaining>0;){
+  while(row>0&&buf.getLine(row).isWrapped)row--
+  const position=row,rows=[]
+  do{
+   const line=buf.getLine(row)
+   rows.push({line,row,text:line.translateToString(true).toLowerCase()})
+   row++
+  }while(row<buf.length&&buf.getLine(row).isWrapped)
+  const text=rows.map(r=>r.text).join('')
+  const continuing=resume&&position===last.position
+  for(let start=text.indexOf(needle);start>=0;start=text.indexOf(needle,start+needle.length)){
+   if(!continuing||(start-last.start)*direction>0){
+    match={position,start,rows}
+    if(direction>0)break
+   }else if(direction<0||!wrap)wrap={position,start,rows}
+  }
+  if(match)break
+  remaining-=rows.length
+  row=direction>0?row%buf.length:(position+buf.length-1)%buf.length
+ }
+ match??=wrap
+ if(match){
+  const {position,start,rows}=match
+  const first=matchCell(rows,start),lastCell=matchCell(rows,start+needle.length-1)
+  if(first&&lastCell){
+   searches.set(active,{query,buffer:buf,cols:active.cols,position,start})
+   active.scrollToLine(first.row)
+   active.select(first.col,first.row,(lastCell.row-first.row)*active.cols+lastCell.end-first.col)
+   return
+  }
  }
  searches.delete(active)
  active.clearSelection()
