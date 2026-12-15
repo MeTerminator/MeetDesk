@@ -92,6 +92,15 @@ extension Integration {
           XCTAssertTrue(s.metrics.path == "Sunshine" && !s.metrics.codec.isEmpty)
           if control {
             XCTAssertTrue(s.supportsNativeTouch)
+            canvas.trackpad = false
+            let from = CGPoint(x: 160, y: 730), to = CGPoint(x: 480, y: 550)
+            canvas.begin(from)
+            canvas.stroke(to)
+            canvas.finishStroke(to)
+            canvas.begin(from)
+            canvas.beginPair([from, to], fresh: false)
+            canvas.finishStroke(from)
+            canvas.trackpad = true
             var contacts = NativeContacts<Int>()
             for (kind, finger) in [(1, 1), (1, 2), (4, 1), (2, 2), (1, 3)] {
               let id = try XCTUnwrap(contacts.id(for: finger, kind: UInt8(kind)))

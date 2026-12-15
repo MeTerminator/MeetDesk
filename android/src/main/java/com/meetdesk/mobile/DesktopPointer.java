@@ -77,6 +77,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private GestureDetector gestures;
     private View gestureOwner, lastTapSource, pointerView;
     private boolean secondTap, dragging, directPressed, heldButtonStroke;
+    private SunshineStream screenContact;
     private int directDevice = Integer.MIN_VALUE, directMeta, touchSlop;
     private float touchX, touchY, downRawX, downRawY;
     private final Runnable holdDirect = this::pressDirect;
@@ -243,7 +244,8 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     String windowGestureHint() {
         if (tablet) return "多根手指可直接操作远端应用。";
         if (trackpad) return "拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。";
-        return "按住窗口标题栏并滑动，即可拖动窗口。";
+        return session.touchStream() != null ? "单指直接触控远端，滑动可滚动页面。"
+                : "当前使用鼠标模拟，轻点左击，按住滑动可拖拽。";
     }
 
     void trackpad(boolean enabled) {
@@ -690,6 +692,10 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
 
     private void clearDirect() {
+        if (screenContact != null) {
+            screenContact.cancelTouches();
+            screenContact = null;
+        }
         if (pointerView != null) pointerView.removeCallbacks(holdDirect);
         directDevice = Integer.MIN_VALUE;
         directPressed = false;
@@ -711,6 +717,12 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             clearDirect();
             updateButtons(modifiers(event));
             directDevice = event.getDeviceId();
+            screenContact = session.touchStream();
+            if (screenContact != null) {
+                session.cancelText();
+                screenContact.touch(action, false, event.getPointerId(0), x, y, Math.min(1, event.getPressure()));
+                return true;
+            }
             directMeta = modifiers(event);
             touchX = x;
             touchY = y;
@@ -721,6 +733,20 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             return true;
         }
         if (event.getDeviceId() != directDevice) return true;
+        // Keep a stroke on the channel that received DOWN, even across a kernel switch.
+        if (screenContact != null) {
+            if (action == MotionEvent.ACTION_CANCEL || screenContact != session.touchStream()) {
+                clearDirect();
+            } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+                screenContact.touch(action, canceledRelease(event), event.getPointerId(0), x, y,
+                        Math.min(1, event.getPressure()));
+                if (action == MotionEvent.ACTION_UP) {
+                    screenContact = null;
+                    clearDirect();
+                }
+            }
+            return true;
+        }
         directMeta = modifiers(event);
         if (canceledRelease(event)) action = MotionEvent.ACTION_CANCEL;
         if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {

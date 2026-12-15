@@ -129,14 +129,15 @@ def run(conn, port, token, cert, picture):
         if waiting_touch:
             packets = re.findall(rb"TEST_TOUCH (\d+) (\d+) ([.0-9]+) ([.0-9]+)", Path("host.log").read_bytes())
             step = (len(transitions) + 1) // 2
-            if len(packets) >= step * 6:
-                batch = packets[(step - 1) * 6:]
-                if ([(int(k), int(i)) for k, i, _, _ in batch]
-                        != [(1, 1), (1, 2), (4, 1), (2, 2), (1, 3), (7, 0)]
-                        or batch[0][2:] != (b"0.25", b"0.75")
-                        or batch[1][2:] != (b"0.75", b"0.25")):
+            expected = [(1, 0), (3, 0), (2, 0), (1, 0), (7, 0),
+                        (1, 1), (1, 2), (4, 1), (2, 2), (1, 3), (7, 0)]
+            if len(packets) >= step * len(expected):
+                batch = packets[(step - 1) * len(expected):]
+                if ([(int(k), int(i)) for k, i, _, _ in batch] != expected
+                        or any(batch[i][2:] != (b"0.25", b"0.75") for i in (0, 3, 5))
+                        or any(batch[i][2:] != (b"0.75", b"0.25") for i in (1, 2, 6))):
                     raise RuntimeError(f"Unexpected native touches: {batch}")
-                print(f"Verified native touches on stream {step}", file=sys.stderr)
+                print(f"Verified native screen and tablet touches on stream {step}", file=sys.stderr)
                 send(m.Message(test_delay=m.TestDelay(last_delay=100 + step)))
                 waiting_touch = False
                 waiting_pad = 1

@@ -87,6 +87,24 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         pointer.trackpad(true);
     }
 
+    private void screenTouch() {
+        pointer.trackpad(false);
+        long now = SystemClock.uptimeMillis();
+        for (int action : new int[]{MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE,
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_DOWN, MotionEvent.ACTION_CANCEL}) {
+            boolean start = action == MotionEvent.ACTION_DOWN || action == MotionEvent.ACTION_CANCEL;
+            MotionEvent event = MotionEvent.obtain(now, SystemClock.uptimeMillis(), action,
+                    start ? 160 : 480, start ? 270 : 90, 0);
+            event.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+            try {
+                if (!viewport.video.dispatchTouchEvent(event)) throw new AssertionError("screen touch ignored");
+            } finally {
+                event.recycle();
+            }
+        }
+        pointer.trackpad(true);
+    }
+
     private void tap(View view, float x, float y) {
         long down = SystemClock.uptimeMillis();
         for (int action : new int[] {MotionEvent.ACTION_DOWN, MotionEvent.ACTION_UP}) {
@@ -227,6 +245,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                         handshake = current.handshake;
                         if (control) {
                             if (!current.supportsTouch()) throw new AssertionError("no native touch");
+                            runOnMainSync(this::screenTouch);
                             current.touch(MotionEvent.ACTION_DOWN, false, 1, .25f, .75f, .5f);
                             current.touch(MotionEvent.ACTION_POINTER_DOWN, false, 2, .75f, .25f, .5f);
                             current.touch(MotionEvent.ACTION_POINTER_UP, true, 1, .25f, .75f, .5f);

@@ -447,7 +447,7 @@ final class SunshineStream implements AutoCloseable {
         return offer.getTouchscreen()
                 && connected
                 && !ended()
-                && desktop.control
+                && desktop.control && desktop.hostInputEnabled
                 && supportsTouchNative();
     }
 

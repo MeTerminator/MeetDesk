@@ -1847,7 +1847,7 @@ struct Desktop: View {
       text =
         "单指滑动移动指针，竖屏时也可在画面上下的黑边滑动。轻点左击，长按右击。\n\n拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。抬手松开窗口。原地快速点两下是双击。\n\n长距离拖动时，打开「虚拟鼠标」，一指按住「左键」，另一指可在画面上反复滑动。松开左键即可放下窗口。\n\n双指同向滑动可滚动页面。"
     } else {
-      text = "轻点可在该位置左击，按住并移动可拖拽。\n\n双指张开或捏合可缩放画面，放大后双指同向滑动可移动视野。"
+      text = gestureHint + "\n\n双指张开或捏合可缩放画面，放大后双指同向滑动可移动视野。"
     }
     let keys = control ? "\n\n外接键盘按 Ctrl + Shift + F6 进入工具栏，方向键选择，回车执行，Esc 返回画面。" : ""
     return text + keys
@@ -1954,7 +1954,8 @@ struct Desktop: View {
     if tabletSelected {
       return nativeTouch ? "多根手指可直接操作远端应用。" : "原生触控已中断，轻点画面可退出平板触控。"
     }
-    return trackpad ? "拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。" : "按住窗口标题栏并滑动，即可拖动窗口。"
+    if trackpad { return "拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。" }
+    return canTouch ? "单指直接触控远端，滑动可滚动页面。" : "当前使用鼠标模拟，轻点左击，按住滑动可拖拽。"
   }
   func available(_ id: String) -> Bool {
     if id == "multi" { return control && (tabletSelected || canTouch) }
