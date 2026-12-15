@@ -35,7 +35,22 @@ final class DesktopCursor extends View {
     }
 
     private Shape shape;
-    private float u, v;
+    private final Position position = new Position();
+
+    static final class Position {
+        float x = .5f, y = .5f;
+
+        boolean onScreen() {
+            return x >= 0 && x <= 1 && y >= 0 && y <= 1;
+        }
+
+        void anchor(Position host, boolean held) {
+            if (held || !host.onScreen()) return;
+            x = host.x;
+            y = host.y;
+        }
+    }
+
     private int remoteWidth, remoteHeight;
     private boolean positioned, visibleCursor = true;
 
@@ -54,9 +69,19 @@ final class DesktopCursor extends View {
     }
 
     synchronized void position(float x, float y) {
-        u = x;
-        v = y;
+        position.x = x;
+        position.y = y;
         positioned = true;
+        postInvalidateOnAnimation();
+    }
+
+    synchronized void anchor(Position stroke, boolean held) {
+        stroke.anchor(position, held);
+    }
+
+    synchronized void resetPosition() {
+        positioned = false;
+        position.x = position.y = .5f;
         postInvalidateOnAnimation();
     }
 
@@ -104,13 +129,14 @@ final class DesktopCursor extends View {
 
     @Override
     protected synchronized void onDraw(Canvas c) {
-        if (!visibleCursor || !positioned || u < 0 || u > 1 || v < 0 || v > 1 || remoteWidth <= 0)
+        if (!visibleCursor || !positioned || !position.onScreen() || remoteWidth <= 0)
             return;
         float xScale = (float) video.getWidth() / remoteWidth;
         float yScale = (float) video.getHeight() / remoteHeight;
         c.save();
         c.clipRect(video.getLeft(), video.getTop(), video.getRight(), video.getBottom());
-        c.translate(video.getLeft() + u * video.getWidth(), video.getTop() + v * video.getHeight());
+        c.translate(video.getLeft() + position.x * video.getWidth(),
+                video.getTop() + position.y * video.getHeight());
         if (shape != null) {
             c.scale(xScale, yScale);
             c.translate(-shape.hotX, -shape.hotY);

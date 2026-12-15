@@ -1798,6 +1798,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private void restartDisplay() {
+        if (cursor != null) cursor.resetPosition();
         // Deactivating a live stream already requests a RustDesk keyframe.
         // During startup, release the pending decoder before stopStream so
         // it cannot request a second refresh for the same display change.
@@ -1866,6 +1867,7 @@ final class DesktopSession implements AutoCloseable {
     private void lostDisplay(PeerInfo previous) {
         boolean first = recovery.lost(previous, currentDisplay);
         if (first) {
+            if (cursor != null) cursor.resetPosition();
             hostInputEnabled = false;
             inputGeneration++;
             main.post(this::cancelText);

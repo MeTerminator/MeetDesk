@@ -49,7 +49,18 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
     private float wheelX, wheelY;
     private int wheelDevice = Integer.MIN_VALUE, wheelMeta, wheelUnits;
-    private float cursorX = .5f, cursorY = .5f;
+    private final DesktopCursor.Position stroke = new DesktopCursor.Position();
+
+    // Sample once per gesture. Late host positions must not interrupt an active drag.
+    private void anchorPointer() {
+        if (session.cursor != null) session.cursor.anchor(stroke, buttonHeld());
+    }
+
+    private void prepareOverlayPress() {
+        if (lastTapSource != null && gestureOwner == null) cancelGesture();
+        anchorPointer();
+    }
+
     boolean trackpad, tablet;
     Runnable modeChanged;
     Runnable captureActivity;
@@ -137,7 +148,10 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
                     new int[][] {{android.R.attr.state_pressed}, {}},
                     new int[] {0xff2165b6, 0xff424e5b}));
             padKeys.addView(key, new android.widget.LinearLayout.LayoutParams(0, Math.round(48 * density), 1));
-            key.setOnClickListener(v -> click(button, 0));
+            key.setOnClickListener(v -> {
+                prepareOverlayPress();
+                click(button, 0);
+            });
             key.setOnTouchListener(new View.OnTouchListener() {
                 int finger = -1;
 
@@ -145,6 +159,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
                     int action = event.getActionMasked();
                     if (action == MotionEvent.ACTION_DOWN) {
                         finger = event.getPointerId(0);
+                        prepareOverlayPress();
                         padButtons |= button;
                         key.setPressed(true);
                     } else if (action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_UP
@@ -181,6 +196,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
                     finger = event.getPointerId(0);
                     lastX = event.getX();
                     lastY = event.getY();
+                    if (button != 0) prepareOverlayPress();
                     overlayButtons |= button;
                     updateButtons(meta);
                     key.setAlpha(.65f);
@@ -367,7 +383,8 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         view.setOnGenericMotionListener(this::handle);
         view.setOnTouchListener(this::handle);
         viewport.portraitTrackpad = (source, event) -> {
-            if (!trackpad || !session.hostInputEnabled || view.getWidth() == 0 || view.getHeight() == 0) return false;
+            if (!relativeTouch(source, event) || !session.hostInputEnabled
+                    || view.getWidth() == 0 || view.getHeight() == 0) return false;
             if (event.getActionMasked() == MotionEvent.ACTION_DOWN && !view.hasFocus()) view.requestFocus();
             return trackpadTouch(source, event);
         };
@@ -375,12 +392,21 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
 
     private void moveCursor(View view, float dx, float dy, int meta) {
         float scale = viewport.picture.getScaleX();
-        cursorX = Math.max(0, Math.min(1, cursorX + dx / (view.getWidth() * scale)));
-        cursorY = Math.max(0, Math.min(1, cursorY + dy / (view.getHeight() * scale)));
-        session.pointer(0, cursorX, cursorY, meta);
+        stroke.x = Math.max(0, Math.min(1, stroke.x + dx / (view.getWidth() * scale)));
+        stroke.y = Math.max(0, Math.min(1, stroke.y + dy / (view.getHeight() * scale)));
+        session.pointer(0, stroke.x, stroke.y, meta);
     }
 
     private final android.graphics.Matrix gestureScale = new android.graphics.Matrix();
+
+    private boolean relativeTouch(View source, MotionEvent event) {
+        if (tablet) return false;
+        if (trackpad) return true;
+        // Choose the route on down, even if a virtual button changes mid-stroke.
+        return event.getActionMasked() == MotionEvent.ACTION_DOWN
+                ? buttonHeld() && !directPressed
+                : heldButtonStroke && gestureOwner == source;
+    }
 
     private boolean trackpadTouch(View source, MotionEvent event) {
         // Android delivers video touches in unscaled view coordinates. Gesture thresholds
@@ -400,10 +426,11 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private boolean trackpadMotion(View source, MotionEvent event) {
         int action = event.getActionMasked();
         if (action == MotionEvent.ACTION_DOWN) {
-            if (padButtons != 0 || gestureOwner != null || (lastTapSource != null && lastTapSource != source)) cancelGesture();
+            if (buttonHeld() || gestureOwner != null || (lastTapSource != null && lastTapSource != source)) cancelGesture();
             lastTapSource = null;
+            anchorPointer();
             gestureOwner = source;
-            heldButtonStroke = padButtons != 0;
+            heldButtonStroke = buttonHeld();
             if (heldButtonStroke) {
                 dragX = event.getX();
                 dragY = event.getY();
@@ -468,7 +495,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     private void beginDrag(int meta) {
         if (dragging) return;
         dragging = true;
-        session.pointer(0, cursorX, cursorY, meta);
+        session.pointer(0, stroke.x, stroke.y, meta);
         updateButtons(meta);
     }
 
@@ -507,7 +534,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         for (int i = 0; i < deviceButtons.size(); i++) state |= deviceButtons.valueAt(i);
         for (int bit = 1; bit <= MotionEvent.BUTTON_FORWARD; bit <<= 1) {
             if (((pressed ^ state) & bit) != 0)
-                session.pointer((bit << 3) | ((state & bit) != 0 ? 1 : 2), cursorX, cursorY, meta);
+                session.pointer((bit << 3) | ((state & bit) != 0 ? 1 : 2), stroke.x, stroke.y, meta);
         }
         pressed = state;
     }
@@ -549,9 +576,9 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
 
     private void click(int bit, int meta) {
         if ((pressed & bit) != 0) return;
-        session.pointer(0, cursorX, cursorY, meta);
-        session.pointer((bit << 3) | 1, cursorX, cursorY, meta);
-        session.pointer((bit << 3) | 2, cursorX, cursorY, meta);
+        session.pointer(0, stroke.x, stroke.y, meta);
+        session.pointer((bit << 3) | 1, stroke.x, stroke.y, meta);
+        session.pointer((bit << 3) | 2, stroke.x, stroke.y, meta);
     }
 
     private boolean windowsHost() {
@@ -649,9 +676,9 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
 
     private void pressDirect() {
         if (directPressed || directDevice == Integer.MIN_VALUE) return;
-        cursorX = touchX;
-        cursorY = touchY;
-        session.pointer(0, cursorX, cursorY, directMeta);
+        stroke.x = touchX;
+        stroke.y = touchY;
+        session.pointer(0, stroke.x, stroke.y, directMeta);
         directPressed = true;
         updateButtons(directMeta);
     }
@@ -700,9 +727,9 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
                     pressDirect();
                 }
             }
-            if (directPressed && (x != cursorX || y != cursorY)) {
-                cursorX = x;
-                cursorY = y;
+            if (directPressed && (x != stroke.x || y != stroke.y)) {
+                stroke.x = x;
+                stroke.y = y;
                 session.pointer(0, x, y, directMeta);
             }
         }
@@ -723,15 +750,16 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         if (action == MotionEvent.ACTION_SCROLL) {
             if (!mouse && !event.isFromSource(InputDevice.SOURCE_TOUCHPAD)) return false;
             if (mouse) {
-                cursorX = x;
-                cursorY = y;
+                stroke.x = x;
+                stroke.y = y;
             }
-            session.pointer(0, cursorX, cursorY, modifiers(event));
+            session.pointer(0, stroke.x, stroke.y, modifiers(event));
             hardwareWheel(event);
             return true;
         }
         if (!mouse && tablet) return sendTouches(view, event);
-        if (!mouse && trackpad) return trackpadTouch(view, event);
+        if (!mouse && relativeTouch(view, event))
+            return trackpadTouch(view, event);
         if (event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
                 && (event.getToolType(0) == MotionEvent.TOOL_TYPE_FINGER || event.getToolType(0) == MotionEvent.TOOL_TYPE_UNKNOWN))
             return directTouch(event, x, y);
@@ -739,8 +767,8 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
             cancelMouse(event.getDeviceId());
             return true;
         }
-        cursorX = x;
-        cursorY = y;
+        stroke.x = x;
+        stroke.y = y;
         switch (action) {
             case MotionEvent.ACTION_DOWN:
             case MotionEvent.ACTION_MOVE:
