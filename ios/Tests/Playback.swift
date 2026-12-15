@@ -132,6 +132,44 @@ final class Playback: XCTestCase {
     }
   }
 
+  func testVP9RangeAndMatrixFollowEachKeyframe() async throws {
+    // Lossless 64x48 VP9. Only the range and matrix flags differ. Each
+    // image has neutral Y=12 and Y=242 stripes, then YUV=(112,90,190).
+    let video = Video()
+    func samples(_ decoder: Video, _ header: String) async throws -> [Int] {
+      let packet = try XCTUnwrap(Data(base64Encoded:
+        header + "D8AL2ADgkHBgAAACQfY69o6Dr2gAAeLZUXgSeL19oGOrGQiQnwqVzrO4BrFO4AA=="))
+      let result = try await decoder.decode(.with {
+        $0.vp9S.frames = [.with { $0.data = packet; $0.key = true }]
+      })
+      let image = try XCTUnwrap(result)
+      let space = try XCTUnwrap(CGColorSpace(name: CGColorSpace.sRGB))
+      let context = try XCTUnwrap(CGContext(data: nil, width: 64, height: 48,
+        bitsPerComponent: 8, bytesPerRow: 256, space: space,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue))
+      context.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 48))
+      let pixels = try XCTUnwrap(context.data).assumingMemoryBound(to: UInt8.self)
+      return [32, 96, 192, 193, 194].map { Int(pixels[$0]) }
+    }
+    for (header, expected) in [
+      ("gkmDQlA", [12, 242, 210, 90, 41]),  // Full range, BT.709
+      ("gkmDQnA", [12, 242, 199, 81, 44]),  // Full range, SMPTE 170M
+      ("gkmDQmA", [0, 255, 211, 76, 35]),   // Video range, SMPTE 170M
+      ("gkmDQkA", [0, 255, 223, 87, 32]),   // Video range, BT.709
+    ] {
+      let actual = try await samples(video, header)
+      for (value, reference) in zip(actual, expected) {
+        XCTAssertEqual(value, reference, accuracy: 3, header)
+      }
+    }
+    // Unspecified matrix must not inherit the previous keyframe's attachment.
+    let defaultColor = try await samples(Video(), "gkmDQgA")
+    let reusedColor = try await samples(video, "gkmDQgA")
+    XCTAssertEqual(reusedColor, defaultColor)
+    let full = try await samples(video, "gkmDQlA")
+    XCTAssertEqual(full[0], 12, accuracy: 3)
+  }
+
   func testVPBuffersKeepRetainedPicturesAcrossResizes() async throws {
     // Synthetic keyframes: 64x48 red and blue, then 130x98 green.
     for (nine, packets) in [

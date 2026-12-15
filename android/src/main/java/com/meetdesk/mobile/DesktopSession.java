@@ -120,6 +120,7 @@ final class DesktopSession implements AutoCloseable {
     volatile boolean clipboardEnabled;
     private volatile int width, height;
     private volatile MediaCodec decoder;
+    private int vp9Color = Vp9Color.UNKNOWN;
     private SunshineStream decoderSource;
     DesktopCursor cursor;
     private boolean embeddedCursor;
@@ -1014,14 +1015,19 @@ final class DesktopSession implements AutoCloseable {
             int h,
             SunshineStream source)
             throws IOException {
+        int color = key && MediaFormat.MIMETYPE_VIDEO_VP9.equals(mime)
+                ? Vp9Color.read(payload) : Vp9Color.UNKNOWN;
         if (decoder != null
                 && (decoderWidth != w
                         || decoderHeight != h
-                        || !mime.equals(decoderMime)))
+                        || !mime.equals(decoderMime)
+                        || (color != Vp9Color.UNKNOWN && color != vp9Color)))
             releaseDecoder();
         if (decoder == null) {
             if (!key) return false;
             MediaFormat format = MediaFormat.createVideoFormat(mime, w, h);
+            vp9Color = color;
+            Vp9Color.apply(format, color);
             boolean hevc = MediaFormat.MIMETYPE_VIDEO_HEVC.equals(mime);
             if ((hevc || MediaFormat.MIMETYPE_VIDEO_AVC.equals(mime))
                     && !codecParameters(format, payload, hevc)) return false;

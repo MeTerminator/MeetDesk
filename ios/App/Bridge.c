@@ -37,7 +37,7 @@ int cryptFrame(int encrypt, const uint8_t *key, uint64_t counter,
 typedef struct {
   vpx_codec_ctx_t codec;
   CVPixelBufferPoolRef pool;
-  int width, height;
+  int width, height, format;
 } VPDecoder;
 
 void *vpCreate(int vp9) {
@@ -61,10 +61,10 @@ void vpFree(void *opaque) {
 }
 
 // Core Image can retain a previous picture beyond the next decode. The pool
-// only recycles released buffers and is replaced when the stream changes size.
-static CVPixelBufferRef vpBuffer(VPDecoder *ctx, int width, int height) {
-  int format = kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
-  if (ctx->pool && (ctx->width != width || ctx->height != height)) {
+// only recycles released buffers and is replaced when the size or range changes.
+static CVPixelBufferRef vpBuffer(VPDecoder *ctx, int width, int height, int format) {
+  if (ctx->pool && (ctx->width != width || ctx->height != height ||
+                    ctx->format != format)) {
     CVPixelBufferPoolRelease(ctx->pool);
     ctx->pool = NULL;
   }
@@ -81,6 +81,7 @@ static CVPixelBufferRef vpBuffer(VPDecoder *ctx, int width, int height) {
     for (int i = 0; i < 3; ++i) CFRelease(values[i]);
     ctx->width = width;
     ctx->height = height;
+    ctx->format = format;
   }
   CVPixelBufferRef buf = NULL;
   if (ctx->pool && !CVPixelBufferPoolCreatePixelBuffer(NULL, ctx->pool, &buf))
@@ -88,6 +89,22 @@ static CVPixelBufferRef vpBuffer(VPDecoder *ctx, int width, int height) {
   if (CVPixelBufferCreate(NULL, width, height, format, NULL, &buf))
     return NULL;
   return buf;
+}
+
+static CFStringRef vpMatrix(vpx_color_space_t space) {
+  switch (space) {
+  case VPX_CS_BT_601:
+  case VPX_CS_SMPTE_170:
+    return kCVImageBufferYCbCrMatrix_ITU_R_601_4;
+  case VPX_CS_BT_709:
+    return kCVImageBufferYCbCrMatrix_ITU_R_709_2;
+  case VPX_CS_SMPTE_240:
+    return kCVImageBufferYCbCrMatrix_SMPTE_240M_1995;
+  case VPX_CS_BT_2020:
+    return kCVImageBufferYCbCrMatrix_ITU_R_2020;
+  default:
+    return NULL;
+  }
 }
 
 CVPixelBufferRef vpDecode(void *opaque, const uint8_t *data, size_t len) {
@@ -99,8 +116,18 @@ CVPixelBufferRef vpDecode(void *opaque, const uint8_t *data, size_t len) {
   if (!img || img->fmt != VPX_IMG_FMT_I420 || !img->d_w || !img->d_h ||
       img->d_w > 8192 || img->d_h > 8192)
     return NULL;
-  CVPixelBufferRef buf = vpBuffer(ctx, img->d_w, img->d_h);
+  int format = img->range == VPX_CR_FULL_RANGE
+                   ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange
+                   : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange;
+  CVPixelBufferRef buf = vpBuffer(ctx, img->d_w, img->d_h, format);
   if (!buf) return NULL;
+  // A new keyframe can change the matrix without changing the NV12 layout.
+  CFStringRef matrix = vpMatrix(img->cs);
+  if (matrix)
+    CVBufferSetAttachment(buf, kCVImageBufferYCbCrMatrixKey, matrix,
+                          kCVAttachmentMode_ShouldPropagate);
+  else
+    CVBufferRemoveAttachment(buf, kCVImageBufferYCbCrMatrixKey);
   if (CVPixelBufferLockBaseAddress(buf, 0)) {
     CVPixelBufferRelease(buf);
     return NULL;
