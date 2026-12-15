@@ -338,6 +338,7 @@ final class DesktopSession implements AutoCloseable {
     volatile VideoProfile videoProfile = VideoProfile.HIGH;
     private long videoBytes, inputFrames;
     private long previousInputFrames;
+    private final PictureTiming pictureTiming = new PictureTiming();
     private final DecoderTiming decoderTiming = new DecoderTiming();
     private String measuredVideo = "等待视频采样";
     private final Handler main = new Handler(Looper.getMainLooper());
@@ -428,6 +429,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     void start(Surface surface) {
+        pictureTiming.begin(SystemClock.uptimeMillis());
         new Thread(() -> run(surface), "meetdesk-session").start();
     }
 
@@ -928,6 +930,7 @@ final class DesktopSession implements AutoCloseable {
                     ui.startMenu(StartMenuRequests.SECURE_REPLY);
                 ui.kernelChanged();
                 if (secureDesktop) {
+                    pictureTiming.cancel();
                     stopStream();
                     streamIssue = "Windows 安全桌面 · 由 RustDesk 显示";
                 } else {
@@ -1290,6 +1293,7 @@ final class DesktopSession implements AutoCloseable {
         // A manual connection attempt while on fallback also serves as a retry.
         if (kernelSelected(enabled) || (enabled && streamStarting())) return;
         if (enabled && !streamStartRequirement().isEmpty()) return;
+        pictureTiming.select(enabled, streaming, SystemClock.uptimeMillis());
         useSunshine = enabled;
         streamIssue = "";
         boolean hdr = preferHdr && hdrDisplay;
@@ -1369,6 +1373,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private void streamFailure(String reason) {
+        pictureTiming.cancel();
         streamFailed = true;
         streamIssue = reason == null || reason.isEmpty() ? "Sunshine 未连接" : reason;
         android.util.Log.i("MeetDeskVideo", "Sunshine: " + streamIssue);
@@ -1531,10 +1536,11 @@ final class DesktopSession implements AutoCloseable {
                 long scheduled = pacing.schedule(info.presentationTimeUs, now, fps,
                         lanDirect && source != null);
                 codec.releaseOutputBuffer(index, scheduled);
-                if (source != null) {
-                    source.pictureDecoded();
-                    if (firstPicture) {
-                        firstPicture = false;
+                if (source != null) source.pictureDecoded();
+                if (firstPicture) {
+                    firstPicture = false;
+                    if (!stopOutput) pictureTiming.submit(source != null, SystemClock.uptimeMillis());
+                    if (source != null) {
                         // releaseDecoder joins this thread under the session lock.
                         main.post(() -> streamPictureReady(codec, source));
                     }
@@ -1804,6 +1810,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private void restartDisplay() {
+        pictureTiming.cancel();
         if (cursor != null) cursor.resetPosition();
         // Deactivating a live stream already requests a RustDesk keyframe.
         // During startup, release the pending decoder before stopStream so
@@ -1874,6 +1881,7 @@ final class DesktopSession implements AutoCloseable {
         boolean first = recovery.lost(previous, currentDisplay);
         if (first) {
             if (cursor != null) cursor.resetPosition();
+            pictureTiming.cancel();
             hostInputEnabled = false;
             inputGeneration++;
             main.post(this::cancelText);
@@ -2107,6 +2115,7 @@ final class DesktopSession implements AutoCloseable {
                 + (streaming ? formatBitrate(bitrateKbps()) : rustDeskBudgetKbps() > 0
                         ? "参考码率 " + formatBitrate(rustDeskBudgetKbps()) : "自动码率")
                 + "\n" + measuredVideo + (pending ? "" : decoderTiming.summary())
+                + pictureTiming.summary()
                 + (streaming && sunshine != null ? "\n" + sunshine.frames.summary() : "")
                 + (streaming && sunshine != null ? "\nSunshine 码流色彩采样 " + (sunshine.stream444 ? "4:4:4" : "4:2:0") : "")
                 + (streaming && sunshine != null ? "\n" + sunshine.dynamicRange(preferHdr && hdrDisplay) : "")

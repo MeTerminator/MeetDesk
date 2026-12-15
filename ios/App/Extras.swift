@@ -256,6 +256,7 @@ extension Session {
       surface.refresh.submit(in: surface.window, fps: Int(displayFPS))
     }
     image = picture
+    pictureTiming.submit(streaming, at: ProcessInfo.processInfo.systemUptime)
     displayPictureReceived()
     if resizeCheck != nil, picture.width == Int(videoPlan.width),
       picture.height == Int(videoPlan.height)
@@ -287,6 +288,7 @@ extension Session {
     } else if !preferStream {
       return
     }
+    pictureTiming.select(enabled, active: streaming, at: ProcessInfo.processInfo.systemUptime)
     preferStream = enabled
     if !enabled {
       let paused = streaming && moon?.ended == false ? moon.map {

@@ -406,12 +406,13 @@ private struct DesktopInputWrites {
       profile()
     }
   }
+  @ObservationIgnored var pictureTiming = PictureTiming()
   @ObservationIgnored var metrics = VideoMetrics()
   let mapping = PadMapping()
   var streamPreparation: Task<Void, Never>?
   var resolutionTimeout: Task<Void, Never>?
   var streamIssue = ""
-  var streamFailed = false
+  var streamFailed = false { didSet { if streamFailed { pictureTiming.cancel() } } }
   var portRetries = 0
   // Effective preference at negotiation time, before the local codec probe.
   var streamHDRPreference = false
@@ -624,6 +625,7 @@ private struct DesktopInputWrites {
   func run(group: Bool = false, shared: Grant? = nil) async {
     guard !started, !closed else { return }
     started = true
+    if mode.desktop { pictureTiming.begin(at: ProcessInfo.processInfo.systemUptime) }
     // The device sheet has one deadline, including authorization and login.
     if deviceCommand == .catalog { startAppTimeout() }
     guard let welcome = account.welcome else { return finish("请重新登录") }
@@ -866,6 +868,7 @@ private struct DesktopInputWrites {
   }
 
   private func leaveDisplay() {
+    pictureTiming.cancel()
     // Preserve releases for buttons already sent, but discard gestures and
     // queued input whose coordinates or focus belonged to the previous screen.
     cancelText()
@@ -1223,7 +1226,7 @@ private struct DesktopInputWrites {
     if case .meetdeskSecureDesktop(let active) = msg.misc.union, mode.desktop {
       guard active != secure else { return }
       secure = active
-      if active { interruptSecureDesktopRequest() }
+      if active { pictureTiming.cancel(); interruptSecureDesktopRequest() }
       if !commandOnly { requestStream() }
       return
     }

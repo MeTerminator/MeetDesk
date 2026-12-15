@@ -1,6 +1,32 @@
 import Foundation
 import SwiftUI
 
+// Measure to the first picture submitted by the requested decoder, not screen scan-out.
+struct PictureTiming {
+  private var start: TimeInterval?
+  private var pending: (sunshine: Bool, start: TimeInterval)?
+  private(set) var first: String?
+  private(set) var change: String?
+
+  mutating func begin(at now: TimeInterval) { start = now }
+  mutating func select(_ sunshine: Bool, active: Bool, at now: TimeInterval) {
+    pending = sunshine == active ? nil : (sunshine, now)
+  }
+  mutating func cancel() { pending = nil }
+  mutating func submit(_ sunshine: Bool, at now: TimeInterval) {
+    guard start != nil || pending?.sunshine == sunshine else { return }
+    let kernel = sunshine ? "Sunshine" : "RustDesk"
+    if let start {
+      first = "会话首帧提交 · \(kernel) \(Int(((now - start) * 1000).rounded())) ms"
+      self.start = nil
+    }
+    if let pending, pending.sunshine == sunshine {
+      change = "上次手动切换至 \(kernel) · 首帧提交 \(Int(((now - pending.start) * 1000).rounded())) ms"
+      self.pending = nil
+    }
+  }
+}
+
 /// Count compressed video bytes before decoding. SwiftUI output is measured at image delivery,
 /// not at display scan-out. Idle seconds age out of the two-second rate window.
 struct VideoMetrics {
@@ -195,6 +221,8 @@ extension Session {
     } else {
       lines.append("等待视频采样")
     }
+    if let first = pictureTiming.first { lines.append(first) }
+    if let change = pictureTiming.change { lines.append(change) }
     if let refresh = surface?.refresh, refresh.requested > 0 {
       let sample = refresh.measured > 0 ? " · 刷新回调 \(refresh.measured) Hz" : ""
       lines.append("本机请求 \(refresh.requested) Hz" + sample)

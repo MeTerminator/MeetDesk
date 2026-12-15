@@ -855,6 +855,25 @@ extension ClientTests {
     XCTAssertFalse(s.diagnostics(at: 0).contains("4:4:4"))
   }
 
+  func testPictureTimingIgnoresFallbackFramesAndCancelledSwitches() {
+    var timing = PictureTiming()
+    timing.begin(at: 1)
+    timing.submit(false, at: 1.321)
+    timing.select(true, active: false, at: 2)
+    timing.submit(false, at: 2.05)
+    XCTAssertNil(timing.change)
+    timing.submit(true, at: 2.234)
+    timing.submit(true, at: 2.5)
+    XCTAssertEqual(timing.first, "会话首帧提交 · RustDesk 321 ms")
+    XCTAssertEqual(timing.change, "上次手动切换至 Sunshine · 首帧提交 234 ms")
+    timing.select(false, active: true, at: 3)
+    timing.submit(false, at: 3.12)
+    timing.select(true, active: false, at: 4)
+    timing.cancel()
+    timing.submit(true, at: 6)
+    XCTAssertEqual(timing.change, "上次手动切换至 RustDesk · 首帧提交 120 ms")
+  }
+
   @MainActor func testSlowDesktopNetworkReadoutUsesTwoSecondWindow() throws {
     let s = try padSession(.view)
     defer { s.finish() }
