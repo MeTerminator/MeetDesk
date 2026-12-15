@@ -76,6 +76,17 @@ extension Integration {
           if let handshake { XCTAssertTrue(handshake === current) }
           handshake = current
           XCTAssertTrue(s.metrics.path == "Sunshine" && !s.metrics.codec.isEmpty)
+          if control {
+            XCTAssertTrue(s.supportsNativeTouch)
+            var contacts = NativeContacts<Int>()
+            for (kind, finger) in [(1, 1), (1, 2), (4, 1), (2, 2), (1, 3)] {
+              let id = try XCTUnwrap(contacts.id(for: finger, kind: UInt8(kind)))
+              mdTouch(UInt8(kind), id, finger == 2 ? 0.75 : 0.25, finger == 2 ? 0.25 : 0.75, 0.5)
+            }
+            XCTAssertTrue(contacts.cancel())
+            mdTouch(7, 0, 0, 0, 0)
+            try await waitFor { s.delay == UInt32(101 + i) }
+          }
           let first = s.image
           try await waitFor { s.image !== first }
         } else {

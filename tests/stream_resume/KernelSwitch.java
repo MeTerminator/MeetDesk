@@ -153,6 +153,17 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                         if (handshake != null && handshake != current.handshake)
                             throw new AssertionError("lost warm handshake");
                         handshake = current.handshake;
+                        if (control) {
+                            if (!current.supportsTouch()) throw new AssertionError("no native touch");
+                            current.touch(MotionEvent.ACTION_DOWN, false, 1, .25f, .75f, .5f);
+                            current.touch(MotionEvent.ACTION_POINTER_DOWN, false, 2, .75f, .25f, .5f);
+                            current.touch(MotionEvent.ACTION_POINTER_UP, true, 1, .25f, .75f, .5f);
+                            current.touch(MotionEvent.ACTION_UP, false, 2, .75f, .25f, .5f);
+                            current.touch(MotionEvent.ACTION_DOWN, false, 3, .25f, .75f, .5f);
+                            current.cancelTouches();
+                            String ack = "控制连接往返延迟 " + (100 + i) + " ms";
+                            waitFor(() -> session.diagnostics().contains(ack));
+                        }
                         int first = pictures.get();
                         waitFor(() -> pictures.get() > first);
                     } else if (session.sunshine != null || !report.contains("vp9")) {

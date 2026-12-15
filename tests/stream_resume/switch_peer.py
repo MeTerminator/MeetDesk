@@ -1,6 +1,7 @@
 """Synthetic control peer, confined to a single local PatternHost."""
 from pathlib import Path
 import os
+import re
 import select
 import socket
 import struct
@@ -39,6 +40,7 @@ def run(conn, port, token, cert, picture):
     transitions = []
     check_pointer = os.getenv("MEETDESK_TEST_POINTER") == "1"
     moves = 0
+    waiting_touch = False
     received = set()
     forwarded = set()
     offered = False
@@ -73,8 +75,23 @@ def run(conn, port, token, cert, picture):
         channels[-offset] = udp
     send(picture)
     while len(transitions) < 8 or (check_pointer and moves < 16):
+        if waiting_touch:
+            packets = re.findall(rb"TEST_TOUCH (\d+) (\d+) ([.0-9]+) ([.0-9]+)", Path("host.log").read_bytes())
+            step = (len(transitions) + 1) // 2
+            if len(packets) >= step * 6:
+                batch = packets[(step - 1) * 6:]
+                if ([(int(k), int(i)) for k, i, _, _ in batch]
+                        != [(1, 1), (1, 2), (4, 1), (2, 2), (1, 3), (7, 0)]
+                        or batch[0][2:] != (b"0.25", b"0.75")
+                        or batch[1][2:] != (b"0.75", b"0.25")):
+                    raise RuntimeError(f"Unexpected native touches: {batch}")
+                print(f"Verified native touches on stream {step}", file=sys.stderr)
+                send(m.Message(test_delay=m.TestDelay(last_delay=100 + step)))
+                waiting_touch = False
         by_socket = {s: i for i, s in channels.items()}
-        ready, _, _ = select.select([conn, *by_socket], [], [], 15)
+        ready, _, _ = select.select([conn, *by_socket], [], [], .01 if waiting_touch else 15)
+        if not ready and waiting_touch:
+            continue
         if not ready:
             raise TimeoutError("no traffic during kernel switch")
         for sock in ready:
@@ -133,7 +150,7 @@ def run(conn, port, token, cert, picture):
                     raise RuntimeError("warm resume requested another offer")
                 offered = True
                 offer = m.MeetdeskStreamOffer(id=1, port=port + 10000,
-                                              token=token, certificate=cert)
+                                              token=token, certificate=cert, touchscreen=check_pointer)
                 send(m.Message(misc=m.Misc(meetdesk_stream_offer=offer)))
             elif misc.HasField("meetdesk_embedded_active"):
                 transitions.append(misc.meetdesk_embedded_active)
@@ -149,6 +166,7 @@ def run(conn, port, token, cert, picture):
                     stages.clear()
                     rtsp.clear()
                 else:
+                    waiting_touch = check_pointer
                     start = stages["https"]
                     print("Relay", len(transitions) // 2 + 1,
                           {k: round((v - start) * 1000) for k, v in stages.items()}, file=sys.stderr)

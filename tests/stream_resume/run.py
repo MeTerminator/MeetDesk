@@ -6,7 +6,7 @@ python3 tests/stream_resume/run.py <booted iOS simulator UDID>.
 Add --switch after running ios/test.sh to test the mobile kernel selector
 and loopback relay with an actual VP9 fallback frame and a Sunshine encoder.
 Both --switch and android.py accept these environment variables:
-MEETDESK_TEST_POINTER=1 checks both portrait letterbox bars after every switch.
+MEETDESK_TEST_POINTER=1 checks both portrait bars and native Sunshine touch packets.
 MEETDESK_DEFER_RTSP_FIN=1 holds RTSP closes until control traffic starts.
 MEETDESK_SPLIT_RTSP=1 fragments replies across relay messages.
 MEETDESK_TRACE_RELAY=1 logs per-channel times without logging payloads.
@@ -36,7 +36,7 @@ BUILD = ROOT / ".build/streaming/sunshine-build"
 
 def build_host(work, switch):
     """Build the pattern source and, for a shared loopback, remap the advertised port."""
-    for name in ("video.cpp", "video.h", "rtsp.cpp", "rtsp.h", "stream.cpp", "main.cpp", "nvhttp.cpp", "encoder_probe.h"):
+    for name in ("video.cpp", "video.h", "rtsp.cpp", "rtsp.h", "stream.cpp", "main.cpp", "input.cpp", "nvhttp.cpp", "encoder_probe.h"):
         if (BUILD.parent / "sunshine-src/src" / name).read_bytes() != (
             ROOT / "vendor/sunshine/src" / name
         ).read_bytes():
@@ -55,17 +55,39 @@ def build_host(work, switch):
     if switch:
         # The simulator shares the host loopback. Remap both the HTTPS launch
         # URLs and the RTSP SETUP replies so UDP cannot bypass the mobile relay.
-        for name, port, count in [
-            ("nvhttp.cpp", "static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))", 2),
-            ("rtsp.cpp", 'std::format("server_port={}", static_cast<int>(port))', 1),
-        ]:
-            entry, = (r for r in entries if r["file"].endswith("/" + name))
+        patches = {
+            "nvhttp.cpp": [("static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT))",
+                            "static_cast<int>(net::map_port(rtsp_stream::RTSP_SETUP_PORT)) + 10000", 2)],
+            "rtsp.cpp": [('std::format("server_port={}", static_cast<int>(port))',
+                          'std::format("server_port={}", static_cast<int>(port) + 10000)', 1)],
+        }
+        if os.getenv("MEETDESK_TEST_POINTER") == "1":
+            # Advertise touch only inside the disposable host. Observe validated
+            # decrypted input before the disabled OS backend, never inject it.
+            patches["rtsp.cpp"].append(("(uint32_t) platf::get_capabilities()",
+                                        "platf::platform_caps::pen_touch", 1))
+            marker = "// Managed streams carry keyboard and mouse input"
+            patches["input.cpp"] = [(marker, r"""
+    if (util::endian::little(header.magic) == SS_TOUCH_MAGIC) {
+      SS_TOUCH_PACKET packet {};
+      std::memcpy(&packet, input_data.data(), sizeof(packet));
+      std::fprintf(stderr, "TEST_TOUCH %u %u %.2f %.2f\n", unsigned(packet.eventType),
+                   unsigned(util::endian::little(packet.pointerId)),
+                   from_clamped_netfloat(packet.x, 0.f, 1.f),
+                   from_clamped_netfloat(packet.y, 0.f, 1.f));
+      std::fflush(stderr);
+      return;
+    }
+    """ + marker, 1)]
+        for name, edits in patches.items():
+            entry, = (r for r in entries if r["file"].endswith("/src/" + name))
             source = Path(entry["file"])
             code = source.read_text()
-            if code.count(port) != count:
-                raise RuntimeError(f"Update the fixture port mapping for {name}")
-            shifted = port + " + 10000" if name == "nvhttp.cpp" else port[:-1] + " + 10000)"
-            (work / name).write_text(code.replace(port, shifted))
+            for original, replacement, count in edits:
+                if code.count(original) != count:
+                    raise RuntimeError(f"Update the fixture patch for {name}")
+                code = code.replace(original, replacement)
+            (work / name).write_text(code)
             cmd = shlex.split(entry["command"])
             index = cmd.index("-o") + 1
             link[link.index(cmd[index])] = work / (name + ".o")
