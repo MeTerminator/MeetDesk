@@ -18,6 +18,21 @@ import java.nio.file.Path;
 import java.util.concurrent.*;
 
 public class InteroperabilityTest {
+    @Test public void desktopPowerRequiresKnownComputerAndCurrentCapability() {
+        PeerInfo.Builder peer = PeerInfo.newBuilder();
+        assertFalse(DesktopSession.supportsDesktopPower(peer.build(), false));
+        peer.setPlatform("Windows");
+        assertTrue(DesktopSession.supportsDesktopPower(peer.build(), false));
+        assertFalse(DesktopSession.supportsDesktopPower(peer.build(), true));
+        peer.setMeetdeskShutdownSupported(true);
+        assertTrue(DesktopSession.supportsDesktopPower(peer.build(), true));
+        peer.setPlatform("android");
+        assertFalse(DesktopSession.supportsDesktopPower(peer.build(), false));
+        assertFalse(DesktopSession.supportsDesktopPower(peer.build(), true));
+        assertFalse(DesktopSession.isInputRelease(DesktopSession.powerRequest(false)));
+        assertFalse(DesktopSession.isInputRelease(DesktopSession.powerRequest(true)));
+    }
+
     @Test public void startupPulseUsesOnlyFreshSuccessAndDoesNotSuppressLeaseRenewals() throws Exception {
         Account.SessionPulse pulse = new Account.SessionPulse();
         int[] requests = {0};

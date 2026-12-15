@@ -448,6 +448,45 @@ import os
     }
   }
 
+  func testDesktopPowerChecksTargetAndRevocationBeforeWriting() async throws {
+    let s = try makeSession(TestBoard())
+    let restart = Hbb_Message.with { $0.misc.restartRemoteDevice = true }
+    let shutdown = Hbb_Message.with { $0.misc.meetdeskShutdown = true }
+    let refresh = Hbb_Message.with { $0.misc.refreshVideo = true }
+    try await withLoopback(s) { _, receive in
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      defer { gate.cancel() }
+      s.writer = gate
+      s.peer.platform = "Windows"
+      s.peer.meetdeskShutdownSupported = true
+      s.post(restart)
+      s.post(shutdown)
+      s.inputAllowed = false
+      s.post(restart)
+      s.inputAllowed = true
+      s.peer.platform = ""
+      s.post(restart)
+      s.peer.platform = "Android"
+      s.post(shutdown)
+      s.peer.platform = "Windows"
+      s.post(shutdown)
+      s.peer.meetdeskShutdownSupported = false
+      s.post(shutdown)
+      s.post(refresh)
+      gate.cancel()
+      try await receive(refresh)
+      s.post(restart)
+      try await receive(restart)
+      s.peer.meetdeskShutdownSupported = true
+      s.post(shutdown)
+      try await receive(shutdown)
+      s.inputAllowed = false
+      s.deviceCommand = .power
+      s.post(restart)
+      try await receive(restart)
+    }
+  }
+
   func testRevokedInputDoesNotReplayOnReenable() async throws {
     let s = try makeSession(TestBoard())
     s.peer.platform = "Android"

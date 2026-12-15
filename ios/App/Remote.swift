@@ -1963,7 +1963,9 @@ struct Desktop: View {
       ].contains(id)
   }
   @ViewBuilder var systemActions: some View {
-    if android {
+    if !s.ready || s.peer.platform.isEmpty {
+      Text("正在获取主机信息")
+    } else if android {
       Button("远端返回") { key(.escape) }
     } else {
       if s.peer.platform.lowercased() == "windows" {
@@ -2576,6 +2578,12 @@ struct Desktop: View {
     }
     .onAppear { pins = pinStore.stringArray(forKey: pinKey) ?? mainKeys }
     .onDisappear { pip.end() }
+    .onChange(of: s.canSendDesktopPower(shutdown: false)) {
+      if !s.canSendDesktopPower(shutdown: false) { restart = false }
+    }
+    .onChange(of: s.canSendDesktopPower(shutdown: true)) {
+      if !s.canSendDesktopPower(shutdown: true) { shutdown = false }
+    }
     .onChange(of: control) {
       barFocus = nil
       if !control {
@@ -2719,13 +2727,17 @@ struct Desktop: View {
       s.coverVideo(covered)
     }
     .sheet(item: $child) { tool in SessionView(session: tool) }
-    .alert("确认重新启动远端设备？", isPresented: $restart) {
+    .alert("重启远程电脑？", isPresented: $restart) {
       Button("重启", role: .destructive) { s.post(.with { $0.misc.restartRemoteDevice = true }) }
       Button("取消", role: .cancel) {}
+    } message: {
+      Text("远程电脑将重新启动，当前会话会断开。请先保存远端工作。")
     }
-    .alert("确认关闭远端设备？", isPresented: $shutdown) {
+    .alert("关闭远程电脑？", isPresented: $shutdown) {
       Button("关机", role: .destructive) { s.post(.with { $0.misc.meetdeskShutdown = true }) }
       Button("取消", role: .cancel) {}
+    } message: {
+      Text("远程电脑将关机，当前会话会断开。请先保存远端工作。")
     }
   }
 }

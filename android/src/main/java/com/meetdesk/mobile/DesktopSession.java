@@ -1557,8 +1557,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     void shutDownHost() {
-        if (peerInfo.getMeetdeskShutdownSupported())
-            send(powerRequest(true));
+        send(powerRequest(true));
     }
 
     void restartHost() {
@@ -2294,9 +2293,17 @@ final class DesktopSession implements AutoCloseable {
                 && !msg.getKeyEvent().hasSeq();
     }
 
+    static boolean supportsDesktopPower(PeerInfo peer, boolean shutdown) {
+        return !peer.getPlatform().isEmpty() && !"Android".equalsIgnoreCase(peer.getPlatform())
+                && (!shutdown || peer.getMeetdeskShutdownSupported());
+    }
+
     private void send(Message msg) {
         if (!control) return;
-        if (!msg.hasKeyEvent() && !msg.hasMouseEvent()) {
+        boolean shutdown = msg.hasMisc() && msg.getMisc().getMeetdeskShutdown();
+        boolean power = shutdown || (msg.hasMisc() && msg.getMisc().getRestartRemoteDevice());
+        if (power && !supportsDesktopPower(peerInfo, shutdown)) return;
+        if (!power && !msg.hasKeyEvent() && !msg.hasMouseEvent()) {
             transmit(msg);
             return;
         }
@@ -2304,6 +2311,7 @@ final class DesktopSession implements AutoCloseable {
         boolean release = isInputRelease(msg);
         if (!hostInputEnabled && !release) return;
         transmit(() -> {
+            if (power && !supportsDesktopPower(peerInfo, shutdown)) return;
             if (hostPermission && (release || (generation == inputGeneration && hostInputEnabled)))
                 wire.send(msg);
         });

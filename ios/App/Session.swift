@@ -442,6 +442,10 @@ private struct DesktopInputWrites {
   var needsGamepad: Bool { controllerConnected && mayControl && foreground && !covered && !mapping.enabled }
   var controlEnabled: Bool { mayControl && displayState == .available }
   var acceptsInput: Bool { controlEnabled && foreground && !covered }
+  func canSendDesktopPower(shutdown: Bool) -> Bool {
+    ready && !closed && acceptsInput && !peer.platform.isEmpty
+      && peer.platform.lowercased() != "android" && (!shutdown || peer.meetdeskShutdownSupported)
+  }
   var allowsDesktopShortcuts: Bool {
     ready && mode.desktop && !commandOnly && foreground && !covered && !inPip && !closed
   }
@@ -926,7 +930,12 @@ private struct DesktopInputWrites {
       }
     }
     let inputGeneration: UInt64?
+    var desktopPower: Bool?
     switch msg.union {
+    case .misc(let misc) where deviceCommand == nil && (misc.restartRemoteDevice || misc.meetdeskShutdown):
+      guard canSendDesktopPower(shutdown: misc.meetdeskShutdown) else { return }
+      desktopPower = misc.meetdeskShutdown
+      inputGeneration = inputWrites.generation
     case .keyEvent, .mouseEvent, .pointerDeviceEvent:
       guard acceptsInput else { return }
       inputGeneration = inputWrites.generation
@@ -1000,6 +1009,7 @@ private struct DesktopInputWrites {
         guard queuedAppRequest == request else { return }
         queuedAppRequest = nil
       }
+      if let desktopPower, !canSendDesktopPower(shutdown: desktopPower) { return }
       if let inputGeneration {
         guard inputAllowed, inputWrites.shouldWrite(msg, queued: inputGeneration) else { return }
       }
