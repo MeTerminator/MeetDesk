@@ -112,6 +112,88 @@ final class Integration: XCTestCase {
     try await account.call("POST", "logout")
   }
 
+  @MainActor func testFileReconnectKeepsBrowsingSeparateFromUploadTarget() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let ca = try? Data(contentsOf: path) else { throw XCTSkip("未启动本地测试环境") }
+    let account = try Account("https://127.0.0.1:43781", ca: ca)
+    try await account.login("fixture", "fixture-test", "iPhone")
+    addTeardownBlock { _ = try? await account.call("POST", "logout") }
+    let devices = try JSONDecoder().decode([Device].self, from: await account.call("GET", "devices"))
+    let host = try XCTUnwrap(devices.first { $0.name == "Fixture" })
+    func waitForDirectory(_ session: Session) async throws {
+      for _ in 0..<140 {
+        if let failure = session.failure { throw Failure(failure) }
+        if !session.files.directory.path.isEmpty && !session.files.loadingDirectory { return }
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      throw Failure("等待读取目录超时")
+    }
+    let first = Session(account, host, .files, false)
+    let running = Task { await first.run() }
+    defer { first.finish(); running.cancel() }
+    try await waitForDirectory(first)
+    let files = first.files
+    let target = try XCTUnwrap(files.receiveDirectoryPath)
+    XCTAssertEqual(target, "/test")
+    files.browsing = true
+    files.navigate("/unicode")
+    try await waitForDirectory(first)
+    XCTAssertEqual(files.directory.path, "/unicode")
+    files.browser.current.query = "txt"
+    files.browser.current.filterOpen = true
+    files.browser.current.position.top = "é.txt"
+    files.browser.current.order = .recent
+    // Disconnect before the provider can read the queued file.
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let item = folder.appending(path: "reconnect.bin")
+    try Data("abc".utf8).write(to: item)
+    XCTAssertTrue(files.enqueueUploads([item], to: target))
+    first.finish("网络中断")
+    XCTAssertEqual(files.recoveryGroups.first?.path, target)
+    let reconnect = first.replacement()
+    reconnect.files.reconnect(from: files, choice: .browse)
+    let retry = Task { await reconnect.run() }
+    defer { reconnect.finish(); retry.cancel() }
+    try await waitForDirectory(reconnect)
+    let restored = reconnect.files
+    XCTAssertEqual(restored.directory.path, "/unicode")
+    XCTAssertEqual(restored.browser.current.query, "txt")
+    XCTAssertTrue(restored.browser.current.filterOpen)
+    XCTAssertEqual(restored.browser.current.position.top, "é.txt")
+    XCTAssertEqual(restored.browser.current.order, .recent)
+    XCTAssertEqual(restored.receiveDirectoryPath, target)
+    XCTAssertTrue(restored.browsing)
+    XCTAssertEqual(restored.pendingCount, 0)
+    restored.revisit(backward: true)
+    try await waitForDirectory(reconnect)
+    XCTAssertEqual(restored.directory.path, target)
+    restored.revisit(backward: false)
+    try await waitForDirectory(reconnect)
+    XCTAssertEqual(restored.directory.path, "/unicode")
+    XCTAssertEqual(restored.browser.current.query, "txt")
+    reconnect.finish()
+
+    // Take the other recovery action from the same interrupted queue.
+    let upload = first.replacement()
+    upload.files.reconnect(from: files, choice: .uploads, path: target)
+    let sending = Task { await upload.run() }
+    defer { upload.finish(); sending.cancel() }
+    try await waitForDirectory(upload)
+    for _ in 0..<140 where upload.files.pendingCount > 0 {
+      try await Task.sleep(for: .milliseconds(50))
+    }
+    XCTAssertEqual(upload.files.directory.path, target)
+    XCTAssertTrue(upload.files.browsing)
+    XCTAssertFalse(upload.files.browser.current.filterOpen)
+    XCTAssertEqual(upload.files.sentCount, 1)
+    XCTAssertEqual(upload.files.history.first?.name, item.lastPathComponent)
+    XCTAssertEqual(upload.files.history.first?.path, target)
+    XCTAssertTrue(upload.files.failures.isEmpty)
+  }
+
   @MainActor func testGrantFailureReasonsAndReconnect() async throws {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")

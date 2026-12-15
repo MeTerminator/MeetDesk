@@ -1063,23 +1063,23 @@ struct UploadVersion {
   }
 
   func reconnect(from previous: Files, choice: Retry, path: String? = nil) {
-    initial = previous.transferPath.isEmpty ? previous.initial : previous.transferPath
+    // Browsing and transfer retries can point to different remote directories.
+    // Until the first directory arrives, keep the last confirmed reconnect path.
+    let browsePath = previous.directory.path.isEmpty ? previous.initial : previous.directory.path
+    initial = browsePath
     receiveDirectoryPath = previous.receiveDirectoryPath
     browser = previous.browser
     browser.pending = nil
     defer {
-      let path = previous.directory.path.isEmpty ? previous.initial : previous.directory.path
-      if !initial.utf8.elementsEqual(path.utf8) {
+      if !initial.utf8.elementsEqual(browsePath.utf8) {
         browser.current = .init(path: initial, hidden: previous.hidden, order: previous.browser.current.order)
       }
     }
-    browsing = previous.browsing || choice == .downloads
+    browsing = previous.browsing
     retry = choice
     if choice == .browse {
-      // A background transfer may point to a different directory than the one on screen.
       if let visit = previous.historyVisit {
         historyVisit = visit
-        if !previous.directory.path.isEmpty { initial = previous.directory.path }
         pendingHighlight = previous.highlighted ?? previous.pendingHighlight
       }
       if let draft = previous.interruptedDraft {
@@ -1087,7 +1087,6 @@ struct UploadVersion {
         interruptedDraft = draft
         browsing = true
       } else if let position = previous.interruptedHistory {
-        if !previous.directory.path.isEmpty { initial = previous.directory.path }
         interruptedHistory = position
       }
       return
@@ -1099,6 +1098,7 @@ struct UploadVersion {
         return choice == .uploads ? group.uploadCount > 0 : !group.downloads.isEmpty
       })
     else { retry = .browse; return }
+    browsing = true
     initial = group.path
     if choice == .uploads {
       uploads = group.uploads
@@ -1106,8 +1106,7 @@ struct UploadVersion {
       uploadFolder = group.path
     } else {
       downloads = group.downloads
-      let batchPath = previous.directory.path.isEmpty ? previous.initial : previous.directory.path
-      if group.path.utf8.elementsEqual(batchPath.utf8) {
+      if group.path.utf8.elementsEqual(browsePath.utf8) {
         batchReview = previous.batchReview?.snapshot()
       }
     }

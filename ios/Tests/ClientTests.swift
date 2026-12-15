@@ -3305,6 +3305,8 @@ extension ClientTests {
     XCTAssertEqual(groups.last?.downloads, [entry])
     let again = Files()
     again.reconnect(from: files, choice: .uploads, path: "/target")
+    XCTAssertTrue(again.browsing)
+    XCTAssertEqual(again.initial, "/target")
     XCTAssertEqual(again.uploads, [source, later])
     XCTAssertEqual(again.failures.count, 2)
     XCTAssertThrowsError(try again.receiveDirectory(.with { $0.path = "/other" }))

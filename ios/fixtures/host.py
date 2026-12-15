@@ -398,6 +398,8 @@ def relay(read, send):
             assert upload_id is None, "next upload before previous completion"
             upload_id = msg.file_action.receive.id
             upload_name = msg.file_action.receive.files[0].name
+            if upload_name == "reconnect.bin":
+                assert msg.file_action.receive.path == "/test"
             upload.clear()
         if msg.file_response.HasField("digest"):
             assert msg.file_response.digest.id == upload_id
