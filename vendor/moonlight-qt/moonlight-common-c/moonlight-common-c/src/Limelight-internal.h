@@ -42,11 +42,15 @@ extern uint16_t VideoPortNumber;
 extern SS_PING AudioPingPayload;
 extern SS_PING VideoPingPayload;
 
+static inline bool isMeetDeskRelay(void) {
+    return RemoteAddrString && strcmp(RemoteAddrString, "127.0.0.1") == 0;
+}
+
 // MeetDesk forwards these session-specific pings through a loopback relay.
 // The first one can arrive before Sunshine registers its UDP receiver.
 // Retry at 40, 120 and 260 ms, then keep the usual 500 ms cadence.
 static inline int mediaPingIntervalMs(int sent) {
-    if (sent > 0 && sent <= 4 && RemoteAddrString && strcmp(RemoteAddrString, "127.0.0.1") == 0) {
+    if (sent > 0 && sent <= 4 && isMeetDeskRelay()) {
         static const int intervals[] = {40, 80, 140, 240};
         return intervals[sent - 1];
     }

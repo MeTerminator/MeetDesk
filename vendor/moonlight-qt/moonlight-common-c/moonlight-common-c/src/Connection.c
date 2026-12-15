@@ -215,6 +215,20 @@ static bool parseRtspPortNumberFromUrl(const char* rtspSessionUrl, uint16_t* por
     return true;
 }
 
+static void wakeDisplayOnConnect(void) {
+    // Managed Sunshine ignores mouse packets on this channel. Don't queue
+    // synthetic input or delay the connection callback for a discarded wake.
+    if (isMeetDeskRelay()) {
+        return;
+    }
+
+    // Wiggle the mouse a bit to wake the display up
+    LiSendMouseMoveEvent(1, 1);
+    PltSleepMs(10);
+    LiSendMouseMoveEvent(-1, -1);
+    PltSleepMs(10);
+}
+
 // Starts the connection to the streaming machine
 int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION streamConfig, PCONNECTION_LISTENER_CALLBACKS clCallbacks,
     PDECODER_RENDERER_CALLBACKS drCallbacks, PAUDIO_RENDERER_CALLBACKS arCallbacks, void* renderContext, int drFlags,
@@ -542,12 +556,7 @@ int LiStartConnection(PSERVER_INFORMATION serverInfo, PSTREAM_CONFIGURATION stre
     ListenerCallbacks.stageComplete(STAGE_INPUT_STREAM_START);
     Limelog("done\n");
     
-    // Wiggle the mouse a bit to wake the display up
-    LiSendMouseMoveEvent(1, 1);
-    PltSleepMs(10);
-    LiSendMouseMoveEvent(-1, -1);
-    PltSleepMs(10);
-
+    wakeDisplayOnConnect();
     ListenerCallbacks.connectionStarted();
 
 Cleanup:
