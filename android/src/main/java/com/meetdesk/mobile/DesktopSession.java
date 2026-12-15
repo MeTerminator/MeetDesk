@@ -2119,7 +2119,7 @@ final class DesktopSession implements AutoCloseable {
         if (control) transmit(msg);
     }
 
-    private void transmit(Message msg) {
+    void transmit(Message msg) {
         transmit(() -> wire.send(msg));
     }
 

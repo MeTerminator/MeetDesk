@@ -143,7 +143,8 @@ final class SunshineStream implements AutoCloseable {
         SSLContext ssl = SSLContext.getInstance("TLS");
         ssl.init(null, tm.getTrustManagers(), null);
         tls = ssl.getSocketFactory();
-        relay = new StreamRelay(wire, offer.getId(), offer.getPort(), desktop.streamChannels);
+        relay = new StreamRelay(wire, offer.getId(), offer.getPort(), desktop.streamChannels,
+                desktop::transmit);
     }
 
     void start() {

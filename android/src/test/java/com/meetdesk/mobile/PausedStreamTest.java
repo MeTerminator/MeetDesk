@@ -1,7 +1,14 @@
 package com.meetdesk.mobile;
 
 import hbb.MessageOuterClass.MeetdeskStreamOffer;
+import hbb.MessageOuterClass.Message;
+import com.google.protobuf.ByteString;
 import java.net.BindException;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import org.junit.Test;
@@ -29,19 +36,77 @@ public class PausedStreamTest {
     @Test public void relayCanReopenSameLoopbackPorts() throws Exception {
         AtomicInteger channels = new AtomicInteger();
         for (int port = 37700; port < 38500; port += 43) {
-            try (StreamRelay first = new StreamRelay(null, 7, port, channels)) {
+            try (StreamRelay first = new StreamRelay(null, 7, port, channels, ignored -> {})) {
                 // Reserve the entire set, then close each listener before reconnecting.
             } catch (BindException busy) {
                 continue;
             }
             for (int attempt = 0; attempt < 3; attempt++) {
-                try (StreamRelay next = new StreamRelay(null, 7, port, channels)) {
+                try (StreamRelay next = new StreamRelay(null, 7, port, channels, ignored -> {})) {
                     assertNotNull(next);
                 }
             }
             return;
         }
         fail("No free loopback ports");
+    }
+
+    private static void assertRelay(Wire peer, int kind, int id, int offset) throws Exception {
+        byte[] frame = Message.parseFrom(peer.read()).getMisc().getMeetdeskMoonlightRelay().toByteArray();
+        assertArrayEquals(ByteBuffer.allocate(11).putInt(7).put((byte) kind)
+                .putInt(id).putShort((short) offset).array(), frame);
+    }
+
+    @Test public void warmSwitchReleasesEveryOpenHostSlot() throws Exception {
+        InetAddress local = InetAddress.getByName("127.0.0.1");
+        AtomicInteger channels = new AtomicInteger();
+        try (ServerSocket listener = new ServerSocket(0, 1, local);
+                Wire client = new Wire(new Socket(local, listener.getLocalPort()));
+                Wire host = new Wire(listener.accept())) {
+            host.setReadTimeout(2000);
+            ConcurrentLinkedQueue<Message> resets = new ConcurrentLinkedQueue<>();
+            for (int port = 38700; port < 39500; port += 43) {
+                try (StreamRelay probe = new StreamRelay(client, 7, port, channels, resets::add)) {
+                    // Find one complete port set before testing repeated reuse.
+                } catch (BindException busy) {
+                    continue;
+                }
+                // A single host offer accepts up to 16 concurrent TCP channels.
+                for (int id = 1; id <= 20; id++) {
+                    int offset = id % 2 == 0 ? 21 : -5;
+                    try (StreamRelay relay = new StreamRelay(client, 7, port, channels, resets::add);
+                            Socket socket = new Socket(local, port + offset)) {
+                        assertRelay(host, 0, id, offset);
+                        if (id % 3 == 0) {
+                            socket.shutdownOutput();
+                            assertRelay(host, 2, id, 0);
+                        }
+                        relay.close();
+                        relay.close();
+                        assertEquals(1, resets.size());
+                        client.send(resets.remove());
+                        assertRelay(host, 3, id, 0);
+                    }
+                }
+                // A host RESET already released the slot and must not be echoed.
+                try (StreamRelay relay = new StreamRelay(client, 7, port, channels, resets::add);
+                        Socket first = new Socket(local, port - 5)) {
+                    assertRelay(host, 0, 21, -5);
+                    try (Socket second = new Socket(local, port + 21)) {
+                        assertRelay(host, 0, 22, 21);
+                        relay.receive(ByteString.copyFrom(ByteBuffer.allocate(11)
+                                .putInt(7).put((byte) 3).putInt(21).putShort((short) 0).array()));
+                        assertTrue(resets.isEmpty());
+                        relay.close();
+                        assertEquals(1, resets.size());
+                        client.send(resets.remove());
+                        assertRelay(host, 3, 22, 0);
+                    }
+                }
+                return;
+            }
+            fail("No free loopback ports");
+        }
     }
 
     @Test public void reuseRequiresSameRoundDisplayAndHdrWithinOneMinute() {

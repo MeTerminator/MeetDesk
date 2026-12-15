@@ -9,6 +9,7 @@ import java.net.*;
 import java.nio.ByteBuffer;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Consumer;
 
 /** Connects the local GameStream client to the host's per-session loopback sockets. */
 final class StreamRelay implements AutoCloseable {
@@ -22,6 +23,7 @@ final class StreamRelay implements AutoCloseable {
     private final InetAddress loopback;
     private final Wire wire;
     private final int round;
+    private final Consumer<Message> enqueueReset;
     private final ExecutorService workers = Executors.newCachedThreadPool();
     private final ConcurrentMap<Integer, Tcp> clients = new ConcurrentHashMap<>();
     private final ConcurrentMap<Integer, ServerSocket> listeners = new ConcurrentHashMap<>();
@@ -30,7 +32,9 @@ final class StreamRelay implements AutoCloseable {
     private final AtomicInteger serial;
     private volatile boolean closed;
 
-    StreamRelay(Wire wire, int round, int port, AtomicInteger serial) throws IOException {
+    StreamRelay(Wire wire, int round, int port, AtomicInteger serial,
+            Consumer<Message> enqueueReset) throws IOException {
+        this.enqueueReset = enqueueReset;
         this.serial = serial;
         this.wire = wire;
         this.round = round;
@@ -65,17 +69,22 @@ final class StreamRelay implements AutoCloseable {
     }
 
     private void send(int kind, int id, int offset, byte[] bytes, int length) throws IOException {
-        if (closed) throw new EOFException();
+        Message message = packet(kind, id, offset, bytes, length);
+        // Recheck after waiting for the encrypted writer. A warm resume reuses the round.
+        synchronized (wire) {
+            if (closed || (id != 0 && !clients.containsKey(id))) throw new EOFException();
+            wire.send(message);
+        }
+    }
+
+    private Message packet(int kind, int id, int offset, byte[] bytes, int length) {
         ByteBuffer packet = ByteBuffer.allocate(11 + length);
         packet.putInt(round).put((byte) kind).putInt(id).putShort((short) offset);
         if (length != 0) packet.put(bytes, 0, length);
-        wire.send(
-                Message.newBuilder()
-                        .setMisc(
-                                Misc.newBuilder()
-                                        .setMeetdeskMoonlightRelay(
-                                                ByteString.copyFrom(packet.array())))
-                        .build());
+        return Message.newBuilder()
+                .setMisc(Misc.newBuilder()
+                        .setMeetdeskMoonlightRelay(ByteString.copyFrom(packet.array())))
+                .build();
     }
 
     private void accept(ServerSocket server, int offset) {
@@ -144,15 +153,19 @@ final class StreamRelay implements AutoCloseable {
         }
 
         void abort() {
-            try {
-                if (!socket.isClosed()) send(RESET, id, 0, null, 0);
-            } catch (IOException ignored) {
-            }
-            close();
+            close(true);
         }
 
         void close() {
-            clients.remove(id, this);
+            close(false);
+        }
+
+        private void close(boolean reset) {
+            synchronized (StreamRelay.this) {
+                if (!clients.remove(id, this)) return;
+                // Never block the UI on the wire. Queue teardown before activation changes.
+                if (reset) enqueueReset.accept(packet(RESET, id, 0, null, 0));
+            }
             try {
                 socket.close();
             } catch (IOException ignored) {
@@ -242,7 +255,7 @@ final class StreamRelay implements AutoCloseable {
             }
         }
         for (DatagramSocket socket : udp.values()) socket.close();
-        for (Tcp connection : clients.values()) connection.close();
+        for (Tcp connection : clients.values()) connection.abort();
         workers.shutdownNow();
     }
 }
