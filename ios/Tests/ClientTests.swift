@@ -229,6 +229,13 @@ extension ClientTests {
     XCTAssertFalse(zero.contains(subnet.address))
   }
 
+  @MainActor func testRepeatedAddressesDoNotCrowdOutDirectRoutes() {
+    let endpoints = ["10.0.0.1:10", "10.0.0.1:10", "[fd00::1]:10", "[FD00:0:0:0:0:0:0:1]:10",
+      "10.0.0.1:11", "192.168.1.5:10"]
+    XCTAssertEqual(Wire.lanCandidates(endpoints, networks: []),
+      ["10.0.0.1:10", "[fd00::1]:10", "10.0.0.1:11", "192.168.1.5:10"])
+  }
+
   @MainActor func testIPv6LANCandidates() {
     let mask = IPv6Address("ffff:ffff:ffff:ffff::")!
     let networks = [
@@ -249,7 +256,9 @@ extension ClientTests {
       Wire.lanCandidates(invalid + other + nearby, networks: []), other + nearby.suffix(2))
   }
 
-  @MainActor func testLocalDialDeadlineEndsBeforeSlowHandshake() async throws {
+  @MainActor private func withLocalWire(
+    seconds: Double = 8, _ check: (Wire, NWConnection) async throws -> Void
+  ) async throws {
     let params = NWParameters.tcp
     params.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
     let listener = try NWListener(using: params)
@@ -270,13 +279,46 @@ extension ClientTests {
     }
     listener.start(queue: .main)
     await fulfillment(of: [ready], timeout: 3)
-    try client.connect("127.0.0.1", XCTUnwrap(listener.port).rawValue, .shared)
+    try client.connect("127.0.0.1", XCTUnwrap(listener.port).rawValue, .shared, seconds: seconds)
     await fulfillment(of: [accepted], timeout: 3)
     let server = try XCTUnwrap(peer.withLock { $0 })
-    try await Task.sleep(for: .milliseconds(4250))
-    server.send(content: Wire.frame(Data([42])), completion: .idempotent)
-    let reply = try await client.read()
-    XCTAssertEqual(reply, Data([42]))
+    try await check(client, server)
+  }
+
+  @MainActor func testLocalDialDeadlineEndsBeforeSlowHandshake() async throws {
+    try await withLocalWire { client, server in
+      try await Task.sleep(for: .milliseconds(4250))
+      server.send(content: Wire.frame(Data([42])), completion: .idempotent)
+      let reply = try await client.read()
+      XCTAssertEqual(reply, Data([42]))
+    }
+  }
+
+  @MainActor func testWireCloseReasons() async throws {
+    try await withLocalWire(seconds: 0.5) { client, server in
+      // Leave the body of the first packet incomplete until the handshake deadline.
+      server.send(content: Data([8, 1]), completion: .idempotent)
+      do { _ = try await client.read(); XCTFail("短帧不应成功") }
+      catch { XCTAssertEqual(error.localizedDescription, "连接超时") }
+      client.close()
+      do { _ = try await client.read(); XCTFail("超时后仍可读取") }
+      catch { XCTAssertEqual(error.localizedDescription, "连接超时") }
+    }
+    try await withLocalWire { client, server in
+      server.send(content: Wire.frame(Data([7])), contentContext: .finalMessage,
+        isComplete: true, completion: .idempotent)
+      let reply = try await client.read()
+      XCTAssertEqual(reply, Data([7]))
+      do { _ = try await client.read(); XCTFail("远端已关闭") }
+      catch { XCTAssertEqual(error.localizedDescription, "远端已关闭连接") }
+    }
+    try await withLocalWire { client, _ in
+      let pending = Task { try await client.read() }
+      await Task.yield()
+      client.close()
+      do { _ = try await pending.value; XCTFail("取消后仍可读取") }
+      catch { XCTAssertTrue(error is CancellationError, error.localizedDescription) }
+    }
   }
 
   @MainActor func testInputScaling() throws {

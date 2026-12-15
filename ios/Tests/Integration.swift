@@ -574,6 +574,15 @@ extension Integration {
     try await wire.send(packet)
     let returned = try await wire.message()
     XCTAssertEqual(returned, packet)
+
+    let stalled = Wire()
+    defer { stalled.close() }
+    try stalled.connect("wss://127.0.0.1:43784/ws", 0, account.http, seconds: 0.6)
+    try await stalled.send(packet)
+    let echoed = try await stalled.message()
+    XCTAssertEqual(echoed, packet)
+    do { _ = try await stalled.read(); XCTFail("握手超时后仍可读取") }
+    catch { XCTAssertEqual(error.localizedDescription, "连接超时") }
   }
 }
 

@@ -51,12 +51,17 @@ struct LANSubnet {
   private var ws: URLSessionWebSocketTask?
   private var tx = [UInt8](), rx = [UInt8]()
   private var sent: UInt64 = 0, received: UInt64 = 0
-  private var stopped = false
+  private var stopReason: Error?
   private var rendezvous: Wire?
   private var dialTimeout: Task<Void, Never>?
   private var timeout: Task<Void, Never>?
-  func close() {
-    stopped = true
+  func close() { stop(CancellationError()) }
+
+  private func stop(_ reason: Error) {
+    // Cancelling a pending TCP or WebSocket operation can produce a different
+    // system error. Keep the reason that caused the cancellation.
+    guard stopReason == nil else { return }
+    stopReason = reason
     buffered = Data()
     rendezvous?.close()
     rendezvous = nil
@@ -65,6 +70,23 @@ struct LANSubnet {
     tcp?.cancel()
     ws?.cancel(with: .goingAway, reason: nil)
   }
+  private func checkOpen() throws {
+    if let stopReason { throw stopReason }
+  }
+
+  private func transportError(_ error: Error) -> Error {
+    if let stopReason { return stopReason }
+    if let network = error as? NWError, case .posix(let code) = network {
+      if code == .ETIMEDOUT { return Failure("连接超时") }
+      return Failure("与主机的网络连接已中断")
+    }
+    if let url = error as? URLError {
+      if url.code == .timedOut { return Failure("连接超时") }
+      if url.code == .networkConnectionLost { return Failure("与主机的网络连接已中断") }
+    }
+    return error
+  }
+
   func connected() {
     dialTimeout?.cancel()
     timeout?.cancel()
@@ -97,10 +119,13 @@ struct LANSubnet {
   static func lanCandidates(_ endpoints: [String], networks: [LANSubnet] = LANSubnet.active())
     -> [String]
   {
+    var seen = Set<NWEndpoint>()
     var nearby = [String]()
     var other = [String]()
     for endpoint in endpoints {
-      guard let candidate = lanEndpoint(endpoint, networks: networks) else { continue }
+      guard let candidate = lanEndpoint(endpoint, networks: networks),
+        seen.insert(.hostPort(host: candidate.host, port: candidate.port)).inserted
+      else { continue }
       if candidate.nearby {
         nearby.append(endpoint)
       } else {
@@ -114,10 +139,10 @@ struct LANSubnet {
   func connect(
     _ addr: String, _ port: UInt16, _ http: URLSession, seconds: Double = 8, lan: Bool = false
   ) throws {
-    guard !stopped else { throw CancellationError() }
+    try checkOpen()
     timeout = Task { [weak self] in
       try? await Task.sleep(for: .seconds(seconds))
-      if !Task.isCancelled { self?.close() }
+      if !Task.isCancelled { self?.stop(Failure("连接超时")) }
     }
     if !lan, addr.hasPrefix("wss://"), let url = URL(string: addr) {
       let socket = http.webSocketTask(with: url)
@@ -149,7 +174,7 @@ struct LANSubnet {
     // Bound the TCP dial separately from host authentication.
     let deadline = Task { [weak self] in
       try? await Task.sleep(for: dialLimit)
-      if !Task.isCancelled { self?.close() }
+      if !Task.isCancelled { self?.stop(Failure("连接超时")) }
     }
     dialTimeout = deadline
     c.stateUpdateHandler = { state in
@@ -165,7 +190,7 @@ struct LANSubnet {
     return withUnsafeBytes(of: &word) { Data($0.prefix(extra + 1)) } + data
   }
   func send<M: SwiftProtobuf.Message>(_ m: M) async throws {
-    guard !stopped else { throw CancellationError() }
+    try checkOpen()
     var data = try m.serializedData()
     if !tx.isEmpty {
       sent += 1
@@ -175,18 +200,21 @@ struct LANSubnet {
       }
       data = Data(dst)
     }
-    if let ws {
-      try await ws.send(.data(data))
-      return
-    }
-    guard let tcp else { throw Failure("连接未就绪") }
-    try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-      tcp.send(
-        content: Self.frame(data),
-        completion: .contentProcessed { error in
-          if let error { c.resume(throwing: error) } else { c.resume() }
-        })
-    }
+    do {
+      if let ws {
+        try await ws.send(.data(data))
+      } else {
+        guard let tcp else { throw Failure("连接未就绪") }
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+          tcp.send(
+            content: Self.frame(data),
+            completion: .contentProcessed { error in
+              if let error { c.resume(throwing: error) } else { c.resume() }
+            })
+        }
+      }
+    } catch { throw transportError(error) }
+    try checkOpen()
   }
   // TCP often delivers a batch of relay fragments. Read ahead without waiting
   // for the batch to fill, and leave the next frame encrypted until read().
@@ -195,7 +223,7 @@ struct LANSubnet {
   private func fill(_ length: Int) async throws {
     guard let tcp else { throw Failure("连接已结束") }
     while buffered.count < length {
-      guard !stopped else { throw CancellationError() }
+      try checkOpen()
       let needed = length - buffered.count
       let part: Data = try await withCheckedThrowingContinuation { c in
         tcp.receive(minimumIncompleteLength: needed, maximumLength: max(needed, 65536)) {
@@ -203,11 +231,11 @@ struct LANSubnet {
           if let data, !data.isEmpty {
             c.resume(returning: data)
           } else {
-            c.resume(throwing: error as Error? ?? Failure("远端已断开"))
+            c.resume(throwing: error as Error? ?? Failure("远端已关闭连接"))
           }
         }
       }
-      guard !stopped else { throw CancellationError() }
+      try checkOpen()
       batchFrames = 0
       if buffered.isEmpty { buffered = part } else { buffered.append(part) }
     }
@@ -218,7 +246,7 @@ struct LANSubnet {
       batchFrames = 0
       await Task.yield()
       try Task.checkCancellation()
-      guard !stopped else { throw CancellationError() }
+      try checkOpen()
     }
     if buffered.isEmpty { try await fill(1) }
     let header = Int(buffered[buffered.startIndex] & 3) + 1
@@ -233,14 +261,19 @@ struct LANSubnet {
     return frame
   }
   func read() async throws -> Data {
-    while !stopped {
+    try checkOpen()
+    while true {
       let data: Data
-      if let ws {
-        guard case .data(let bytes) = try await ws.receive() else { throw Failure("无效的中继帧") }
-        data = bytes
-      } else {
-        data = try await tcpFrame()
-      }
+      do {
+        if let ws {
+          let message = try await ws.receive()
+          try checkOpen()
+          guard case .data(let bytes) = message else { throw Failure("无效的中继帧") }
+          data = bytes
+        } else {
+          data = try await tcpFrame()
+        }
+      } catch { throw transportError(error) }
       if data.isEmpty { continue }
       if rx.isEmpty { return data }
       received += 1
@@ -251,7 +284,6 @@ struct LANSubnet {
       }
       return Data(dst.prefix(data.count - 16))
     }
-    throw Failure("连接超时或已关闭")
   }
   func message() async throws -> Hbb_Message { try Hbb_Message(serializedBytes: await read()) }
   static func identity(_ target: String, _ key: Data, _ signed: Data) throws -> Hbb_IdPk {
@@ -287,7 +319,7 @@ struct LANSubnet {
   func relay(_ peer: String, _ network: NetworkConfig, _ type: Hbb_ConnType, _ http: URLSession)
     async throws
   {
-    guard !stopped else { throw CancellationError() }
+    try checkOpen()
     let signal = Wire()
     rendezvous = signal
     defer {
