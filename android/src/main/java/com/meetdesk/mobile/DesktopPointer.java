@@ -6,6 +6,7 @@ import android.view.GestureDetector;
 import android.view.InputDevice;
 import android.view.MotionEvent;
 import android.view.View;
+import hbb.MessageOuterClass.MeetDeskTouch;
 
 final class DesktopPointer implements InputManager.InputDeviceListener {
     private final DesktopSession session;
@@ -76,11 +77,11 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
     private GestureDetector gestures;
     private View gestureOwner, lastTapSource, pointerView;
-    private boolean secondTap, dragging, directPressed, heldButtonStroke;
+    private boolean secondTap, dragging, heldButtonStroke;
     private SunshineStream screenContact;
-    private int directDevice = Integer.MIN_VALUE, directMeta, touchSlop;
-    private float touchX, touchY, downRawX, downRawY;
-    private final Runnable holdDirect = this::pressDirect;
+    private int directDevice = Integer.MIN_VALUE, touchSlop;
+    private boolean desktopContact;
+
     private float dragX, dragY;
     private int firstTapMeta;
 
@@ -244,8 +245,8 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     String windowGestureHint() {
         if (tablet) return "多根手指可直接操作远端应用。";
         if (trackpad) return "拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。";
-        return session.touchStream() != null ? "单指直接触控远端，滑动可滚动页面。"
-                : "当前使用鼠标模拟，轻点左击，按住滑动可拖拽。";
+        return session.supportsScreenTouch() ? "单指直接触控远端，滑动可滚动页面。"
+                : "主机未提供原生触控，请更新 Windows 被控端或切换到鼠标指针。";
     }
 
     void trackpad(boolean enabled) {
@@ -407,7 +408,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         if (trackpad) return true;
         // Choose the route on down, even if a virtual button changes mid-stroke.
         return event.getActionMasked() == MotionEvent.ACTION_DOWN
-                ? buttonHeld() && !directPressed
+                ? buttonHeld()
                 : heldButtonStroke && gestureOwner == source;
     }
 
@@ -533,7 +534,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
     }
 
     private void updateButtons(int meta) {
-        int state = padButtons | overlayButtons | (dragging || directPressed ? MotionEvent.BUTTON_PRIMARY : 0);
+        int state = padButtons | overlayButtons | (dragging ? MotionEvent.BUTTON_PRIMARY : 0);
         for (int i = 0; i < deviceButtons.size(); i++) state |= deviceButtons.valueAt(i);
         for (int bit = 1; bit <= MotionEvent.BUTTON_FORWARD; bit <<= 1) {
             if (((pressed ^ state) & bit) != 0)
@@ -682,23 +683,12 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         updateButtons(modifiers(event));
     }
 
-    private void pressDirect() {
-        if (directPressed || directDevice == Integer.MIN_VALUE) return;
-        stroke.x = touchX;
-        stroke.y = touchY;
-        session.pointer(0, stroke.x, stroke.y, directMeta);
-        directPressed = true;
-        updateButtons(directMeta);
-    }
-
     private void clearDirect() {
-        if (screenContact != null) {
-            screenContact.cancelTouches();
-            screenContact = null;
-        }
-        if (pointerView != null) pointerView.removeCallbacks(holdDirect);
+        if (screenContact != null) screenContact.cancelTouches();
+        if (desktopContact) session.desktopTouch(MeetDeskTouch.Phase.CANCEL, 0, 0);
+        screenContact = null;
+        desktopContact = false;
         directDevice = Integer.MIN_VALUE;
-        directPressed = false;
     }
 
     int canceledFinger = -1;
@@ -715,60 +705,30 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
         if (action == MotionEvent.ACTION_DOWN) {
             cancelPendingTap();
             clearDirect();
-            updateButtons(modifiers(event));
+            if (!session.control || !session.hostInputEnabled || !session.supportsScreenTouch()) return true;
+            session.cancelText();
             directDevice = event.getDeviceId();
             screenContact = session.touchStream();
-            if (screenContact != null) {
-                session.cancelText();
-                screenContact.touch(action, false, event.getPointerId(0), x, y, Math.min(1, event.getPressure()));
-                return true;
-            }
-            directMeta = modifiers(event);
-            touchX = x;
-            touchY = y;
-            downRawX = event.getRawX();
-            downRawY = event.getRawY();
-            // Let the viewport claim a pinch before committing a remote mouse press.
-            pointerView.postDelayed(holdDirect, android.view.ViewConfiguration.getLongPressTimeout());
-            return true;
+            desktopContact = screenContact == null;
         }
         if (event.getDeviceId() != directDevice) return true;
-        // Keep a stroke on the channel that received DOWN, even across a kernel switch.
-        if (screenContact != null) {
-            if (action == MotionEvent.ACTION_CANCEL || screenContact != session.touchStream()) {
-                clearDirect();
-            } else if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
-                screenContact.touch(action, canceledRelease(event), event.getPointerId(0), x, y,
-                        Math.min(1, event.getPressure()));
-                if (action == MotionEvent.ACTION_UP) {
-                    screenContact = null;
-                    clearDirect();
-                }
-            }
+        if (action == MotionEvent.ACTION_CANCEL || canceledRelease(event)
+                || !session.hostInputEnabled || screenContact != session.touchStream()) {
+            clearDirect();
             return true;
         }
-        directMeta = modifiers(event);
-        if (canceledRelease(event)) action = MotionEvent.ACTION_CANCEL;
-        if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
-            if (!directPressed) {
-                float dx = event.getRawX() - downRawX, dy = event.getRawY() - downRawY;
-                if (dx * dx + dy * dy > touchSlop * touchSlop) {
-                    pressDirect();
-                } else if (action == MotionEvent.ACTION_UP) {
-                    touchX = x;
-                    touchY = y;
-                    pressDirect();
-                }
-            }
-            if (directPressed && (x != stroke.x || y != stroke.y)) {
-                stroke.x = x;
-                stroke.y = y;
-                session.pointer(0, x, y, directMeta);
-            }
+        if (action != MotionEvent.ACTION_DOWN && action != MotionEvent.ACTION_MOVE
+                && action != MotionEvent.ACTION_UP) return true;
+        if (desktopContact) {
+            session.desktopTouch(action == MotionEvent.ACTION_DOWN ? MeetDeskTouch.Phase.DOWN
+                    : action == MotionEvent.ACTION_UP ? MeetDeskTouch.Phase.UP : MeetDeskTouch.Phase.MOVE, x, y);
+        } else if (screenContact != null) {
+            screenContact.touch(action, false, event.getPointerId(0), x, y, Math.min(1, event.getPressure()));
         }
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            clearDirect();
-            updateButtons(directMeta);
+        if (action == MotionEvent.ACTION_UP) {
+            desktopContact = false;
+            screenContact = null;
+            directDevice = Integer.MIN_VALUE;
         }
         return true;
     }

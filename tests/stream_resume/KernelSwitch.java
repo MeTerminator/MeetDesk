@@ -165,7 +165,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         field("height").setInt(session, 720);
         field("decoding").set(session, method("decoderAbilities", boolean.class, int.class, int.class)
                 .invoke(session, false, 1280, 720));
-        session.peerInfo = PeerInfo.newBuilder().setMeetdeskEmbeddedStream(true)
+        session.peerInfo = PeerInfo.newBuilder().setMeetdeskEmbeddedStream(true).setMeetdeskTouchSupported(control)
                 .setMeetdeskLiveDisplay(rates).build();
         field("useSunshine").setBoolean(session, false);
         field("ready").setBoolean(session, true);
@@ -327,6 +327,12 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
             }
             if (control) {
                 runOnMainSync(() -> {
+                    pointer.trackpad(false);
+                    PeerInfo capable = session.peerInfo;
+                    session.peerInfo = capable.toBuilder().clearMeetdeskTouchSupported().build();
+                    tap(viewport.video, 320, 180);
+                    session.peerInfo = capable;
+                    screenTouch();
                     pointer.trackpad(false);
                     android.widget.FrameLayout host = new android.widget.FrameLayout(viewport.getContext());
                     pointer.toggleMousePad(host);

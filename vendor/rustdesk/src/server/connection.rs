@@ -834,6 +834,10 @@ impl Connection {
                             }
                             if &name == "keyboard" {
                                 conn.keyboard = enabled;
+                                #[cfg(windows)]
+                                if !enabled {
+                                    conn.input_pointer(cancel_screen_touch(), conn.inner.id());
+                                }
                                 conn.send_permission(Permission::Keyboard, enabled).await;
                                 // Until authorized, only record the value; try_sub_monitor_services subscribes from it.
                                 if let Some(s) = conn.server.upgrade().filter(|_| conn.authorized) {
@@ -1306,6 +1310,8 @@ impl Connection {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
+        #[cfg(windows)]
+        let mut touch_connection = None;
         let mut block_input_mode = false;
         #[cfg(any(target_os = "windows", target_os = "macos"))]
         {
@@ -1349,6 +1355,10 @@ impl Connection {
                         }
                     }
                     MessageInput::Pointer((msg, id)) => {
+                        #[cfg(windows)]
+                        if msg.has_meetdesk_touch() {
+                            touch_connection = Some(id);
+                        }
                         handle_pointer(&msg, id);
                     }
                     MessageInput::BlockOn => {
@@ -1387,6 +1397,11 @@ impl Connection {
                     }
                 }
             }
+        }
+        // Drain pending input before releasing the per-connection touch device.
+        #[cfg(windows)]
+        if let Some(id) = touch_connection {
+            handle_pointer(&cancel_screen_touch(), id);
         }
         #[cfg(target_os = "linux")]
         clear_remapped_keycode();
@@ -5400,6 +5415,10 @@ impl Connection {
         if let Ok(q) = o.disable_keyboard.enum_value() {
             if q != BoolOption::NotSet {
                 self.disable_keyboard = q == BoolOption::Yes;
+                #[cfg(windows)]
+                if self.disable_keyboard {
+                    self.input_pointer(cancel_screen_touch(), self.inner.id());
+                }
                 if let Some(s) = self.server.upgrade() {
                     s.write().unwrap().subscribe(
                         super::clipboard_service::NAME,

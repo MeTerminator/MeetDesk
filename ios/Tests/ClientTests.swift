@@ -3216,9 +3216,10 @@ extension ClientTests {
     let p = CGPoint(x: 100, y: 100)
     f.begin(p)
     f.stroke(CGPoint(x: 140, y: 150))
-    XCTAssertTrue(f.buttonHeld)
+    XCTAssertFalse(f.buttonHeld, "An unsupported peer must not receive a simulated drag")
     f.finishStroke(CGPoint(x: 140, y: 150))
     XCTAssertFalse(f.buttonHeld)
+    XCTAssertEqual(f.last, CGPoint(x: 0.5, y: 0.5))
     f.trackpad = true
     f.begin(p)
     f.finishStroke(p)
@@ -3239,7 +3240,7 @@ extension ClientTests {
       mini.finishStroke(CGPoint(x: 120, y: 100))
       XCTAssertTrue(f.buttonHeld)
     }
-    XCTAssertEqual(f.last.x, 0.5, accuracy: 0.0001)
+    XCTAssertEqual(f.last.x, 0.65, accuracy: 0.0001)
     s.setPictureMode(true)
     XCTAssertFalse(f.buttonHeld)
     f.button(false, down: true, source: "virtual")

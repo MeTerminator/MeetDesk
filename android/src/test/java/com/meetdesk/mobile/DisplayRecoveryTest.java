@@ -58,6 +58,16 @@ public class DisplayRecoveryTest {
         assertTrue(r.rendered());
     }
 
+    @Test public void touchReleaseSurvivesLossOfInput() {
+        for (MeetDeskTouch.Phase phase : new MeetDeskTouch.Phase[]{MeetDeskTouch.Phase.DOWN,
+                MeetDeskTouch.Phase.MOVE, MeetDeskTouch.Phase.UP, MeetDeskTouch.Phase.CANCEL}) {
+            Message message = Message.newBuilder().setPointerDeviceEvent(PointerDeviceEvent.newBuilder()
+                    .setMeetdeskTouch(MeetDeskTouch.newBuilder().setPhase(phase))).build();
+            assertEquals(phase == MeetDeskTouch.Phase.UP || phase == MeetDeskTouch.Phase.CANCEL,
+                    DesktopSession.isInputRelease(message));
+        }
+    }
+
     @Test public void onlyButtonAndKeyReleasesSurviveLossOfInput() {
         assertFalse(DesktopSession.isInputRelease(Message.newBuilder()
                 .setKeyEvent(KeyEvent.newBuilder().setSeq("stale")).build()));

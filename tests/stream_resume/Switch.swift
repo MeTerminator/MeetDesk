@@ -21,6 +21,7 @@ extension Integration {
     s.preferStream = false
     s.ready = true
     s.peer.meetdeskEmbeddedStream = true
+    s.peer.meetdeskTouchSupported = control
     let rates = FileManager.default.fileExists(atPath: path + ".rates")
     s.peer.meetdeskLiveDisplay = rates
     if rates { s.preset = Preset.get(60) }
@@ -186,6 +187,19 @@ extension Integration {
     if control {
       canvas.releaseAll()
       canvas.trackpad = false
+      // A legacy peer must receive neither mouse emulation nor unknown touch packets.
+      s.peer.meetdeskTouchSupported = false
+      let legacy = CGPoint(x: 320, y: 640)
+      canvas.begin(legacy)
+      canvas.finishStroke(legacy)
+      s.peer.meetdeskTouchSupported = true
+      let origin = CGPoint(x: 160, y: 730), target = CGPoint(x: 480, y: 550)
+      canvas.begin(origin)
+      canvas.stroke(target)
+      canvas.finishStroke(target)
+      canvas.begin(origin)
+      canvas.beginPair([origin, target], fresh: false)
+      canvas.finishStroke(origin)
       let mini = RemoteInput.Surface()
       mini.s = s
       mini.small = true

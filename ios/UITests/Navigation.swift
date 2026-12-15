@@ -234,7 +234,7 @@ final class Navigation: XCTestCase {
         XCTAssertFalse(hint.frame.intersects(zoomButton.frame))
         snap("pointer-zoom")
         pointer.tap()
-        XCTAssertEqual(hint.label, "轻点操作，按住拖动，双指缩放")
+        XCTAssertEqual(hint.label, "单指直接触控远端，滑动可滚动页面。")
         XCTAssertEqual(pointer.label, "屏幕触控")
         XCTAssertEqual(zoomButton.label, zoomBeforeToggle)
         zoomButton.tap()

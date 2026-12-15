@@ -7,6 +7,9 @@ fn build_windows() {
         build.cpp(true).std("c++17").define("RUSTDESK_SCITER", None);
         println!("cargo:rerun-if-changed=flutter/windows/runner/service_control.h");
     }
+    let touch = "src/platform/meetdesk_touch.cpp";
+    println!("cargo:rerun-if-changed={touch}");
+    build.file(touch);
     let display = "src/platform/meetdesk_display.cpp";
     let loopback = "src/platform/meetdesk_loopback.cpp";
     println!("cargo:rerun-if-changed={loopback}");

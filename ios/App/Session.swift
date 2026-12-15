@@ -90,6 +90,7 @@ private struct DesktopInputWrites {
   private(set) var generation: UInt64 = 0
   private var keys = Set<Hbb_KeyEvent>()
   private var buttons: Int32 = 0
+  private var touching = false
   // The writer may not have reached the button-down yet. Preserve every
   // sample in a drag, even when the entire gesture is queued behind a send.
   private var queuedButtons: Int32 = 0
@@ -114,6 +115,7 @@ private struct DesktopInputWrites {
     tail = nil
     queuedButtons = 0
     if revoked {
+      touching = false
       keys.removeAll()
       buttons = 0
     }
@@ -134,6 +136,15 @@ private struct DesktopInputWrites {
       // Picture-in-picture must still release keys held on the remote desktop.
       let held = keys.remove(key) != nil
       return current || held
+    case .pointerDeviceEvent(let pointer):
+      switch pointer.meetdeskTouch.phase {
+      case .down: touching = current
+      case .up, .cancel:
+        defer { touching = false }
+        return touching
+      case .move: return current && touching
+      default: break
+      }
     case .mouseEvent(let mouse):
       let button = mouse.mask >> 3
       switch mouse.mask & 7 {
@@ -174,6 +185,7 @@ private struct DesktopInputWrites {
   // Tablet input is temporary. A new desktop starts with the saved two-way preference.
   enum PointerMode { case screen, trackpad, tablet }
   var pointerMode: PointerMode?
+  var supportsScreenTouch: Bool { supportsNativeTouch || peer.meetdeskTouchSupported }
   var supportsNativeTouch: Bool {
     streaming && moon?.offer.touchscreen == true && mdTouchSupported() != 0
   }

@@ -107,12 +107,41 @@ struct RemoteInput: UIViewRepresentable {
     var last = CGPoint(x: 0.5, y: 0.5)
     private var contacts = NativeContacts<UITouch>()
     // ID zero belongs to single-finger screen mode. Tablet IDs start at one.
-    private var screenContact = false
+    private enum ScreenChannel { case sunshine, rustDesk }
+    private var screenContact: ScreenChannel?
 
-    private func sendScreenContact(_ kind: UInt8, at point: CGPoint) {
-      let p = normalize(point)
-      mdTouch(kind, 0, Float(p.x), Float(p.y), 0.5)
+    private func desktopPoint(_ pos: CGPoint, on screen: Hbb_DisplayInfo) -> (Int32, Int32) {
+      let x = Int(screen.x) + Int((pos.x * CGFloat(max(1, screen.width) - 1)).rounded())
+      let y = Int(screen.y) + Int((pos.y * CGFloat(max(1, screen.height) - 1)).rounded())
+      return (Int32(clamping: x), Int32(clamping: y))
     }
+
+    private func sendScreenContact(_ phase: Hbb_MeetDeskTouch.Phase, at point: CGPoint) {
+      guard let s, let channel = screenContact else { return }
+      let p = normalize(point)
+      if channel == .sunshine {
+        guard s.streaming else { return }
+        let kind: UInt8
+        switch phase {
+        case .down: kind = 1
+        case .up: kind = 2
+        case .move: kind = 3
+        case .cancel: kind = 7
+        default: return
+        }
+        mdTouch(kind, 0, Float(p.x), Float(p.y), 0.5)
+      } else {
+        let (x, y) = desktopPoint(p, on: s.screen)
+        s.post(.with {
+          $0.pointerDeviceEvent.meetdeskTouch = .with {
+            $0.phase = phase
+            $0.x = x
+            $0.y = y
+          }
+        })
+      }
+    }
+
     private var keyboard = HardwareKeyboard()
     private var pointerFlags = [Hbb_ControlKey]()
     private var mouseModifiers: [Hbb_ControlKey] {
@@ -197,10 +226,7 @@ struct RemoteInput: UIViewRepresentable {
       notePointerActivity()
       last = pos
       if mask == 0 { s.cursor = pos }
-      let x = Int32(
-        clamping: Int(s.screen.x) + Int((pos.x * CGFloat(max(1, s.screen.width) - 1)).rounded()))
-      let y = Int32(
-        clamping: Int(s.screen.y) + Int((pos.y * CGFloat(max(1, s.screen.height) - 1)).rounded()))
+      let (x, y) = desktopPoint(pos, on: s.screen)
       let modifiers = snapshot ?? mouseModifiers
       s.post(
         .with {
@@ -213,7 +239,7 @@ struct RemoteInput: UIViewRepresentable {
     var buttonHeld: Bool { buttons.held }
     // A stationary drag produces no move events. Keep the viewport stable until lift.
     var pointerActive: Bool {
-      buttonHeld || screenContact || !contacts.isEmpty || !fingers.isEmpty || trackpadOwner?.fingers.isEmpty == false
+      buttonHeld || screenContact != nil || !contacts.isEmpty || !fingers.isEmpty || trackpadOwner?.fingers.isEmpty == false
         || s?.mapping.mouseDrags.isEmpty == false
     }
     func updateButtons(_ source: String, mask: Int, modifiers: [Hbb_ControlKey]? = nil) {
@@ -425,13 +451,16 @@ struct RemoteInput: UIViewRepresentable {
         consumed = true
         return
       }
-      if !trackpad && !mouse {
-        if !relative, !small, s?.supportsNativeTouch == true, beginContact(point) {
-          screenContact = true
-          sendScreenContact(1, at: point)
+      if !relative && !mouse {
+        main.cancelPendingTap()
+        guard !small, let s, s.supportsScreenTouch, s.acceptsInput else {
+          consumed = true
           return
         }
-        main.cancelPendingTap()
+        s.cancelText()
+        screenContact = s.supportsNativeTouch ? .sunshine : .rustDesk
+        sendScreenContact(.down, at: point)
+        return
       }
       if mouse {
         pointer(0, normalize(point))
@@ -460,7 +489,7 @@ struct RemoteInput: UIViewRepresentable {
         consumed = true
         return
       }
-      main.pointer(0, relative ? main.last : normalize(start))
+      main.pointer(0, main.last)
       main.button(false, down: true, source: source)
       moved = true
     }
@@ -469,8 +498,8 @@ struct RemoteInput: UIViewRepresentable {
     }
     func stroke(_ point: CGPoint) {
       guard !consumed else { return }
-      if screenContact {
-        sendScreenContact(3, at: point)
+      if screenContact != nil {
+        sendScreenContact(.move, at: point)
         previous = point
         return
       }
@@ -483,7 +512,7 @@ struct RemoteInput: UIViewRepresentable {
         return
       }
       holdTask?.cancel()
-      if !moved && !indirect && !heldStroke && (!relative || second) { hold() }
+      if !moved && !indirect && !heldStroke && second { hold() }
       moved = true
       if relative {
         main.movePointer(CGPoint(x: point.x - previous.x, y: point.y - previous.y))
@@ -510,18 +539,16 @@ struct RemoteInput: UIViewRepresentable {
       _ point: CGPoint, timestamp: TimeInterval = 0, history: () -> [CGPoint] = { [] }
     ) {
       holdTask?.cancel()
-      if screenContact {
-        sendScreenContact(2, at: point)
-        screenContact = false
+      if screenContact != nil {
+        sendScreenContact(.up, at: point)
+        screenContact = nil
         consumed = true
         return
       }
       if !consumed && !watch {
         sample(point, timestamp: timestamp, history: history)
         if !consumed && !moved && !heldStroke && !indirect {
-          if !relative {
-            click(false, at: normalize(point))
-          } else if second {
+          if second {
             main.click(false, modifiers: tapModifiers)
             main.click(false)
           } else {
@@ -540,7 +567,7 @@ struct RemoteInput: UIViewRepresentable {
       cancelStroke()
     }
     func cancelStroke() {
-      if screenContact { cancelNativeContacts() }
+      if screenContact != nil { cancelNativeContacts() }
       holdTask?.cancel()
       updateButtons(source, mask: 0)
       main.button(false, down: false, source: source)
@@ -728,14 +755,12 @@ struct RemoteInput: UIViewRepresentable {
       })
     }
     func cancelNativeContacts() {
-      let tablet = contacts.cancel()
-      guard tablet || screenContact else { return }
-      if screenContact {
-        // A pinch or kernel change must not turn the remaining lift into a click.
-        screenContact = false
+      if screenContact != nil {
+        sendScreenContact(.cancel, at: previous)
+        screenContact = nil
         consumed = true
       }
-      if s?.streaming == true { mdTouch(7, 0, 0, 0, 0) }
+      if contacts.cancel(), s?.streaming == true { mdTouch(7, 0, 0, 0, 0) }
     }
     @objc func releaseAll() {
       stopCapture()

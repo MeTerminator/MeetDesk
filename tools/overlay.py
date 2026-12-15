@@ -192,6 +192,28 @@ replace(
 )
 replace(
     connection,
+    "    fn peer_keyboard_enabled(&self) -> bool {",
+    '''    #[cfg(windows)]
+    fn meetdesk_touch_allowed(&self) -> bool {
+        self.is_remote() && self.stream.is_secured() && self.peer_keyboard_enabled()
+            && self.meetdesk_grant.as_ref().is_some_and(|grant|
+                grant.mode == crate::meetdesk_protocol::Mode::Control
+                    && crate::meetdesk_session::grant_live(&grant.id))
+    }
+
+    fn peer_keyboard_enabled(&self) -> bool {''',
+)
+replace(
+    connection,
+    "                Some(message::Union::PointerDeviceEvent(pde)) => {",
+    '''                Some(message::Union::PointerDeviceEvent(pde)) => {
+                    #[cfg(windows)]
+                    if pde.has_meetdesk_touch() && !(self.authorized && self.meetdesk_touch_allowed()) {
+                        return true;
+                    }''',
+)
+replace(
+    connection,
     "        // After handling CloseReason messages, proceed to process other message types",
     '''        if crate::meetdesk_session::active() {
             if matches!(msg.union.as_ref(), Some(message::Union::SwitchSidesResponse(_))) ||
@@ -354,6 +376,10 @@ replace(
                     && crate::meetdesk_session::grant_live(&grant.id)
             })
             && crate::meetdesk_streaming_paths::sunshine().is_some();
+        #[cfg(windows)]
+        {
+            pi.meetdesk_touch_supported = self.meetdesk_touch_allowed() && supports_screen_touch();
+        }
         pi.meetdesk_start_menu_supported = cfg!(windows) && self.peer_keyboard_enabled()
             && self.stream.is_secured() && self.meetdesk_grant.as_ref().is_some_and(|grant|
                 grant.mode == crate::meetdesk_protocol::Mode::Control);

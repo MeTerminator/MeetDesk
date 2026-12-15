@@ -189,6 +189,8 @@ def run(conn, port, token, cert, picture):
                         close(channel)
                 continue
             message = read_frame(conn)
+            if message.HasField("pointer_device_event"):
+                raise RuntimeError("Unexpected RustDesk touch during stream switch")
             if message.HasField("mouse_event"):
                 event = message.mouse_event
                 # Two 160-point strokes on a 640-wide picture. The upper bar
@@ -334,17 +336,31 @@ def run(conn, port, token, cert, picture):
                 message = read_frame(conn)
                 if check_fallback and message.misc.HasField("refresh_video"):
                     raise RuntimeError("Unexpected refresh after RustDesk picture")
+                if message.HasField("pointer_device_event"):
+                    raise RuntimeError("Unexpected touch after screen gesture")
                 if message.HasField("mouse_event"):
                     break
             event = message.mouse_event
             if event.modifiers or (event.x, event.y, event.mask) != (x, 360, mask):
                 raise RuntimeError(f"Expected mouse event {(x, 360, mask)}, got {event}")
 
-        # A tap on the floating pad is still awaiting double-tap confirmation
-        # when the user touches the desktop. Only the two direct clicks may arrive.
-        for x in (320, 959):
-            for mask in (0, 9, 10):
-                expect_mouse(x, mask)
+        # A stroke, a canceled pinch and two taps during the pad handoff.
+        # Reject mouse emulation, including a delayed floating-pad click.
+        t = m.MeetDeskTouch
+        for phase, x, y in [(t.DOWN, 320, 539), (t.MOVE, 959, 180), (t.UP, 959, 180),
+                            (t.DOWN, 320, 539), (t.CANCEL, None, None),
+                            (t.DOWN, 320, 360), (t.UP, 320, 360),
+                            (t.DOWN, 959, 360), (t.UP, 959, 360)]:
+            while True:
+                message = read_frame(conn)
+                if message.HasField("mouse_event"):
+                    raise RuntimeError(f"Unexpected emulated mouse: {message.mouse_event}")
+                if message.HasField("pointer_device_event"):
+                    break
+            contact = message.pointer_device_event.meetdesk_touch
+            if contact.phase != phase or (x is not None and (contact.x, contact.y) != (x, y)):
+                raise RuntimeError(f"Expected touch {(phase, x, y)}, got {contact}")
+        print("Verified native RustDesk screen touch without mouse events", file=sys.stderr)
         send(m.Message(test_delay=m.TestDelay(last_delay=401)))
         print("Verified floating pad handoff to direct touch", file=sys.stderr)
 

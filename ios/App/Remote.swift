@@ -1955,7 +1955,7 @@ struct Desktop: View {
       return nativeTouch ? "多根手指可直接操作远端应用。" : "原生触控已中断，轻点画面可退出平板触控。"
     }
     if trackpad { return "拖动窗口时，先将指针移到标题栏，轻点一下，紧接着按住第二下并滑动。" }
-    return canTouch ? "单指直接触控远端，滑动可滚动页面。" : "当前使用鼠标模拟，轻点左击，按住滑动可拖拽。"
+    return s.supportsScreenTouch ? "单指直接触控远端，滑动可滚动页面。" : "主机未提供原生触控，请更新 Windows 被控端或切换到鼠标指针。"
   }
   func available(_ id: String) -> Bool {
     if id == "multi" { return control && (tabletSelected || canTouch) }
@@ -2038,7 +2038,7 @@ struct Desktop: View {
     s.pointerMode = enabled ? .trackpad : .screen
     preferredTrackpad = enabled
     panel = false
-    pointerHint = enabled ? "单指移动指针，双指滚动" : "轻点操作，按住拖动，双指缩放"
+    pointerHint = enabled ? "单指移动指针，双指滚动" : gestureHint
     UIAccessibility.post(notification: .announcement, argument: pointerHint)
   }
   func perform(_ action: String) {

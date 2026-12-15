@@ -203,6 +203,7 @@ def relay(read, send):
                     platform="Windows" if windows else "Android",
                     version="1.5.1" if windows else "",
                     meetdesk_start_menu_supported=windows,
+                    meetdesk_touch_supported=mode == "control",
                     resolutions=m.SupportedResolutions(
                         resolutions=[m.Resolution(width=16*n, height=12*n) for n in range(20, 7, -1)]
                     ) if windows else None,
@@ -235,6 +236,7 @@ def relay(read, send):
     rejected_upload = False
     pasted = []
     mouse_masks = []
+    touches = []
     keyboard = None
     clipboard_pause = None
     display_phase = "panel"
@@ -308,6 +310,11 @@ def relay(read, send):
                 print("LAUNCH", request, flush=True)
                 result = {"launched": True}
             put(m.Message(misc=m.Misc(meetdesk_start_menu_reply=json.dumps(result))))
+        if msg.HasField("pointer_device_event"):
+            contact = msg.pointer_device_event.meetdesk_touch
+            touches.append((contact.phase, contact.x, contact.y))
+            if contact.phase == m.MeetDeskTouch.UP:
+                put(m.Message(cursor_position=m.CursorPosition(x=contact.x, y=contact.y)))
         if msg.HasField("mouse_event"):
             event = msg.mouse_event
             mouse_masks.append(event.mask)
@@ -317,8 +324,10 @@ def relay(read, send):
         if msg.HasField("key_event"):
             event = msg.key_event
             if event.seq == "check gestures":
-                # Direct drag, out-and-back trackpad drag, then one right click.
-                assert mouse_masks == [0, 9, 0, 10, 0, 9, 0, 0, 10, 0, 17, 18], mouse_masks
+                t = m.MeetDeskTouch
+                assert touches == [(t.DOWN, 48, 48), (t.MOVE, 79, 48), (t.UP, 79, 48)], touches
+                # Only the out-and-back trackpad drag and right click use mouse events.
+                assert mouse_masks == [0, 9, 0, 0, 10, 0, 17, 18], mouse_masks
                 keyboard = []
                 put(m.Message(cursor_position=m.CursorPosition(x=32, y=48)))
                 continue

@@ -2866,7 +2866,7 @@ public final class MainActivity extends Activity {
     private void togglePointerMode(DesktopPointer pointer) {
         pointer.trackpad(!pointer.trackpad);
         prefs.edit().putBoolean("trackpad", pointer.trackpad).apply();
-        String hint = pointer.trackpad ? "单指移动指针，双指滚动" : "轻点操作，按住拖动，双指缩放";
+        String hint = pointer.trackpad ? "单指移动指针，双指滚动" : pointer.windowGestureHint();
         Toast.makeText(this, hint, Toast.LENGTH_SHORT).show();
     }
 

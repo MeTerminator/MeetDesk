@@ -252,6 +252,17 @@ final class DesktopSession implements AutoCloseable {
         return streaming && current != null && current.supportsTouch() ? current : null;
     }
 
+    boolean supportsScreenTouch() {
+        return touchStream() != null || peerInfo.getMeetdeskTouchSupported();
+    }
+
+    void desktopTouch(MeetDeskTouch.Phase phase, float u, float v) {
+        MeetDeskTouch.Builder touch = MeetDeskTouch.newBuilder().setPhase(phase)
+                .setX(x + Math.round(u * (width - 1))).setY(y + Math.round(v * (height - 1)));
+        send(Message.newBuilder().setPointerDeviceEvent(
+                PointerDeviceEvent.newBuilder().setMeetdeskTouch(touch)).build());
+    }
+
     String touchRequirement() {
         if (!streaming) return streamRequirement();
         return touchStream() != null ? "" : "被控端未提供原生触控";
@@ -2410,6 +2421,10 @@ final class DesktopSession implements AutoCloseable {
     }
 
     static boolean isInputRelease(Message msg) {
+        if (msg.hasPointerDeviceEvent()) {
+            MeetDeskTouch.Phase phase = msg.getPointerDeviceEvent().getMeetdeskTouch().getPhase();
+            return phase == MeetDeskTouch.Phase.UP || phase == MeetDeskTouch.Phase.CANCEL;
+        }
         if (msg.hasMouseEvent()) return (msg.getMouseEvent().getMask() & 7) == 2;
         return msg.hasKeyEvent() && !msg.getKeyEvent().getPress() && !msg.getKeyEvent().getDown()
                 && !msg.getKeyEvent().hasSeq();
@@ -2425,7 +2440,7 @@ final class DesktopSession implements AutoCloseable {
         boolean shutdown = msg.hasMisc() && msg.getMisc().getMeetdeskShutdown();
         boolean power = shutdown || (msg.hasMisc() && msg.getMisc().getRestartRemoteDevice());
         if (power && !supportsDesktopPower(peerInfo, shutdown)) return;
-        if (!power && !msg.hasKeyEvent() && !msg.hasMouseEvent()) {
+        if (!power && !msg.hasKeyEvent() && !msg.hasMouseEvent() && !msg.hasPointerDeviceEvent()) {
             transmit(msg);
             return;
         }

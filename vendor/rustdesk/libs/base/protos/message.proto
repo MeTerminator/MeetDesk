@@ -148,6 +148,7 @@ message PeerInfo {
   bool meetdesk_shutdown_supported = 50006;
   bool meetdesk_start_menu_supported = 50007;
   bool meetdesk_wake_supported = 50008;
+  bool meetdesk_touch_supported = 50009;
 }
 
 message WindowsSession {  
@@ -198,9 +199,25 @@ message TouchEvent {
   }
 }
 
+// One screen contact per control connection, in signed desktop pixels.
+// Independent of the existing mobile pan/scale gestures.
+message MeetDeskTouch {
+  enum Phase {
+    UNKNOWN = 0;
+    DOWN = 1;
+    UP = 2;
+    MOVE = 3;
+    CANCEL = 4;
+  }
+  Phase phase = 1;
+  sint32 x = 2;
+  sint32 y = 3;
+}
+
 message PointerDeviceEvent {
   oneof union {
     TouchEvent touch_event = 1;
+    MeetDeskTouch meetdesk_touch = 50001;
   }
   repeated ControlKey modifiers = 2;
 }
