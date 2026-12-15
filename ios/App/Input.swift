@@ -132,6 +132,8 @@ struct RemoteInput: UIViewRepresentable {
           self, selector: #selector(displayChanged), name: name, object: nil)
       }
       NotificationCenter.default.addObserver(
+        self, selector: #selector(releaseKeyboard), name: .GCKeyboardDidDisconnect, object: nil)
+      NotificationCenter.default.addObserver(
         self, selector: #selector(releaseAll), name: UIApplication.willResignActiveNotification,
         object: nil)
     }
@@ -597,8 +599,6 @@ struct RemoteInput: UIViewRepresentable {
     }
     @objc func releaseAll() {
       stopCapture()
-      pageKey = DisplayPageKey()
-      toolbarPending = false
       if s?.surface === self { s?.mapping.clearMouse() }
       if let owner = trackpadOwner, owner !== self { owner.cancelTrackpad() }
       cancelTrackpad()
@@ -606,10 +606,15 @@ struct RemoteInput: UIViewRepresentable {
       for event in buttons.releaseAll() { pointer(event, last) }
       if !contacts.isEmpty, s?.streaming == true { mdTouch(7, 0, 0, 0, 0) }
       contacts.removeAll()
+      releaseKeyboard()
+      pointerFlags = []
+    }
+    @objc private func releaseKeyboard() {
+      pageKey = DisplayPageKey()
+      toolbarPending = false
       for key in keyboard.releaseAll() {
         s?.post(.with { $0.keyEvent = key })
       }
-      pointerFlags = []
     }
     override func resignFirstResponder() -> Bool {
       releaseAll()
@@ -721,14 +726,15 @@ struct RemoteInput: UIViewRepresentable {
           continue
         }
         if beginToolbarKey(n, flags: k.modifierFlags) { continue }
-        guard forwardKeys else { continue }
-        if let key = keyboard.down(
-          n, characters: k.charactersIgnoringModifiers,
-          flags: k.modifierFlags.remoteKeys, platform: s?.peer.platform ?? "")
-        {
-          s?.post(.with { $0.keyEvent = key })
-        }
+        forwardKeyDown(n, characters: k.charactersIgnoringModifiers, flags: k.modifierFlags)
       }
+    }
+    func forwardKeyDown(_ usage: Int, characters: String, flags: UIKeyModifierFlags) {
+      guard forwardKeys, let s, s.acceptsInput,
+        let key = keyboard.down(
+          usage, characters: characters, flags: flags.remoteKeys, platform: s.peer.platform)
+      else { return }
+      s.post(.with { $0.keyEvent = key })
     }
     private func hasShortcutModifier(_ key: UIKey) -> Bool {
       !key.modifierFlags.intersection([.command, .control, .alternate, .shift]).isEmpty

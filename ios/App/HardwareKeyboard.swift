@@ -32,11 +32,13 @@ struct HardwareKeyboard {
   private func modifiers(_ flags: [Hbb_ControlKey], usage: Int) -> [Hbb_ControlKey] {
     let active = held.values.map { $0.controlKey }
     var result = [Hbb_ControlKey]()
+    let transition = Self.codes[usage]
     for (left, right) in Self.sides {
-      if active.contains(left) || (flags.contains(left) && !active.contains(right)) {
-        result.append(left)
-      }
-      if active.contains(right) { result.append(right) }
+      // The host synthesizes packet modifiers and releases them after the event.
+      // UIKit's generic flag can still describe the key being released.
+      let inferred = flags.contains(left) && !active.contains(right) && transition != right
+      if transition != left && (active.contains(left) || inferred) { result.append(left) }
+      if transition != right && active.contains(right) { result.append(right) }
     }
     if flags.contains(.capsLock) { result.append(.capsLock) }
     if (84...99).contains(usage) || usage == 103 || usage == 133 { result.append(.numLock) }

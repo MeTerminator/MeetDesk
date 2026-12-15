@@ -216,6 +216,7 @@ def relay(read, send):
     rejected_upload = False
     pasted = []
     mouse_masks = []
+    keyboard = None
     clipboard_pause = None
     listed_name = "test.txt"
     while True:
@@ -260,7 +261,26 @@ def relay(read, send):
             if event.seq == "check gestures":
                 # Direct drag, out-and-back trackpad drag, then one right click.
                 assert mouse_masks == [0, 9, 0, 10, 9, 0, 0, 10, 17, 18], mouse_masks
+                keyboard = []
                 put(m.Message(cursor_position=m.CursorPosition(x=32, y=48)))
+                continue
+            if keyboard is not None:
+                if event.seq != "check keyboard":
+                    keyboard.append(event)
+                    continue
+                # Right Ctrl + left Command + R. On unplug release the letter
+                # first, preserving each other modifier until its own key-up.
+                assert keyboard == [
+                    m.KeyEvent(control_key=m.RControl, down=True),
+                    m.KeyEvent(control_key=m.Meta, down=True, modifiers=[m.RControl]),
+                    m.KeyEvent(chr=ord("r"), down=True, modifiers=[m.RControl, m.Meta]),
+                    m.KeyEvent(chr=ord("r"), modifiers=[m.RControl, m.Meta]),
+                    m.KeyEvent(control_key=m.Meta, modifiers=[m.RControl]),
+                    m.KeyEvent(control_key=m.RControl),
+                ], keyboard
+                keyboard = None
+                print("KEYBOARD verified six transitions", flush=True)
+                put(m.Message(cursor_position=m.CursorPosition(x=48, y=48)))
                 continue
             if event.seq and event.seq != "MeetDesk":
                 assert event.seq == "远程输入测试\nMeetDesk"

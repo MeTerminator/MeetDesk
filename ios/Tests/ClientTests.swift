@@ -3892,20 +3892,69 @@ extension ClientTests {
 }
 
 extension ClientTests {
+  func testModifierPacketsNeverSynthesizeTheirOwnKey() throws {
+    let sides: [(Int, Hbb_ControlKey, Hbb_ControlKey)] = [
+      (224, .control, .rcontrol), (225, .shift, .rshift), (226, .alt, .ralt), (227, .meta, .rwin),
+    ]
+    for (usage, left, right) in sides {
+      for (code, key) in [(usage, left), (usage + 4, right)] {
+        var keyboard = HardwareKeyboard()
+        func down(_ code: Int) -> Hbb_KeyEvent? {
+          keyboard.down(code, characters: "", flags: [left], platform: "Windows")
+        }
+        let modifier = try XCTUnwrap(down(code))
+        XCTAssertEqual(modifier.controlKey, key)
+        XCTAssertTrue(modifier.down)
+        XCTAssertTrue(modifier.modifiers.isEmpty)
+        XCTAssertEqual(down(code)?.modifiers, [])
+        let letter = keyboard.down(21, characters: "r", flags: [left], platform: "Windows")
+        XCTAssertEqual(letter?.modifiers, [key])
+        XCTAssertEqual(keyboard.up(21, flags: [left])?.modifiers, [key])
+        XCTAssertEqual(keyboard.up(code, flags: [left])?.modifiers, [])
+        XCTAssertTrue(keyboard.releaseAll().isEmpty)
+      }
+    }
+  }
+
+  @MainActor func testKeyboardDisconnectReleasesKeysWithoutEndingMouseDrag() throws {
+    let s = try padSession()
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    s.ready = true
+    defer { s.finish(); gate.cancel() }
+    let f = RemoteInput.Surface()
+    f.s = s
+    s.surface = f
+    f.forwardKeys = true
+    f.updateButtons("mouse", mask: 1)
+    f.forwardKeyDown(227, characters: "", flags: .command)
+    f.forwardKeyDown(21, characters: "r", flags: .command)
+    XCTAssertTrue(f.beginToolbarKey(63, flags: [.control, .shift]))
+    let before = s.writer
+    NotificationCenter.default.post(name: .GCKeyboardDidDisconnect, object: nil)
+    XCTAssertNotEqual(before, s.writer)
+    XCTAssertFalse(f.endToolbarKey(63))
+    let released = s.writer
+    NotificationCenter.default.post(name: .GCKeyboardDidDisconnect, object: nil)
+    XCTAssertEqual(released, s.writer)
+    f.updateButtons("mouse", mask: 0)
+    XCTAssertNotEqual(released, s.writer)
+  }
+
   func testPhysicalModifiersTrackCurrentSidesAndPointerState() {
     var keyboard = HardwareKeyboard()
     func press(_ usage: Int, _ text: String = "", _ flags: [Hbb_ControlKey] = []) -> Hbb_KeyEvent? {
       keyboard.down(usage, characters: text, flags: flags, platform: "Windows")
     }
-    XCTAssertEqual(press(228, "", [.control])?.modifiers, [.rcontrol])
-    XCTAssertEqual(press(225)?.modifiers, [.rcontrol, .shift])
+    XCTAssertEqual(press(228, "", [.control])?.modifiers, [])
+    XCTAssertEqual(press(225)?.modifiers, [.rcontrol])
     XCTAssertEqual(keyboard.mouseModifiers([.control, .meta, .meta]), [.control, .shift, .meta])
     XCTAssertEqual(press(4, "a")?.modifiers, [.rcontrol, .shift])
     XCTAssertEqual(keyboard.up(225, flags: [])?.modifiers, [.rcontrol])
     let repeated = press(4, "A")
     XCTAssertEqual(repeated?.chr, 97)
     XCTAssertEqual(repeated?.modifiers, [.rcontrol])
-    XCTAssertEqual(press(224)?.modifiers, [.control, .rcontrol])
+    XCTAssertEqual(press(224)?.modifiers, [.rcontrol])
     XCTAssertEqual(keyboard.up(228, flags: [.control])?.modifiers, [.control])
     XCTAssertEqual(keyboard.up(224, flags: [])?.modifiers, [])
     XCTAssertEqual(keyboard.up(4, flags: [])?.modifiers, [])

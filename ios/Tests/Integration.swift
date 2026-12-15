@@ -1,3 +1,4 @@
+import GameController
 import Network
 import SwiftUI
 import WebKit
@@ -131,6 +132,14 @@ final class Integration: XCTestCase {
           surface.finishStroke(p, timestamp: 2.55)
           s.post(.with { $0.keyEvent.seq = "check gestures"; $0.keyEvent.press = true })
           try await wait { s.cursor?.x == 32.0 / 127.0 }
+          surface.forwardKeys = true
+          surface.forwardKeyDown(228, characters: "", flags: .control)
+          surface.forwardKeyDown(227, characters: "", flags: [.control, .command])
+          surface.forwardKeyDown(21, characters: "r", flags: [.control, .command])
+          NotificationCenter.default.post(name: .GCKeyboardDidDisconnect, object: nil)
+          NotificationCenter.default.post(name: .GCKeyboardDidDisconnect, object: nil)
+          s.post(.with { $0.keyEvent.seq = "check keyboard"; $0.keyEvent.press = true })
+          try await wait { s.cursor?.x == 48.0 / 127.0 }
         } else {
           XCTAssertNil(s.writer)
         }
