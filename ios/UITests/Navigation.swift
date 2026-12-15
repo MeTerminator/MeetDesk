@@ -752,6 +752,10 @@ final class Navigation: XCTestCase {
       XCTAssertTrue(app.buttons["编辑快捷栏"].waitForExistence(timeout: 5))
       tap("显示")
       tap("网络状态")
+      let timing = app.staticTexts.matching(
+        NSPredicate(format: "label CONTAINS %@", "会话首帧提交 · RustDesk ")).firstMatch
+      XCTAssertTrue(timing.waitForExistence(timeout: 5))
+      XCTAssertTrue(timing.label.contains(" ms"))
       snap("network-status")
       tap("返回")
       tap("画质与帧率")
