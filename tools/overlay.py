@@ -64,6 +64,42 @@ replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-typ
 write("src/meetdesk_qt_session.rs", (root / "native/qt_session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_start_menu.ps1", (root / "native/windows/start_menu.ps1").read_text(encoding="utf-8"))
 write("src/grant_refresh.rs", (root / "native/grant_refresh.rs").read_text(encoding="utf-8"))
+write("src/helper_health.rs", (root / "native/windows/helper_health.rs").read_text(encoding="utf-8"))
+# Display enumeration can briefly fail while the desktop changes. Keep the
+# authenticated helper alive for up to two seconds and never choose a substitute.
+replace(
+    "src/server/portable_service.rs",
+    "    fn run_capture(shmem: Arc<SharedMemory>) {",
+    """    fn run_capture(shmem: Arc<SharedMemory>) {
+        let mut display_retries = 0;""",
+)
+replace(
+    "src/server/portable_service.rs",
+    """                    let Ok(mut displays) = display_service::try_get_displays() else {
+                        log::error!("Failed to get displays");
+                        *EXIT.lock().unwrap() = true;
+                        return;
+                    };
+                    if displays.len() <= current_display {
+                        log::error!("Invalid display index:{}", current_display);
+                        *EXIT.lock().unwrap() = true;
+                        return;
+                    }
+                    let display = displays.remove(current_display);""",
+    """                    let display = display_service::try_get_displays().ok()
+                        .and_then(|mut displays| (current_display < displays.len()).then(|| displays.remove(current_display)));
+                    let Some(display) = display else {
+                        if display_retries < 10 {
+                            display_retries += 1;
+                            std::thread::sleep(Duration::from_millis(200));
+                            continue;
+                        }
+                        log::error!("MeetDesk display unavailable after retries: {}", current_display);
+                        *EXIT.lock().unwrap() = true;
+                        return;
+                    };
+                    display_retries = 0;""",
+)
 write("src/vb_cable.rs", (root / "native/vb_cable.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_file_location_icons.rs", (root / "native/file_location_icons.rs").read_text(encoding="utf-8"))
@@ -427,7 +463,7 @@ replace(
         #[cfg(windows)]
         let mut meetdesk_secure_desktop = false;
         #[cfg(windows)]
-        let mut secure_since = None;
+        let mut secure_capture = crate::meetdesk_session::helper_health::SecureCapture::default();
         let (tx_input, _rx_input) = std_mpsc::channel();""",
 )
 replace(
@@ -440,13 +476,11 @@ replace(
                     // A LocalSystem DXGI capturer can follow desktop switches itself.
                     if conn.meetdesk_stream_supported && !sunshine_runs_as_system {
                         let desktop_changed = crate::platform::windows::desktop_changed() || crate::platform::windows::is_logon_screen();
-                        if !desktop_changed { secure_since = None; }
-                        let secure = desktop_changed && {
-                            let since = secure_since.get_or_insert_with(std::time::Instant::now);
-                            !crate::portable_service::client::running()
-                                || (!stream_host.as_ref().is_some_and(|host| host.helper_delivered())
-                                    && since.elapsed() >= std::time::Duration::from_secs(8))
-                        };
+                        let secure = secure_capture.fallback(
+                            std::time::Instant::now(), desktop_changed,
+                            crate::portable_service::client::running(),
+                            stream_host.as_ref().map(|host| host.helper_delivered()),
+                        );
                         if secure != meetdesk_secure_desktop {
                             meetdesk_secure_desktop = secure;
                             if secure {

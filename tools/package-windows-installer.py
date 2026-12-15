@@ -16,6 +16,32 @@ import pefile
 # Stable across upgrades of the x64 client.
 UPGRADE_CODE = uuid.UUID("331bee89-85c7-4bd9-9ab3-e76ef3c81bfc")
 
+# The portable ZIP may contain binaries from independent incremental builds.
+# Check both ends of the capture protocol before creating a per-machine MSI.
+CAPTURE_PROTOCOL = (b"MEETDESK_CAPTURE_PIPE", b"MEETDESK_CAPTURE_HOST_PID")
+INSTALL_INTERFACES = {
+    "meetdesk.exe": (b"--installed-logon",),
+    "meetdesk-devices.exe": ("--installed-logon".encode("utf-16le"), "--show-after-install".encode("utf-16le")),
+    "meetdesk-rustdesk.exe": (*CAPTURE_PROTOCOL, b"--run-as-system", b"MeetDesk desktop helper health",
+                             b"MeetDesk display unavailable after retries"),
+    "streaming/sunshine/meetdesk-sunshine.exe": CAPTURE_PROTOCOL,
+    "meetdesk-maintenance.dll": (b"StartVerifiedInstalledService", b"Installed binary mismatch",
+                                 "--show-after-install".encode("utf-16le")),
+}
+
+# Must match verifyInstalledFiles in InstallerActions.cpp. Never pass paths from
+# public MSI properties to the elevated custom action.
+VERIFIED_FILES = ("meetdesk.exe", "meetdesk-core.exe", "meetdesk-devices.exe",
+                  "meetdesk-rustdesk.exe", "streaming/sunshine/meetdesk-sunshine.exe",
+                  "streaming/moonlight/meetdesk-moonlight.exe")
+
+
+def check_interfaces(key, source):
+    if key in INSTALL_INTERFACES:
+        data = source.read_bytes()
+        if not all(marker in data for marker in INSTALL_INTERFACES[key]):
+            raise ValueError(f"Incompatible installed client component: {key}. Rebuild before packaging.")
+
 
 def guid(name):
     return str(uuid.uuid5(UPGRADE_CODE, name)).upper()
@@ -52,13 +78,16 @@ def build(archive, version, output):
                                     ("StopClients", "deferred", "no"),
                                     ("MigrateStartup", "commit", "yes"),
                                     ("RemoveLogonTask", "commit", "no"),
-                                    ("StartInstalledService", "commit", "no"),
+                                    ("StartVerifiedInstalledService", "commit", "no"),
                                     ("RemoveUserData", "commit", "yes")):
         xml.SubElement(product, "CustomAction", Id=name, BinaryKey="Maintenance",
                        DllEntry=name, Execute=mode, Impersonate=impersonate, Return="check")
     schedule("ChooseUserData", uninstall + " AND UILevel >= 3", Before="InstallInitialize")
     schedule("StopClients", 'Installed OR WIX_UPGRADE_DETECTED', After="StopServices")
     installing = 'NOT (REMOVE~="ALL")'
+    # Major upgrades have a new product code. Repairs keep normal logon behavior.
+    xml.SubElement(product, "CustomAction", Id="SetLaunchUser", Property="MeetDeskLaunchUser", Value="[UserSID]")
+    schedule("SetLaunchUser", "NOT Installed AND " + installing, Sequence="6499")
     for name, condition, sequence in (("MigrateStartup", installing, 6500),
                                       ("RemoveLogonTask", installing, 6502),
                                       ("RemoveUserData", uninstall + ' AND PurgeMeetDeskData="1"', 6504)):
@@ -68,7 +97,7 @@ def build(archive, version, output):
         schedule(name, condition, Sequence=str(sequence + 1))
     # Starting the service also opens the dashboard in active sessions. Do it
     # last, after file installation and all fallible migration commit actions.
-    schedule("StartInstalledService", installing, Sequence="6506")
+    schedule("StartVerifiedInstalledService", installing, Sequence="6507")
     root = xml.SubElement(product, "Directory", Id="TARGETDIR", Name="SourceDir")
     programs = xml.SubElement(root, "Directory", Id="ProgramFiles64Folder")
     menu = xml.SubElement(root, "Directory", Id="ProgramMenuFolder")
@@ -87,6 +116,7 @@ def build(archive, version, output):
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         staging = Path(temp)
         names = set()
+        digests = {}
         with ZipFile(archive) as package:
             for item in package.infolist():
                 path = PurePosixPath(item.filename)
@@ -107,6 +137,9 @@ def build(archive, version, output):
                 source = identifier("F", relative)
                 with package.open(item) as src, (staging / source).open("xb") as dst:
                     shutil.copyfileobj(src, dst)
+                check_interfaces(key, staging / source)
+                if key in VERIFIED_FILES:
+                    digests[key] = hashlib.sha256((staging / source).read_bytes()).hexdigest()
                 if key == "meetdesk-maintenance.dll":
                     xml.SubElement(product, "Binary", Id="Maintenance", SourceFile=source)
                     continue
@@ -134,10 +167,13 @@ def build(archive, version, output):
                                    Remove="uninstall", Wait="yes")
                 xml.SubElement(feature, "ComponentRef", Id=component_id)
 
-        required = {"meetdesk.exe", "meetdesk-devices.exe", "meetdesk-maintenance.dll", "meetdesk-core.exe", "meetdesk-rustdesk.exe",
-                    "streaming/moonlight/meetdesk-moonlight.exe", "streaming/sunshine/meetdesk-sunshine.exe"}
+        required = {*VERIFIED_FILES, "meetdesk-maintenance.dll"}
         if required - names:
             raise ValueError("Incomplete client: " + ", ".join(sorted(required - names)))
+        xml.SubElement(product, "CustomAction", Id="SetInstalledDigests",
+                       Property="StartVerifiedInstalledService",
+                       Value="".join(digests[key] for key in VERIFIED_FILES) + "|[MeetDeskLaunchUser]")
+        schedule("SetInstalledDigests", installing, Sequence="6506")
         xml.ElementTree(wix).write(staging / "client.wxs", encoding="utf-8", xml_declaration=True)
         subprocess.run(["wixl", "-a", "x64", "-o", "client.msi", "client.wxs"], cwd=staging, check=True)
         (staging / "client.msi").replace(output)

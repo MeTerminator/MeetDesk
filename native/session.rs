@@ -20,6 +20,27 @@ use crate::meetdesk_protocol::{
 static DESKTOP_HELPER: OnceLock<()> = OnceLock::new();
 
 #[cfg(windows)]
+#[path = "helper_health.rs"]
+pub(crate) mod helper_health;
+
+#[cfg(windows)]
+fn supervise_desktop_helper(profile: String) {
+    use crate::portable_service::client;
+    client::set_quick_support(true);
+    let mut health = helper_health::HelperHealth::default();
+    loop {
+        let ready = client::running();
+        let video = !ready && find_grant(|grant| grant.mode.supports_desktop_video()).is_some();
+        if health.should_start(Instant::now(), ready, video) {
+            if let Err(error) = client::start_portable_service(client::StartPara::MeetDesk(profile.clone())) {
+                hbb_common::log::warn!("MeetDesk desktop helper startup failed: {error}");
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[cfg(windows)]
 pub(crate) fn desktop_helper() -> bool {
     DESKTOP_HELPER.get().is_some()
 }
@@ -360,13 +381,10 @@ pub fn run() -> ResultType<()> {
             std::env::set_var("MEETDESK_CM_ID", &settings.profile.id);
             #[cfg(windows)]
             if crate::platform::is_elevated(None).unwrap_or(false) && !crate::platform::is_root() {
-                use crate::portable_service::client;
-                client::set_quick_support(true);
-                if let Err(error) = client::start_portable_service(client::StartPara::MeetDesk(
-                    settings.profile.id.clone(),
-                )) {
-                    hbb_common::log::warn!("Could not start Windows desktop helper: {error}");
-                }
+                let profile = settings.profile.id.clone();
+                std::thread::Builder::new()
+                    .name("MeetDesk desktop helper health".into())
+                    .spawn(move || supervise_desktop_helper(profile))?;
             }
             // Retain RustDesk's local connection manager and file-system IPC.
             std::thread::spawn(|| crate::ipc::start(""));

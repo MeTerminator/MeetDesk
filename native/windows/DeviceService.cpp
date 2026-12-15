@@ -1,6 +1,7 @@
 #define UNICODE
 #define _UNICODE
 #include <windows.h>
+#include <sddl.h>
 #include <setupapi.h>
 #include <filesystem>
 #include <string>
@@ -92,7 +93,20 @@ DWORD dashboardEnvironment(HANDLE user, std::wstring& environment) {
     return ERROR_SUCCESS;
 }
 
-DWORD launchDashboard(const std::filesystem::path& root, DWORD session) {
+bool sameUser(HANDLE token, const std::wstring& sid) {
+    if (sid.empty()) return false;
+    alignas(TOKEN_USER) BYTE buffer[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
+    DWORD size = 0;
+    if (!GetTokenInformation(token, TokenUser, buffer, sizeof(buffer), &size)) return false;
+    PWSTR actual = nullptr;
+    if (!ConvertSidToStringSidW(reinterpret_cast<TOKEN_USER*>(buffer)->User.Sid, &actual))
+        return false;
+    const bool matches = sid == actual;
+    LocalFree(actual);
+    return matches;
+}
+
+DWORD launchDashboard(const std::filesystem::path& root, DWORD session, const std::wstring& installerSid) {
     HANDLE user = nullptr;
     if (!WTSQueryUserToken(session, &user)) return GetLastError();
     TOKEN_ELEVATION_TYPE elevation{};
@@ -115,7 +129,8 @@ DWORD launchDashboard(const std::filesystem::path& root, DWORD session) {
     if (!error) error = dashboardEnvironment(user, environment);
     if (!error) {
         const auto exe = root / L"MeetDesk.exe";
-        auto command = L"\"" + exe.wstring() + L"\" --installed-logon";
+        auto command = L"\"" + exe.wstring() + L"\"";
+        if (!sameUser(user, installerSid)) command += L" --installed-logon";
         wchar_t desktop[] = L"winsta0\\default";
         STARTUPINFOW startup{sizeof(startup)};
         startup.lpDesktop = desktop;
@@ -130,12 +145,23 @@ DWORD launchDashboard(const std::filesystem::path& root, DWORD session) {
     return error;
 }
 
-void logonWorker(std::filesystem::path root) {
+void launchWithRetry(const std::filesystem::path& root, DWORD session, const std::wstring& installerSid) {
+    if (!session || WaitForSingleObject(stopEvent, 0) != WAIT_TIMEOUT) return;
+    auto error = launchDashboard(root, session, installerSid);
+    for (int retry = 0; retry < 10 &&
+         (error == ERROR_NO_TOKEN || error == ERROR_PIPE_NOT_CONNECTED); ++retry) {
+        if (WaitForSingleObject(stopEvent, 500) != WAIT_TIMEOUT) return;
+        error = launchDashboard(root, session, installerSid);
+    }
+    if (error && error != ERROR_NO_TOKEN) logError(L"Launch installed client", error);
+}
+
+void logonWorker(std::filesystem::path root, std::wstring installerSid) {
     WTS_SESSION_INFOW* sessions = nullptr;
     DWORD count = 0;
     if (WTSEnumerateSessionsW(WTS_CURRENT_SERVER_HANDLE, 0, 1, &sessions, &count)) {
         for (DWORD i = 0; i < count; ++i)
-            if (sessions[i].State == WTSActive) queueLogon(sessions[i].SessionId);
+            if (sessions[i].State == WTSActive) launchWithRetry(root, sessions[i].SessionId, installerSid);
         WTSFreeMemory(sessions);
     }
     HANDLE events[] = {stopEvent, logonEvent};
@@ -145,19 +171,11 @@ void logonWorker(std::filesystem::path root) {
             std::lock_guard<std::mutex> lock(logonMutex);
             sessionsToStart.swap(pendingLogons);
         }
-        for (auto session : sessionsToStart) {
-            auto error = launchDashboard(root, session);
-            for (int retry = 0; retry < 10 &&
-                 (error == ERROR_NO_TOKEN || error == ERROR_PIPE_NOT_CONNECTED); ++retry) {
-                if (WaitForSingleObject(stopEvent, 500) != WAIT_TIMEOUT) return;
-                error = launchDashboard(root, session);
-            }
-            if (error && error != ERROR_NO_TOKEN) logError(L"Launch installed client", error);
-        }
+        for (auto session : sessionsToStart) launchWithRetry(root, session, {});
     }
 }
 
-DWORD serve() {
+DWORD serve(const std::wstring& installerSid) {
     PWSTR programs = nullptr;
     if (FAILED(SHGetKnownFolderPath(FOLDERID_ProgramFilesX64, 0, nullptr, &programs)))
         return ERROR_PATH_NOT_FOUND;
@@ -165,7 +183,7 @@ DWORD serve() {
     CoTaskMemFree(programs);
 
     report(SERVICE_RUNNING);
-    std::thread dashboards(logonWorker, root);
+    std::thread dashboards(logonWorker, root, installerSid);
     SetupSetNonInteractiveMode(TRUE);
     const auto display = root / L"display-driver";
     auto inf = display / L"MeetDeskDisplay.inf";
@@ -191,13 +209,16 @@ DWORD serve() {
     return error;
 }
 
-void WINAPI serviceMain(DWORD, wchar_t**) {
+void WINAPI serviceMain(DWORD argc, wchar_t** argv) {
     statusHandle = RegisterServiceCtrlHandlerExW(serviceName, control, nullptr);
     if (!statusHandle) return;
     stopEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
     if (!stopEvent) { report(SERVICE_STOPPED, GetLastError()); return; }
+    // SCM start arguments are transient. Never persist the installer's launch preference.
+    const std::wstring installerSid = argc == 3 && wcscmp(argv[1], L"--show-after-install") == 0
+        ? argv[2] : L"";
     logonEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    DWORD error = logonEvent ? serve() : GetLastError();
+    DWORD error = logonEvent ? serve(installerSid) : GetLastError();
     if (error) logError(L"Device service", error);
     report(SERVICE_STOPPED, error);
     if (logonEvent) CloseHandle(logonEvent);
