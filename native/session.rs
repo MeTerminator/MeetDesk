@@ -25,6 +25,9 @@ pub(crate) fn desktop_helper() -> bool {
 }
 
 static ROLE: OnceLock<()> = OnceLock::new();
+#[path = "grant_refresh.rs"]
+mod grant_refresh;
+static GRANT_REFRESH: grant_refresh::GrantRefresh = grant_refresh::GrantRefresh::new();
 static GRANTS: RwLock<Option<(Instant, Vec<Grant>)>> = RwLock::new(None);
 static VIEWER_NAME: OnceLock<String> = OnceLock::new();
 static VIEWER: OnceLock<Result<NativeViewer, String>> = OnceLock::new();
@@ -133,18 +136,26 @@ pub(crate) async fn wait_for_viewer() -> ResultType<Option<&'static NativeViewer
     }
 }
 
-pub(crate) fn authorize(
+pub(crate) async fn authorize(
     controller: &str,
     mode: Mode,
+    response_len: usize,
     password_matches: impl Fn(&str) -> bool,
 ) -> Option<Grant> {
-    find_grant(|grant| {
-        let scope_matches = mode == grant.mode
-            || (grant.mode == Mode::Control
-                && matches!(mode, Mode::Files | Mode::Tunnel | Mode::Terminal))
-            || (grant.mode == Mode::View && mode == Mode::Control);
-        scope_matches && controller == grant.controller && password_matches(&grant.secret)
-    })
+    if response_len != 32 || !valid_id(controller) {
+        return None;
+    }
+    GRANT_REFRESH
+        .resolve(|| {
+            find_grant(|grant| {
+                let scope_matches = mode == grant.mode
+                    || (grant.mode == Mode::Control
+                        && matches!(mode, Mode::Files | Mode::Tunnel | Mode::Terminal))
+                    || (grant.mode == Mode::View && mode == Mode::Control);
+                scope_matches && controller == grant.controller && password_matches(&grant.secret)
+            })
+        })
+        .await
 }
 
 fn find_grant(predicate: impl Fn(&Grant) -> bool) -> Option<Grant> {
@@ -670,8 +681,9 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
     let client = account_client(&settings.profile, &settings.server)?;
     let mut paths = crate::meetdesk_paths::HostPaths::default();
     let mut timer = tokio::time::interval(Duration::from_secs(1));
+    let mut earliest = tokio::time::Instant::now();
     loop {
-        timer.tick().await;
+        GRANT_REFRESH.next_pulse(&mut timer, &mut earliest).await;
         let result = client
             .post(format!("{}/v1/pulse", settings.server))
             .bearer_auth(&settings.token)
@@ -703,6 +715,7 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
                 (Instant::now(), grants)
             });
         }
+        GRANT_REFRESH.published();
         let network = &settings.profile.network;
         paths.update(available.as_ref().filter(|_| !network.force_relay), network.enable_ipv6);
         paths.update_ice(&client, &settings, available.as_ref());

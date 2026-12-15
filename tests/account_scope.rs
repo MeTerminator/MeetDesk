@@ -4,6 +4,13 @@ use std::sync::Arc;
 use meetdesk::{broker::Broker, protocol::*};
 use reqwest::{Client, StatusCode};
 use serde_json::json;
+use tokio::{
+    self,
+    time::{self, Duration, Instant},
+};
+
+#[path = "../native/grant_refresh.rs"]
+mod grant_refresh;
 
 #[test]
 fn ipv6_is_enabled_by_default_and_respects_both_config_spellings() -> anyhow::Result<()> {
@@ -249,7 +256,32 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
     };
     assert!(get_grants(&foreign.token).await?.grants.is_empty());
     assert!(get_grants(&a.token).await?.grants.is_empty());
-    let for_target = get_grants(&b.token).await?;
+    // A new viewer is waiting just after a periodic pulse. The existing worker
+    // must fetch a fresh grant before its next tick and wake all pending logins.
+    let refresh = grant_refresh::GrantRefresh::new();
+    let cache = std::cell::RefCell::new(Vec::<Grant>::new());
+    let lookup = || cache.borrow().iter().find(|g| g.id == grant.id).cloned();
+    let mut timer = time::interval(Duration::from_secs(1));
+    timer.tick().await;
+    let mut earliest = Instant::now();
+    let started = Instant::now();
+    let worker = async {
+        refresh.next_pulse(&mut timer, &mut earliest).await;
+        let reply = get_grants(&b.token).await?;
+        cache.replace(reply.grants.clone());
+        refresh.published();
+        Ok::<_, reqwest::Error>(reply)
+    };
+    let (first, second, reply) =
+        tokio::join!(refresh.resolve(lookup), refresh.resolve(lookup), worker);
+    let for_target = reply?;
+    assert_eq!(first.unwrap().id, grant.id);
+    assert_eq!(second.unwrap().id, grant.id);
+    eprintln!("Two local waiters resumed in {:?}", started.elapsed());
+    assert!(
+        earliest > started,
+        "expected an early pulse, not the periodic tick"
+    );
     assert_eq!(for_target.grants[0].secret, grant.secret);
     assert!(for_target.grants[0].mode == Mode::View);
     assert_eq!(for_target.grants[0].controller, peer_id(&a.device_id));

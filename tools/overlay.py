@@ -63,6 +63,7 @@ replace(
 replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-type = ["rlib"]')
 write("src/meetdesk_qt_session.rs", (root / "native/qt_session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_start_menu.ps1", (root / "native/windows/start_menu.ps1").read_text(encoding="utf-8"))
+write("src/grant_refresh.rs", (root / "native/grant_refresh.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_session.rs", (root / "native/session.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_file_location_icons.rs", (root / "native/file_location_icons.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_file_locations.rs", (root / "native/file_locations.rs").read_text(encoding="utf-8"))
@@ -230,16 +231,9 @@ replace(
                         return false;
                     }
                 };
-                let mut grant = crate::meetdesk_session::authorize(&lr.my_id, mode, |secret| self.validate_password_plain(secret));
-                if !lr.password.is_empty() {
-                    for _ in 0..12 {
-                        if grant.is_some() {
-                            break;
-                        }
-                        tokio::time::sleep(Duration::from_millis(100)).await;
-                        grant = crate::meetdesk_session::authorize(&lr.my_id, mode, |secret| self.validate_password_plain(secret));
-                    }
-                }
+                let grant = crate::meetdesk_session::authorize(&lr.my_id, mode, lr.password.len(), |secret| {
+                    self.validate_password_plain(secret)
+                }).await;
                 let Some(grant) = grant else {
                     log::trace!("MeetDesk rejected a peer without a matching session grant");
                     self.send_login_error("MeetDesk account authorization is required").await;
