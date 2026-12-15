@@ -606,7 +606,6 @@ import os
         gate.cancel()
         try await receive(.with { $0.mouseEvent.mask = 10 })
         try await receive(.with { $0.misc.refreshVideo = true })
-        try await receive(.with { $0.misc.option = s.options() })
         try await receive(.with { $0.keyEvent.seq = "new"; $0.keyEvent.press = true })
       }
     }
@@ -639,6 +638,64 @@ import os
       try await receive(.with { $0.mouseEvent.mask = 10; $0.mouseEvent.modifiers = [.control] })
       try await receive(.with { $0.keyEvent.controlKey = .control })
       try await receive(refresh)
+    }
+  }
+
+  func testLoginAndRepeatedDisplayUpdatesSendOnlyChanges() async throws {
+    for refresh: UInt32 in [60, 120] {
+      let s = try makeSession(TestBoard(), mode: .view)
+      s.ready = false
+      s.preset = Preset.get(0)
+      let panel = Hbb_DisplayInfo.with {
+        $0.width = 1920
+        $0.height = 1080
+        $0.meetdeskRefreshRate = refresh
+      }
+      try await withLoopback(s) { _, receive in
+        try await s.handle(.with {
+          $0.loginResponse.peerInfo.platform = "Windows"
+          $0.loginResponse.peerInfo.displays = [panel]
+        })
+        if refresh != 60 {
+          XCTAssertEqual(s.videoOptions().customFps, 120)
+          try await receive(.with { $0.misc.option = s.videoOptions() })
+        }
+        let repeated = Hbb_Message.with {
+          $0.misc.switchDisplay.width = panel.width
+          $0.misc.switchDisplay.height = panel.height
+          $0.misc.switchDisplay.cursorEmbedded = true
+        }
+        try await s.handle(repeated)
+        try await s.handle(repeated)
+        XCTAssertTrue(s.screen.cursorEmbedded)
+        s.muted = true
+        try await receive(.with { $0.misc.option.disableAudio = .yes })
+      }
+    }
+  }
+
+  func testQueuedRateChangesSurviveKernelSwitchWithoutReplayingOldRates() async throws {
+    for mode in [Mode.control, .view] {
+      let s = try makeSession(TestBoard(), mode: mode)
+      s.screen.width = 1920
+      s.screen.height = 1080
+      s.streaming = true
+      s.peer.meetdeskLiveDisplay = true
+      s.round = 7
+      try await withLoopback(s) { _, receive in
+        let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+        defer { gate.cancel() }
+        s.writer = gate
+        s.setVideoRate(2000)
+        s.muted = true
+        s.setVideoRate(4000)
+        s.setVideoRate(8000)
+        s.selectKernel(false)
+        gate.cancel()
+        try await receive(.with { $0.misc.option.disableAudio = .yes })
+        try await receive(.with { $0.misc.option = s.videoOptions() })
+        try await receive(.with { $0.misc.meetdeskEmbeddedActive = 0 })
+      }
     }
   }
 
@@ -678,7 +735,6 @@ import os
       s.coverVideo(true)
       XCTAssertTrue(s.mapping.pressed.isEmpty)
       XCTAssertFalse(s.acceptsInput)
-      let reduced = s.videoOptions()
       s.setForeground(false)
       board.string = "terminal"
       s.pasteChanged()
@@ -693,7 +749,6 @@ import os
       s.pasteChanged()
       s.sendText("after")
       gate.cancel()
-      try await receive(.with { $0.misc.option = reduced })
       try await receive(.with { $0.misc.option = normal })
       try await receive(.with { $0.keyEvent.seq = "after"; $0.keyEvent.press = true })
     }
@@ -941,6 +996,7 @@ import os
     let target = Hbb_Resolution.with { $0.width = 1280; $0.height = 720 }
     try await withLoopback(s) { _, receive in
       s.peer.displays = [s.screen, s.screen]
+      s.budget = 4000
       let current = Hbb_Resolution.with { $0.width = 1920; $0.height = 1080 }
       s.peer.resolutions.resolutions = [current]
       XCTAssertTrue(s.changeResolution(current, on: 0))
@@ -958,7 +1014,7 @@ import os
         $0.peerInfo.displays = [.with { $0.width = target.width; $0.height = target.height }]
       })
       try await receive(.with { $0.misc.refreshVideo = true })
-      try await receive(.with { $0.misc.option = s.options() })
+      try await receive(.with { $0.misc.option = s.videoOptions() })
       try await receive(.with {
         $0.misc.meetdeskEmbeddedRequest.id = 4
         $0.misc.meetdeskEmbeddedRequest.batchVideo = true

@@ -491,6 +491,8 @@ private struct DesktopInputWrites {
   }
   var lease: Task<Void, Never>?
   var writer: Task<Void, Never>?
+  @ObservationIgnored private var queuedVideoUpdate: UUID?
+  @ObservationIgnored private var loginOptions: Hbb_OptionMessage?
   @ObservationIgnored var queuedStreamUpdate: UUID?
   private(set) var path: String?
   private var ticket: SessionGrants.Ticket?
@@ -659,6 +661,7 @@ private struct DesktopInputWrites {
       login.version = "1.4.7"
       login.password = password
       login.option = options()
+      if mode.desktop && !commandOnly { loginOptions = login.option }
       switch mode {
       case .files:
         login.fileTransfer = .with {
@@ -711,7 +714,29 @@ private struct DesktopInputWrites {
   func configureVideo() {
     guard mode.desktop, !commandOnly else { return }
     let option = videoOptions()
-    post(.with { $0.misc.option = option })
+    // Each update carries both FPS and quality. A newer pair supersedes one
+    // waiting behind a network write, independently of Sunshine activation.
+    let token = UUID()
+    queuedVideoUpdate = token
+    post(.with { $0.misc.option = option }, videoUpdate: token)
+  }
+
+  private func reconcileLoginOptions(_ sent: Hbb_OptionMessage) {
+    let current = options()
+    guard current != sent else { return }
+    // The target display and its limits are first known after login.
+    var delta = Hbb_OptionMessage()
+    if current.customFps != sent.customFps || current.customImageQuality != sent.customImageQuality
+      || current.imageQuality != sent.imageQuality
+    {
+      delta = videoOptions()
+    }
+    if current.supportedDecoding != sent.supportedDecoding {
+      delta.supportedDecoding = current.supportedDecoding
+    }
+    if current.disableAudio != sent.disableAudio { delta.disableAudio = current.disableAudio }
+    if current.disableClipboard != sent.disableClipboard { delta.disableClipboard = current.disableClipboard }
+    post(.with { $0.misc.option = delta })
   }
 
   func options() -> Hbb_OptionMessage {
@@ -806,7 +831,9 @@ private struct DesktopInputWrites {
     let option = options()
     post(.with { $0.misc.option = option })
   }
-  func post(_ msg: Hbb_Message, voiceRequest: Int64? = nil, relayID: UUID? = nil) {
+  func post(
+    _ msg: Hbb_Message, voiceRequest: Int64? = nil, relayID: UUID? = nil, videoUpdate: UUID? = nil
+  ) {
     guard ready, !closed else { return }
     if let deviceCommand {
       guard case .misc(let misc) = msg.union else { return }
@@ -881,6 +908,10 @@ private struct DesktopInputWrites {
       // A resumed stream can share the old offer ID, but never the same relay.
       if let relayID {
         guard let moon, !moon.stopped, moon.relayID == relayID else { return }
+      }
+      if let videoUpdate {
+        guard queuedVideoUpdate == videoUpdate else { return }
+        queuedVideoUpdate = nil
       }
       if let streamUpdate {
         guard queuedStreamUpdate == streamUpdate else { return }
@@ -992,7 +1023,8 @@ private struct DesktopInputWrites {
         throw Failure(reply.error.isEmpty ? "主机拒绝连接" : reply.error)
       }
       watchdog?.cancel()
-      let loginCodec = desktopCodec
+      let sent = loginOptions ?? options()
+      loginOptions = nil
       peer = info
       hostControls = HostControls(info.platformAdditions)
       index = Int(info.currentDisplay)
@@ -1042,9 +1074,7 @@ private struct DesktopInputWrites {
             }
           }
         }
-        if followDisplay || budget > 0 || fps != preset.id || desktopCodec != loginCodec {
-          configure()
-        }
+        reconcileLoginOptions(sent)
         requestStream()
       case .files: files.start(self)
       case .terminal: terminal.start(self)
@@ -1189,6 +1219,7 @@ private struct DesktopInputWrites {
         case .switchDisplay(let d):
           guard d.display >= 0 else { throw Failure("显示屏编号无效") }
           try validateDesktopSize(d.width, d.height)
+          let previous = videoOptions()
           let switched = index != Int(d.display)
           if switched { leaveDisplay() }
           let changed = switched || screen.width != d.width || screen.height != d.height
@@ -1206,7 +1237,7 @@ private struct DesktopInputWrites {
           screen.height = d.height
           screen.cursorEmbedded = d.cursorEmbedded
           if changed { desktopDisplayChanged() }
-          configure()
+          if previous != videoOptions() { configureVideo() }
         default: break
         }
       case .peerInfo(let info):
@@ -1214,6 +1245,7 @@ private struct DesktopInputWrites {
         peer.displays = info.displays
         if info.displays.indices.contains(index) {
           let previous = videoPlan
+          let rates = videoOptions()
           let next = info.displays[index]
           try validateDesktopSize(next.width, next.height)
           // Unplugging a screen can move another monitor into the same slot.
@@ -1224,7 +1256,7 @@ private struct DesktopInputWrites {
           screen = next
           if replaced || resized {
             desktopDisplayChanged()
-            configure()
+            if rates != videoOptions() { configureVideo() }
           } else if videoPlan != previous {
             updateVideo(previous)
           }

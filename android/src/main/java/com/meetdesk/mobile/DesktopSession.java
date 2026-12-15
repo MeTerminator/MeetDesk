@@ -735,7 +735,7 @@ final class DesktopSession implements AutoCloseable {
         y = top;
         width = w;
         height = h;
-        if (ready && sizeChanged && rustDeskBudgetKbps() > 0) configure(qualityOptions());
+        if (ready && sizeChanged && rustDeskBudgetKbps() > 0) configureVideo();
         ui.display(w, h);
         if (cursor != null) cursor.display(w, h, !embeddedCursor || streaming);
     }
@@ -761,8 +761,7 @@ final class DesktopSession implements AutoCloseable {
             embeddedCursor = d.getCursorEmbedded();
             display(d.getX(), d.getY(), d.getWidth(), d.getHeight());
             ready = true;
-            if (videoCovered) configure(qualityOptions().setCustomFps(rustDeskFps()));
-            else if (rustDeskBudgetKbps() > 0) configure(qualityOptions());
+            if (rustDeskBudgetKbps() > 0) configureVideo();
             if (softwareDecode) configure(OptionMessage.newBuilder().setSupportedDecoding(decoding));
             updateDisplayFps(previousFps);
             if (supportsWindowsUnlock()) ui.windowsSignInReady();
@@ -1156,10 +1155,21 @@ final class DesktopSession implements AutoCloseable {
     static final class StreamUpdates {
         private final AtomicReference<Object> queued = new AtomicReference<>();
 
+        private final AtomicReference<Object> desktopRates = new AtomicReference<>();
+
         java.util.function.BooleanSupplier enqueue() {
+            return replace(queued);
+        }
+
+        // The RustDesk fallback keeps its latest rates even if Sunshine stops.
+        java.util.function.BooleanSupplier enqueueDesktopRates() {
+            return replace(desktopRates);
+        }
+
+        private static java.util.function.BooleanSupplier replace(AtomicReference<Object> slot) {
             Object ticket = new Object();
-            queued.set(ticket);
-            return () -> queued.compareAndSet(ticket, null);
+            slot.set(ticket);
+            return () -> slot.compareAndSet(ticket, null);
         }
 
         void cancel() {
@@ -1807,7 +1817,7 @@ final class DesktopSession implements AutoCloseable {
         if (customKbps == rate) return;
         customKbps = rate;
         updateStreamProfile(false);
-        configure(qualityOptions());
+        configureVideo();
     }
 
     private boolean hasRequestedSize() {
@@ -1824,7 +1834,7 @@ final class DesktopSession implements AutoCloseable {
         if (videoCovered == covered || isClosed()) return;
         videoCovered = covered;
         ui.fps(surfaceFps());
-        configure(qualityOptions().setCustomFps(rustDeskFps()));
+        configureVideo();
         updateCoveredStream();
     }
 
@@ -2023,7 +2033,17 @@ final class DesktopSession implements AutoCloseable {
         if (profile.fixedKbps > 0) customKbps = 0;
         ui.fps(surfaceFps());
         if (previousSize != null) updateStreamProfile(!previousSize.equals(streamSize()));
-        configure(qualityOptions().setCustomFps(rustDeskFps()));
+        configureVideo();
+    }
+
+    private void configureVideo() {
+        // Always include FPS so a bitrate edit can replace a pending preset change.
+        OptionMessage.Builder rates = qualityOptions().setCustomFps(rustDeskFps());
+        Message update = Message.newBuilder().setMisc(Misc.newBuilder().setOption(rates)).build();
+        java.util.function.BooleanSupplier current = streamUpdates.enqueueDesktopRates();
+        transmit(() -> {
+            if (current.getAsBoolean()) wire.send(update);
+        });
     }
 
     private void configure(OptionMessage.Builder options) {

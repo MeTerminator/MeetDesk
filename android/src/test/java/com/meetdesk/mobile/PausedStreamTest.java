@@ -33,6 +33,20 @@ public class PausedStreamTest {
         assertFalse(stale.getAsBoolean());
     }
 
+    @Test public void switchKeepsOnlyLatestDesktopRatesIndependentOfSunshine() {
+        DesktopSession.StreamUpdates updates = new DesktopSession.StreamUpdates();
+        BooleanSupplier preset = updates.enqueueDesktopRates();
+        BooleanSupplier profile = updates.enqueue();
+        BooleanSupplier bitrate = updates.enqueueDesktopRates();
+        assertTrue(profile.getAsBoolean());
+        BooleanSupplier pending = updates.enqueue();
+        updates.cancel();
+        assertFalse(pending.getAsBoolean());
+        assertFalse(preset.getAsBoolean());
+        assertTrue(bitrate.getAsBoolean());
+        assertFalse(bitrate.getAsBoolean());
+    }
+
     @Test public void relayCanReopenSameLoopbackPorts() throws Exception {
         AtomicInteger channels = new AtomicInteger();
         for (int port = 37700; port < 38500; port += 43) {
