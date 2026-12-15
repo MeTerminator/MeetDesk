@@ -21,13 +21,14 @@ import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.net.Socket;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 
 /** Test-only package with a private output surface and no account or device permissions. */
 public final class KernelSwitch extends Instrumentation implements DesktopSession.Listener {
     private int port;
-    private boolean control;
+    private boolean control, changeCodec;
     private DesktopViewport viewport;
     private final AtomicReference<Throwable> error = new AtomicReference<>();
     private final AtomicInteger pictures = new AtomicInteger();
@@ -36,6 +37,7 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
     @Override public void onCreate(Bundle args) {
         super.onCreate(args);
         control = "1".equals(args.getString("pointer"));
+        changeCodec = "1".equals(args.getString("changeCodec"));
         port = Integer.parseInt(args.getString("port"));
         start();
     }
@@ -112,9 +114,14 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
         field("useSunshine").setBoolean(session, false);
         field("ready").setBoolean(session, true);
         Method handle = method("handle", Message.class, Surface.class);
+        AtomicLong fallback = new AtomicLong();
         Thread reader = new Thread(() -> {
             try {
-                while (!Thread.interrupted()) handle.invoke(session, wire.readMessage(), surface);
+                while (!Thread.interrupted()) {
+                    Message next = wire.readMessage();
+                    if (next.hasVideoFrame()) fallback.compareAndSet(0, SystemClock.uptimeMillis());
+                    handle.invoke(session, next, surface);
+                }
             } catch (Exception e) {
                 error.set(e);
             }
@@ -137,8 +144,18 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                 for (boolean sunshine : new boolean[] {true, false}) {
                     String kernel = sunshine ? "Sunshine" : "RustDesk";
                     int before = pictures.get();
+                    fallback.set(0);
+                    if (!sunshine && changeCodec) {
+                        // Simulate a host switching from AVC to VP9 during the pause.
+                        field("fallbackMime").set(session, "video/avc");
+                    }
                     long start = SystemClock.uptimeMillis();
-                    session.selectKernel(sunshine);
+                    synchronized (session) {
+                        session.selectKernel(sunshine);
+                        if (!sunshine && field("fallbackDecoder").get(session) == null)
+                            throw new AssertionError("missing fallback decoder preparation");
+                    }
+                    long selection = SystemClock.uptimeMillis() - start;
                     waitFor(() -> session.kernelSelected(sunshine)
                             && timing.summary().contains("上次手动切换至 " + kernel)
                             && pictures.get() > before);
@@ -186,7 +203,8 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                         }
                         int first = pictures.get();
                         waitFor(() -> pictures.get() > first);
-                    } else if (session.sunshine != null || !report.contains("vp9")) {
+                    } else if (session.sunshine != null || !report.contains("vp9")
+                            || field("fallbackDecoder").get(session) != null || fallback.get() < start) {
                         throw new AssertionError(report);
                     }
                     if (control) {
@@ -198,7 +216,9 @@ public final class KernelSwitch extends Instrumentation implements DesktopSessio
                     }
                     results.append("Switch ").append(i).append(" ").append(kernel)
                             .append(" submitted ").append(submitted).append(" ms, observed ")
-                            .append(elapsed).append(" ms\n");
+                            .append(elapsed).append(" ms, selection ").append(selection).append(" ms");
+                    if (!sunshine) results.append(", VP9 arrived ").append(fallback.get() - start).append(" ms");
+                    results.append("\n");
                 }
             }
             return results.toString();

@@ -1,5 +1,7 @@
 package com.meetdesk.mobile;
 
+import android.media.MediaCodec;
+import java.io.IOException;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
 
@@ -13,6 +15,17 @@ final class DecoderPreparation<T> implements AutoCloseable {
         this.mime = mime;
         this.pending = pending;
         this.release = release;
+    }
+
+    static DecoderPreparation<MediaCodec> allocateDecoder(String mime) {
+        return new DecoderPreparation<>(mime, CompletableFuture.supplyAsync(() -> {
+            try {
+                return MediaCodec.createDecoderByType(mime);
+            } catch (IOException | RuntimeException unavailable) {
+                // A limited device may need to release the previous decoder first.
+                return null;
+            }
+        }), MediaCodec::release);
     }
 
     T take(String requested) {

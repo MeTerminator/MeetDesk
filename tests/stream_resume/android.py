@@ -1,6 +1,7 @@
 """Run after ios/test.sh and Android assembleDebug on an authorized ARM64 device.
 
 Use the macOS PatternHost prerequisites from run.py, JDK 21 and Android SDK 36.
+MEETDESK_TEST_CODEC_CHANGE=1 exercises a stale AVC hint before VP9 fallback.
 ANDROID_SERIAL selects the adb target. This test installs only an isolated
 instrumentation APK and removes it and the USB port mapping on exit.
 """
@@ -69,6 +70,7 @@ def instrument(work):
     try:
         output = adb("shell", "am", "instrument", "-w", "-e", "port", str(port),
                      "-e", "pointer", "1" if (work / "fixture.json.pointer").exists() else "0",
+                     "-e", "changeCodec", os.getenv("MEETDESK_TEST_CODEC_CHANGE", "0"),
                      PACKAGE + "/com.meetdesk.mobile.KernelSwitch")
         if "INSTRUMENTATION_RESULT: PASS=" not in output or output.count("Switch ") != 8:
             raise RuntimeError(output)

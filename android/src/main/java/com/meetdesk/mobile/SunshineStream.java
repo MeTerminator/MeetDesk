@@ -15,7 +15,6 @@ import java.security.*;
 import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
@@ -141,14 +140,7 @@ final class SunshineStream implements AutoCloseable {
     private synchronized void prepareDecoder(boolean h265) {
         if (ended() || desktop.softwareDecode || preparing != null) return;
         String mime = h265 ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
-        preparing = new DecoderPreparation<>(mime, CompletableFuture.supplyAsync(() -> {
-            try {
-                return MediaCodec.createDecoderByType(mime);
-            } catch (IOException | RuntimeException unavailable) {
-                // A limited device may need to release the RustDesk decoder first.
-                return null;
-            }
-        }), MediaCodec::release);
+        preparing = DecoderPreparation.allocateDecoder(mime);
     }
 
     MediaCodec takeDecoder(String mime) {

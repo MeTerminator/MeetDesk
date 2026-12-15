@@ -265,6 +265,8 @@ final class DesktopSession implements AutoCloseable {
     }
 
     private volatile String decoderMime = "";
+    private String fallbackMime = "";
+    private DecoderPreparation<MediaCodec> fallbackDecoder;
     private Thread outputThread;
     private volatile boolean stopOutput;
     private volatile RuntimeException decodeError;
@@ -1088,6 +1090,10 @@ final class DesktopSession implements AutoCloseable {
                 decoder = MediaCodec.createByCodecName(name);
             } else {
                 if (source != null) decoder = source.takeDecoder(mime);
+                else if (fallbackDecoder != null) {
+                    decoder = fallbackDecoder.take(mime);
+                    discardFallback();
+                }
                 if (decoder == null) decoder = MediaCodec.createDecoderByType(mime);
             }
             format.setInteger(MediaFormat.KEY_PRIORITY, 0);
@@ -1110,6 +1116,7 @@ final class DesktopSession implements AutoCloseable {
                         if (rendered.incrementAndGet() == 1) ui.firstFrame();
                     }, main);
             decoder.start();
+            if (source == null) fallbackMime = mime;
             decoderComponent = decoder.getName();
             decoderNotice = "";
             MediaCodec running = decoder;
@@ -1249,7 +1256,13 @@ final class DesktopSession implements AutoCloseable {
         });
     }
 
+    private void discardFallback() {
+        if (fallbackDecoder != null) fallbackDecoder.close();
+        fallbackDecoder = null;
+    }
+
     private synchronized boolean stopStream() {
+        discardFallback();
         streamUpdates.cancel();
         main.removeCallbacks(expirePause);
         pausedStream = null;
@@ -1266,9 +1279,9 @@ final class DesktopSession implements AutoCloseable {
         // The new decoder can be primed without having output a picture yet.
         boolean refreshFallback = !streaming && decoderSource != null;
         if (refreshFallback) {
-            releaseDecoder();
             // The fallback decoder was discarded before the active notification.
             transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
+            releaseDecoder();
         }
         if (streaming) {
             streaming = false;
@@ -1276,11 +1289,18 @@ final class DesktopSession implements AutoCloseable {
             ui.fps(surfaceFps());
             ui.kernelChanged();
             if (cursor != null) cursor.display(width, height, !embeddedCursor);
-            releaseDecoder();
+            // The reader takes the session lock before decoding, so the host can
+            // already send a keyframe while the old Surface owner shuts down.
             transmit(
                     Message.newBuilder()
                             .setMisc(Misc.newBuilder().setMeetdeskEmbeddedActive(0))
                             .build());
+            if (!useSunshine && !softwareDecode && !isClosed() && !fallbackMime.isEmpty()) {
+                fallbackDecoder = DecoderPreparation.allocateDecoder(fallbackMime);
+                // A late timeout must only retire this particular allocation.
+                main.postDelayed(fallbackDecoder::close, 2000);
+            }
+            releaseDecoder();
         }
         return refreshFallback;
     }
@@ -1295,6 +1315,7 @@ final class DesktopSession implements AutoCloseable {
         if (enabled && !streamStartRequirement().isEmpty()) return;
         pictureTiming.select(enabled, streaming, SystemClock.uptimeMillis());
         useSunshine = enabled;
+        if (enabled) discardFallback();
         streamIssue = "";
         boolean hdr = preferHdr && hdrDisplay;
         if (!enabled) {
