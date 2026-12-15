@@ -1246,20 +1246,22 @@ final class DesktopSession implements AutoCloseable {
         boolean hdr = preferHdr && hdrDisplay;
         if (!enabled) {
             PausedStream paused = streaming && sunshine != null
-                    ? new PausedStream(sunshine.offer, currentDisplay, hdr, SystemClock.elapsedRealtime())
+                    ? new PausedStream(sunshine.handshake, currentDisplay, hdr, SystemClock.elapsedRealtime())
                     : null;
             stopStream();
             pausedStream = paused;
-        } else if (pausedStream != null && (!needsGamepad() || requestedGamepad)
-                && pausedStream.matches(streamRound, currentDisplay, hdr, SystemClock.elapsedRealtime())) {
-            MeetdeskStreamOffer offer = pausedStream.offer;
-            pausedStream = null;
-            portRetries = 0;
-            streamIssue = "正在恢复 Sunshine";
-            startMoonlight(offer, true);
-        } else {
-            requestStream();
+            return;
         }
+        SunshineStream.Handshake resumed = pausedStream != null && (!needsGamepad() || requestedGamepad)
+                ? pausedStream.resume(streamRound, currentDisplay, hdr, SystemClock.elapsedRealtime()) : null;
+        pausedStream = null;
+        if (resumed == null) {
+            requestStream();
+            return;
+        }
+        portRetries = 0;
+        streamIssue = "正在恢复 Sunshine";
+        startMoonlight(resumed, true);
     }
 
     private synchronized void acceptStream(MeetdeskStreamOffer offer) {
@@ -1269,15 +1271,19 @@ final class DesktopSession implements AutoCloseable {
                 || isClosed()
                 || sunshine != null) return;
         clearOfferTimeout();
-        startMoonlight(offer, false);
+        try {
+            startMoonlight(new SunshineStream.Handshake(offer), false);
+        } catch (Exception e) {
+            streamFailure(e.getMessage());
+        }
     }
 
-    private void startMoonlight(MeetdeskStreamOffer offer, boolean resume) {
+    private void startMoonlight(SunshineStream.Handshake handshake, boolean resume) {
         try {
             int bitrate = bitrateKbps();
             android.util.Size size = streamSize();
             SunshineStream next =
-                    new SunshineStream(this, wire, offer, size.getWidth(), size.getHeight(), targetFps(), bitrate, decoding.getAbilityH265() != 0);
+                    new SunshineStream(this, wire, handshake, size.getWidth(), size.getHeight(), targetFps(), bitrate, decoding.getAbilityH265() != 0);
             sunshine = next;
             if (resume) {
                 resumeTimeout = () -> {

@@ -147,13 +147,37 @@ public class PausedStreamTest {
         }
     }
 
-    @Test public void reuseRequiresSameRoundDisplayAndHdrWithinOneMinute() {
-        PausedStream paused = new PausedStream(
-                MeetdeskStreamOffer.newBuilder().setId(7).build(), 1, true, 100);
-        assertTrue(paused.matches(7, 1, true, 60099));
-        assertFalse(paused.matches(7, 1, true, 60100));
-        assertFalse(paused.matches(8, 1, true, 101));
-        assertFalse(paused.matches(7, 0, true, 101));
-        assertFalse(paused.matches(7, 1, false, 101));
+    private static MeetdeskStreamOffer offer() throws Exception {
+        // Use a public certificate from the JDK as a stand-in for the offer pin.
+        javax.net.ssl.TrustManagerFactory trust = javax.net.ssl.TrustManagerFactory.getInstance(
+                javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
+        trust.init((java.security.KeyStore) null);
+        javax.net.ssl.X509TrustManager manager = (javax.net.ssl.X509TrustManager) trust.getTrustManagers()[0];
+        String der = java.util.Base64.getEncoder().encodeToString(manager.getAcceptedIssuers()[0].getEncoded());
+        return MeetdeskStreamOffer.newBuilder().setId(7).setToken("ab".repeat(32))
+                .setCertificate("-----BEGIN CERTIFICATE-----\n" + der + "\n-----END CERTIFICATE-----\n").build();
+    }
+
+    @Test public void reuseRequiresSameRoundDisplayAndHdrWithinOneMinute() throws Exception {
+        MeetdeskStreamOffer offer = offer();
+        SunshineStream.Handshake pinned = new SunshineStream.Handshake(offer);
+        PausedStream paused = new PausedStream(pinned, 1, true, 100);
+        assertSame(pinned, paused.resume(7, 1, true, 60099));
+        assertSame(offer, pinned.offer);
+        assertNull(paused.resume(7, 1, true, 60100));
+        assertNull(paused.resume(7, 1, true, 99));
+        assertNull(paused.resume(8, 1, true, 101));
+        assertNull(paused.resume(7, 0, true, 101));
+        assertNull(paused.resume(7, 1, false, 101));
+    }
+
+    @Test public void newOfferAlwaysValidatesCredentialsEvenWithSameRound() throws Exception {
+        MeetdeskStreamOffer offer = offer();
+        SunshineStream.Handshake first = new SunshineStream.Handshake(offer);
+        assertNotSame(first, new SunshineStream.Handshake(offer));
+        assertThrows(java.io.IOException.class,
+                () -> new SunshineStream.Handshake(offer.toBuilder().setToken("invalid").build()));
+        assertThrows(java.security.cert.CertificateException.class,
+                () -> new SunshineStream.Handshake(offer.toBuilder().setCertificate("invalid").build()));
     }
 }

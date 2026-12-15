@@ -105,12 +105,12 @@ final class SunshineStream implements AutoCloseable {
     private volatile boolean closed;
     private final java.util.concurrent.atomic.AtomicReference<String> failure = new java.util.concurrent.atomic.AtomicReference<>();
     private boolean nativeOwner, connected;
-    private final Handshake handshake;
+    final Handshake handshake;
 
     SunshineStream(
             DesktopSession desktop,
             Wire wire,
-            MeetdeskStreamOffer offer,
+            Handshake handshake,
             int width,
             int height,
             int fps,
@@ -118,7 +118,8 @@ final class SunshineStream implements AutoCloseable {
             boolean hevc)
             throws Exception {
         this.desktop = desktop;
-        this.offer = offer;
+        this.handshake = handshake;
+        this.offer = handshake.offer;
         this.width = width;
         this.height = height;
         this.fps = fps;
@@ -126,7 +127,6 @@ final class SunshineStream implements AutoCloseable {
         this.hevc = hevc;
         hdrDecoder = hevc ? desktop.hdrDecoder(width, height) : null;
         high444Decoder = desktop.trueColor ? desktop.high444Decoder(width, height) : null;
-        handshake = new Handshake(offer);
         relay = new StreamRelay(wire, offer.getId(), offer.getPort(), desktop.streamChannels,
                 desktop::transmit);
     }
@@ -144,7 +144,7 @@ final class SunshineStream implements AutoCloseable {
         private final SSLSocketFactory tls;
         private final X509Certificate identity;
 
-        private final MeetdeskStreamOffer offer;
+        final MeetdeskStreamOffer offer;
         private final HostnameVerifier verifier;
 
         Handshake(MeetdeskStreamOffer offer) throws Exception {
