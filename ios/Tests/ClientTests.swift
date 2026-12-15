@@ -1959,6 +1959,28 @@ extension ClientTests {
     XCTAssertEqual(initial.restored(.revealOffline, collapsed: []), .heading(true))
   }
 
+  func testDeviceSearchUsesLiteralNamesForMatchingBadgesAndRefresh() {
+    func host(_ id: String, _ name: String) -> Device {
+      Device(id: id, name: name, platform: "ios", arch: "arm64", online: true, sharing: true)
+    }
+    let first = host("phone1", "Café")
+    let second = host("phone2", "Cafe\u{301}")
+    let devices = [first, second]
+    let all = DeviceGroups(devices, query: "", onlyOnline: false)
+    XCTAssertFalse(all.duplicate(first))
+    XCTAssertFalse(all.duplicate(second))
+    let repeated = DeviceGroups(devices + [host("phone3", "Café")], query: "caf", onlyOnline: true)
+    XCTAssertTrue(repeated.duplicate(first))
+    XCTAssertFalse(repeated.duplicate(second))
+    XCTAssertEqual(DeviceGroups(devices, query: " CAFÉ\t", onlyOnline: false).online.map(\.id), ["phone1"])
+    XCTAssertEqual(DeviceGroups(devices, query: "cafe", onlyOnline: false).online.map(\.id), ["phone2"])
+    XCTAssertEqual(DeviceGroups(devices, query: "e\u{301}", onlyOnline: false).online.map(\.id), ["phone2"])
+    XCTAssertTrue(DeviceGroups(devices, query: "\u{a0}caf", onlyOnline: false).empty)
+    let before = DeviceGroups([first], query: "phone", onlyOnline: false)
+    let after = DeviceGroups([host(first.id, second.name)], query: "phone", onlyOnline: false)
+    XCTAssertNotEqual(before.searchResults, after.searchResults)
+  }
+
   func testDeviceGroupsAndDetailAvailability() {
     func device(_ id: String, online: Bool, sharing: Bool) -> Device {
       Device(

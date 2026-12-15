@@ -74,15 +74,18 @@ struct DeviceGroups {
   private(set) var online = [Device]()
   private(set) var offline = [Device]()
   private(set) var hidden = 0
-  private var names = [String: Int]()
+  private var names = [Data: Int]()
   var empty: Bool { online.isEmpty && offline.isEmpty }
   init(_ devices: [Device], query: String, onlyOnline: Bool) {
-    search = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    // Android uses String.trim(), Locale.ROOT lowercasing and literal substrings.
+    // Canonically equivalent spellings remain distinct for search and name badges.
+    let search = query.trimmingCharacters(in: CharacterSet(charactersIn: "\u{0}"..." ")).lowercased()
+    self.search = search
+    func matches(_ value: String) -> Bool {
+      (value.lowercased() as NSString).range(of: search, options: .literal).location != NSNotFound
+    }
     for device in devices {
-      guard
-        search.isEmpty || device.name.lowercased().contains(search)
-          || device.id.lowercased().contains(search)
-      else { continue }
+      guard search.isEmpty || matches(device.name) || matches(device.id) else { continue }
       if device.online {
         online.append(device)
       } else if onlyOnline {
@@ -91,17 +94,18 @@ struct DeviceGroups {
       } else {
         offline.append(device)
       }
-      names[device.name, default: 0] += 1
+      names[Data(device.name.utf8), default: 0] += 1
     }
   }
   // Only changes visible in the results should reopen manually folded search groups.
   struct SearchResults: Equatable {
     struct Row: Equatable {
-      let id, name, platform: String
+      let id, platform: String
+      let name: Data
       let wallpaper: String?
       let online, sharing: Bool
     }
-    let query: String
+    let query: Data
     let rows: [Row]
     let hiddenCount: Int
   }
@@ -109,10 +113,10 @@ struct DeviceGroups {
     guard !search.isEmpty else { return nil }
     let rows = (online + offline).map {
       SearchResults.Row(
-        id: $0.id, name: $0.name, platform: $0.platform, wallpaper: $0.wallpaperVersion,
+        id: $0.id, platform: $0.platform, name: Data($0.name.utf8), wallpaper: $0.wallpaperVersion,
         online: $0.online, sharing: $0.sharing)
     }
-    return SearchResults(query: search, rows: rows, hiddenCount: empty ? hidden : 0)
+    return SearchResults(query: Data(search.utf8), rows: rows, hiddenCount: empty ? hidden : 0)
   }
   func firstCard(collapsed: Set<Bool>) -> DeviceFocus? {
     guard !collapsed.contains(true), let device = online.first(where: { $0.sharing }) else {
@@ -135,7 +139,7 @@ struct DeviceGroups {
     default: return focus
     }
   }
-  func duplicate(_ device: Device) -> Bool { names[device.name, default: 0] > 1 }
+  func duplicate(_ device: Device) -> Bool { names[Data(device.name.utf8), default: 0] > 1 }
   static func unavailable(_ id: String, in devices: [Device], retry: Bool = false) -> String? {
     guard let device = devices.first(where: { $0.id == id }) else { return "设备已从列表中移除" }
     if !device.online { return retry ? "设备当前离线" : device.name + " 已离线" }
@@ -713,7 +717,7 @@ struct Home: View {
                   DispatchQueue.main.async {
                     guard !profile, path.isEmpty, !onlyOnline, session == nil else { return }
                     let current = DeviceGroups(devices ?? [], query: query, onlyOnline: false)
-                    guard current.search == groups.search, !current.offline.isEmpty else { return }
+                    guard current.search.utf8.elementsEqual(groups.search.utf8), !current.offline.isEmpty else { return }
                     deviceFocus = .heading(false)
                   }
                 }
@@ -722,9 +726,10 @@ struct Home: View {
               }.focusable().focused($deviceFocus, equals: .revealOffline)
                 .id(DeviceFocus.revealOffline)
             } else if !normal {
-              VStack(alignment: .leading, spacing: 8) {
+              VStack(spacing: 0) {
                 Text("没有匹配的设备").font(.system(size: 18, weight: .bold))
                 Text("可以输入部分设备名称或 ID。").font(.system(size: 14)).foregroundStyle(Color.muted)
+                  .padding(.top, 4).padding(.bottom, 10)
                 Button {
                   query = ""
                   deviceFocus = .search
@@ -733,7 +738,8 @@ struct Home: View {
                     maxWidth: .infinity, minHeight: 48
                   ).tile(12, Color(hex: 0xedf2ff))
                 }
-              }.padding(16).tile(16).padding(.top, 10)
+              }.padding(.horizontal, 16).padding(.top, 22).padding(.bottom, 18)
+                .tile(16).padding(.top, 10)
             } else {
               Text(onlyOnline ? "暂无在线设备" : "在另一台设备登录同一账号后，设备会显示在这里。").font(.system(size: 14))
                 .padding(.top, 10)
