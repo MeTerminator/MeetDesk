@@ -333,9 +333,7 @@ final class AnnexDecoder {
     }
     guard let session, let format, !sample.isEmpty else { return nil }
     var status: OSStatus = noErr
-    let picture = sample.withUnsafeBytes {
-      annexDecode(session, format, $0.bindMemory(to: UInt8.self).baseAddress, $0.count, &status)
-    }
+    let picture = annexDecode(session, format, sample as CFData, &status)
     try checkSession(status)
     return picture
   }

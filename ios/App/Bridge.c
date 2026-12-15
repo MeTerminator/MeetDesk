@@ -171,18 +171,47 @@ CMVideoFormatDescriptionRef annexFormat(const uint8_t *sets, size_t vps,
         NULL, 2, parts + 1, lengths + 1, 4, &format);
   return format;
 }
+// Retain the length-prefixed sample exactly when Core Media acquires it.
+// It may outlive the caller's Swift Data, including during decoder teardown.
+static void *retainSample(void *context, size_t size) {
+  CFDataRef data = context;
+  if ((size_t)CFDataGetLength(data) != size)
+    return NULL;
+  CFRetain(data);
+  return (void *)CFDataGetBytePtr(data);
+}
+
+static void releaseSample(void *context, void *bytes, size_t size) {
+  CFRelease(context);
+}
+
+CMBlockBufferRef annexBlock(CFDataRef data) {
+  size_t size = CFDataGetLength(data);
+  if (!size)
+    return NULL;
+  CMBlockBufferCustomBlockSource source = {0};
+  source.version = kCMBlockBufferCustomBlockSourceVersion;
+  source.AllocateBlock = retainSample;
+  source.FreeBlock = releaseSample;
+  source.refCon = (void *)data;
+  CMBlockBufferRef block = NULL;
+  if (CMBlockBufferCreateWithMemoryBlock(NULL, NULL, size, NULL, &source, 0, size,
+                                         kCMBlockBufferAssureMemoryNowFlag, &block))
+    return NULL;
+  return block;
+}
+
 CVPixelBufferRef annexDecode(VTDecompressionSessionRef session,
                              CMVideoFormatDescriptionRef format,
-                             const uint8_t *bytes, size_t size, OSStatus *result) {
+                             CFDataRef data, OSStatus *result) {
   *result = noErr;
-  CMBlockBufferRef block = NULL;
+  CMBlockBufferRef block = annexBlock(data);
+  if (!block)
+    return NULL;
+  size_t size = CMBlockBufferGetDataLength(block);
   CMSampleBufferRef sample = NULL;
   __block CVPixelBufferRef output = NULL;
-  if (CMBlockBufferCreateWithMemoryBlock(NULL, NULL, size, NULL, NULL, 0, size,
-                                         0, &block))
-    return NULL;
-  if (!CMBlockBufferReplaceDataBytes(bytes, block, 0, size) &&
-      !CMSampleBufferCreateReady(NULL, block, format, 1, 0, NULL, 1, &size,
+  if (!CMSampleBufferCreateReady(NULL, block, format, 1, 0, NULL, 1, &size,
                                  &sample)) {
     // Synchronous decode. Neither asynchronous decompression nor temporal
     // reordering is enabled.

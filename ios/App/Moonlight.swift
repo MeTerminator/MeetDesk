@@ -504,7 +504,7 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
           guard let ptr else { return 0 }
           sequence.withLock { $0.record(number, host: host, assembly: assembly) }
           let color: StreamColor = ten != 0 ? .main10 : full != 0 ? .high444 : .standard
-          let data = Data(bytes: ptr, count: Int(n))
+          let data = Data(bytesNoCopy: ptr, count: Int(n), deallocator: .free)
           // The consumer may resume immediately, so publish and count atomically.
           return backlog.withLock { queue in
             guard case .enqueued = producer.yield((data, hevc != 0, color, hdr != 0)) else {

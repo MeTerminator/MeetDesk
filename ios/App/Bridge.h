@@ -14,11 +14,12 @@ CVPixelBufferRef vpDecode(void *ctx, const uint8_t *data,
 CMVideoFormatDescriptionRef annexFormat(const uint8_t *sets, size_t vps,
                                         size_t sps,
                                         size_t pps) CF_RETURNS_RETAINED;
+CMBlockBufferRef annexBlock(CFDataRef data) CF_RETURNS_RETAINED;
 CVPixelBufferRef annexDecode(VTDecompressionSessionRef session,
                              CMVideoFormatDescriptionRef format,
-                             const uint8_t *bytes,
-                             size_t size, OSStatus *result) CF_RETURNS_RETAINED;
-typedef int (^MDFrame)(const uint8_t *data, int len, int hevc, int tenBit, int fullChroma, int hdr,
+                             CFDataRef data, OSStatus *result) CF_RETURNS_RETAINED;
+// The callback takes ownership of the malloc allocation even if it rejects the frame.
+typedef int (^MDFrame)(uint8_t *ownedBytes, int len, int hevc, int tenBit, int fullChroma, int hdr,
                        int32_t number, uint16_t hostTenthsMs, int64_t assemblyUs);
 typedef void (^MDRumble)(uint16_t player, uint16_t low, uint16_t high);
 void mdRequestIDR(void);

@@ -41,11 +41,14 @@ static int submit(PDECODE_UNIT unit) {
   int64_t assemblyUs = unit->enqueueTimeUs >= unit->receiveTimeUs
                            ? (int64_t)(unit->enqueueTimeUs - unit->receiveTimeUs)
                            : -1;
-  int accepted = n == unit->fullLength &&
-                 sink(buf, n, hevc, tenBit, fullChroma, unit->hdrActive,
-                      unit->frameNumber, unit->frameHostProcessingLatency, assemblyUs);
-  free(buf);
-  return accepted ? DR_OK : DR_NEED_IDR;
+  if (n != unit->fullLength) {
+    free(buf);
+    return DR_NEED_IDR;
+  }
+  // From here on the asynchronous decoder queue owns the assembled bytes.
+  return sink(buf, n, hevc, tenBit, fullChroma, unit->hdrActive,
+              unit->frameNumber, unit->frameHostProcessingLatency, assemblyUs)
+             ? DR_OK : DR_NEED_IDR;
 }
 int mdStart(const char *version, const char *gfe, const char *url, int modes,
             int w, int h, int fps, int rate, int profile, const uint8_t *key,

@@ -1138,7 +1138,7 @@ extension ClientTests {
       let bytes = [UInt8](repeating: 0, count: 16)
       let code = mdStart(
         "7.1.431.-1", "", url, 1, 1280, 720, 60, 5000, 0, bytes, bytes,
-        { _, _, _, _, _, _, _, _, _ in 1 }, { _, _, _ in }, { _ in })
+        { ptr, _, _, _, _, _, _, _, _ in free(ptr); return 1 }, { _, _, _ in }, { _ in })
       mdStop(code == 0 ? 1 : 0, 1)
       XCTAssertNotEqual(code, 0)
     }

@@ -84,6 +84,34 @@ final class Playback: XCTestCase {
     XCTAssertEqual(
       StreamColor.main10.description(hevc: true, hostHDR: true), "HEVC Main10 · 主机 HDR")
   }
+  func testVideoSampleSharesStorageUntilLastBlockRelease() throws {
+    XCTAssertNil(annexBlock(Data() as CFData))
+    let released = expectation(description: "sample storage released")
+    let length = 256 * 1024
+    var retained: CMBlockBuffer?
+    try autoreleasepool {
+      let bytes = try XCTUnwrap(malloc(length))
+      memset(bytes, 0x58, length)
+      let data = Data(bytesNoCopy: bytes, count: length, deallocator: .custom { ptr, _ in
+        free(ptr)
+        released.fulfill()
+      })
+      let block = try XCTUnwrap(annexBlock(data as CFData))
+      var ptr: UnsafeMutablePointer<Int8>?
+      XCTAssertEqual(CMBlockBufferGetDataPointer(block, atOffset: 0, lengthAtOffsetOut: nil,
+        totalLengthOut: nil, dataPointerOut: &ptr), noErr)
+      XCTAssertEqual(UnsafeMutableRawPointer(ptr), bytes)
+      retained = block
+    }
+    XCTAssertEqual(CMBlockBufferGetDataLength(retained!), length)
+    var tail: UInt8 = 0
+    XCTAssertEqual(CMBlockBufferCopyDataBytes(retained!, atOffset: length - 1,
+      dataLength: 1, destination: &tail), noErr)
+    XCTAssertEqual(tail, 0x58)
+    retained = nil
+    wait(for: [released], timeout: 1)
+  }
+
   func testAnnexBLengthPrefixesAndParameterSets() {
     let decoder = AnnexDecoder()
     // Preamble, empty unit, both prefix lengths, SPS/PPS, escaped 00 00 03 01,
