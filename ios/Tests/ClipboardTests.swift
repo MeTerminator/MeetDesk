@@ -836,6 +836,86 @@ import os
     }
   }
 
+  func testMoonlightVideoDatagrams() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let pem = try? String(contentsOf: path, encoding: .utf8) else { throw XCTSkip("未启动本地测试环境") }
+    let session = try makeSession(TestBoard(), mode: .view)
+    defer { session.finish() }
+    let relay = try Moonlight(session, .with {
+      $0.id = 12
+      $0.token = String(repeating: "a", count: 64)
+      $0.certificate = pem
+      $0.port = 42100
+    })
+    session.moon = relay
+    // Drain each burst through a real loopback socket before timing the next submission.
+    let fd = socket(AF_INET, SOCK_DGRAM, 0)
+    guard fd >= 0 else { throw Failure("UDP socket") }
+    defer { Darwin.close(fd) }
+    var address = sockaddr_in()
+    address.sin_family = sa_family_t(AF_INET)
+    address.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    address.sin_addr.s_addr = inet_addr("127.0.0.1")
+    var length = socklen_t(address.sin_len)
+    let bound = withUnsafeMutablePointer(to: &address) {
+      $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+        Darwin.bind(fd, $0, length) == 0 && getsockname(fd, $0, &length) == 0
+      }
+    }
+    guard bound else { throw Failure("UDP bind") }
+    let port = try XCTUnwrap(NWEndpoint.Port(rawValue: UInt16(bigEndian: address.sin_port)))
+    let connection = NWConnection(host: "127.0.0.1", port: port, using: .udp)
+    relay.sockets[-9] = connection
+    let ready = expectation(description: "UDP ready")
+    connection.stateUpdateHandler = { if case .ready = $0 { ready.fulfill() } }
+    connection.start(queue: .global(qos: .userInitiated))
+    await fulfillment(of: [ready], timeout: 3)
+    var buffer = [UInt8](repeating: 0, count: 16385)
+    func next() async throws -> Data {
+      let deadline = ContinuousClock.now + .seconds(2)
+      while ContinuousClock.now < deadline {
+        let n = Darwin.recv(fd, &buffer, 16385, MSG_DONTWAIT)
+        if n >= 0 { return Data(buffer.prefix(n)) }
+        guard errno == EAGAIN else { throw Failure("UDP recv") }
+        try await Task.sleep(for: .microseconds(100))
+      }
+      throw Failure("UDP timeout")
+    }
+    let header = Data([0, 0, 0, 12, 5, 0, 0, 0, 0, 0, 9])
+    let packets = (1...8).map { Data(repeating: UInt8($0), count: 1392 + $0) }
+    var batch = header
+    for packet in packets {
+      batch.append(contentsOf: [UInt8(packet.count >> 8), UInt8(truncatingIfNeeded: packet.count)])
+      batch.append(packet)
+    }
+    let sliced = (Data([99, 98]) + batch).dropFirst(2)
+    var elapsed = Duration.zero
+    for iteration in 0..<128 {
+      let start = ContinuousClock.now
+      relay.receive(iteration.isMultiple(of: 2) ? batch : sliced)
+      elapsed += ContinuousClock.now - start
+      for packet in packets {
+        let received = try await next()
+        XCTAssertEqual(received, packet)
+      }
+    }
+    print("Moonlight UDP 1024 datagrams submission", elapsed)
+    // A corrupt suffix must not forward a prefix of the batch.
+    var expired = batch
+    expired[3] = 11
+    relay.receive(expired)
+    relay.receive(batch.dropLast())
+    relay.receive(batch + Data([0, 1, 33]))
+    relay.receive(header + Data([0, 1, 44, 0]))
+    var single = header
+    single[4] = 4
+    relay.receive(single + Data(repeating: 1, count: 16385))
+    relay.receive((Data([9, 8, 7]) + single + Data([77])).dropFirst(3))
+    let marker = try await next()
+    XCTAssertEqual(marker, Data([77]))
+  }
+
   func testMoonlightTCPHalfCloseAndReset() async throws {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")

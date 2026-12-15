@@ -303,24 +303,43 @@ final class SunshineResponse: NSObject, XMLParserDelegate {
   }
   func receive(_ data: Data) {
     guard !stopped, data.count >= 11 else { return }
-    func number(_ i: Int, _ len: Int) -> Int {
-      data[i..<(i + len)].reduce(0) { $0 * 256 + Int($1) }
+    let start = data.startIndex
+    let (round, kind, id, offset) = data.withUnsafeBytes { bytes in
+      (bytes.loadUnaligned(as: UInt32.self).bigEndian, bytes[4],
+       Int(bytes.loadUnaligned(fromByteOffset: 5, as: UInt32.self).bigEndian),
+       Int(bytes.loadUnaligned(fromByteOffset: 9, as: UInt16.self).bigEndian))
     }
-    guard number(0, 4) == offer.id else { return }
-    let kind = data[4]
-    let id = number(5, 4)
-    let offset = number(9, 2)
+    guard round == offer.id else { return }
     if kind == 4 || kind == 5 {
-      guard id == 0, let c = sockets[-offset], (9...11).contains(offset), kind == 4 || offset == 9
-      else { return }
-      var pos = 11
-      for _ in 0..<8 where pos < data.count {
-        if kind == 5 && pos + 2 > data.count { return }
-        let n = kind == 4 ? data.count - pos : number(pos, 2)
-        if kind == 5 { pos += 2 }
-        guard n <= 16384, pos + n <= data.count else { return }
-        c.send(content: data.subdata(in: pos..<(pos + n)), completion: .idempotent)
-        pos += n
+      guard id == 0, (9...11).contains(offset), let c = sockets[-offset] else { return }
+      if kind == 4 {
+        guard data.count > 11, data.count <= 16395 else { return }
+        c.send(content: data.dropFirst(11), completion: .idempotent)
+        return
+      }
+      guard offset == 9, data.count > 11, data.count <= 11 + 8 * 16386 else { return }
+      // Validate the whole video batch before forwarding any part. Slices keep
+      // the source alive and NWConnection.batch preserves UDP message boundaries.
+      withUnsafeTemporaryAllocation(of: Int.self, capacity: 8) { ends in
+        var count = 0, pos = 11
+        data.withUnsafeBytes { bytes in
+          while pos + 2 <= bytes.count, count < ends.count {
+            let length = Int(bytes.loadUnaligned(fromByteOffset: pos, as: UInt16.self).bigEndian)
+            guard length <= 16384, pos + 2 + length <= bytes.count else { return }
+            pos += 2 + length
+            ends[count] = pos
+            count += 1
+          }
+        }
+        guard pos == data.count else { return }
+        c.batch {
+          var previous = 11
+          for i in 0..<count {
+            let end = ends[i]
+            c.send(content: data[(start + previous + 2)..<(start + end)], completion: .idempotent)
+            previous = end
+          }
+        }
       }
     } else if offset == 0, id > 0, let c = sockets[id], data.count <= 16395 {
       if kind == 3 { closeChannel(id); return }
