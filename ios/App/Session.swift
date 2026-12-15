@@ -388,7 +388,9 @@ private struct DesktopInputWrites {
   var hostHDR = false
   var hdr = false
   var chroma444 = false
-  var software = false
+  var preferSoftware = false
+  private var softwareFallback = false
+  var software: Bool { preferSoftware || softwareFallback }
   var preferStream = true
   var streaming = false {
     didSet { if streaming { discardDesktopFrame() } }
@@ -501,7 +503,7 @@ private struct DesktopInputWrites {
     next.menu.pinned = menu.pinned
     if mode.desktop && next.mode.desktop { next.retryPosition = viewingPosition }
     next.hdr = hdr
-    next.software = software
+    next.preferSoftware = preferSoftware
     next.chroma444 = chroma444
     next.preset = preset
     next.preferStream = preferStream
@@ -739,7 +741,7 @@ private struct DesktopInputWrites {
   }
 
   private func fallBackToSoftware() {
-    software = true
+    softwareFallback = true
     status = "已切换软件解码"
     if streamStarting { stopStream() }
     resetDesktopDecoder()
@@ -757,8 +759,11 @@ private struct DesktopInputWrites {
   func selectDecoder(software enabled: Bool, defaults: UserDefaults = .standard) {
     guard mode.desktop, ready, !closed, !commandOnly else { return }
     defaults.set(enabled, forKey: "software")
-    guard software != enabled else { return }
-    software = enabled
+    // Confirming the active fallback changes future sessions, not this decoder.
+    let changed = software != enabled
+    preferSoftware = enabled
+    softwareFallback = false
+    guard changed else { return }
     if !streaming { resetDesktopDecoder() }
     if status == "已切换软件解码" { status = "已连接" }
     requestStream()

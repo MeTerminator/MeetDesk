@@ -523,7 +523,7 @@ struct Home: View {
           let s = Session(a, d, mode, relay)
           if mode == .tunnel { s.tunnel.remote = "" }
           s.preferStream = sunshine
-          s.software = software
+          s.preferSoftware = software
           s.hdr = UserDefaults.standard.bool(forKey: "sunshineHdr")
           s.chroma444 = UserDefaults.standard.bool(forKey: "sunshineTrueColor")
           Preset.get(fps).apply(s)

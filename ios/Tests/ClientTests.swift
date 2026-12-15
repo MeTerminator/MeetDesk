@@ -722,6 +722,49 @@ extension ClientTests {
     XCTAssertFalse(s.closed)
   }
 
+  @MainActor func testReconnectDoesNotInheritTemporarySoftwareDecoder() async throws {
+    let key = "decoder-retry." + UUID().uuidString
+    let defaults = try XCTUnwrap(UserDefaults(suiteName: key))
+    defer { defaults.removePersistentDomain(forName: key) }
+    for mode in [Mode.control, .view] {
+      let s = try padSession(mode)
+      let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+      s.writer = gate
+      defer { s.finish(); gate.cancel() }
+      s.ready = true
+      s.peer.meetdeskEmbeddedStream = true
+      s.preferStream = true
+      s.stalledFrames = 59
+      try await s.handle(.with { $0.videoFrame.h264S.frames = [.init()] })
+      XCTAssertTrue(s.software)
+      XCTAssertFalse(s.streamStartRequirement.isEmpty)
+      XCTAssertEqual(s.options().supportedDecoding.abilityH264, 0)
+
+      for next in [s.replacement(), s.replacement(toggleRelay: true),
+        s.replacement(mode: mode == .view ? .control : .view)]
+      {
+        defer { next.finish() }
+        next.ready = true
+        next.peer.meetdeskEmbeddedStream = true
+        XCTAssertFalse(next.software)
+        XCTAssertEqual(next.options().supportedDecoding.abilityH264, 1)
+        XCTAssertEqual(next.options().supportedDecoding.abilityH265, 1)
+        XCTAssertTrue(next.streamStartRequirement.isEmpty)
+        next.requestStream()
+        XCTAssertTrue(next.streamStarting)
+      }
+      // Explicitly choosing the already active fallback should save it without restarting.
+      let decoder = s.video
+      s.selectDecoder(software: true, defaults: defaults)
+      XCTAssertTrue(s.video === decoder)
+      XCTAssertTrue(defaults.bool(forKey: "software"))
+      let manual = s.replacement()
+      defer { manual.finish() }
+      XCTAssertTrue(manual.software)
+      XCTAssertEqual(manual.options().supportedDecoding.prefer, .vp9)
+    }
+  }
+
   @MainActor func testInvalidMonitorReplyDoesNotReplaceDesktop() async throws {
     let s = try padSession(.view)
     s.ready = true
@@ -2580,7 +2623,7 @@ extension ClientTests {
   @MainActor func testTerminalCanOpenDesktopWithoutReplacingShell() throws {
     let start = try padSession(.terminal)
     start.preferStream = false
-    start.software = true
+    start.preferSoftware = true
     start.fps = 120
     start.terminal.owner = start
     start.terminal.active.insert(1)
@@ -4129,7 +4172,7 @@ extension ClientTests {
     original.launchID = "#task"
     original.menu.pinned = WindowsApp.shortcuts
     original.hdr = true
-    original.software = true
+    original.preferSoftware = true
     original.preferStream = false
     original.muted = true
     original.budget = 3456
