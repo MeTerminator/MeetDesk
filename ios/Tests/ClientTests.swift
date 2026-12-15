@@ -4013,6 +4013,53 @@ extension ClientTests {
     XCTAssertNil(WallpaperStore.decode(large, version: largeHash))
   }
 
+  func testWallpaperBurstLeavesRoomForSessionRequests() async throws {
+    actor Downloads {
+      var active = 0
+      var peak = 0
+      var requested = Set<String>()
+      func fetch(_ id: String, bytes: Data, gate: AsyncStream<Void>) async -> Data {
+        requested.insert(id)
+        active += 1
+        peak = max(peak, active)
+        defer { active -= 1 }
+        for await _ in gate { break }
+        return bytes
+      }
+    }
+    let store = WallpaperStore()
+    let downloads = Downloads()
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    defer { release.finish() }
+    var cards = [Task<CGImage?, Never>]()
+    for index in 0..<8 {
+      let (bytes, version) = try wallpaper(32 + index)
+      let id = "device-\(index)"
+      cards.append(Task {
+        await store.image(.init(device: id, version: version)) {
+          await downloads.fetch(id, bytes: bytes, gate: gate)
+        }
+      })
+      if index == 1 {
+        for _ in 0..<100 where await downloads.active < 2 {
+          try await Task.sleep(for: .milliseconds(5))
+        }
+      }
+    }
+    try await Task.sleep(for: .milliseconds(100))
+    cards[3].cancel()
+    cards[6].cancel()
+    release.finish()
+    for (index, card) in cards.enumerated() {
+      let result = await card.value
+      XCTAssertEqual(result?.width, [3, 6].contains(index) ? nil : 32 + index)
+    }
+    let peak = await downloads.peak
+    let requested = await downloads.requested
+    XCTAssertEqual(peak, 2)
+    XCTAssertEqual(requested, Set([0, 1, 2, 4, 5, 7].map { "device-\($0)" }))
+  }
+
   func testWallpaperRetryDeduplicationAndAccountIsolation() async throws {
     actor Counter {
       var count = 0

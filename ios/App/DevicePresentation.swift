@@ -13,6 +13,25 @@ actor WallpaperStore {
   private var recent = [(version: String, image: CGImage)]()
   private var pending = [Key: Task<CGImage?, Never>]()
 
+  // Match Android's two wallpaper workers. The account's session also carries
+  // device refreshes and desktop grants, which should not queue behind a grid of covers.
+  private let limit = 2
+  private var waiting = [(id: UUID, wake: CheckedContinuation<Void, Never>)]()
+
+  private func cancelWait(_ id: UUID) {
+    guard let index = waiting.firstIndex(where: { $0.id == id }) else { return }
+    waiting.remove(at: index).wake.resume()
+  }
+
+  private func waitForDownload() async {
+    let id = UUID()
+    await withTaskCancellationHandler {
+      await withCheckedContinuation { waiting.append((id, $0)) }
+    } onCancel: {
+      Task { await self.cancelWait(id) }
+    }
+  }
+
   static func decode(_ data: Data, version: String) -> CGImage? {
     guard let bytes = Data(base64Encoded: data),
       SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() == version,
@@ -28,12 +47,21 @@ actor WallpaperStore {
   }
 
   private func load(_ key: Key, fetch: @escaping () async throws -> Data) async -> CGImage? {
-    if let index = recent.firstIndex(where: { $0.version == key.version }) {
-      let entry = recent.remove(at: index)
-      recent.append(entry)
-      return entry.image
+    defer {
+      // A queued card may now be cached or cancelled. Pass the slot on in either case.
+      if pending.count < limit && !waiting.isEmpty { waiting.removeFirst().wake.resume() }
     }
-    if let task = pending[key] { return await task.value }
+    while true {
+      guard !Task.isCancelled else { return nil }
+      if let index = recent.firstIndex(where: { $0.version == key.version }) {
+        let entry = recent.remove(at: index)
+        recent.append(entry)
+        return entry.image
+      }
+      if let task = pending[key] { return await task.value }
+      if pending.count < limit { break }
+      await waitForDownload()
+    }
     let task = Task<CGImage?, Never> {
       guard let data = try? await fetch() else { return nil }
       return Self.decode(data, version: key.version)
@@ -51,11 +79,12 @@ actor WallpaperStore {
 
   func image(_ key: Key, fetch: @escaping () async throws -> Data) async -> CGImage? {
     guard !Task.isCancelled, key.version.utf8.count == 64 else { return nil }
-    if let image = await load(key, fetch: fetch) { return image }
+    if let image = await load(key, fetch: fetch) { return Task.isCancelled ? nil : image }
     // A version can reach the device list just before the wallpaper is available.
     do { try await Task.sleep(for: .milliseconds(1500)) } catch { return nil }
     guard !Task.isCancelled else { return nil }
-    return await load(key, fetch: fetch)
+    let image = await load(key, fetch: fetch)
+    return Task.isCancelled ? nil : image
   }
 }
 
