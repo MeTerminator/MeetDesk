@@ -504,7 +504,17 @@ extension ClientTests {
     let panel = Desktop(s: s, exit: {}, switchRole: {}, pinStore: store)
     let watch = Desktop(s: viewer, exit: {}, switchRole: {}, pinStore: store)
     s.peer.meetdeskStartMenuSupported = true
+    XCTAssertEqual(panel.pinChoices, [
+      "display", "rotate", "pip", "sound", "watch", "pointer", "peripherals", "security",
+      "system", "pad", "tools", "exit", "multi", "mouse", "auto", "mic", "files", "terminal",
+      "mapping", "tunnel", "guide", "layout", "direction", "shortcuts", "profiles", "apps",
+    ])
+    store.set(["keyboard", "refresh"], forKey: panel.pinKey)
+    XCTAssertEqual(panel.pinChoices.suffix(2), ["keyboard", "refresh"])
+    XCTAssertEqual(panel.savePins(["refresh"]), ["refresh"])
+    XCTAssertEqual(panel.legacyPins, ["refresh"])
     XCTAssertEqual(panel.savePins(["apps", "mic"]), ["mic", "apps"])
+    XCTAssertTrue(panel.legacyPins.isEmpty)
     s.peer.meetdeskStartMenuSupported = false
     XCTAssertFalse(panel.pinChoices.contains("apps"))
     XCTAssertFalse(panel.toolItems.contains("apps"))
@@ -2589,6 +2599,47 @@ extension ClientTests {
     f.forwardKeyUp(41, flags: [])
     XCTAssertTrue(s.sendingText)
     XCTAssertNotEqual(s.writer, pending)
+  }
+
+  @MainActor func testCaptureToolbarCommandTracksFocusAndReleasesHeldMouse() throws {
+    let s = try padSession()
+    defer { s.finish() }
+    s.ready = true
+    s.peer.platform = "Windows"
+    s.peer.version = "1.5.1"
+    let f = RemoteInput.Surface()
+    f.s = s
+    s.surface = f
+    f.wantsKeyboard = true
+    var opened = 0
+    f.toolbar = { opened += 1 }
+    let capture = MouseCapture()
+    capture.surface = f
+    f.capture = capture
+    XCTAssertEqual(capture.keyCommands?.count, 1)
+    s.mouseCaptured = true
+    let item = try XCTUnwrap(capture.keyCommands?.first { $0.discoverabilityTitle == "进入工具栏" })
+    XCTAssertEqual(item.input, UIKeyCommand.f6)
+    XCTAssertEqual(item.modifierFlags, [.control, .shift])
+    let action = try XCTUnwrap(item.action)
+    func invoke() {
+      XCTAssertTrue(UIApplication.shared.sendAction(action, to: capture, from: item, for: nil))
+    }
+    f.wantsKeyboard = false
+    invoke()
+    f.wantsKeyboard = true
+    s.ready = false
+    invoke()
+    s.ready = true
+    XCTAssertEqual(opened, 0)
+    f.updateButtons("capture-0-0", mask: 1)
+    XCTAssertTrue(f.buttonHeld)
+    invoke()
+    XCTAssertFalse(f.buttonHeld)
+    XCTAssertFalse(s.mouseCaptured)
+    XCTAssertNil(f.capture)
+    invoke()
+    XCTAssertEqual(opened, 1)
   }
 
   @MainActor func testCapturedEscapeStopsTextBeforeReleasingPointer() throws {

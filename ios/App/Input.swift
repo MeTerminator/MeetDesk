@@ -729,8 +729,7 @@ struct RemoteInput: UIViewRepresentable {
         }) == true else { return }
       switch key {
       case .toolbar:
-        guard !toolbarPending, beginToolbarKey(usage, flags: sender.modifierFlags) else { return }
-        _ = endToolbarKey(usage)
+        invokeToolbarShortcut(flags: sender.modifierFlags)
       case .escape, .previous, .next:
         _ = toolbarInput?(usage, false, true)
       case .cancelText:
@@ -741,6 +740,11 @@ struct RemoteInput: UIViewRepresentable {
       }
     }
 
+    func invokeToolbarShortcut(flags: UIKeyModifierFlags) {
+      let usage = Shortcut.toolbar.rawValue
+      guard !toolbarPending, beginToolbarKey(usage, flags: flags) else { return }
+      _ = endToolbarKey(usage)
+    }
     func beginToolbarKey(_ usage: Int, flags: UIKeyModifierFlags) -> Bool {
       guard usage == 63 else { return false }
       if toolbarPending { return true }

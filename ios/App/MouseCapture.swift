@@ -33,7 +33,25 @@ final class MouseCapture: UIViewController {
     let escape = UIKeyCommand(input: UIKeyCommand.inputEscape, modifierFlags: [],
       action: sending ? #selector(cancelText) : #selector(releasePointer))
     escape.discoverabilityTitle = sending ? "停止发送文字" : "释放鼠标"
-    return [escape]
+    guard canOpenToolbar else { return [escape] }
+    let toolbar = UIKeyCommand(input: UIKeyCommand.f6, modifierFlags: [.control, .shift],
+      action: #selector(openToolbar(_:)))
+    toolbar.discoverabilityTitle = "进入工具栏"
+    return [escape, toolbar]
+  }
+
+  private var canOpenToolbar: Bool {
+    guard !stopped, let surface, surface.capture === self, surface.wantsKeyboard,
+      !surface.watch, !surface.toolbarFocused, let session = surface.s,
+      session.surface === surface else { return false }
+    return session.mouseCaptured && session.canCaptureMouse && session.allowsDesktopShortcuts
+  }
+
+  @objc private func openToolbar(_ command: UIKeyCommand) {
+    // The system may retain a command after capture or input permission ends.
+    guard canOpenToolbar, command.input == UIKeyCommand.f6,
+      command.modifierFlags == [.control, .shift] else { return }
+    surface?.invokeToolbarShortcut(flags: command.modifierFlags)
   }
 
   @objc private func cancelText() {

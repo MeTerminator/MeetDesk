@@ -1925,7 +1925,13 @@ struct Desktop: View {
       "pointer", "peripherals", "security", "system", "pad", "tools", "exit", "multi", "mouse",
       "auto", "mic", "files", "terminal", "mapping", "tunnel", "guide", "layout", "direction",
       "shortcuts", "profiles",
-    ] + (s.peer.meetdeskStartMenuSupported ? ["apps"] : []) + ["keyboard", "refresh"]
+    ] + (s.peer.meetdeskStartMenuSupported ? ["apps"] : []) + legacyPins
+  }
+  // Keep earlier iOS shortcuts usable and removable without adding extra
+  // choices to the Android list for new sessions.
+  var legacyPins: [String] {
+    let saved = pinStore.stringArray(forKey: pinKey) ?? []
+    return ["keyboard", "refresh"].filter(saved.contains)
   }
   var labels: [String: String] {
     [
