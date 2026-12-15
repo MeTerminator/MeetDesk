@@ -2255,6 +2255,70 @@ extension ClientTests {
     XCTAssertFalse(flow.current.closed)
   }
 
+  @MainActor func testTerminalRemembersPendingSelectionAcrossFailedReconnect() throws {
+    let session = try padSession(.terminal)
+    let t = session.terminal
+    t.owner = session
+    let defaults = UserDefaults.standard
+    let key = t.selectedKey
+    let saved = defaults.object(forKey: key)
+    defaults.removeObject(forKey: key)
+    defer {
+      session.finish()
+      defaults.set(saved, forKey: key)
+    }
+    t.start(session)
+    try t.handle(.with {
+      $0.opened.terminalID = 1
+      $0.opened.success = true
+      $0.opened.serviceID = "mdterm1-test"
+      $0.opened.persistentSessions = [7]
+    })
+    t.select(7)
+    XCTAssertEqual(defaults.integer(forKey: key), 7)
+    session.finish("连接中断")
+    t.select(1)
+    XCTAssertEqual(defaults.integer(forKey: key), 7)
+
+    let retry = session.replacement()
+    defer { retry.finish() }
+    retry.terminal.pendingReconnect = true
+    retry.terminal.start(retry)
+    XCTAssertEqual(retry.terminal.selected, 7)
+    try retry.terminal.handle(.with {
+      $0.opened.terminalID = retry.terminal.selected
+      $0.opened.success = false
+      $0.opened.message = "暂时无法连接"
+    })
+    XCTAssertEqual(retry.terminalRetry, .failed("暂时无法连接"))
+    XCTAssertEqual(defaults.integer(forKey: key), 7)
+    let next = session.replacement()
+    defer { next.finish() }
+    next.terminal.start(next)
+    XCTAssertEqual(next.terminal.selected, 7)
+  }
+
+  @MainActor func testRetryDisconnectBeforeTranscriptSwap() throws {
+    for transportEnded in [false, true] {
+      let session = try padSession(.terminal)
+      defer { session.finish() }
+      let t = session.terminal
+      t.pendingReconnect = true
+      XCTAssertEqual(session.terminalRetry, .waiting)
+      try t.handle(.with { $0.opened.terminalID = 1; $0.opened.success = true })
+      XCTAssertEqual(session.terminalRetry, .ready)
+      if transportEnded {
+        session.finish("连接中断")
+        XCTAssertEqual(session.terminalRetry, .failed("连接中断"))
+      } else {
+        try t.handle(.with { $0.closed.terminalID = 1; $0.closed.exitCode = 5 })
+        XCTAssertEqual(session.terminalRetry, .failed("会话 1 已退出 · 5"))
+      }
+      t.activateReconnect()
+      XCTAssertTrue(t.pendingReconnect)
+    }
+  }
+
   @MainActor func testTerminalReconnectTracksReplacementWhileDesktopIsOpen() throws {
     let desktop = try padSession(.control)
     let flow = SessionFlow(desktop)

@@ -390,6 +390,19 @@ struct TunnelSetup: View {
       .accessibilityAction(.escape, hide)
   }
 }
+extension Session {
+  enum TerminalRetry: Equatable {
+    case waiting, ready, failed(String)
+  }
+  var terminalRetry: TerminalRetry {
+    guard terminal.pendingReconnect else { return .waiting }
+    if closed || terminal.frozen { return .failed(failure ?? "连接已结束") }
+    if let reason = terminal.openError { return .failed(reason) }
+    if terminal.ids.isEmpty { return .failed(terminal.status) }
+    return terminal.active.contains(terminal.selected) ? .ready : .waiting
+  }
+}
+
 // Keep the original WKWebView mounted until the replacement process really opens.
 struct TerminalWindow: View {
   @State var current: Session
@@ -440,19 +453,18 @@ struct TerminalWindow: View {
         .allowsHitTesting(session === current && pending == nil)
         .accessibilityHidden(session !== current || pending != nil)
         .task { await session.run() }
-        .onChange(of: session.terminal.active.contains(session.terminal.selected)) { _, opened in
-          if opened, session === pending {
-            current = session
+        .onChange(of: session.terminalRetry) {
+          guard session === pending else { return }
+          // WebKit and transport callbacks may land in the same SwiftUI update.
+          switch session.terminalRetry {
+          case .waiting: break
+          case .failed(let reason): cancel(reason)
+          case .ready:
             session.terminal.activateReconnect()
+            current = session
             reconnected(session)
             pending = nil
           }
-        }
-        .onChange(of: session.terminal.openError) { _, failure in
-          if session === pending, let failure { cancel(failure) }
-        }
-        .onChange(of: session.failure) { _, failure in
-          if session === pending, let failure { cancel(failure) }
         }
         .onDisappear { session.finish() }
       }

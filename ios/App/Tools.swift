@@ -75,7 +75,17 @@ enum TerminalKeys {
   func activateReconnect() {
     guard pendingReconnect, !frozen, active.contains(selected) else { return }
     pendingReconnect = false
+    rememberSelection()
     script("activateReconnect()")
+  }
+  private func rememberSelection() {
+    // A failed retry or browsing the transcript must not change the next reconnect.
+    guard !pendingReconnect, !frozen else { return }
+    if resumable && selected > 0 {
+      UserDefaults.standard.set(Int(selected), forKey: selectedKey)
+    } else {
+      UserDefaults.standard.removeObject(forKey: selectedKey)
+    }
   }
   var titles: [Int32: String] = [:]
   var active = Set<Int32>()
@@ -117,7 +127,7 @@ enum TerminalKeys {
         select(first)
       } else {
         selected = 0
-        UserDefaults.standard.removeObject(forKey: selectedKey)
+        rememberSelection()
       }
     }
   }
@@ -198,10 +208,8 @@ enum TerminalKeys {
     script("show(\(id))")
     if frozen { return }
     status = state(id)
-    if active.contains(id) {
-      if resumable { UserDefaults.standard.set(Int(id), forKey: selectedKey) }
-      return
-    }
+    if resumable { rememberSelection() }
+    if active.contains(id) { return }
     guard opening.insert(id).inserted else { return }
     action(
       .with {
@@ -293,11 +301,7 @@ enum TerminalKeys {
         defaults.removeObject(forKey: pidKey)
         titles[id] = nil
       }
-      if !resumable {
-        defaults.removeObject(forKey: selectedKey)
-      } else if selected == id {
-        defaults.set(Int(id), forKey: selectedKey)
-      }
+      if selected == id { rememberSelection() }
       if selected == id { status = state(id) }
       for id in o.persistentSessions where id > 0 && id < Int32.max && !ids.contains(id) {
         guard ids.count < 8 else { break }
