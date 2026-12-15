@@ -135,9 +135,13 @@ final class Integration: XCTestCase {
           surface.forwardKeys = true
           surface.forwardKeyDown(228, characters: "", flags: .control)
           surface.forwardKeyDown(227, characters: "", flags: [.control, .command])
-          surface.forwardKeyDown(21, characters: "r", flags: [.control, .command])
+          surface.forwardKeyDown(21, characters: "", unmodified: "r", flags: [.control, .command])
           NotificationCenter.default.post(name: .GCKeyboardDidDisconnect, object: nil)
           NotificationCenter.default.post(name: .GCKeyboardDidDisconnect, object: nil)
+          surface.forwardKeyDown(30, characters: "!", unmodified: "1", flags: .shift)
+          surface.forwardKeyDown(8, characters: "e\u{301}", unmodified: "e", flags: [])
+          surface.forwardKeyDown(27, characters: "x\u{301}", unmodified: "x", flags: [])
+          surface.releaseAll()
           s.post(.with { $0.keyEvent.seq = "check keyboard"; $0.keyEvent.press = true })
           try await wait { s.cursor?.x == 48.0 / 127.0 }
         } else {

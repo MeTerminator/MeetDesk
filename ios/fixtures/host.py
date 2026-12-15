@@ -277,9 +277,14 @@ def relay(read, send):
                     m.KeyEvent(chr=ord("r"), modifiers=[m.RControl, m.Meta]),
                     m.KeyEvent(control_key=m.Meta, modifiers=[m.RControl]),
                     m.KeyEvent(control_key=m.RControl),
+                    m.KeyEvent(chr=ord("!"), down=True, modifiers=[m.Shift]),
+                    m.KeyEvent(chr=ord("é"), down=True),
+                    m.KeyEvent(seq="x\u0301", press=True),
+                    m.KeyEvent(chr=ord("é")),
+                    m.KeyEvent(chr=ord("!")),
                 ], keyboard
                 keyboard = None
-                print("KEYBOARD verified six transitions", flush=True)
+                print("KEYBOARD verified shortcuts and layout characters", flush=True)
                 put(m.Message(cursor_position=m.CursorPosition(x=48, y=48)))
                 continue
             if event.seq and event.seq != "MeetDesk":

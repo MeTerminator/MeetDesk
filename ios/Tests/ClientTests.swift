@@ -3966,6 +3966,34 @@ extension ClientTests {
     XCTAssertTrue(keyboard.releaseAll().isEmpty)
   }
 
+  func testPhysicalLayoutCharactersAndShortcutIdentity() throws {
+    var keys = HardwareKeyboard()
+    func press(_ code: Int, _ text: String, _ base: String, _ flags: [Hbb_ControlKey]) -> Hbb_KeyEvent? {
+      keys.down(code, characters: text, unmodified: base, flags: flags, platform: "Linux")
+    }
+    XCTAssertEqual(press(30, "!", "1", [.shift])?.chr, 33)
+    XCTAssertEqual(press(30, "1", "1", [])?.chr, 33)
+    XCTAssertEqual(keys.up(30, flags: [])?.chr, 33)
+    XCTAssertEqual(press(4, "A", "a", [.capsLock])?.chr, 65)
+    XCTAssertEqual(keys.up(4, flags: [.capsLock])?.modifiers, [.capsLock])
+    XCTAssertEqual(press(4, "a", "a", [.capsLock, .shift])?.chr, 97)
+    _ = keys.releaseAll()
+    XCTAssertNil(press(52, "", "'", []))
+    XCTAssertNil(keys.up(52, flags: []))
+    XCTAssertEqual(press(8, "e\u{301}", "e", [])?.chr, 0xe9)
+    XCTAssertEqual(keys.up(8, flags: [])?.chr, 0xe9)
+    let sequence = try XCTUnwrap(press(27, "x\u{301}", "x", []))
+    XCTAssertEqual(sequence.seq, "x\u{301}")
+    XCTAssertTrue(sequence.press)
+    XCTAssertNil(keys.up(27, flags: []))
+    XCTAssertNil(press(6, "\u{3}", "c", []))
+    XCTAssertEqual(press(6, "\u{3}", "c", [.control])?.chr, 99)
+    XCTAssertEqual(keys.up(6, flags: [])?.chr, 99)
+    XCTAssertEqual(press(21, "", "r", [.meta])?.chr, 114)
+    _ = keys.releaseAll()
+    XCTAssertEqual(press(8, "´", "e", [.alt])?.chr, 101)
+  }
+
   func testPhysicalEditKeysAndSharedCharacters() {
     var keyboard = HardwareKeyboard()
     for platform in ["Mac OS", "macOS", "Windows", "Linux"] {

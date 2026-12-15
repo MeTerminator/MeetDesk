@@ -44,9 +44,10 @@ struct HardwareKeyboard {
     if (84...99).contains(usage) || usage == 103 || usage == 133 { result.append(.numLock) }
     return result
   }
-  mutating func down(_ usage: Int, characters: String, flags: [Hbb_ControlKey], platform: String)
-    -> Hbb_KeyEvent?
-  {
+  mutating func down(
+    _ usage: Int, characters: String, unmodified: String? = nil,
+    flags: [Hbb_ControlKey], platform: String
+  ) -> Hbb_KeyEvent? {
     if (123...125).contains(usage) {
       guard held[usage] == nil else { return nil }
       let mac = ["mac os", "macos"].contains(platform.lowercased())
@@ -58,23 +59,40 @@ struct HardwareKeyboard {
       held[usage] = edit
       return edit
     }
+    let current = modifiers(flags, usage: usage)
     var key = Hbb_KeyEvent()
     if let existing = held[usage] {
+      if existing.press { return existing }
       key = existing
     } else if let special = Self.codes[usage] {
       key.controlKey = special
     } else if (58...69).contains(usage) {
       key.controlKey = Self.function[usage - 58]
-    } else if let scalar = characters.unicodeScalars.first {
-      key.chr = scalar.value
     } else {
-      return nil
+      // Legacy hosts expect the layout-resolved character, including Shift and
+      // Caps Lock. Shortcuts instead need the key behind the control character.
+      let shortcut = current.contains { [.control, .rcontrol, .alt, .ralt, .meta, .rwin].contains($0) }
+      let text = shortcut ? (unmodified ?? characters) : characters
+      guard !text.isEmpty, !text.unicodeScalars.contains(where: {
+        $0.properties.generalCategory == .control
+      }) else { return nil }
+      let scalars = text.precomposedStringWithCanonicalMapping.unicodeScalars
+      if scalars.count == 1, let scalar = scalars.first {
+        key.chr = scalar.value
+      } else {
+        // A composed sequence without a single code point has no key-up identity.
+        guard !shortcut else { return nil }
+        key.seq = text
+        key.press = true
+        held[usage] = key
+        return key
+      }
     }
     let duplicate = held[usage] == nil && held.values.contains(key)
     held[usage] = key
     if duplicate { return nil }
     key.down = true
-    key.modifiers = modifiers(flags, usage: usage)
+    key.modifiers = current
     return key
   }
   mutating func up(_ usage: Int, flags: [Hbb_ControlKey]) -> Hbb_KeyEvent? {

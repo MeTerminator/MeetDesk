@@ -726,13 +726,16 @@ struct RemoteInput: UIViewRepresentable {
           continue
         }
         if beginToolbarKey(n, flags: k.modifierFlags) { continue }
-        forwardKeyDown(n, characters: k.charactersIgnoringModifiers, flags: k.modifierFlags)
+        forwardKeyDown(n, characters: k.characters, unmodified: k.charactersIgnoringModifiers,
+          flags: k.modifierFlags)
       }
     }
-    func forwardKeyDown(_ usage: Int, characters: String, flags: UIKeyModifierFlags) {
+    func forwardKeyDown(_ usage: Int, characters: String, unmodified: String? = nil,
+      flags: UIKeyModifierFlags) {
       guard forwardKeys, let s, s.acceptsInput,
         let key = keyboard.down(
-          usage, characters: characters, flags: flags.remoteKeys, platform: s.peer.platform)
+          usage, characters: characters, unmodified: unmodified, flags: flags.remoteKeys,
+          platform: s.peer.platform)
       else { return }
       s.post(.with { $0.keyEvent = key })
     }
