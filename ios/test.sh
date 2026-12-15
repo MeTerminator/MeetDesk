@@ -68,5 +68,16 @@ if [[ "$ui" == 1 || "$ui" == windows ]]; then
  if [[ "$ui" == windows ]]; then
    # The simulated peer must receive exactly one launch, for Beta Viewer.
    [[ "$(grep '^LAUNCH ' "$root/.build/ios/host.log")" == "$(printf 'LAUNCH %064x' 2)" ]]
+   # Upper bar right, lower bar left, lower bar right again after rotation.
+   # Check the wire, including the absence of an accidental click or wheel event.
+   awk '
+     /^MOUSE / {
+       if ($2 != 0) bad = 1
+       if (phase == 0 && $3 >= 90) phase = 1
+       else if (phase == 1 && $3 <= 75) phase = 2
+       else if (phase == 2 && $3 >= 90) phase = 3
+     }
+     END { exit (bad || phase != 3) }
+   ' "$root/.build/ios/host.log"
  fi
 fi

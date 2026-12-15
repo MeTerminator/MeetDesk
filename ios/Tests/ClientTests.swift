@@ -1196,7 +1196,7 @@ extension ClientTests {
       XCTAssertEqual(f.viewport.zoom, 2)
       let before = f.rect
       f.pair([a, b, c], reset: true)
-      f.pair([c, a], reset: true)
+      f.continueGesture(afterLift: [c, a])
       f.pair([a, c], reset: false)
       XCTAssertEqual(f.rect, before)
       f.pair([CGPoint(x: 120, y: 150), CGPoint(x: 170, y: 150)], reset: false)

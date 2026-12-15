@@ -85,6 +85,7 @@ struct RemoteInput: UIViewRepresentable {
     private var fingers = [UITouch: CGPoint]()
     private var start = CGPoint.zero, previous = CGPoint.zero
     private var distance: CGFloat = 0
+    private var scrollCancelled = false
     private var moved = false, consumed = false, second = false, relative = false,
       heldStroke = false, indirect = false
     private var holdTask: Task<Void, Never>?, tapTask: Task<Void, Never>?
@@ -298,6 +299,7 @@ struct RemoteInput: UIViewRepresentable {
       } else {
         claimTrackpad()
       }
+      scrollCancelled = false
       startedAt = timestamp
       previous = point
       start = point
@@ -421,8 +423,26 @@ struct RemoteInput: UIViewRepresentable {
       main.button(true, down: false, source: source)
       consumed = true
     }
+    func beginPair(_ points: [CGPoint], fresh: Bool) {
+      // Decide before cancelStroke releases the double-tap drag. A separate
+      // virtual button can stay held across multiple single-finger strokes.
+      if fresh {
+        scrollCancelled = false
+        heldStroke = false
+      }
+      if trackpad && !watch && (main.buttonHeld || heldStroke) {
+        scrollCancelled = true
+      }
+      cancelStroke()
+      tapTask?.cancel()
+      tapTask = nil
+      pair(points, reset: true)
+    }
     func pair(_ points: [CGPoint], reset: Bool) {
-      guard points.count == 2 else { distance = 0; return }
+      guard points.count == 2, !trackpad || watch || !scrollCancelled else {
+        distance = 0
+        return
+      }
       let p = points[0]
       let q = points[1]
       let center = CGPoint(x: (p.x + q.x) / 2, y: (p.y + q.y) / 2)
@@ -479,10 +499,7 @@ struct RemoteInput: UIViewRepresentable {
           t.location(in: self), mouse: t.type == .indirectPointer,
           mask: event?.buttonMask.rawValue ?? 1, timestamp: t.timestamp)
       } else {
-        cancelStroke()
-        tapTask?.cancel()
-        tapTask = nil
-        pair(Array(fingers.values), reset: true)
+        beginPair(Array(fingers.values), fresh: fresh)
       }
     }
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -515,10 +532,14 @@ struct RemoteInput: UIViewRepresentable {
         }
       }
       for t in touches { fingers.removeValue(forKey: t) }
-      // Lifting a third contact can leave a different pair. Do not scroll or
-      // zoom from the midpoint and span of the old pair.
-      if fingers.count == 2 { pair(Array(fingers.values), reset: true) }
-      if watch, fingers.count == 1, let p = fingers.values.first {
+      if !fingers.isEmpty { continueGesture(afterLift: Array(fingers.values)) }
+    }
+    func continueGesture(afterLift remaining: [CGPoint]) {
+      // End a trackpad scroll at the first lift. Pinch and watch gestures can
+      // continue from the new midpoint without jumping across the old span.
+      if trackpad && !watch { scrollCancelled = true }
+      if remaining.count == 2 { pair(remaining, reset: true) }
+      if watch, remaining.count == 1, let p = remaining.first {
         previous = p
         consumed = false
       }

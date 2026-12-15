@@ -148,7 +148,35 @@ final class Navigation: XCTestCase {
         tap("取消")
         XCTAssertTrue(filter.waitForNonExistence(timeout: 5))
         tap("Beta Viewer")
-        XCTAssertTrue(app.descendants(matching: .any)["remote.canvas"].waitForExistence(timeout: 15))
+        let desktop = app.descendants(matching: .any)["remote.canvas"]
+        XCTAssertTrue(desktop.waitForExistence(timeout: 15))
+        let pointer = app.buttons["desktop.toolbar.pointer"]
+        XCTAssertTrue(pointer.waitForExistence(timeout: 5))
+        if pointer.label != "鼠标指针" { pointer.tap() }
+        XCTAssertEqual(pointer.label, "鼠标指针")
+        func swipeBar(_ y: CGFloat, right: Bool) {
+          // The fixture video is 4:3. Both endpoints must lie outside the image.
+          let inset = (desktop.frame.height - desktop.frame.width * 0.75) / 2
+          XCTAssertGreaterThan(inset, desktop.frame.height * min(y, 1 - y))
+          let left = desktop.coordinate(withNormalizedOffset: CGVector(dx: 0.33, dy: y))
+          let rightEdge = desktop.coordinate(withNormalizedOffset: CGVector(dx: 0.67, dy: y))
+          (right ? left : rightEdge).press(forDuration: 0.05, thenDragTo: right ? rightEdge : left)
+        }
+        swipeBar(0.18, right: true)
+        swipeBar(0.82, right: false)
+        XCUIDevice.shared.orientation = .landscapeLeft
+        let wide = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+          desktop.frame.width > desktop.frame.height
+        }, object: desktop)
+        XCTAssertEqual(XCTWaiter.wait(for: [wide], timeout: 5), .completed)
+        XCUIDevice.shared.orientation = .portrait
+        let tall = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+          desktop.frame.width < desktop.frame.height
+        }, object: desktop)
+        XCTAssertEqual(XCTWaiter.wait(for: [tall], timeout: 5), .completed)
+        XCTAssertEqual(pointer.label, "鼠标指针")
+        swipeBar(0.82, right: true)
+        snap("portrait-pointer")
         tap("操作")
         tap("退出远控")
         tap("返回")

@@ -322,6 +322,67 @@ import os
     }
   }
 
+  func testExtraContactDuringTrackpadDragDoesNotScroll() async throws {
+    let s = try makeSession(TestBoard())
+    s.peer.platform = "Windows"
+    let canvas = RemoteInput.Surface()
+    let mini = RemoteInput.Surface()
+    s.surface = canvas
+    mini.small = true
+    canvas.frame = CGRect(x: 0, y: 0, width: 400, height: 800)
+    canvas.picture = CGSize(width: 400, height: 200)
+    let p = CGPoint(x: 20, y: 720)
+    let pair = [p, CGPoint(x: 80, y: 720)]
+    let moved = pair.map { CGPoint(x: $0.x, y: $0.y + 24) }
+    try await withLoopback(s) { _, receive in
+      for pad in [canvas, mini] {
+        pad.s = s
+        pad.trackpad = true
+        pad.begin(p, timestamp: 1)
+        pad.finishStroke(p, timestamp: 1.05)
+        pad.begin(p, timestamp: 1.1)
+        pad.stroke(CGPoint(x: 40, y: 720))
+        XCTAssertTrue(canvas.buttonHeld)
+        pad.beginPair(pair, fresh: false)
+        XCTAssertFalse(canvas.buttonHeld)
+        pad.pair(moved, reset: false)
+        pad.finishStroke(p, timestamp: 1.3)
+        try await receive(.with { $0.mouseEvent.mask = 9 })
+        try await receive(.with { $0.mouseEvent.mask = 0 })
+        try await receive(.with { $0.mouseEvent.mask = 10 })
+
+        canvas.button(false, down: true, source: "virtual")
+        pad.begin(p)
+        pad.beginPair(pair, fresh: false)
+        pad.pair(moved, reset: false)
+        XCTAssertTrue(canvas.buttonHeld)
+        canvas.button(false, down: false, source: "virtual")
+        pad.pair(pair, reset: false)
+        try await receive(.with { $0.mouseEvent.mask = 9 })
+        try await receive(.with { $0.mouseEvent.mask = 10 })
+
+        canvas.button(false, down: true, source: "virtual")
+        pad.begin(p)
+        canvas.button(false, down: false, source: "virtual")
+        pad.beginPair(pair, fresh: false)
+        pad.pair(moved, reset: false)
+        try await receive(.with { $0.mouseEvent.mask = 9 })
+        try await receive(.with { $0.mouseEvent.mask = 10 })
+
+        pad.beginPair(pair + [CGPoint(x: 140, y: 720)], fresh: true)
+        pad.continueGesture(afterLift: pair)
+        pad.pair(moved, reset: false)
+
+        // A fresh two-finger scroll must still reach the host.
+        pad.beginPair(pair, fresh: true)
+        pad.pair(moved, reset: false)
+        try await receive(.with { $0.mouseEvent.mask = 4; $0.mouseEvent.y = 120 })
+      }
+      s.post(.with { $0.misc.refreshVideo = true })
+      try await receive(.with { $0.misc.refreshVideo = true })
+    }
+  }
+
   func testPictureModeReleasesOnlyPreviouslySentInputs() async throws {
     let s = try makeSession(TestBoard())
     s.mapping.session = s
