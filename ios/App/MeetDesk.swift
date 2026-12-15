@@ -38,14 +38,26 @@ extension View {
       .hidden, for: .navigationBar)
   }
 }
+struct BackChevron: View {
+  var body: some View {
+    Path { path in
+      path.move(to: CGPoint(x: 7, y: 0))
+      path.addLine(to: CGPoint(x: 0, y: 6))
+      path.addLine(to: CGPoint(x: 7, y: 12))
+    }
+    .stroke(Color.accentMD, style: StrokeStyle(lineWidth: 2.4, lineCap: .round, lineJoin: .round))
+    .frame(width: 7, height: 12)
+    .frame(width: 48, height: 48)
+  }
+}
+
 struct Back: View {
   @Environment(\.dismiss) var dismiss
   var body: some View {
     Button {
       dismiss()
     } label: {
-      Text("‹").font(.system(size: 28)).foregroundStyle(Color.accentMD).frame(width: 48, height: 48)
-        .tile(24)
+      BackChevron().tile(24)
     }.accessibilityLabel("返回")
   }
 }

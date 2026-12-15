@@ -634,7 +634,10 @@ final class Navigation: XCTestCase {
       fit.tap()
       tap("操作")
       snap("mouse-menu")
-      select("toggle.mouse")
+      let mouseToggle = app.descendants(matching: .any).matching(identifier: "toggle.mouse").firstMatch
+      XCTAssertTrue(mouseToggle.waitForExistence(timeout: 5))
+      XCTAssertGreaterThanOrEqual(mouseToggle.frame.height, 48)
+      mouseToggle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
       app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
       let left = app.descendants(matching: .any).matching(identifier: "mouse.left").firstMatch
       XCTAssertTrue(left.waitForExistence(timeout: 4))
@@ -642,10 +645,10 @@ final class Navigation: XCTestCase {
       left.press(forDuration: 0.4)
       tap("操作")
       let dock = app.descendants(matching: .any).matching(identifier: "toggle.dock").firstMatch
-      let mouseToggle = app.descendants(matching: .any).matching(identifier: "toggle.mouse").firstMatch
       XCTAssertTrue(dock.waitForExistence(timeout: 4))
       XCTAssertLessThan(dock.frame.midY, mouseToggle.frame.midY)
-      select("toggle.dock")
+      XCTAssertGreaterThanOrEqual(dock.frame.height, 48)
+      dock.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.9)).tap()
       app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.18)).tap()
       XCTAssertLessThan(left.frame.midX, app.frame.midX)
       snap("mouse-left")

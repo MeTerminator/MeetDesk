@@ -1379,9 +1379,7 @@ struct Browser: View {
               leave()
             }
           } label: {
-            Text("‹").font(.system(size: 26)).foregroundStyle(Color.accentMD).frame(
-              width: 48, height: 48
-            ).tile(10)
+            BackChevron().tile(10)
           }.accessibilityLabel("返回")
           Text("文件传输").font(.system(size: 22, weight: .bold))
           Spacer()
@@ -3407,18 +3405,20 @@ struct AndroidSwitch: ToggleStyle {
       configuration.isOn.toggle()
     } label: {
       HStack {
-        configuration.label
+        // Plain buttons already dim disabled content. Keep the switch visible
+        // and dim only the label further, as on the Android operations panel.
+        configuration.label.opacity(enabled ? 1 : 0.65)
         Spacer()
         Capsule().fill(
-          configuration.isOn ? Color.accentMD.opacity(0.42) : Color.black.opacity(0.25)
+          configuration.isOn ? Color.accentMD.opacity(0.42) : Color.black.opacity(enabled ? 0.25 : 0.15)
         ).frame(width: 34, height: 14).overlay(alignment: configuration.isOn ? .trailing : .leading)
         {
-          Circle().fill(configuration.isOn ? Color.accentMD : Color(hex: 0xeeeeee)).frame(
+          Circle().fill(configuration.isOn ? Color.accentMD : Color(hex: enabled ? 0xeeeeee : 0x777777)).frame(
             width: 20, height: 20
           ).shadow(color: .black.opacity(0.14), radius: 1, y: 1)
         }
-      }.padding(.trailing, 10).contentShape(Rectangle())
-    }.buttonStyle(.plain).opacity(enabled ? 1 : 0.4).accessibilityValue(
+      }.padding(.trailing, 10).frame(minHeight: 48).contentShape(Rectangle())
+    }.buttonStyle(.plain).accessibilityValue(
       configuration.isOn ? "已开启" : "未开启")
   }
 }
