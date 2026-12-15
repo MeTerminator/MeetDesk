@@ -680,6 +680,34 @@ extension ClientTests {
     }
   }
 
+  @MainActor func testRustDeskDecoderLifetimeAcrossSunshineAndDisconnect() async throws {
+    let s = try padSession(.view)
+    defer { s.finish() }
+    s.ready = true
+    s.peer.meetdeskEmbeddedStream = true
+    s.screen.width = 128
+    s.screen.height = 96
+    let writer = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = writer
+    defer { writer.cancel() }
+    try await s.handle(blueFrame(display: 0))
+    let picture = try XCTUnwrap(s.image)
+    let original = { [weak decoder = s.video] in decoder }
+    s.requestStream()
+    XCTAssertTrue(s.streamStarting)
+    XCTAssertTrue(original() === s.video)
+    s.streaming = true
+    XCTAssertNil(original())
+    XCTAssertTrue(s.image === picture)
+    s.stopStream()
+    try await s.handle(blueFrame(display: 0))
+    XCTAssertEqual(s.image?.width, 128)
+    XCTAssertFalse(s.image === picture)
+    let fallback = { [weak decoder = s.video] in decoder }
+    s.finish()
+    XCTAssertNil(fallback())
+  }
+
   @MainActor func testStreamOfferDuringRustDeskDecode() async throws {
     let s = try padSession(.view)
     s.ready = true

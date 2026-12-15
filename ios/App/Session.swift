@@ -315,7 +315,13 @@ private struct DesktopInputWrites {
     cache.countLimit = 256
     return cache
   }()
-  @ObservationIgnored private(set) var video = Video()
+  @ObservationIgnored private var desktopDecoder: Video?
+  var video: Video {
+    if let desktopDecoder { return desktopDecoder }
+    let decoder = Video()
+    desktopDecoder = decoder
+    return decoder
+  }
   @ObservationIgnored private(set) var pendingFrame: Task<Void, Never>?
   @ObservationIgnored private var frameWaiter: CheckedContinuation<Void, Never>?
   @ObservationIgnored private var frameDeadline: Task<Void, Never>?
@@ -429,7 +435,7 @@ private struct DesktopInputWrites {
   var software: Bool { preferSoftware || softwareFallback }
   var preferStream = true
   var streaming = false {
-    didSet { if streaming { discardDesktopFrame() } }
+    didSet { if streaming { retireDesktopDecoder() } }
   }
   var secure = false
   var round: UInt32 = 0
@@ -598,7 +604,7 @@ private struct DesktopInputWrites {
     watchdog?.cancel()
     lease?.cancel()
     writer?.cancel()
-    discardDesktopFrame()
+    retireDesktopDecoder()
     stopStream()
     wire.close()
     stopVoice(notify: false)
@@ -820,8 +826,7 @@ private struct DesktopInputWrites {
   // Frames on a different display can have the same dimensions and codec but
   // reference a different picture. Never carry decoder state between them.
   func resetDesktopDecoder() {
-    discardDesktopFrame()
-    video = Video()
+    retireDesktopDecoder()
     stalledFrames = 0
     decoderNotice = ""
     metrics = VideoMetrics()
@@ -1083,9 +1088,12 @@ private struct DesktopInputWrites {
     frameWaiter = nil
   }
 
-  private func discardDesktopFrame() {
+  // A successful handoff no longer needs the RustDesk reference frames or pixel
+  // pool. Keep the last displayed image and the incoming stream's metrics intact.
+  private func retireDesktopDecoder() {
     pendingFrame?.cancel()
     pendingFrame = nil
+    desktopDecoder = nil
     skippedFrames = false
     releaseFrameWaiter()
   }
@@ -1129,14 +1137,14 @@ private struct DesktopInputWrites {
       }
     }
     try check()
-    guard !streaming, !skippedFrames, decoder === video else { return }
+    guard !streaming, !skippedFrames, decoder === desktopDecoder else { return }
     pendingFrame = Task {
       defer { if !Task.isCancelled { desktopFrameFinished() } }
-      guard !Task.isCancelled, !closed, !streaming, decoder === video else { return }
+      guard !Task.isCancelled, !closed, !streaming, decoder === desktopDecoder else { return }
       do {
         try await handle(msg)
       } catch {
-        if !Task.isCancelled && !closed && !streaming && decoder === video {
+        if !Task.isCancelled && !closed && !streaming && decoder === desktopDecoder {
           finish(error.localizedDescription)
         }
       }
@@ -1262,16 +1270,16 @@ private struct DesktopInputWrites {
         let decoded: CGImage?
         let decoder = video
         do { decoded = try await decoder.decode(frame) } catch AnnexDecoder.DecodeError.sessionLost {
-          guard decoder === video, !streaming, !closed else { return }
+          guard decoder === desktopDecoder, !streaming, !closed else { return }
           if stalledFrames == 0 { post(.with { $0.misc.refreshVideo = true }) }
           decoded = nil
         } catch {
-          guard decoder === video, !streaming, !closed else { return }
+          guard decoder === desktopDecoder, !streaming, !closed else { return }
           guard !software else { throw error }
           fallBackToSoftware()
           return
         }
-        guard decoder === video, !streaming, !closed else { return }
+        guard decoder === desktopDecoder, !streaming, !closed else { return }
         // The decoder consumes each encoded frame but submits only the last image.
         var bytes = 0, inputs = 0
         for packet in group.frames where !packet.data.isEmpty {

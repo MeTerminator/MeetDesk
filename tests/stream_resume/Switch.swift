@@ -66,6 +66,7 @@ extension Integration {
     let cycles = try JSONDecoder().decode(Int.self, from: Data(contentsOf: URL(fileURLWithPath: path + ".cycles")))
     for i in 0..<cycles {
       for sunshine in [true, false] {
+        let retired = { [weak decoder = sunshine ? s.video : nil] in decoder == nil }
         let before = s.image
         let start = ProcessInfo.processInfo.systemUptime
         s.selectKernel(sunshine)
@@ -81,6 +82,7 @@ extension Integration {
         XCTAssertEqual(s.image?.height, 720)
         XCTAssertEqual(s.round, 1)
         if sunshine {
+          try await waitFor(retired)
           let current = try XCTUnwrap(s.moon?.handshake)
           if let handshake { XCTAssertTrue(handshake === current) }
           handshake = current
