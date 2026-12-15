@@ -33,10 +33,10 @@ enum StreamColor: Int32 {
   var supported: Bool {
     self == .standard || (self == .main10 ? Self.hdrCapable : Self.fullCapable)
   }
-  func negotiate(modes: Int32, decoder: Bool) -> (color: StreamColor, note: String) {
+  func negotiate(modes: Int32, decoder: @autoclosure () -> Bool) -> (color: StreamColor, note: String) {
     if self == .standard { return (.standard, "") }
     if modes & serverMask == 0 { return (.standard, "主机未提供" + name) }
-    if !decoder { return (.standard, "本机解码器不支持" + name) }
+    if !decoder() { return (.standard, "本机解码器不支持" + name) }
     return (self, "")
   }
   static func select(hdr: Bool, chroma: Bool, modes: Int32, canDecode: (StreamColor) -> Bool) -> (

@@ -128,19 +128,35 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
   func start() {
     task = Task {
       do {
-        for offset in [-5, 21, 9, 10, 11] {
-          try Task.checkCancellation()
-          do { try await listen(offset) } catch NWError.posix(.EADDRINUSE) {
-            guard !stopped, let owner, owner.moon === self else { return }
-            owner.retryStreamPort()
-            return
-          }
+        do { try await prepareListeners() } catch NWError.posix(.EADDRINUSE) {
+          guard !stopped, let owner, owner.moon === self else { return }
+          owner.retryStreamPort()
+          return
         }
+        try Task.checkCancellation()
         try await launch()
       } catch { fail(error.localizedDescription) }
     }
   }
+  func prepareListeners() async throws {
+    do {
+      for offset in [-5, 21, 9, 10, 11] {
+        // NWListener.cancel() releases its socket asynchronously. Give just
+        // the occupied port a chance to drain before asking for a new host.
+        do { try await listen(offset) } catch NWError.posix(.EADDRINUSE) {
+          try await Task.sleep(for: .milliseconds(30))
+          try await listen(offset)
+        }
+      }
+    } catch {
+      for server in listeners { server.cancel() }
+      listeners.removeAll()
+      throw error
+    }
+  }
   func listen(_ offset: Int) async throws {
+    try Task.checkCancellation()
+    guard !stopped else { throw CancellationError() }
     let parameters: NWParameters
     if offset == -5 || offset == 21 {
       let tcp = NWProtocolTCP.Options()
@@ -171,6 +187,13 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
         self.read(id)
       }
     }
+    var ready = false
+    defer {
+      if !ready {
+        server.cancel()
+        listeners.removeAll { $0 === server }
+      }
+    }
     try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, Error>) in
       let waiting = OSAllocatedUnfairLock(initialState: true)
       server.stateUpdateHandler = { state in
@@ -193,6 +216,7 @@ private final class ResponseXML: NSObject, XMLParserDelegate {
       }
       server.start(queue: DispatchQueue(label: "stream.listener.\(offset)"))
     }
+    ready = true
   }
   private func closeChannel(_ id: Int) {
     tcpState.removeValue(forKey: id)

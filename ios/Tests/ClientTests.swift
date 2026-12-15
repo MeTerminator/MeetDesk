@@ -525,11 +525,46 @@ extension ClientTests {
         let relay = try makeRelay(base)
         defer { relay.stop() }
         do {
-          for offset in [-5, 21, 9, 10, 11] { try await relay.listen(offset) }
+          try await relay.prepareListeners()
         } catch NWError.posix(.EADDRINUSE) where attempt == 0 { break }
         XCTAssertEqual(relay.listeners.count, 5)
         XCTAssertTrue(relay.listeners.allSatisfy { $0.state == .ready })
-        if attempt == 3 { return }
+        if attempt == 0 {
+          let duplicate = try makeRelay(base)
+          defer { duplicate.stop() }
+          do {
+            try await duplicate.prepareListeners()
+            XCTFail("Expected a collision on the occupied relay ports")
+          } catch NWError.posix(.EADDRINUSE) {}
+          XCTAssertTrue(duplicate.listeners.isEmpty)
+          XCTAssertTrue(relay.listeners.allSatisfy { $0.state == .ready })
+          let resumed = try makeRelay(base)
+          defer { resumed.stop() }
+          let restart = Task { try await resumed.prepareListeners() }
+          // Hold the old sockets until the new relay starts binding.
+          for _ in 0..<200 where resumed.listeners.isEmpty { await Task.yield() }
+          try await Task.sleep(for: .milliseconds(5))
+          relay.stop()
+          try await restart.value
+          XCTAssertEqual(resumed.listeners.count, 5)
+          XCTAssertTrue(resumed.listeners.allSatisfy { $0.state == .ready })
+        }
+        if attempt == 3 {
+          let cancelled = try makeRelay(base)
+          let task = Task { try await cancelled.prepareListeners() }
+          for _ in 0..<200 where cancelled.listeners.isEmpty { await Task.yield() }
+          cancelled.stop()
+          do {
+            try await task.value
+            XCTFail("Stopped relay must not finish starting")
+          } catch is CancellationError {}
+          do {
+            try await cancelled.prepareListeners()
+            XCTFail("Stopped relay must not bind new ports")
+          } catch is CancellationError {}
+          XCTAssertTrue(cancelled.listeners.isEmpty)
+          return
+        }
       }
     }
     XCTFail("无法分配本地串流端口")

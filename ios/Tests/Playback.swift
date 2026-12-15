@@ -25,6 +25,23 @@ final class Playback: XCTestCase {
     profile.buttonA.setValue(0)
     XCTAssertEqual(PadState(profile).buttons, 0x8005)
   }
+  func testOnlyAdvertisedColorFormatsProbeDecoders() {
+    var probes = [StreamColor]()
+    let result = StreamColor.select(hdr: true, chroma: true, modes: 0x40000) {
+      probes.append($0)
+      return true
+    }
+    XCTAssertEqual(probes, [.high444])
+    XCTAssertEqual(result.color, .high444)
+    XCTAssertEqual(result.note, "主机未提供HDR10")
+    let fallback = StreamColor.select(hdr: true, chroma: true, modes: 1) { _ in
+      XCTFail("Unsupported formats must not start a decoder")
+      return true
+    }
+    XCTAssertEqual(fallback.color, .standard)
+    XCTAssertTrue(fallback.note.contains("使用标准画质"))
+  }
+
   func testControllerSlotReuse() {
     var slots = ControllerSlots<String>()
     XCTAssertEqual(slots.reconcile(["a", "b", "c", "d", "e"]).added, [0, 1, 2, 3])
