@@ -94,6 +94,8 @@ sudo apt install ./dist/MeetDesk-0.4.11-$(dpkg --print-architecture).deb
 
 安装 `python3-xlib` 后，运行 `dbus-run-session -- xvfb-run -a python3 tests/linux_dashboard.py /opt/meetdesk/meetdesk`。测试在独立的 X11 环境模拟托盘，验证关闭到托盘、再次启动唤回原窗口、核心进程复用和无托盘退出。
 
+在实际 Wayland 桌面上安装 `python3-dbus`、`python3-gi`、`gstreamer1.0-tools` 和上述 PipeWire 插件，运行 `python3 tests/linux_portal_live.py /opt/meetdesk/streaming/sunshine/bin/sunshine`。在系统对话框选择一个显示器并确认共享。脚本使用 RemoteDesktop 门户创建会话，先通过 GStreamer 读取一帧，再检查 Sunshine 能否在同次授权下启动 PipeWire 采集并选定 H.264 编码器。最后关闭会话并检查系统拒绝新连接。脚本不发送输入，不保存画面，也不需要登录 MeetDesk。
+
 端到端验收需另用控制端进入桌面，依次切到 RustDesk、Moonlight 和 RustDesk。每次切换后都在被控端文本编辑器中点击不同位置、输入大小写文本并回车，确认画面更新及光标位置。Wayland 下应只需授权一次，结束共享后应停止传输。多显示器环境还需确认所选屏幕和键鼠坐标一致。
 
 桌面应用在同级目录启动 Rust 核心和 RustDesk 会话引擎。可用 `--engine PATH` 指定会话程序。
