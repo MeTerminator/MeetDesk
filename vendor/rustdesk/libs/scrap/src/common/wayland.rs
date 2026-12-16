@@ -25,6 +25,10 @@ fn map_err<E: ToString>(err: E) -> io::Error {
 }
 
 impl Capturer {
+    pub fn refresh(&mut self) {
+        self.1.refresh();
+    }
+
     pub fn new(display: Display) -> io::Result<Capturer> {
         let r = display.0.recorder(false).map_err(map_err)?;
         Ok(Capturer(display, r, Default::default()))

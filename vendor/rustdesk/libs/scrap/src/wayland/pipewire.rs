@@ -88,7 +88,8 @@ pub fn try_close_session() {
     if let Some(rdp_info) = &*rdp_info {
         // A later viewer must select any new or replaced monitor explicitly.
         if (is_server_running() && rdp_info.is_support_restore_token)
-            || (rdp_info.streams.len() > 1 && std::env::var_os("MEETDESK_CM_ID").is_some())
+            || (std::env::var_os("MEETDESK_CM_ID").is_some()
+                && (rdp_info.streams.len() > 1 || rdp_info.watch.changed))
         {
             close = true;
         }
@@ -101,6 +102,8 @@ pub fn try_close_session() {
 }
 
 pub struct RdpSessionInfo {
+    watch: OutputWatch,
+    extra: HashMap<u64, PortalRoute>,
     outputs: Vec<String>,
     sinks: PortalSinks,
     pub conn: Arc<SyncConnection>,
@@ -109,6 +112,158 @@ pub struct RdpSessionInfo {
     pub session: dbus::Path<'static>,
     pub is_support_restore_token: bool,
     pub resolution: Arc<Mutex<Option<(usize, usize)>>>,
+}
+
+type PortalRoute = (Arc<SyncConnection>, dbus::Path<'static>);
+
+impl RdpSessionInfo {
+    // A PipeWire node and absolute pointer events belong to the session
+    // that granted that node, even when another session covers the same seat.
+    pub fn route(&self, path: u64) -> PortalRoute {
+        self.extra
+            .get(&path)
+            .cloned()
+            .unwrap_or_else(|| (self.conn.clone(), self.session.clone()))
+    }
+}
+
+#[derive(Default)]
+struct OutputWatch {
+    changed: bool,
+    known: Vec<String>,
+    candidate: Vec<String>,
+    pending: std::sync::Weak<()>,
+    lifetime: Arc<()>,
+}
+
+fn output_names(outputs: &[WaylandDisplayInfo]) -> Vec<String> {
+    let mut names: Vec<_> = outputs.iter().map(|o| o.name.clone()).collect();
+    names.sort();
+    names
+}
+
+impl OutputWatch {
+    // Wait for two identical enumerations. Scaling, rearrangement, or
+    // deselecting an existing screen must never cause another prompt.
+    fn observe(&mut self, names: Vec<String>) -> Option<PortalAddition> {
+        if names.is_empty()
+            || names.iter().any(String::is_empty)
+            || names.windows(2).any(|w| w[0] == w[1])
+        {
+            return None;
+        }
+        if names != self.candidate {
+            self.candidate = names;
+            return None;
+        }
+        if self.pending.strong_count() != 0 {
+            self.known.retain(|n| names.contains(n));
+            return None;
+        }
+        if self.known == names {
+            return None;
+        }
+        self.changed = true;
+        let added: Vec<_> = names
+            .iter()
+            .filter(|n| !self.known.contains(n))
+            .cloned()
+            .collect();
+        self.known = names;
+        if added.is_empty() {
+            return None;
+        }
+        let ticket = Arc::new(());
+        self.pending = Arc::downgrade(&ticket);
+        Some(PortalAddition {
+            ticket,
+            lifetime: Arc::downgrade(&self.lifetime),
+            names: added,
+            grants: Vec::new(),
+        })
+    }
+}
+
+pub struct PortalAddition {
+    ticket: Arc<()>,
+    lifetime: std::sync::Weak<()>,
+    names: Vec<String>,
+    grants: Vec<(String, PwStreamInfo, PortalRoute)>,
+}
+
+impl PortalAddition {
+    // SelectSources is single-use. Leave the current grant, capture and input
+    // running while the local user decides on a separate portal connection.
+    pub fn prepare(&mut self) -> ResultType<Vec<crate::Display>> {
+        let (conn, fd, streams, session, _) =
+            request_remote_desktop_while(false, || self.lifetime.strong_count() != 0)?;
+        let conn = Arc::new(conn);
+        let outputs = base::platform::linux::get_wayland_displays()?;
+        let sinks = {
+            let state = RDP_SESSION_INFO.lock().unwrap();
+            let info = state
+                .as_ref()
+                .filter(|s| self.current(s))
+                .ok_or_else(|| anyhow!("Sharing ended"))?;
+            info.sinks.clone()
+        };
+        let mut displays = Vec::new();
+        for stream in streams {
+            let Some(mut names) = bind_outputs(&[stream], &outputs) else {
+                continue;
+            };
+            let name = names.remove(0);
+            if !self.names.contains(&name) || self.grants.iter().any(|(n, _, _)| n == &name) {
+                continue;
+            }
+            let remote = if displays.is_empty() {
+                fd.clone()
+            } else {
+                get_portal(&conn).open_pipe_wire_remote(session.clone(), HashMap::new())?
+            };
+            let mut capture =
+                PipeWireCapturable::new(conn.clone(), remote, Default::default(), &stream);
+            capture.sinks = Some(sinks.clone());
+            displays.push(crate::Display::portal(capture));
+            self.grants
+                .push((name, stream, (conn.clone(), session.clone())));
+        }
+        Ok(displays)
+    }
+
+    fn current(&self, info: &RdpSessionInfo) -> bool {
+        info.watch.pending.as_ptr() == Arc::as_ptr(&self.ticket)
+    }
+
+    // Called only after every new recorder has started, with the display
+    // map locked. Reject a stale response after disconnect or unplug.
+    pub fn commit(self, count: usize) -> Option<(Vec<usize>, Vec<PwStreamInfo>)> {
+        let mut state = RDP_SESSION_INFO.lock().unwrap();
+        let info = state.as_mut().filter(|s| self.current(s))?;
+        if info.streams.len() != count
+            || self.grants.iter().any(|(name, stream, _)| {
+                !info.watch.candidate.contains(name)
+                    || info.outputs.contains(name)
+                    || info.streams.iter().any(|old| old.path == stream.path)
+            })
+        {
+            return None;
+        }
+        let mut indices = Vec::new();
+        for (name, stream, route) in self.grants {
+            info.extra.insert(stream.path, route);
+            if let Some(i) = info.outputs.iter().position(String::is_empty) {
+                indices.push(i);
+                info.outputs[i] = name;
+                info.streams[i] = stream;
+            } else {
+                indices.push(info.outputs.len());
+                info.outputs.push(name);
+                info.streams.push(stream);
+            }
+        }
+        Some((indices, info.streams.clone()))
+    }
 }
 
 // Bind output names once, while the grant still describes the current layout.
@@ -143,7 +298,9 @@ fn remap_outputs(
     }
     let mut next = streams.to_vec();
     for (stream, name) in next.iter_mut().zip(names) {
-        let mut matches = outputs.iter().filter(|d| &d.name == name);
+        let mut matches = outputs
+            .iter()
+            .filter(|d| !name.is_empty() && &d.name == name);
         let Some(d) = matches.next() else {
             // Preserve node indices, but never route input to a missing output.
             stream.size = (0, 0);
@@ -159,7 +316,7 @@ fn remap_outputs(
     Some(next)
 }
 
-pub fn refresh_portal_layout() -> Option<Vec<PwStreamInfo>> {
+pub fn refresh_portal_layout() -> Option<(Vec<PwStreamInfo>, Option<PortalAddition>)> {
     let conn = {
         let state = RDP_SESSION_INFO.try_lock().ok()?;
         let info = state.as_ref().filter(|s| !s.outputs.is_empty())?;
@@ -171,9 +328,27 @@ pub fn refresh_portal_layout() -> Option<Vec<PwStreamInfo>> {
     let info = state
         .as_mut()
         .filter(|s| conn.as_ptr() == Arc::as_ptr(&s.conn))?;
-    let next = remap_outputs(&info.streams, &info.outputs, &outputs)?;
+    let mut next = remap_outputs(&info.streams, &info.outputs, &outputs)?;
+    let names = output_names(&outputs);
+    let stable = names == info.watch.candidate;
+    let addition = info.watch.observe(names);
+    if stable {
+        // A replug may have the same connector name but a new PipeWire node.
+        // Retire the binding, retaining indices of all surviving monitors.
+        for (name, stream) in info.outputs.iter_mut().zip(&next) {
+            if stream.size.0 == 0 && !name.is_empty() {
+                name.clear();
+                info.extra.remove(&stream.path);
+                info.sinks.lock().unwrap().remove(&stream.path);
+            }
+        }
+        while next.len() > 1 && next.last().is_some_and(|s| s.size.0 == 0) {
+            next.pop();
+            info.outputs.pop();
+        }
+    }
     info.streams.clone_from(&next);
-    Some(next)
+    Some((next, addition))
 }
 
 // Keep a weak handle only. Closing the recorder or the portal invalidates the
@@ -183,7 +358,9 @@ type PortalSinks = Arc<Mutex<HashMap<u64, std::sync::Weak<AppSink>>>>;
 pub fn portal_snapshot(conn: &Arc<SyncConnection>, path: u64) -> Option<(u32, u32, Vec<u8>)> {
     let sink = {
         let state = RDP_SESSION_INFO.lock().ok()?;
-        let info = state.as_ref().filter(|s| Arc::ptr_eq(&s.conn, conn))?;
+        let info = state
+            .as_ref()
+            .filter(|s| Arc::ptr_eq(&s.route(path).0, conn))?;
         info.streams
             .iter()
             .find(|s| s.path == path && s.size.0 > 0)?;
@@ -248,6 +425,35 @@ impl PwStreamInfo {
 }
 
 #[cfg(test)]
+#[test]
+fn portal_hotplug_prompts_once_until_a_stable_replug() {
+    let mut watch = OutputWatch::default();
+    let one = vec!["A".to_string()];
+    let both = vec!["A".to_string(), "B".to_string()];
+    watch.known = one.clone();
+    assert!(watch.observe(both.clone()).is_none());
+    let request = watch.observe(both.clone()).unwrap();
+    assert_eq!(request.names, ["B"]);
+    assert!(watch.observe(both.clone()).is_none());
+    drop(request); // cancelled
+    assert!(watch.observe(both.clone()).is_none());
+    assert!(watch.observe(one.clone()).is_none());
+    assert!(watch.observe(one).is_none());
+    assert!(watch.observe(both.clone()).is_none());
+    let request = watch.observe(both).unwrap();
+    drop(watch);
+    assert!(request.lifetime.upgrade().is_none());
+}
+
+#[test]
+fn portal_hotplug_ignores_ambiguous_connectors() {
+    let mut watch = OutputWatch::default();
+    for names in [vec![String::new()], vec!["A".into(), "A".into()]] {
+        assert!(watch.observe(names.clone()).is_none());
+        assert!(watch.observe(names).is_none());
+    }
+}
+
 #[test]
 fn portal_layout_preserves_granted_nodes_across_reorder_scale_and_removal() {
     let output = |name: &str, x, width| WaylandDisplayInfo {
@@ -453,6 +659,7 @@ fn get_res(capturable: PipeWireCapturable) -> Result<(usize, usize), Box<dyn Err
 }
 
 pub struct PipeWireRecorder {
+    refresh: bool,
     buffer: Option<gst::MappedBuffer<gst::buffer::Readable>>,
     buffer_cropped: Vec<u8>,
     pix_fmt: String,
@@ -559,6 +766,7 @@ impl PipeWireRecorder {
         }
 
         Ok(Self {
+            refresh: false,
             pipeline,
             appsink,
             buffer: None,
@@ -572,10 +780,21 @@ impl PipeWireRecorder {
 }
 
 impl Recorder for PipeWireRecorder {
+    fn refresh(&mut self) {
+        self.refresh = true;
+    }
+
     fn capture(&mut self, timeout_ms: u64) -> Result<PixelProvider<'_>, Box<dyn Error>> {
-        if let Some(sample) = self
-            .appsink
-            .try_pull_sample(gst::ClockTime::from_mseconds(timeout_ms))
+        // A new video subscriber needs the last image even on a motionless
+        // output. Prefer any newer sample that is already queued.
+        let refresh = std::mem::take(&mut self.refresh) && self.buffer.is_some();
+        if let Some(sample) =
+            self.appsink
+                .try_pull_sample(gst::ClockTime::from_mseconds(if refresh {
+                    0
+                } else {
+                    timeout_ms
+                }))
         {
             let cap = sample
                 .get_caps()
@@ -620,7 +839,11 @@ impl Recorder for PipeWireRecorder {
                 return Ok(PixelProvider::NONE);
             } else {
                 // The previous mapped sample remains owned until we replace it.
-                if crop.is_none() && !self.is_cropped && self.width == w && self.height == h
+                if !refresh
+                    && crop.is_none()
+                    && !self.is_cropped
+                    && self.width == w
+                    && self.height == h
                     && self.pix_fmt == pix_fmt
                     && self.buffer.as_ref().is_some_and(|old| old.as_slice() == buf.as_slice())
                 {
@@ -651,7 +874,7 @@ impl Recorder for PipeWireRecorder {
                 self.is_cropped = crop.is_some();
                 self.buffer = Some(buf);
             }
-        } else {
+        } else if !refresh {
             return Ok(PixelProvider::NONE);
         }
         if self.buffer.is_none() {
@@ -958,7 +1181,6 @@ fn streams_from_response(response: OrgFreedesktopPortalRequestResponse) -> Vec<P
     .unwrap_or_default()
 }
 
-static mut INIT: bool = false;
 const RESTORE_TOKEN: &str = "restore_token";
 const RESTORE_TOKEN_CONF_KEY: &str = "wayland-restore-token";
 const PIPEWIRE_DISPLAY_OFFSET_CONF_KEY: &str = "wayland-pipewire-display-offset";
@@ -970,21 +1192,23 @@ pub fn get_available_cursor_modes() -> Result<u32, dbus::Error> {
 }
 
 // mostly inspired by https://gitlab.gnome.org/-/snippets/39
-pub fn request_remote_desktop(
-    capture_cursor: bool,
-) -> ResultType<(
+pub fn request_remote_desktop(capture_cursor: bool) -> ResultType<PortalResponse> {
+    request_remote_desktop_while(capture_cursor, || true)
+}
+
+type PortalResponse = (
     SyncConnection,
     OwnedFd,
     Vec<PwStreamInfo>,
     dbus::Path<'static>,
     bool,
-)> {
-    unsafe {
-        if !INIT {
-            gstreamer::init()?;
-            INIT = true;
-        }
-    }
+);
+
+fn request_remote_desktop_while(
+    capture_cursor: bool,
+    active: impl Fn() -> bool,
+) -> ResultType<PortalResponse> {
+    gstreamer::init()?;
     let conn =
         SyncConnection::new_session().map_err(|e| anyhow!(dbus_stage_err("session-bus", &e)))?;
     let portal = get_portal(&conn);
@@ -1046,6 +1270,9 @@ pub fn request_remote_desktop(
 
     // wait 3 minutes for user interaction
     for _ in 0..1800 {
+        if !active() {
+            bail!("Sharing ended during portal request");
+        }
         conn.process(Duration::from_millis(100))
             .map_err(|e| anyhow!(dbus_stage_err(trace_res.waiting_stage().as_str(), &e)))?;
         // Once we got a file descriptor we are done!
@@ -1366,14 +1593,17 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
         }
         let conn = Arc::new(conn);
 
+        let mut watch = OutputWatch::default();
         let outputs = if std::env::var_os("MEETDESK_CM_ID").is_some() && !is_server_running() {
-            base::platform::linux::get_wayland_displays().ok()
-                .and_then(|ds| bind_outputs(&streams, &ds))
-                .unwrap_or_default()
+            let ds = base::platform::linux::get_wayland_displays().unwrap_or_default();
+            watch.known = output_names(&ds);
+            bind_outputs(&streams, &ds).unwrap_or_default()
         } else {
             Vec::new()
         };
         let rdp_info = RdpSessionInfo {
+            watch,
+            extra: Default::default(),
             outputs,
             sinks: Default::default(),
             conn,
@@ -1400,18 +1630,13 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
         .map(|(index, s)| {
             // Concurrent GStreamer pipelines must not interleave protocol
             // messages on duplicated descriptors of the same PipeWire socket.
+            let (conn, session) = rdp_info.route(s.path);
             let fd = if index == 0 || is_server_running() {
                 rdp_info.fd.clone()
             } else {
-                get_portal(&rdp_info.conn)
-                    .open_pipe_wire_remote(rdp_info.session.clone(), HashMap::new())?
+                get_portal(&conn).open_pipe_wire_remote(session, HashMap::new())?
             };
-            let mut capture = PipeWireCapturable::new(
-                rdp_info.conn.clone(),
-                fd,
-                rdp_info.resolution.clone(),
-                s,
-            );
+            let mut capture = PipeWireCapturable::new(conn, fd, rdp_info.resolution.clone(), s);
             if std::env::var_os("MEETDESK_CM_ID").is_some() {
                 capture.sinks = Some(rdp_info.sinks.clone());
             }

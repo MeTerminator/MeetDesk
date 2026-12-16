@@ -25,7 +25,8 @@ pub(super) fn attach(command: &mut Command, display: &str) -> io::Result<()> {
             .iter()
             .find(|s| s.get_size().0 > 0 && display == format!("portal-{}", s.path))
             .ok_or_else(|| io::Error::other("Monitor is no longer shared"))?;
-        (Arc::downgrade(&info.conn), info.session.clone(), *stream)
+        let (conn, session) = info.route(stream.path);
+        (Arc::downgrade(&conn), session, *stream)
     };
     let (mut host, child) = UnixStream::pair()?;
     let (width, height) = stream.get_size();

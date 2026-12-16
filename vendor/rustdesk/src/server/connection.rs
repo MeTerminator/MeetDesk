@@ -1337,6 +1337,18 @@ impl Connection {
         loop {
             match receiver.recv_timeout(std::time::Duration::from_millis(500)) {
                 Ok(v) => match v {
+                    // Only the local user should operate the new monitor's
+                    // permission dialog. Still release held keys and buttons.
+                    #[cfg(target_os = "linux")]
+                    MessageInput::Mouse(ref mouse)
+                        if mouse.msg.mask & crate::common::input::MOUSE_TYPE_MASK
+                            != crate::common::input::MOUSE_TYPE_UP
+                            && super::wayland::choosing_output() => {}
+                    #[cfg(target_os = "linux")]
+                    MessageInput::Key((ref key, press))
+                        if (press || key.down || key.press) && super::wayland::choosing_output() => {}
+                    #[cfg(target_os = "linux")]
+                    MessageInput::Pointer(_) if super::wayland::choosing_output() => {}
                     MessageInput::Mouse(mouse_input) => {
                         handle_mouse(
                             &mouse_input.msg,

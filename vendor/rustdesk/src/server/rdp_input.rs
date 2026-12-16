@@ -318,7 +318,6 @@ pub mod client {
     pub struct RdpInputMouse {
         conn: Arc<SyncConnection>,
         session: Path<'static>,
-        streams: Vec<PwStreamInfo>,
         scale: Option<f64>,
     }
 
@@ -353,7 +352,6 @@ pub mod client {
             Ok(Self {
                 conn,
                 session,
-                streams,
                 scale,
             })
         }
@@ -382,35 +380,42 @@ pub mod client {
         }
 
         fn mouse_move_to(&mut self, x: i32, y: i32) {
-            if let Ok(state) = scrap::wayland::pipewire::RDP_SESSION_INFO.try_lock() {
-                if let Some(info) = state.as_ref().filter(|s| Arc::ptr_eq(&s.conn, &self.conn)) {
-                    self.streams.clone_from(&info.streams);
-                    if self.scale.is_some() {
-                        if let (Some(stream), Some((w, _))) =
-                            (self.streams.first(), *info.resolution.lock().unwrap())
-                        {
-                            if w > 0 && stream.get_size().0 > 0 {
-                                self.scale = Some(w as f64 / stream.get_size().0 as f64);
-                            }
-                        }
-                    }
-                }
-            }
-            // Multi-monitor coordinates arrive in logical desktop units. The
-            // portal requires a node ID and coordinates relative to that node.
-            let Some(stream) = self.streams.iter().find(|stream| {
-                stream.get_size().0 > 0 && (self.streams.len() == 1 || stream.contains(x, y))
-            }) else {
-                return;
+            // Snapshot the stream and its grant together. Never hold the
+            // session lock across a D-Bus call.
+            let (stream, (conn, session)) = {
+                let Ok(state) = scrap::wayland::pipewire::RDP_SESSION_INFO.lock() else {
+                    return;
+                };
+                let Some(info) = state.as_ref().filter(|s| Arc::ptr_eq(&s.conn, &self.conn)) else {
+                    return;
+                };
+                let single = info.streams.len() == 1;
+                let Some(stream) = info
+                    .streams
+                    .iter()
+                    .find(|s| s.get_size().0 > 0 && (single || s.contains(x, y)))
+                else {
+                    return;
+                };
+                self.scale = if single && *SHOULD_SCALE_POINTER_COORDINATES {
+                    info.resolution
+                        .lock()
+                        .unwrap()
+                        .filter(|(w, _)| *w > 0)
+                        .map(|(w, _)| w as f64 / stream.get_size().0 as f64)
+                } else {
+                    None
+                };
+                (*stream, info.route(stream.path))
             };
             let (left, top) = stream.get_position();
             let scale = self.scale.unwrap_or(1.0);
             let x = (x as f64 - left as f64) / scale;
             let y = (y as f64 - top as f64) / scale;
-            let portal = get_portal(&self.conn);
+            let portal = get_portal(&conn);
             let _ = remote_desktop_portal::notify_pointer_motion_absolute(
                 &portal,
-                &self.session,
+                &session,
                 HashMap::new(),
                 stream.path as u32,
                 x,

@@ -23,7 +23,8 @@ impl<'a> PixelProvider<'a> {
     }
 }
 
-pub trait Recorder {
+pub trait Recorder: Send {
+    fn refresh(&mut self) {}
     fn capture(&mut self, timeout_ms: u64) -> Result<PixelProvider<'_>, Box<dyn Error>>;
 }
 

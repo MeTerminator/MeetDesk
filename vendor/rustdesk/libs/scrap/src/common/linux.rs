@@ -8,6 +8,8 @@ use crate::{
 };
 use std::{io, time::Duration};
 
+pub use super::wayland::Capturer as WaylandCapturer;
+
 pub enum Capturer {
     X11(x11::Capturer),
     WAYLAND(wayland::Capturer),
@@ -51,6 +53,10 @@ pub enum Display {
 }
 
 impl Display {
+    pub(crate) fn portal(capture: crate::wayland::pipewire::PipeWireCapturable) -> Self {
+        Self::WAYLAND(wayland::Display(capture))
+    }
+
     pub fn primary() -> io::Result<Display> {
         Ok(if super::is_x11() {
             Display::X11(x11::Display::primary()?)

@@ -657,15 +657,40 @@ pub(super) fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
 
 #[cfg(target_os = "linux")]
 fn refresh_portal_displays() {
-    let Some(streams) = scrap::wayland::pipewire::refresh_portal_layout() else {
+    let _layout = super::wayland::PORTAL_LAYOUT.lock().unwrap();
+    let Some((streams, addition)) = scrap::wayland::pipewire::refresh_portal_layout() else {
         return;
     };
-    let mut sync = SYNC_DISPLAYS.lock().unwrap();
-    let mut displays = sync.displays.clone();
+    let count = SYNC_DISPLAYS.lock().unwrap().displays.len();
+    if streams.len() < count {
+        super::wayland::trim_outputs(streams.len());
+    }
+    if let Some(request) = addition {
+        if let Err(err) = std::thread::Builder::new()
+            .name("portal-add-output".into())
+            .spawn(move || {
+                if let Err(err) = super::wayland::add_outputs(request) {
+                    log::info!("Could not add a shared monitor: {err}");
+                }
+            })
+        {
+            log::warn!("Cannot start monitor selection: {err}");
+        }
+    }
+    let mut displays = get_sync_displays();
+    displays.truncate(streams.len());
+    publish_portal_displays(displays, &streams);
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn publish_portal_displays(
+    mut displays: Vec<DisplayInfo>,
+    streams: &[scrap::wayland::pipewire::PwStreamInfo],
+) {
     if streams.len() != displays.len() {
         return;
     }
-    for (d, stream) in displays.iter_mut().zip(&streams) {
+    for (d, stream) in displays.iter_mut().zip(streams) {
         if d.name != format!("portal-{}", stream.path) {
             return;
         }
@@ -676,9 +701,11 @@ fn refresh_portal_displays() {
         (d.x, d.y) = stream.get_position();
         if streams.len() > 1 {
             d.scale = d.width as f64 / stream.get_size().0 as f64;
+        } else {
+            d.scale = 1.0;
         }
     }
-    sync.check_changed(&displays);
+    SYNC_DISPLAYS.lock().unwrap().check_changed(&displays);
 }
 
 fn check_get_displays_changed_msg() -> Option<Message> {
@@ -872,6 +899,12 @@ fn wayland_has_compositor() -> bool {
 
 // Return the converted input snapshot while updating the shared display cache.
 pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
+    let displays = display_infos(all, all.len() > 1);
+    SYNC_DISPLAYS.lock().unwrap().check_changed(&displays);
+    displays
+}
+
+pub(super) fn display_infos(all: &[Display], _multiple: bool) -> Vec<DisplayInfo> {
     // For compatibility: if only one display, scale remains 1.0 and we use the physical size for `uinput`.
     // If there are multiple displays, we use the logical size for `uinput` by setting scale to d.scale().
     #[cfg(target_os = "linux")]
@@ -879,7 +912,7 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
         && if crate::is_server() {
             wayland_has_compositor() && scrap::wayland::display::get_displays().displays.len() > 1
         } else {
-            all.len() > 1
+            _multiple
         };
     let displays = all
         .iter()
@@ -937,7 +970,6 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
             }
         })
         .collect::<Vec<DisplayInfo>>();
-    SYNC_DISPLAYS.lock().unwrap().check_changed(&displays);
     displays
 }
 
