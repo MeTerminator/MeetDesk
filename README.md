@@ -82,6 +82,7 @@ sudo apt install ./dist/MeetDesk-0.4.11-$(dpkg --print-architecture).deb
 - **Wayland** 需要 PipeWire、GStreamer 的 PipeWire 插件和支持 RemoteDesktop、ScreenCast 的桌面门户。GNOME 和 KDE 分别使用对应的 GNOME、KDE 后端。在系统对话框选择显示器并开启「允许远程交互」。只有 ScreenCast 的桌面无法通过这条路径完成键鼠控制。Sunshine 使用同一次授权的 PipeWire 节点，切换内核时无需另选屏幕。可见范围由合成器决定，系统撤销共享后需重新授权。
 - **X11** 从目标 X 会话启动，需要有效的 DISPLAY、X 授权、XTest 和 libxdo。RustDesk 负责键鼠，Sunshine 使用 X11 采集。嵌套 X 会话应明确设置 `XDG_SESSION_TYPE=x11`，以免误选外层 Wayland 桌面。
 - **声音** 通过 MeetDesk 会话使用 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务。两个内核的图像采集均不要求以 root 身份启动客户端。
+- **保持在线** 桌面提供系统托盘时，关闭主窗口会保留被控服务。点击托盘图标或再次启动同一图形会话、同一配置目录下的 MeetDesk 可唤回窗口。要停止服务，请从托盘选择「退出 MeetDesk」。没有托盘时，关闭主窗口会退出，使用 `--background` 启动也会显示主窗口。
 
 #### Linux 验收
 
@@ -90,6 +91,8 @@ sudo apt install ./dist/MeetDesk-0.4.11-$(dpkg --print-architecture).deb
 安装 `xvfb`、`xauth` 和提供 `dbus-run-session` 的软件包后，可运行 `bash tests/linux_desktop.sh /opt/meetdesk`，或把参数换成压缩包解压出的 `meetdesk` 目录。测试使用临时用户配置和独立 X11 显示器，检查五个程序的链接库、Qt 启动、Sunshine 的会话认证、H.264 编码器和退出流程。
 
 若当前会话有可用的 Wayland 套接字，脚本还会运行 `tests/linux_portal.py`。它使用合成器查询图形格式，模拟门户拒绝打开新的 PipeWire 连接，检查 Sunshine 能否报告采集失败并正常退出。没有 Wayland 套接字时会显示跳过提示。这项测试不登录账号，不能验证授权后的真实画面、串流中途撤权或远端解码。
+
+安装 `python3-xlib` 后，运行 `dbus-run-session -- xvfb-run -a python3 tests/linux_dashboard.py /opt/meetdesk/meetdesk`。测试在独立的 X11 环境模拟托盘，验证关闭到托盘、再次启动唤回原窗口、核心进程复用和无托盘退出。
 
 端到端验收需另用控制端进入桌面，依次切到 RustDesk、Moonlight 和 RustDesk。每次切换后都在被控端文本编辑器中点击不同位置、输入大小写文本并回车，确认画面更新及光标位置。Wayland 下应只需授权一次，结束共享后应停止传输。多显示器环境还需确认所选屏幕和键鼠坐标一致。
 

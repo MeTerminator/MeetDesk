@@ -19,19 +19,18 @@
 #include "MacSessionToolbar.h"
 #include "MacHostPermissions.h"
 #endif
-#if defined(__APPLE__) || defined(_WIN32)
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QStandardPaths>
 #include <QThread>
-#endif
 
 #include <QApplication>
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
 #include "DesktopStartup.h"
 #include <QMenuBar>
-#include <QSystemTrayIcon>
 #endif
+#include <QSystemTrayIcon>
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QDialog>
@@ -519,7 +518,6 @@ public:
 #else
         const auto program = QStringLiteral("/meetdesk-core");
 #endif
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         auto *menu = new QMenu(this);
         menu->addAction("打开 MeetDesk", this, &DesktopWindow::showDesktop);
         auto *quit = menu->addAction("退出 MeetDesk", this, &DesktopWindow::quitDesktop);
@@ -544,7 +542,7 @@ public:
         quit->setMenuRole(QAction::NoRole);
         auto *tray = new QSystemTrayIcon(QIcon(":/icons/MeetDesk.png"), this);
         tray->setToolTip("MeetDesk");
-#ifdef Q_OS_WIN
+#ifndef Q_OS_MACOS
         tray->setContextMenu(menu);
 #endif
         connect(tray, &QSystemTrayIcon::activated, this, [this, menu](QSystemTrayIcon::ActivationReason reason) {
@@ -557,7 +555,6 @@ public:
         tray->show();
         qApp->setQuitOnLastWindowClosed(false);
         qApp->installEventFilter(this);
-#endif
         core.start(QCoreApplication::applicationDirPath() + program, arguments);
         render();
     }
@@ -583,7 +580,6 @@ public:
     }
 
 protected:
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     bool eventFilter(QObject *object, QEvent *event) override
     {
         if (object == qApp && event->type() == QEvent::Quit) {
@@ -595,13 +591,11 @@ protected:
         }
         return QMainWindow::eventFilter(object, event);
     }
-#endif
 
     void closeEvent(QCloseEvent *event) override
     {
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         if (!quitRequested && !qApp->isSavingSession()
-#ifdef Q_OS_WIN
+#ifndef Q_OS_MACOS
             && QSystemTrayIcon::isSystemTrayAvailable()
 #endif
         ) {
@@ -609,11 +603,8 @@ protected:
             event->ignore();
             return;
         }
-#endif
         if (core.state() == QProcess::NotRunning) {
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
             QTimer::singleShot(0, qApp, &QCoreApplication::quit);
-#endif
             event->accept();
             return;
         }
@@ -2003,7 +1994,7 @@ int main(int argc, char **argv)
     setMeetDeskMacSessionActivationPolicy();
 #endif
     app.setApplicationName("MeetDesk");
-#ifdef Q_OS_WIN
+#ifndef Q_OS_MACOS
     app.setWindowIcon(QIcon(":/icons/MeetDesk.png"));
 #endif
     auto arguments = QCoreApplication::arguments().mid(1);
@@ -2067,16 +2058,22 @@ int main(int argc, char **argv)
     // Session windows are child processes and do not receive the desktop arguments.
     const auto directory = QFileInfo(NetworkPreferences::fileName()).absoluteDir();
     qputenv("MEETDESK_KEYBOARD_SETTINGS", directory.filePath("keyboard.ini").toUtf8());
-    bool background = false;
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
-    background = arguments.removeAll("--background") > 0;
-#endif
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
+    const bool background = arguments.removeAll("--background") > 0;
     // Serialize dashboard startup before creating its core.
     const int dataArg = arguments.indexOf("--data-dir");
     const auto profile = dataArg >= 0 ? QFileInfo(arguments.value(dataArg + 1)).absoluteFilePath() : QString();
-    const auto key = QCryptographicHash::hash(profile.toUtf8(), QCryptographicHash::Sha256).toHex().left(16);
-    auto endpoint = QDir::temp().filePath("com.meetdesk.dashboard-" + QString::fromLatin1(key));
+    auto identity = profile.toUtf8();
+    auto runtime = QDir::temp();
+#ifdef Q_OS_LINUX
+    // A second login or a nested display must not activate a different desktop.
+    const auto location = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
+    if (location.isEmpty()) return 1;
+    runtime = QDir(location);
+    for (const char *name : {"XDG_SESSION_ID", "XDG_SESSION_TYPE", "WAYLAND_DISPLAY", "DISPLAY"})
+        identity.append('\0').append(qgetenv(name));
+#endif
+    const auto key = QCryptographicHash::hash(identity, QCryptographicHash::Sha256).toHex().left(16);
+    auto endpoint = runtime.filePath("com.meetdesk.dashboard-" + QString::fromLatin1(key));
 #ifdef Q_OS_WIN
     DWORD sessionId = 0;
     ProcessIdToSessionId(GetCurrentProcessId(), &sessionId);
@@ -2119,7 +2116,6 @@ int main(int argc, char **argv)
 #ifdef Q_OS_MACOS
     setMeetDeskMacDashboardActivationPolicy();
 #endif
-#endif
     DesktopWindow window(arguments);
 #ifdef Q_OS_WIN
     // Upgrade an existing login entry only when this installation was launched in the background.
@@ -2129,13 +2125,14 @@ int main(int argc, char **argv)
             QTimer::singleShot(0, &window, [] { DesktopStartup::setEnabled(true); });
     }
 #endif
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     QObject::connect(&dashboard, &QLocalServer::newConnection, &window, [&] {
         while (auto *peer = dashboard.nextPendingConnection()) peer->deleteLater();
         window.showDesktop();
     });
-#endif
     if (!background) window.show();
+#ifdef Q_OS_LINUX
+    else if (!QSystemTrayIcon::isSystemTrayAvailable()) window.show();
+#endif
 #ifdef Q_OS_WIN
     // The logon trigger can precede Explorer. Qt adds the icon when the tray appears.
     else if (!QSystemTrayIcon::isSystemTrayAvailable()) {
