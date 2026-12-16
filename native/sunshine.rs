@@ -16,6 +16,10 @@ use crate::meetdesk_moonlight_relay::{endpoint, Relay, Sender, VideoQueueBytes, 
 #[path = "sunshine_startup.rs"]
 mod startup;
 
+#[cfg(target_os = "linux")]
+#[path = "linux_portal.rs"]
+mod linux_portal;
+
 #[cfg(any(windows, test))]
 #[path = "sunshine_frames.rs"]
 pub(crate) mod helper_frames;
@@ -60,8 +64,20 @@ impl Host {
         .await?;
         // Older portable Sunshine builds default to half the negotiated rate on
         // an idle desktop. Set the floor in the session config they already read.
-        tokio::fs::write(data.path().join("sunshine.conf"), b"minimum_fps_target = 3\n").await?;
         let mut command = Command::new(&executable);
+        let config = "minimum_fps_target = 3\n";
+        #[cfg(target_os = "linux")]
+        let config = {
+            command.env_remove("MEETDESK_PORTAL");
+            if scrap::is_x11() {
+                command.env_remove("WAYLAND_DISPLAY");
+                format!("{config}capture = x11\n")
+            } else {
+                linux_portal::attach(&mut command, &display)?;
+                format!("{config}capture = portal\n")
+            }
+        };
+        tokio::fs::write(data.path().join("sunshine.conf"), config).await?;
         if let Some(directory) = executable.parent() {
             command.current_dir(directory);
         }
@@ -92,6 +108,7 @@ impl Host {
             .stdin(Stdio::piped())
             .kill_on_drop(true)
             .spawn()?;
+        drop(command);
 
         #[cfg(windows)]
         let bridge = listener.and_then(|(_, pipe)| {

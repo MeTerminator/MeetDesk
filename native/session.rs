@@ -342,7 +342,24 @@ enum ViewerInput {
     Authorized(NativeViewer),
 }
 
+#[cfg(target_os = "linux")]
+#[path = "linux_session.rs"]
+mod linux_session;
+
 pub fn run() -> ResultType<()> {
+    // The process can be on a different display from logind's seat0 (nested
+    // desktops, multiple seats, Xvfb). XWayland also sets DISPLAY.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("RUSTDESK_FORCED_DISPLAY_SERVER").is_none() {
+        let present = |key| std::env::var_os(key).is_some_and(|v| !v.is_empty());
+        if let Some(server) = linux_session::display_server(
+            std::env::var("XDG_SESSION_TYPE").as_deref().ok(),
+            present("DISPLAY"),
+            present("WAYLAND_DISPLAY"),
+        ) {
+            std::env::set_var("RUSTDESK_FORCED_DISPLAY_SERVER", server);
+        }
+    }
     #[cfg(windows)]
     if std::env::args_os().nth(1).is_some_and(|arg| arg == "--virtual-audio-status") {
         println!("{}", vb_cable::status(&cpal::default_host()));

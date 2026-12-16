@@ -283,6 +283,7 @@ namespace pipewire {
         BOOST_LOG(debug) << "[pipewire] Connect PW context to fd"sv;
         if (fd >= 0) {
           core = pw_context_connect_fd(context, fd, nullptr, 0);
+          fd = -1;  // PipeWire closes this descriptor on disconnect or error.
         } else {
           core = pw_context_connect(context, nullptr, 0);
         }
@@ -496,7 +497,7 @@ namespace pipewire {
     struct pw_core *core;
     struct spa_hook core_listener;
     struct stream_data_t stream_data;
-    int fd;
+    int fd = -1;
     uint32_t node;
     uint64_t object_serial;
     bool negotiate_maxframerate_ = true;

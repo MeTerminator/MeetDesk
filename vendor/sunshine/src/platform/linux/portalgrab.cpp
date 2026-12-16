@@ -4,6 +4,10 @@
  */
 // local includes
 #include "pipewire.cpp"
+#include <sys/socket.h>
+#include <fcntl.h>
+#include <sstream>
+#include <cstring>
 
 namespace {
   // Portal configuration constants
@@ -342,12 +346,12 @@ namespace portal {
     }
 
     std::vector<pipewire_streaminfo_t> pipewire_streams;  ///< Pipewire streams.
-    int pipewire_fd;  ///< Pipewire fd.
+    int pipewire_fd = -1;  ///< Pipewire fd.
 
   private:
-    GDBusConnection *conn;
-    GDBusProxy *screencast_proxy;
-    GDBusProxy *remote_desktop_proxy;
+    GDBusConnection *conn = nullptr;
+    GDBusProxy *screencast_proxy = nullptr;
+    GDBusProxy *remote_desktop_proxy = nullptr;
     std::string session_handle;
 
     int create_portal_session(GMainLoop *loop, gchar **session_path_out, const gchar *session_token, bool use_screencast) {
@@ -706,7 +710,48 @@ namespace portal {
    */
   class portal_t: public pipewire::pipewire_display_t {
   public:
+    /**
+     * @brief Request a new connection to MeetDesk's existing portal session.
+     * @param descriptor Inherited socket, portal node and monitor geometry.
+     * @param remote Receives the PipeWire remote owned by the capture backend.
+     * @param node Receives the selected node ID.
+     * @return Zero on success, negative if the host stopped sharing.
+     */
+    int meetdesk_stream(const char *descriptor, int &remote, uint32_t &node) {
+      int channel;
+      std::istringstream params(descriptor);
+      if (!(params >> channel >> node >> width >> height >> offset_x >> offset_y) ||
+          channel < 3 || node == PW_ID_ANY || fcntl(channel, F_SETFD, FD_CLOEXEC) < 0) {
+        return -1;
+      }
+      char request = 1;
+      iovec data {&request, 1};
+      alignas(cmsghdr) char control[CMSG_SPACE(sizeof(int))] {};
+      msghdr msg {};
+      msg.msg_iov = &data;
+      msg.msg_iovlen = 1;
+      msg.msg_control = control;
+      msg.msg_controllen = sizeof(control);
+      if (send(channel, &request, 1, MSG_NOSIGNAL) != 1 ||
+          recvmsg(channel, &msg, MSG_CMSG_CLOEXEC) != 1) {
+        return -1;
+      }
+      const auto *header = CMSG_FIRSTHDR(&msg);
+      if (!header || header->cmsg_level != SOL_SOCKET || header->cmsg_type != SCM_RIGHTS ||
+          header->cmsg_len != CMSG_LEN(sizeof(int))) {
+        return -1;
+      }
+      std::memcpy(&remote, CMSG_DATA(header), sizeof(remote));
+      logical_width = logical_height = 0;
+      pipewire.set_negotiate_maxframerate(negotiate_maxframerate.load());
+      return 0;
+    }
+
     int configure_stream(const std::string &display_name, int &out_pipewire_fd, uint32_t &out_pipewire_node, uint64_t &out_pipewire_object_serial [[maybe_unused]]) override {
+      if (const auto *descriptor = std::getenv("MEETDESK_PORTAL")) {
+        out_pipewire_object_serial = SPA_ID_INVALID;
+        return meetdesk_stream(descriptor, out_pipewire_fd, out_pipewire_node);
+      }
       // Connect DBus portal session
       if (dbus.init() < 0) {
         BOOST_LOG(error) << "[portalgrab] Failed to connect to dbus. portal_t setup failed.";
@@ -742,7 +787,7 @@ namespace portal {
       pipewire.set_negotiate_maxframerate(negotiate_maxframerate.load());
 
       // Return values for pipewire init
-      out_pipewire_fd = dbus.pipewire_fd;
+      out_pipewire_fd = std::exchange(dbus.pipewire_fd, -1);
       out_pipewire_node = stream.pipewire_node;
       out_pipewire_object_serial = stream.pipewire_object_serial;
       // Set/update basic stream parameters on display_t
@@ -819,6 +864,10 @@ namespace platf {
    * @return Portal display names, or an empty list when portal discovery fails.
    */
   std::vector<std::string> portal_display_names() {
+    if (std::getenv("MEETDESK_PORTAL")) {
+      const auto *display = std::getenv("MEETDESK_SUNSHINE_DISPLAY");
+      return {display ? display : "portal"};
+    }
     std::vector<std::string> display_names;
     auto dbus = std::make_shared<portal::dbus_t>();
 

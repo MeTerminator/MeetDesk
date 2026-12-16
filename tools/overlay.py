@@ -112,6 +112,14 @@ write("src/meetdesk_debug.rs", (root / "native/session_debug.rs").read_text(enco
 write("src/sunshine_frames.rs", (root / "native/windows/sunshine_frames.rs").read_text(encoding="utf-8"))
 write("src/sunshine_startup.rs", (root / "native/sunshine_startup.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_sunshine.rs", (root / "native/sunshine.rs").read_text(encoding="utf-8"))
+write("src/linux_portal.rs", (root / "native/linux_portal.rs").read_text(encoding="utf-8"))
+write("src/linux_session.rs", (root / "native/linux_session.rs").read_text(encoding="utf-8"))
+replace("Cargo.toml", 'features = ["term", "process"]', 'features = ["term", "process", "socket", "uio"]')
+replace("Cargo.lock", ' "cfg_aliases 0.2.1",\n "libc",\n]', ' "cfg_aliases 0.2.1",\n "libc",\n "memoffset 0.9.1",\n]')
+# The portal node id identifies the selected monitor only within the current session.
+replace("libs/scrap/src/wayland/pipewire.rs", "    path: u64,\n    source_type: u64,",
+        "    pub(crate) path: u64,\n    source_type: u64,")
+replace("libs/scrap/src/common/wayland.rs", '        "".to_owned()', '        format!("portal-{}", self.0.path)')
 write("src/meetdesk_video_profile.rs", (root / "native/video_profile.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight.rs", (root / "native/moonlight.rs").read_text(encoding="utf-8"))
 write("src/meetdesk_moonlight_relay.rs", (root / "native/moonlight_relay.rs").read_text(encoding="utf-8"))
@@ -423,7 +431,8 @@ replace(
         pi.meetdesk_wake_supported = self.is_remote() && self.stream.is_secured()
             && self.meetdesk_grant.as_ref().is_some_and(|grant| grant.mode == crate::meetdesk_protocol::Mode::Control);
         pi.meetdesk_embedded_stream = self.meetdesk_stream_supported;
-        pi.meetdesk_live_display = self.meetdesk_stream_supported;
+        // A Linux portal channel is bound to one authorized monitor per child.
+        pi.meetdesk_live_display = self.meetdesk_stream_supported && !cfg!(target_os = "linux");
         pi.meetdesk_shutdown_supported = cfg!(any(windows, target_os = "macos", target_os = "linux"))
             && self.restart && self.meetdesk_grant.as_ref().is_some_and(|grant|
                 grant.mode == crate::meetdesk_protocol::Mode::Control);
