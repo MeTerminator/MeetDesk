@@ -86,7 +86,16 @@ sudo apt install ./dist/MeetDesk-0.4.11-$(dpkg --print-architecture).deb
 
 #### Linux 验收
 
-请使用与目标发行版和版本匹配的安装包。双内核构建在 Ubuntu 24.04、Ubuntu 26.04 和 Debian 13 的 amd64 环境中分别进行。图形会话的端到端测试覆盖 Ubuntu 26.04 的 GNOME Wayland 和 Xvfb。Xvfb 只覆盖虚拟 X11 显示器，无法验证实体显卡、多屏缩放和其他桌面环境。
+请使用与目标发行版和版本匹配的安装包。双内核构建在 Ubuntu 24.04、Ubuntu 26.04 和 Debian 13 的 amd64 环境中分别进行。
+
+| 测试环境 | 已验证范围 |
+| --- | --- |
+| Ubuntu 26.04，GNOME Wayland | 双内核画面与键鼠，Moonlight 可显示本次测试中的 polkit 授权框 |
+| Debian 13，KWin 6.3 Wayland，KDE 门户 | 单次授权后双向切换内核、键鼠、声音、关闭共享、Moonlight 回传系统设置中的用户页面 |
+| Debian 13，KWin X11，Xvfb | 双向切换内核、键鼠、只看模式 |
+| Ubuntu 24.04 | Qt 6.4 启动、Xvfb 和 H.264 编码器冒烟测试 |
+
+KWin 使用嵌套桌面，Wayland 采集需要启用 OpenGL 合成，测试中的 QPainter 后端无法共享屏幕。Debian 测试通过控制端的 Qt 桥接协议检查解码帧和发送输入。虚拟显示器未覆盖实体显卡或多屏缩放。不同桌面对授权框、锁屏和登录界面的共享限制可能不同。
 
 安装 `xvfb`、`xauth` 和提供 `dbus-run-session` 的软件包后，可运行 `bash tests/linux_desktop.sh /opt/meetdesk`，或把参数换成压缩包解压出的 `meetdesk` 目录。测试使用临时用户配置和独立 X11 显示器，检查五个程序的链接库、Qt 启动、Sunshine 的会话认证、H.264 编码器和退出流程。
 
@@ -97,6 +106,8 @@ sudo apt install ./dist/MeetDesk-0.4.11-$(dpkg --print-architecture).deb
 在实际 Wayland 桌面上安装 `python3-dbus`、`python3-gi`、`gstreamer1.0-tools` 和上述 PipeWire 插件，运行 `python3 tests/linux_portal_live.py /opt/meetdesk/streaming/sunshine/bin/sunshine`。在系统对话框选择一个显示器并确认共享。脚本使用 RemoteDesktop 门户创建会话，先通过 GStreamer 读取一帧，再检查 Sunshine 能否在同次授权下启动 PipeWire 采集并选定 H.264 编码器。最后关闭会话并检查系统拒绝新连接。脚本不发送输入，不保存画面，也不需要登录 MeetDesk。
 
 端到端验收需另用控制端进入桌面，依次切到 RustDesk、Moonlight 和 RustDesk。每次切换后都在被控端文本编辑器中点击不同位置、输入大小写文本并回车，确认画面更新及光标位置。Wayland 下应只需授权一次，结束共享后应停止传输。多显示器环境还需确认所选屏幕和键鼠坐标一致。
+
+音频验收需要两端安装 `pulseaudio-utils`，使用独立的默认音频输出并调低音量。在控制端运行 `timeout 12 python3 tests/linux_audio.py listen 660`，随后在被控端运行 `python3 tests/linux_audio.py play 660`。控制端从默认输出的监听源读取 8 秒音频，只打印测试频率和参考频率的峰值，不保存录音。切到 Moonlight 后两端改用 880 Hz 复测。关闭共享并重复测试，控制端应报告未检测到测试音，同时确认旧连接不再更新画面或传递输入。
 
 桌面应用在同级目录启动 Rust 核心和 RustDesk 会话引擎。可用 `--engine PATH` 指定会话程序。
 

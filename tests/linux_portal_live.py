@@ -29,6 +29,7 @@ def request(bus, method, *args, **options):
     match = bus.add_signal_receiver(receive, signal_name="Response", path=path,
                                     dbus_interface="org.freedesktop.portal.Request",
                                     bus_name="org.freedesktop.portal.Desktop")
+
     def timeout():
         loop.quit()
         return GLib.SOURCE_REMOVE
@@ -128,7 +129,18 @@ def main(executable):
         with tempfile.TemporaryDirectory() as directory:
             check_stream(executable, portal, session, streams[0], Path(directory))
     finally:
-        bus.get_object(service, session).Close(dbus_interface="org.freedesktop.portal.Session")
+        # KDE can destroy the session when the picker is cancelled. Keep
+        # the original denial visible instead of reporting a second Close.
+        failed = sys.exc_info()[0] is not None
+        try:
+            bus.get_object(service, session, introspect=False).Close(
+                dbus_interface="org.freedesktop.portal.Session")
+        except dbus.DBusException as error:
+            if not failed or error.get_dbus_name() not in {
+                "org.freedesktop.DBus.Error.UnknownMethod",
+                "org.freedesktop.DBus.Error.UnknownObject",
+            }:
+                raise
     try:
         portal.OpenPipeWireRemote(session, {})
     except dbus.DBusException as error:
