@@ -1156,6 +1156,20 @@ impl Connection {
                             }
                         }
                         Some(message::Union::PeerInfo(_pi)) => {
+                            // A removed XRandR output can leave Sunshine encoding
+                            // the old rectangle indefinitely. Use the same handoff
+                            // as a user switch so input and both encoders follow.
+                            #[cfg(target_os = "linux")]
+                            if conn.meetdesk_grant.is_some() && !conn.view_camera
+                                && !_pi.displays.get(conn.display_idx).is_some_and(|d| d.online)
+                            {
+                                if let Some(index) = _pi.displays.iter().position(|d| d.online) {
+                                    conn.handle_switch_display(SwitchDisplay {
+                                        display: index as _,
+                                        ..Default::default()
+                                    }).await;
+                                }
+                            }
                             conn.refresh_video_display(None);
                             #[cfg(target_os = "macos")]
                             conn.retina.set_displays(&_pi.displays);
@@ -5008,9 +5022,10 @@ impl Connection {
         }
         // For versions greater than 1.2.4, a `CaptureDisplays` message will be sent immediately.
         // Unnecessary capturers will be removed then.
-        // A MeetDesk Mac viewer watches one monitor. Host-initiated switches
+        // A MeetDesk viewer watches one monitor. Host-initiated switches
         // have no following CaptureDisplays request to remove the old service.
-        if (cfg!(target_os = "macos") && self.meetdesk_grant.is_some() && display_idx != self.display_idx)
+        if (cfg!(any(target_os = "macos", target_os = "linux"))
+            && self.meetdesk_grant.is_some() && display_idx != self.display_idx)
             || !crate::common::is_support_multi_ui_session(&self.lr.version) {
             lock.subscribe(&old_service_name, self.inner.clone(), false);
         }
