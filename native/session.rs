@@ -346,6 +346,17 @@ enum ViewerInput {
 #[path = "linux_session.rs"]
 mod linux_session;
 
+#[cfg(target_os = "linux")]
+pub(crate) fn graphical_file_user() -> Option<String> {
+    use hbb_common::users::{get_current_uid, get_effective_uid, get_user_by_uid, os::unix::UserExt};
+    let uid = get_current_uid();
+    let user = get_user_by_uid(uid)?;
+    let graphical = ["DISPLAY", "WAYLAND_DISPLAY"].iter()
+        .any(|key| std::env::var_os(key).is_some_and(|value| !value.is_empty()));
+    linux_session::file_user_allowed(uid, get_effective_uid(), user.shell(), graphical)
+        .then(|| user.name().to_string_lossy().into_owned())
+}
+
 pub fn run() -> ResultType<()> {
     // The process can be on a different display from logind's seat0 (nested
     // desktops, multiple seats, Xvfb). XWayland also sets DISPLAY.

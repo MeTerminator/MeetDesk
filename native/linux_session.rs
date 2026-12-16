@@ -13,8 +13,29 @@ pub(super) fn display_server(
     }
 }
 
+/// A seatless graphical host can identify only its own unprivileged account.
+pub(super) fn file_user_allowed(uid: u32, euid: u32, shell: &std::path::Path, graphical: bool) -> bool {
+    graphical && uid != 0 && uid == euid && shell.is_absolute()
+        && !matches!(shell.file_name().and_then(|s| s.to_str()), None | Some("false" | "nologin"))
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn file_user_requires_a_regular_graphical_account() {
+        let check = |uid, euid, shell: &str, desktop| {
+            super::file_user_allowed(uid, euid, std::path::Path::new(shell), desktop)
+        };
+        assert!(check(1000, 1000, "/bin/bash", true));
+        assert!(!check(1000, 1000, "/bin/bash", false));
+        assert!(!check(0, 0, "/bin/bash", true));
+        assert!(!check(1000, 0, "/bin/bash", true));
+        assert!(!check(1000, 1001, "/bin/bash", true));
+        assert!(!check(1000, 1000, "/usr/sbin/nologin", true));
+        assert!(!check(1000, 1000, "/bin/false", true));
+        assert!(!check(1000, 1000, "", true));
+    }
+
     use super::display_server;
 
     #[test]

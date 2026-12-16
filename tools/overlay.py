@@ -1909,6 +1909,22 @@ replace("src/port_forward.rs",
     let listener = binding?;''')
 
 # A user-launched X11/Wayland session can exist without a logind seat (e.g. Xvfb).
+replace(
+    "src/server/connection.rs",
+    """                username = "".to_owned();
+            }
+        }
+        // Terminal feature""",
+    """                username = "".to_owned();
+            } else {
+                #[cfg(target_os = "linux")]
+                if username.is_empty() && crate::meetdesk_session::active() {
+                    username = crate::meetdesk_session::graphical_file_user().unwrap_or_default();
+                }
+            }
+        }
+        // Terminal feature""",
+)
 replace("src/platform/linux.rs", "pub fn is_prelogin() -> bool {", """pub fn is_prelogin() -> bool {
     if crate::meetdesk_session::active() && !is_root() && get_active_username().is_empty()
         && ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())) {
