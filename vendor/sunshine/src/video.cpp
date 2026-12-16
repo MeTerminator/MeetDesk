@@ -2652,7 +2652,8 @@ namespace video {
     auto last_submission = sample_start;
     const auto pipeline_wait = std::chrono::duration<double, std::milli>(1000.0 / config.framerate + 1.0);
     std::chrono::steady_clock::duration conversion_time {}, encoding_time {};
-    const bool wait_for_capture = frame_nr > 1 && std::getenv("MEETDESK_SUNSHINE_SESSION");
+    // Do not overwrite the viewer's real desktop with a dummy on portal handoff.
+    const bool wait_for_capture = (frame_nr > 1 || std::getenv("MEETDESK_PORTAL_SNAPSHOT")) && report_frames;
     bool have_image = !wait_for_capture;
     if (!wait_for_capture) {
       // Load a dummy image into the AVFrame to ensure we have something to encode
@@ -2730,7 +2731,7 @@ namespace video {
       //
       // Ensure that this check occurs as close as possible to the encode call to prevent packets
       // in flight after encoder teardown.
-      if (shutdown_event->peek() || !images->running() || (reinit_event.peek() && frame_nr > 1)) {
+      if (shutdown_event->peek() || !images->running() || (reinit_event.peek() && (frame_nr > 1 || !have_image))) {
         break;
       }
 

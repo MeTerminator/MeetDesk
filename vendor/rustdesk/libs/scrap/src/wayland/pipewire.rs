@@ -86,8 +86,7 @@ pub fn try_close_session() {
     let mut rdp_info = RDP_SESSION_INFO.lock().unwrap();
     let mut close = false;
     if let Some(rdp_info) = &*rdp_info {
-        // A multi-monitor grant freezes logical rectangles at selection time.
-        // Drop it after the last viewer leaves so reconnects see layout changes.
+        // A later viewer must select any new or replaced monitor explicitly.
         if (is_server_running() && rdp_info.is_support_restore_token)
             || (rdp_info.streams.len() > 1 && std::env::var_os("MEETDESK_CM_ID").is_some())
         {
@@ -102,6 +101,8 @@ pub fn try_close_session() {
 }
 
 pub struct RdpSessionInfo {
+    outputs: Vec<String>,
+    sinks: PortalSinks,
     pub conn: Arc<SyncConnection>,
     pub streams: Vec<PwStreamInfo>,
     pub fd: OwnedFd,
@@ -109,6 +110,118 @@ pub struct RdpSessionInfo {
     pub is_support_restore_token: bool,
     pub resolution: Arc<Mutex<Option<(usize, usize)>>>,
 }
+
+// Bind output names once, while the grant still describes the current layout.
+// Never infer a new node from a later monitor occupying the same rectangle.
+fn bind_outputs(streams: &[PwStreamInfo], outputs: &[WaylandDisplayInfo]) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for stream in streams {
+        let mut matches = outputs.iter().filter(|d| {
+            !d.name.is_empty()
+                && (d.x, d.y) == stream.position
+                && d.logical_size == Some((stream.size.0 as i32, stream.size.1 as i32))
+        });
+        let output = matches.next()?;
+        if matches.next().is_some()
+            || names.contains(&output.name)
+            || outputs.iter().filter(|d| d.name == output.name).count() != 1
+        {
+            return None;
+        }
+        names.push(output.name.clone());
+    }
+    Some(names)
+}
+
+fn remap_outputs(
+    streams: &[PwStreamInfo],
+    names: &[String],
+    outputs: &[WaylandDisplayInfo],
+) -> Option<Vec<PwStreamInfo>> {
+    if streams.len() != names.len() || outputs.is_empty() {
+        return None;
+    }
+    let mut next = streams.to_vec();
+    for (stream, name) in next.iter_mut().zip(names) {
+        let mut matches = outputs.iter().filter(|d| &d.name == name);
+        let Some(d) = matches.next() else {
+            // Preserve node indices, but never route input to a missing output.
+            stream.size = (0, 0);
+            continue;
+        };
+        let (w, h) = d.logical_size?;
+        if w <= 0 || h <= 0 || matches.next().is_some() {
+            return None;
+        }
+        stream.position = (d.x, d.y);
+        stream.size = (w as usize, h as usize);
+    }
+    Some(next)
+}
+
+pub fn refresh_portal_layout() -> Option<Vec<PwStreamInfo>> {
+    let conn = {
+        let state = RDP_SESSION_INFO.try_lock().ok()?;
+        let info = state.as_ref().filter(|s| !s.outputs.is_empty())?;
+        Arc::downgrade(&info.conn)
+    };
+    // The compositor round trip must not block mouse events or portal teardown.
+    let outputs = base::platform::linux::get_wayland_displays().ok()?;
+    let mut state = RDP_SESSION_INFO.try_lock().ok()?;
+    let info = state
+        .as_mut()
+        .filter(|s| conn.as_ptr() == Arc::as_ptr(&s.conn))?;
+    let next = remap_outputs(&info.streams, &info.outputs, &outputs)?;
+    info.streams.clone_from(&next);
+    Some(next)
+}
+
+// Keep a weak handle only. Closing the recorder or the portal invalidates the
+// snapshot even if a later session reuses the same PipeWire node number.
+type PortalSinks = Arc<Mutex<HashMap<u64, std::sync::Weak<AppSink>>>>;
+
+pub fn portal_snapshot(conn: &Arc<SyncConnection>, path: u64) -> Option<(u32, u32, Vec<u8>)> {
+    let sink = {
+        let state = RDP_SESSION_INFO.lock().ok()?;
+        let info = state.as_ref().filter(|s| Arc::ptr_eq(&s.conn, conn))?;
+        info.streams
+            .iter()
+            .find(|s| s.path == path && s.size.0 > 0)?;
+        let sinks = info.sinks.lock().ok()?;
+        sinks.get(&path)?.upgrade()?
+    };
+    use std::convert::TryFrom;
+    let sample = sink
+        .get_property("last-sample")
+        .ok()?
+        .get::<gst::Sample>()
+        .ok()??;
+    let caps = sample.get_caps()?.get_structure(0)?;
+    let width = u32::try_from(caps.get::<i32>("width").ok()??).ok()?;
+    let height = u32::try_from(caps.get::<i32>("height").ok()??).ok()?;
+    let format = caps.get::<&str>("format").ok()??;
+    let buffer = sample.get_buffer()?;
+    if !(1..=8192).contains(&width)
+        || !(1..=8192).contains(&height)
+        || buffer
+            .get_meta::<gstreamer_video::VideoCropMeta>()
+            .is_some_and(|m| m.get_rect() != (0, 0, width, height))
+    {
+        return None;
+    }
+    let map = buffer.map_readable().ok()?;
+    if map.len() != (width * height * 4) as usize {
+        return None;
+    }
+    let mut pixels = map.as_slice().to_vec();
+    match format {
+        "BGRx" => {}
+        "RGBx" => pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2)),
+        _ => return None,
+    }
+    Some((width, height, pixels))
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct PwStreamInfo {
     pub path: u64,
@@ -132,6 +245,56 @@ impl PwStreamInfo {
             && (x.abs_diff(left) as usize) < self.size.0
             && (y.abs_diff(top) as usize) < self.size.1
     }
+}
+
+#[cfg(test)]
+#[test]
+fn portal_layout_preserves_granted_nodes_across_reorder_scale_and_removal() {
+    let output = |name: &str, x, width| WaylandDisplayInfo {
+        name: name.into(),
+        x,
+        y: 0,
+        width: 1280,
+        height: 900,
+        logical_size: Some((width, width * 900 / 1280)),
+        refresh_rate: 60000,
+        transform: 0,
+    };
+    let streams = [
+        PwStreamInfo {
+            path: 7,
+            source_type: 1,
+            position: (0, 0),
+            size: (1280, 900),
+        },
+        PwStreamInfo {
+            path: 2,
+            source_type: 1,
+            position: (1280, 0),
+            size: (1024, 720),
+        },
+    ];
+    let first = output("DP-1", 0, 1280);
+    let second = output("DP-2", 1280, 1024);
+    assert!(bind_outputs(&streams, &[first.clone(), first.clone(), second.clone()]).is_none());
+    let names = bind_outputs(&streams, &[second, first]).unwrap();
+    let moved = remap_outputs(
+        &streams,
+        &names,
+        &[output("DP-2", -640, 640), output("DP-1", 0, 1280)],
+    )
+    .unwrap();
+    assert_eq!(moved[1].path, 2);
+    assert!(moved[1].contains(-640, 449));
+    assert!(!moved[1].contains(-640, 450));
+    let removed = remap_outputs(
+        &moved,
+        &names,
+        &[output("DP-3", -640, 640), output("DP-1", 0, 1280)],
+    )
+    .unwrap();
+    assert!(!removed[1].contains(-640, 0));
+    assert_eq!(removed[0].path, 7);
 }
 
 #[cfg(test)]
@@ -176,6 +339,7 @@ impl Error for GStreamerError {}
 
 #[derive(Clone)]
 pub struct PipeWireCapturable {
+    sinks: Option<PortalSinks>,
     // connection needs to be kept alive for recording
     dbus_conn: Arc<SyncConnection>,
     fd: OwnedFd,
@@ -200,6 +364,7 @@ impl PipeWireCapturable {
         // alternative to get screen resolution as stream.size is not always correct ex: on fractional scaling
         // https://github.com/rustdesk/rustdesk/issues/6116#issuecomment-1817724244
         let measured = get_res(Self {
+            sinks: None,
             dbus_conn: conn.clone(),
             fd: fd.clone(),
             path: stream.path,
@@ -214,6 +379,7 @@ impl PipeWireCapturable {
         let physical_size = measured.unwrap_or(stream.size);
         *resolution.lock().unwrap() = Some(physical_size);
         Self {
+            sinks: None,
             dbus_conn: conn,
             fd,
             path: stream.path,
@@ -292,7 +458,7 @@ pub struct PipeWireRecorder {
     pix_fmt: String,
     is_cropped: bool,
     pipeline: gst::Pipeline,
-    appsink: AppSink,
+    appsink: Arc<AppSink>,
     width: usize,
     height: usize,
 }
@@ -334,7 +500,7 @@ impl PipeWireRecorder {
         // PipeWire already timestamps and paces capture. Deliver the latest sample
         // immediately so the encoder does not wait for another playback clock.
         sink.set_property("sync", &false)?;
-        sink.set_property("enable-last-sample", &false)?;
+        sink.set_property("enable-last-sample", &capturable.sinks.is_some())?;
         sink.set_property("drop", &true)?;
         sink.set_property("max-buffers", &1u32)?;
 
@@ -355,6 +521,10 @@ impl PipeWireRecorder {
             &[("format", &"RGBx")],
         ));
         appsink.set_caps(Some(&caps));
+        let appsink = Arc::new(appsink);
+        if let Some(sinks) = &capturable.sinks {
+            sinks.lock().unwrap().insert(capturable.path, Arc::downgrade(&appsink));
+        }
 
         // [Workaround]
         // Crash may occur if there are multiple pipelines started at the same time.
@@ -1196,7 +1366,16 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
         }
         let conn = Arc::new(conn);
 
+        let outputs = if std::env::var_os("MEETDESK_CM_ID").is_some() && !is_server_running() {
+            base::platform::linux::get_wayland_displays().ok()
+                .and_then(|ds| bind_outputs(&streams, &ds))
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         let rdp_info = RdpSessionInfo {
+            outputs,
+            sinks: Default::default(),
             conn,
             streams,
             fd,
@@ -1227,12 +1406,16 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
                 get_portal(&rdp_info.conn)
                     .open_pipe_wire_remote(rdp_info.session.clone(), HashMap::new())?
             };
-            Ok(PipeWireCapturable::new(
+            let mut capture = PipeWireCapturable::new(
                 rdp_info.conn.clone(),
                 fd,
                 rdp_info.resolution.clone(),
                 s,
-            ))
+            );
+            if std::env::var_os("MEETDESK_CM_ID").is_some() {
+                capture.sinks = Some(rdp_info.sinks.clone());
+            }
+            Ok(capture)
         })
         .collect()
 }
@@ -1729,6 +1912,7 @@ fn fill_multi_matched_positions_cursor(
                 mouse_move_to_(&mouse_move_to, get_cursor_pos, 300, 300);
 
                 let mut rec = PipeWireRecorder::new(PipeWireCapturable {
+                    sinks: None,
                     dbus_conn: conn.clone(),
                     fd: fd.clone(),
                     path: pw_stream_with_cursor.path,

@@ -382,10 +382,24 @@ pub mod client {
         }
 
         fn mouse_move_to(&mut self, x: i32, y: i32) {
+            if let Ok(state) = scrap::wayland::pipewire::RDP_SESSION_INFO.try_lock() {
+                if let Some(info) = state.as_ref().filter(|s| Arc::ptr_eq(&s.conn, &self.conn)) {
+                    self.streams.clone_from(&info.streams);
+                    if self.scale.is_some() {
+                        if let (Some(stream), Some((w, _))) =
+                            (self.streams.first(), *info.resolution.lock().unwrap())
+                        {
+                            if w > 0 && stream.get_size().0 > 0 {
+                                self.scale = Some(w as f64 / stream.get_size().0 as f64);
+                            }
+                        }
+                    }
+                }
+            }
             // Multi-monitor coordinates arrive in logical desktop units. The
             // portal requires a node ID and coordinates relative to that node.
             let Some(stream) = self.streams.iter().find(|stream| {
-                self.streams.len() == 1 || stream.contains(x, y)
+                stream.get_size().0 > 0 && (self.streams.len() == 1 || stream.contains(x, y))
             }) else {
                 return;
             };

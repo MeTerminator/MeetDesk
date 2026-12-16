@@ -655,6 +655,32 @@ pub(super) fn displays_to_msg(displays: Vec<DisplayInfo>) -> Message {
     msg_out
 }
 
+#[cfg(target_os = "linux")]
+fn refresh_portal_displays() {
+    let Some(streams) = scrap::wayland::pipewire::refresh_portal_layout() else {
+        return;
+    };
+    let mut sync = SYNC_DISPLAYS.lock().unwrap();
+    let mut displays = sync.displays.clone();
+    if streams.len() != displays.len() {
+        return;
+    }
+    for (d, stream) in displays.iter_mut().zip(&streams) {
+        if d.name != format!("portal-{}", stream.path) {
+            return;
+        }
+        d.online = stream.get_size().0 > 0;
+        if !d.online {
+            continue;
+        }
+        (d.x, d.y) = stream.get_position();
+        if streams.len() > 1 {
+            d.scale = d.width as f64 / stream.get_size().0 as f64;
+        }
+    }
+    sync.check_changed(&displays);
+}
+
 fn check_get_displays_changed_msg() -> Option<Message> {
     #[cfg(target_os = "linux")]
     {
@@ -722,6 +748,10 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
         #[cfg(windows)]
         crate::privacy_mode::check_privacy_mode();
 
+        #[cfg(target_os = "linux")]
+        if sp.has_subscribes() && !is_x11() && !crate::is_server() {
+            refresh_portal_displays();
+        }
         if let Some(msg_out) = check_get_displays_changed_msg() {
             sp.send(msg_out);
             log::info!("Displays changed");
@@ -924,8 +954,19 @@ pub async fn update_get_sync_displays_on_login() -> ResultType<(Vec<DisplayInfo>
     #[cfg(target_os = "linux")]
     {
         if !is_x11() {
-            let (displays, primary_display_idx) =
+            let (mut displays, primary_display_idx) =
                 super::wayland::get_displays_and_primary().await?;
+            if !crate::is_server() {
+                let live = get_sync_displays();
+                for (d, current) in displays.iter_mut().zip(live) {
+                    if d.name.starts_with("portal-") && d.name == current.name {
+                        d.x = current.x;
+                        d.y = current.y;
+                        d.scale = current.scale;
+                        d.online = current.online;
+                    }
+                }
+            }
             let primary_display_idx =
                 normalize_primary_display_idx(primary_display_idx, displays.len());
             return Ok((displays, primary_display_idx));

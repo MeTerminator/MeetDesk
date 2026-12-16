@@ -4951,6 +4951,12 @@ impl Connection {
 
     async fn handle_switch_display(&mut self, s: SwitchDisplay) {
         let display_idx = s.display as usize;
+        #[cfg(target_os = "linux")]
+        if self.meetdesk_grant.is_some() && !self.view_camera
+            && display_service::get_display_info(display_idx).is_some_and(|d| !d.online)
+        {
+            return;
+        }
         if self.display_idx != display_idx {
             if let Some(server) = self.server.upgrade() {
                 if !self.switch_display_to(display_idx, server.clone()) {

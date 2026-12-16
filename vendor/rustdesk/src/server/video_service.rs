@@ -614,7 +614,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 // Decrement active display count and only clear if this was the last display
                 let remaining_count = super::wayland::decrement_active_display_count();
                 if remaining_count == 0 {
-                    super::wayland::clear();
+                    super::wayland::clear_if_idle();
                 }
             }),
         }

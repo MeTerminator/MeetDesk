@@ -710,6 +710,53 @@ namespace portal {
    */
   class portal_t: public pipewire::pipewire_display_t {
   public:
+    int snapshot_channel = -1;  ///< Borrowed private socket of the current portal grant.
+
+    /**
+     * @brief Read the existing consumer's last BGRx sample for a static desktop.
+     * @return An owned frame, or null if the recorder has no matching sample.
+     */
+    std::shared_ptr<platf::img_t> initial_image() {
+      const char request = 2;
+      uint32_t size[2] {};
+      if (send(snapshot_channel, &request, 1, MSG_NOSIGNAL) != 1 ||
+          recv(snapshot_channel, size, sizeof(size), MSG_WAITALL) != sizeof(size)) {
+        return {};
+      }
+      BOOST_LOG(info) << "[portalgrab] Initial sample: " << size[0] << "x" << size[1];
+      if (!size[0] || !size[1] || size[0] > 8192 || size[1] > 8192) {
+        return {};
+      }
+      // Consume the complete reply even during a resolution change. The same
+      // socket is reused for subsequent OpenPipeWireRemote requests.
+      const auto length = size_t {4} * size[0] * size[1];
+      auto pixels = std::make_unique_for_overwrite<uint8_t[]>(length);
+      if (recv(snapshot_channel, pixels.get(), length, MSG_WAITALL) != static_cast<ssize_t>(length) ||
+          size[0] != width || size[1] != height) {
+        return {};
+      }
+      auto img = std::static_pointer_cast<pipewire::img_descriptor_t>(alloc_img());
+      img->data = pixels.release();
+      img->data_owned = true;
+      return img;
+    }
+
+    /**
+     * @brief Prime an idle KWin stream without moving the pointer or repainting the desktop.
+     * @param push Publish a captured image.
+     * @param pull Obtain a free image.
+     * @param cursor Whether to include the cursor.
+     * @return Capture loop status.
+     */
+    platf::capture_e capture(const push_captured_image_cb_t &push, const pull_free_image_cb_t &pull, bool *cursor) override {
+      if (snapshot_channel >= 0) {
+        if (auto img = initial_image(); img && !push(std::move(img), true)) {
+          return platf::capture_e::ok;
+        }
+      }
+      return pipewire_display_t::capture(push, pull, cursor);
+    }
+
     /**
      * @brief Request a new connection to MeetDesk's existing portal session.
      * @param descriptor Inherited socket, portal node and monitor geometry.
@@ -742,6 +789,7 @@ namespace portal {
         return -1;
       }
       std::memcpy(&remote, CMSG_DATA(header), sizeof(remote));
+      snapshot_channel = std::getenv("MEETDESK_PORTAL_SNAPSHOT") ? channel : -1;
       logical_width = logical_height = 0;
       pipewire.set_negotiate_maxframerate(negotiate_maxframerate.load());
       return 0;

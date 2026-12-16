@@ -640,6 +640,20 @@ pub(super) async fn get_displays_and_primary() -> ResultType<(Vec<DisplayInfo>, 
     .map_err(|err| anyhow::anyhow!("Wayland display info task failed: {err}"))?
 }
 
+// Switching to Sunshine removes the last RustDesk video subscription, but
+// the viewer still owns the portal grant and needs its current samples.
+pub(super) fn clear_if_idle() {
+    if is_x11() {
+        return;
+    }
+    let count = ACTIVE_DISPLAY_COUNT.read().unwrap();
+    if *count == 0 && !(std::env::var_os("MEETDESK_CM_ID").is_some()
+        && AUTHED_CONNS.lock().unwrap().iter().any(|c| c.conn_type == AuthConnType::Remote))
+    {
+        clear();
+    }
+}
+
 pub fn clear() {
     if is_x11() {
         return;
@@ -695,6 +709,9 @@ pub(super) fn try_close_portal_session() {
                 .iter()
                 .any(|c| c.conn_type == AuthConnType::Remote)
             {
+                if std::env::var_os("MEETDESK_CM_ID").is_some() {
+                    clear_if_idle();
+                }
                 scrap::wayland::pipewire::try_close_session();
             }
         }) {
