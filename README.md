@@ -79,6 +79,18 @@ sudo apt install ./dist/MeetDesk-0.4.11-$(dpkg --print-architecture).deb
 
 在 Fedora、Arch 等发行版上，安装对应开发库后可在目标系统构建，再执行 `bash tools/package-linux.sh --tar`。解压后运行 `meetdesk/meetdesk`。打包脚本会包含输出目录里已有的 `streaming/`，并检查两个串流程序是否齐全。压缩包仍依赖系统动态库，不能跨 glibc、Qt 和 FFmpeg 的不兼容版本直接使用。可对 `meetdesk`、`meetdesk-core`、`meetdesk-native`、`streaming/moonlight/moonlight` 和 `streaming/sunshine/bin/sunshine` 分别执行 `ldd` 检查缺失库。
 
+Fedora 45 和 Arch 在本轮测试中使用 Qt 6.12 和 FFmpeg 9。Qt 窗口与 Moonlight 分别在目标系统编译。以下为测试包使用的主要运行库，已有桌面仍需安装匹配的门户后端。
+
+```bash
+# Fedora 45
+sudo dnf install qt6-qtbase-gui qt6-qtsvg qt6-qtdeclarative gtk3 pulseaudio-libs libXtst opus libvpx libaom libyuv \
+  gstreamer1-plugins-base SDL2_ttf ffmpeg-free libva miniupnpc numactl-libs libevdev vulkan-loader pipewire-libs xdotool openssl3-libs
+
+# Arch Linux
+sudo pacman -S --needed qt6-base qt6-svg qt6-declarative gtk3 libpulse libxtst opus libvpx aom libyuv gst-plugins-base \
+  sdl2-compat sdl2_ttf ffmpeg libva miniupnpc numactl libevdev vulkan-icd-loader libpipewire xdotool openssl-3 gst-plugin-pipewire
+```
+
 - **Wayland** 需要 PipeWire、GStreamer 的 PipeWire 插件和支持 RemoteDesktop、ScreenCast 的桌面门户。GNOME 和 KDE 分别使用对应的 GNOME、KDE 后端。在系统对话框选择显示器并开启「允许远程交互」。只有 ScreenCast 的桌面无法通过这条路径完成键鼠控制。Sunshine 使用同一次授权的 PipeWire 节点，切换内核时无需另选屏幕。可见范围由合成器决定，系统撤销共享后需重新授权。
 - **X11** 从目标 X 会话启动，需要有效的 DISPLAY、X 授权、XTest 和 libxdo。RustDesk 负责键鼠，Sunshine 使用 X11 采集。嵌套 X 会话应明确设置 `XDG_SESSION_TYPE=x11`，以免误选外层 Wayland 桌面。
 - **声音** 通过 MeetDesk 会话使用 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务。两个内核的图像采集均不要求以 root 身份启动客户端。
@@ -94,8 +106,15 @@ sudo apt install ./dist/MeetDesk-0.4.11-$(dpkg --print-architecture).deb
 | Debian 13，KWin 6.3 Wayland，KDE 门户 | 单次授权后双向切换内核、键鼠、声音、关闭共享、Moonlight 回传系统设置中的用户页面 |
 | Debian 13，KWin X11，Xvfb | 双向切换内核、键鼠、只看模式 |
 | Ubuntu 24.04 | Qt 6.4 启动、Xvfb 和 H.264 编码器冒烟测试 |
+| Ubuntu 26.04，Xorg dummy | 同一身份重启后立即连接旧版 hbbs、双向文件传输、双屏画面及指针 |
+| Fedora 45，Xorg dummy | 双向文件传输及校验、双屏切换、Arch 控制端接收 RustDesk 和 Moonlight 画面及发送鼠标输入 |
+| Arch Linux，KWin 6.8.4 Wayland | KDE 门户双屏授权、100% 与 125% 或 200% 混合缩放、左右交换、双内核画面和点击位置 |
 
-KWin 使用嵌套桌面，Wayland 采集需要启用 OpenGL 合成，测试中的 QPainter 后端无法共享屏幕。Debian 测试通过控制端的 Qt 桥接协议检查解码帧和发送输入。虚拟显示器未覆盖实体显卡或多屏缩放。不同桌面对授权框、锁屏和登录界面的共享限制可能不同。
+Fedora 和 Arch 使用隔离的用户空间，KWin 使用嵌套桌面。Wayland 采集需要启用 OpenGL 合成，测试中的 QPainter 后端无法共享屏幕。跨发行版测试通过控制端的 Qt 桥接协议检查解码帧和发送输入，另用真实 Qt 窗口测试坐标映射。虚拟显示器未覆盖实体显卡、热插拔或整机启动。不同桌面对授权框、锁屏和登录界面的共享限制可能不同。
+
+**Wayland 双屏**　仅能切换门户授权的显示器。运行下方的 `linux_portal_live.py` 时可追加 `--multiple`，选择两块屏幕，脚本会检查每块屏幕的 GStreamer 和 Sunshine 采集。Moonlight 切屏时重新启动对应屏幕的采集进程，同一授权内无需重复选屏。部分门户不提供屏幕位置，重叠屏幕按返回顺序向右排列。调整桌面缩放或排列后请结束所有远控连接再重新授权。
+
+双屏验收时在两块屏幕显示不同底色和四分位标记，切屏往返并分别点击标记，同时核对控制端解码画面和被控端接收的坐标。KWin 6.8.4 嵌套桌面完全静止时，Moonlight 首帧偶尔为黑色，桌面重绘后恢复。显示动态计数器时能正常收到首帧。
 
 安装 `xvfb`、`xauth` 和提供 `dbus-run-session` 的软件包后，可运行 `bash tests/linux_desktop.sh /opt/meetdesk`，或把参数换成压缩包解压出的 `meetdesk` 目录。测试使用临时用户配置和独立 X11 显示器，检查五个程序的链接库、Qt 启动、Sunshine 的会话认证、H.264 编码器和退出流程。
 
