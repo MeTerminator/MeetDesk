@@ -133,6 +133,11 @@ impl Host {
             offer: MeetdeskStreamOffer {
                 id,
                 port: address.port().into(),
+                // The Wayland helper inherits exactly one authorized PipeWire
+                // node. A monitor switch needs a new helper for the new node.
+                #[cfg(target_os = "linux")]
+                live_display: scrap::is_x11(),
+                #[cfg(not(target_os = "linux"))]
                 live_display: true,
                 gamepad,
                 touchscreen,

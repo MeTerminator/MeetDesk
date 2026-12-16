@@ -785,7 +785,7 @@ pub async fn setup_rdp_input() -> ResultType<(), Box<dyn std::error::Error>> {
     en.set_custom_keyboard(Box::new(keyboard));
     log::info!("RdpInput keyboard created");
 
-    if let Some(stream) = rdp_info.streams.clone().into_iter().next() {
+    if let Some(stream) = rdp_info.streams.first() {
         let resolution = rdp_info
             .resolution
             .lock()
@@ -794,7 +794,7 @@ pub async fn setup_rdp_input() -> ResultType<(), Box<dyn std::error::Error>> {
         let mouse = RdpInputMouse::new(
             rdp_info.conn.clone(),
             rdp_info.session.clone(),
-            stream,
+            rdp_info.streams.clone(),
             resolution,
         )?;
         en.set_custom_mouse(Box::new(mouse));

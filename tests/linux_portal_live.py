@@ -1,5 +1,6 @@
 """Interactive Wayland test. Select a monitor in the system sharing dialog."""
 
+import argparse
 import array
 import os
 from pathlib import Path
@@ -102,7 +103,7 @@ def check_stream(executable, portal, session, stream, data):
                 raise
 
 
-def main(executable):
+def main(executable, multiple):
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     service = "org.freedesktop.portal.Desktop"
@@ -114,20 +115,23 @@ def main(executable):
     session = dbus.ObjectPath(result["session_handle"])
     try:
         request(bus, remote.SelectDevices, session, types=dbus.UInt32(3))
-        request(bus, portal.SelectSources, session, types=dbus.UInt32(1), multiple=False)
+        request(bus, portal.SelectSources, session, types=dbus.UInt32(1), multiple=multiple)
         streams = request(bus, remote.Start, session, "")["streams"]
-        assert len(streams) == 1
-        # Exercise the same GStreamer consumer used for RustDesk before switching.
-        fd = portal.OpenPipeWireRemote(session, {}).take()
-        try:
-            subprocess.run(["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}",
-                            f"path={streams[0][0]}", "num-buffers=1", "always-copy=true",
-                            "keepalive-time=1000", "!", "videoconvert", "!", "fakesink"],
-                           pass_fds=(fd,), timeout=15, check=True)
-        finally:
-            os.close(fd)
-        with tempfile.TemporaryDirectory() as directory:
-            check_stream(executable, portal, session, streams[0], Path(directory))
+        if len({node for node, _ in streams}) < (2 if multiple else 1):
+            raise RuntimeError("Not enough distinct screens were shared")
+        for stream in streams:
+            print(f"Checking portal node {stream[0]}")
+            # Exercise the same GStreamer consumer used for RustDesk before switching.
+            fd = portal.OpenPipeWireRemote(session, {}).take()
+            try:
+                subprocess.run(["gst-launch-1.0", "-q", "pipewiresrc", f"fd={fd}",
+                                f"path={stream[0]}", "num-buffers=1", "always-copy=true",
+                                "keepalive-time=1000", "!", "videoconvert", "!", "fakesink"],
+                               pass_fds=(fd,), timeout=15, check=True)
+            finally:
+                os.close(fd)
+            with tempfile.TemporaryDirectory() as directory:
+                check_stream(executable, portal, session, stream, Path(directory))
     finally:
         # KDE can destroy the session when the picker is cancelled. Keep
         # the original denial visible instead of reporting a second Close.
@@ -156,4 +160,8 @@ def main(executable):
 
 
 if __name__ == "__main__":
-    main(Path(sys.argv[1]).resolve())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("executable", type=Path)
+    parser.add_argument("--multiple", action="store_true", help="Require at least two selected monitors")
+    args = parser.parse_args()
+    main(args.executable.resolve(), args.multiple)

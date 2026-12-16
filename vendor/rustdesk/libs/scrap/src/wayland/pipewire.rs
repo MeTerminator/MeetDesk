@@ -86,8 +86,11 @@ pub fn try_close_session() {
     let mut rdp_info = RDP_SESSION_INFO.lock().unwrap();
     let mut close = false;
     if let Some(rdp_info) = &*rdp_info {
-        // If is server running and restore token is supported, there's no need to keep the session.
-        if is_server_running() && rdp_info.is_support_restore_token {
+        // A multi-monitor grant freezes logical rectangles at selection time.
+        // Drop it after the last viewer leaves so reconnects see layout changes.
+        if (is_server_running() && rdp_info.is_support_restore_token)
+            || (rdp_info.streams.len() > 1 && std::env::var_os("MEETDESK_CM_ID").is_some())
+        {
             close = true;
         }
     }
@@ -122,6 +125,29 @@ impl PwStreamInfo {
     pub fn get_position(&self) -> (i32, i32) {
         self.position
     }
+
+    pub fn contains(&self, x: i32, y: i32) -> bool {
+        let (left, top) = self.position;
+        x >= left && y >= top
+            && (x.abs_diff(left) as usize) < self.size.0
+            && (y.abs_diff(top) as usize) < self.size.1
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn portal_bounds_are_logical_and_exclude_the_next_monitor() {
+    let stream = PwStreamInfo {
+        path: 1,
+        source_type: 1,
+        position: (-1024, -100),
+        size: (1024, 720),
+    };
+    assert!(stream.contains(-1024, -100));
+    assert!(stream.contains(-1, 619));
+    assert!(!stream.contains(0, 619));
+    assert!(!stream.contains(-1, 620));
+    assert!(!stream.contains(-1025, 0));
 }
 
 #[derive(Debug)]
@@ -341,9 +367,7 @@ impl PipeWireRecorder {
         );
         pipeline.set_state(gst::State::Playing)?;
 
-        // If `is_server_running()` is false, it means using remote_desktop_portal,
-        // which does not use multiple streams, so no need to wait for state change.
-        if is_server_running() {
+        if is_server_running() || std::env::var_os("MEETDESK_CM_ID").is_some() {
             // Wait for the state change to actually complete before proceeding.
             // The 2000ms timeout for pipeline state change was chosen based on empirical testing.
             let state_change = pipeline.get_state(gst::ClockTime::from_mseconds(2000));
@@ -1025,7 +1049,7 @@ fn on_select_devices_response(
             Variant(Box::new(select_sources_handle_token.to_string())),
         );
         // https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html
-        if is_server_running() {
+        if is_server_running() || std::env::var_os("MEETDESK_CM_ID").is_some() {
             args.insert("multiple".into(), Variant(Box::new(true)));
         }
         args.insert("types".into(), Variant(Box::new(1u32))); //| 2u32)));
@@ -1150,7 +1174,26 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
     };
 
     if rdp_connection.is_none() {
-        let (conn, fd, streams, session, is_support_restore_token) = request_remote_desktop(false)?;
+        let (conn, fd, mut streams, session, is_support_restore_token) = request_remote_desktop(false)?;
+        if !is_server_running() && streams.len() > 1 {
+            // Some portals omit positions. Give overlapping nodes distinct logical
+            // origins shared by the advertised display list and the input router.
+            for i in 1..streams.len() {
+                let (x, y) = streams[i].position;
+                let (w, h) = streams[i].size;
+                if streams[..i].iter().any(|other| {
+                    let (a, b) = other.position;
+                    x < a.saturating_add_unsigned(other.size.0 as u32)
+                        && a < x.saturating_add_unsigned(w as u32)
+                        && y < b.saturating_add_unsigned(other.size.1 as u32)
+                        && b < y.saturating_add_unsigned(h as u32)
+                }) {
+                    streams[i].position.0 = streams[..i].iter()
+                        .map(|s| s.position.0.saturating_add_unsigned(s.size.0 as u32))
+                        .max().unwrap_or(0);
+                }
+            }
+        }
         let conn = Arc::new(conn);
 
         let rdp_info = RdpSessionInfo {
@@ -1171,18 +1214,27 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
         }
     };
 
-    Ok(rdp_info
+    rdp_info
         .streams
         .iter()
-        .map(|s| {
-            PipeWireCapturable::new(
+        .enumerate()
+        .map(|(index, s)| {
+            // Concurrent GStreamer pipelines must not interleave protocol
+            // messages on duplicated descriptors of the same PipeWire socket.
+            let fd = if index == 0 || is_server_running() {
+                rdp_info.fd.clone()
+            } else {
+                get_portal(&rdp_info.conn)
+                    .open_pipe_wire_remote(rdp_info.session.clone(), HashMap::new())?
+            };
+            Ok(PipeWireCapturable::new(
                 rdp_info.conn.clone(),
-                rdp_info.fd.clone(),
+                fd,
                 rdp_info.resolution.clone(),
                 s,
-            )
+            ))
         })
-        .collect())
+        .collect()
 }
 
 // If `is_server_running()` is true, then `screencast_portal::start` is called.

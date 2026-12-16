@@ -846,9 +846,11 @@ pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
     // If there are multiple displays, we use the logical size for `uinput` by setting scale to d.scale().
     #[cfg(target_os = "linux")]
     let use_logical_scale = !is_x11()
-        && crate::is_server()
-        && wayland_has_compositor()
-        && scrap::wayland::display::get_displays().displays.len() > 1;
+        && if crate::is_server() {
+            wayland_has_compositor() && scrap::wayland::display::get_displays().displays.len() > 1
+        } else {
+            all.len() > 1
+        };
     let displays = all
         .iter()
         .map(|d| {

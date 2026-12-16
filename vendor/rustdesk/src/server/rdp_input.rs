@@ -318,19 +318,20 @@ pub mod client {
     pub struct RdpInputMouse {
         conn: Arc<SyncConnection>,
         session: Path<'static>,
-        stream: PwStreamInfo,
-        resolution: (usize, usize),
+        streams: Vec<PwStreamInfo>,
         scale: Option<f64>,
-        position: (f64, f64),
     }
 
     impl RdpInputMouse {
         pub fn new(
             conn: Arc<SyncConnection>,
             session: Path<'static>,
-            stream: PwStreamInfo,
+            streams: Vec<PwStreamInfo>,
             resolution: (usize, usize),
         ) -> ResultType<Self> {
+            let stream = streams
+                .first()
+                .ok_or_else(|| hbb_common::anyhow::anyhow!("No shared monitor"))?;
             // https://github.com/rustdesk/rustdesk/pull/9019#issuecomment-2295252388
             // There may be a bug in Rdp input on Gnome util Ubuntu 24.04 (Gnome 46)
             //
@@ -340,7 +341,7 @@ pub mod client {
             // For Ubuntu 24.04(Gnome 46), (x,y) is restricted from (0,0) to (400,300), but the actual range in screen is:
             // Logic coordinate from (0,0) to (200x150).
             // Or physical coordinate from (0,0) to (400,300).
-            let scale = if *SHOULD_SCALE_POINTER_COORDINATES {
+            let scale = if streams.len() == 1 && *SHOULD_SCALE_POINTER_COORDINATES {
                 if resolution.0 == 0 || stream.get_size().0 == 0 {
                     Some(1.0f64)
                 } else {
@@ -349,14 +350,11 @@ pub mod client {
             } else {
                 None
             };
-            let pos = stream.get_position();
             Ok(Self {
                 conn,
                 session,
-                stream,
-                resolution,
+                streams,
                 scale,
-                position: (pos.0 as f64, pos.1 as f64),
             })
         }
     }
@@ -384,24 +382,23 @@ pub mod client {
         }
 
         fn mouse_move_to(&mut self, x: i32, y: i32) {
-            let x = if let Some(s) = self.scale {
-                x as f64 / s
-            } else {
-                x as f64
+            // Multi-monitor coordinates arrive in logical desktop units. The
+            // portal requires a node ID and coordinates relative to that node.
+            let Some(stream) = self.streams.iter().find(|stream| {
+                self.streams.len() == 1 || stream.contains(x, y)
+            }) else {
+                return;
             };
-            let y = if let Some(s) = self.scale {
-                y as f64 / s
-            } else {
-                y as f64
-            };
-            let x = x - self.position.0;
-            let y = y - self.position.1;
+            let (left, top) = stream.get_position();
+            let scale = self.scale.unwrap_or(1.0);
+            let x = (x as f64 - left as f64) / scale;
+            let y = (y as f64 - top as f64) / scale;
             let portal = get_portal(&self.conn);
             let _ = remote_desktop_portal::notify_pointer_motion_absolute(
                 &portal,
                 &self.session,
                 HashMap::new(),
-                self.stream.path as u32,
+                stream.path as u32,
                 x,
                 y,
             );
