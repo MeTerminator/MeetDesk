@@ -25,7 +25,16 @@ protected:
             event->accept();
             return;
         }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         QKeySequenceEdit::keyPressEvent(event);
+#else
+        // Qt 6.4 has no maximumSequenceLength property. Record one chord.
+        if (event->key() != Qt::Key_Control && event->key() != Qt::Key_Alt &&
+            event->key() != Qt::Key_Meta && event->key() != Qt::Key_Shift &&
+            event->key() != Qt::Key_AltGr && event->key() != Qt::Key_unknown)
+            setKeySequence(QKeySequence(event->keyCombination()));
+        event->accept();
+#endif
     }
 };
 
@@ -102,8 +111,10 @@ public:
             layers->setStackingMode(QStackedLayout::StackAll);
             auto *edit = new ShortcutRecorder;
             edit->setAccessibleName("录入控制端快捷键");
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
             edit->setMaximumSequenceLength(1);
             edit->setFinishingKeyCombinations({});
+#endif
             layers->addWidget(edit);
             auto *display = new QWidget;
             display->setAttribute(Qt::WA_TransparentForMouseEvents);

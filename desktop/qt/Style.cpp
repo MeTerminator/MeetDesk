@@ -9,9 +9,13 @@ void
 applyMeetDeskStyle()
 {
   const auto native = qApp->palette();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
   const auto scheme = qApp->styleHints()->colorScheme();
   const bool dark = scheme == Qt::ColorScheme::Dark ||
                     (scheme == Qt::ColorScheme::Unknown && native.color(QPalette::Window).lightness() < 128);
+#else
+  const bool dark = native.color(QPalette::Window).lightness() < 128;
+#endif
   const QColor background(dark ? "#111a25" : "#f5f5f6");
   const QColor surface(dark ? "#1a2735" : "#ffffff");
   const QColor sidebar(dark ? "#16212e" : "#f7f7f8");

@@ -5,6 +5,9 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$root/.build/streaming"
 runtime="$root/bin/streaming"
 platform="$(uname -s)"
+if [[ "$platform" == Linux ]]; then
+    runtime="${MEETDESK_DESKTOP_DIR:-$root/bin/linux}/streaming"
+fi
 machine="$(uname -m)"
 jobs="${MEETDESK_BUILD_JOBS:-4}"
 mkdir -p "$work/downloads" "$runtime"
@@ -117,7 +120,10 @@ build_sunshine() {
     if [[ "$platform" == Darwin ]]; then
         platform_options+=(-DOPUS_USE_STATIC=OFF)
     elif [[ "$platform" == Linux ]]; then
-        platform_options+=(-DCUDA_FAIL_ON_MISSING=OFF
+        # MeetDesk selects X11 or the existing desktop portal session. The
+        # unused KMS backend also requires newer libstdc++ than Ubuntu 24.04.
+        platform_options+=(-DCUDA_FAIL_ON_MISSING=OFF -DSUNSHINE_ENABLE_DRM=OFF
+            -DSUNSHINE_ENABLE_PORTAL=ON -DSUNSHINE_ENABLE_X11=ON
             -DSUNSHINE_SYSTEM_VULKAN_HEADERS=ON -DSUNSHINE_ASSETS_DIR_DEF=../assets)
     elif [[ "$platform" == MINGW* || "$platform" == MSYS* ]]; then
         # MeetDesk embeds the host in its portable Windows package.

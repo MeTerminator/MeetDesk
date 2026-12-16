@@ -44,7 +44,7 @@ RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在
 
 - **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。`bin/desktop/MeetDesk.app` 是打包用的中间产物。执行 `MEETDESK_NATIVE_BIN=/path/to/meetdesk-native bash tools/package-macos.sh`，将同架构的原生引擎和 `bin/streaming/` 下的串流组件打入 `dist/MeetDesk.app` 和 DMG。完成后启动 `dist/MeetDesk.app`。最低 macOS 版本取决于构建时使用的 Qt。
 - **Windows**：安装同架构且包含 SVG 模块的 Qt 6.5 或更新版本、CMake、Visual Studio C++ 工具链及 Rust MSVC 工具链。在 Visual Studio Developer PowerShell 中执行 `powershell -File tools/build-desktop-windows.ps1 -QtDir C:/Qt/6.x.x/msvc2022_64`，把路径替换为实际的 Qt 安装目录。脚本将 Qt 应用、Rust 核心及 Qt 运行库部署到 `bin/desktop/`。
-- **Linux**：使用 Qt 6（含 SVG）、CMake、Rust 和原生引擎开发库。在 Debian 13 运行 `bash tools/build-desktop-linux.sh`，然后运行 `bin/linux/meetdesk`。执行 `bash tools/package-linux.sh` 可生成当前架构的 Debian 包；用 `sudo apt install ./dist/MeetDesk-0.4.0-$(dpkg --print-architecture).deb` 安装。在已登录的图形会话中启动 MeetDesk。
+- **Linux**：使用 Qt 6.4 及以上（含 SVG）、CMake、Rust 和原生引擎开发库。在已登录的图形会话中运行 `bin/linux/meetdesk`。双内核构建和分发方式见下文。
 
 <details>
 <summary>Debian 13 原生构建依赖</summary>
@@ -63,7 +63,35 @@ sudo apt install build-essential cmake clang nasm libclang-dev pkg-config protob
 
 </details>
 
-在 Wayland 桌面上，从已登录的图形会话启动 MeetDesk。被控端需要 PipeWire、GStreamer 的 PipeWire 插件和对应桌面的 XDG Desktop Portal 后端。首次连接时，在系统对话框选择屏幕；远控还需允许远程交互。桌面声音通过 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务传输。
+### Linux 双内核被控
+
+只构建 RustDesk 可运行 `bash tools/build-desktop-linux.sh`。同时构建 Moonlight 和 Sunshine 时，在上述依赖基础上补齐 Qt Quick、SDL2、FFmpeg、Vulkan、Wayland 和 Node.js 工具。以下为 Ubuntu 26.04 示例。若发行版自带的 Node.js 较旧，构建前请将 Node.js 22.22.1 及配套 npm 放到 PATH 前面。
+
+```sh
+sudo apt install qt6-declarative-dev libsdl2-dev libsdl2-ttf-dev libavcodec-dev libavutil-dev libswscale-dev \
+  libvulkan-dev glslc libminiupnpc-dev libcap-dev libevdev-dev libcurl4-openssl-dev libnuma-dev \
+  libxrandr-dev libxcb-image0-dev libxcb-util-dev libxcb-dri3-dev libxcb-present-dev \
+  libegl-dev libgl-dev libnotify-dev libinput-dev wayland-protocols python3-jinja2 nodejs npm rsync curl unzip ca-certificates
+bash tools/build-desktop-linux.sh --with-streaming
+bash tools/package-linux.sh
+sudo apt install ./dist/MeetDesk-0.4.11-$(dpkg --print-architecture).deb
+```
+
+在 Fedora、Arch 等发行版上，安装对应开发库后可在目标系统构建，再执行 `bash tools/package-linux.sh --tar`。解压后运行 `meetdesk/meetdesk`。打包脚本会包含输出目录里已有的 `streaming/`，并检查两个串流程序是否齐全。压缩包仍依赖系统动态库，不能跨 glibc、Qt 和 FFmpeg 的不兼容版本直接使用。可对 `meetdesk`、`meetdesk-core`、`meetdesk-native`、`streaming/moonlight/moonlight` 和 `streaming/sunshine/bin/sunshine` 分别执行 `ldd` 检查缺失库。
+
+- **Wayland** 需要 PipeWire、GStreamer 的 PipeWire 插件和支持 RemoteDesktop、ScreenCast 的桌面门户。GNOME 和 KDE 分别使用对应的 GNOME、KDE 后端。在系统对话框选择显示器并开启「允许远程交互」。只有 ScreenCast 的桌面无法通过这条路径完成键鼠控制。Sunshine 使用同一次授权的 PipeWire 节点，切换内核时无需另选屏幕。可见范围由合成器决定，系统撤销共享后需重新授权。
+- **X11** 从目标 X 会话启动，需要有效的 DISPLAY、X 授权、XTest 和 libxdo。RustDesk 负责键鼠，Sunshine 使用 X11 采集。嵌套 X 会话应明确设置 `XDG_SESSION_TYPE=x11`，以免误选外层 Wayland 桌面。
+- **声音** 通过 MeetDesk 会话使用 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务。两个内核的图像采集均不要求以 root 身份启动客户端。
+
+#### Linux 验收
+
+请使用与目标发行版和版本匹配的安装包。双内核构建在 Ubuntu 24.04、Ubuntu 26.04 和 Debian 13 的 amd64 环境中分别进行。图形会话的端到端测试覆盖 Ubuntu 26.04 的 GNOME Wayland 和 Xvfb。Xvfb 只覆盖虚拟 X11 显示器，无法验证实体显卡、多屏缩放和其他桌面环境。
+
+安装 `xvfb`、`xauth` 和提供 `dbus-run-session` 的软件包后，可运行 `bash tests/linux_desktop.sh /opt/meetdesk`，或把参数换成压缩包解压出的 `meetdesk` 目录。测试使用临时用户配置和独立 X11 显示器，检查五个程序的链接库、Qt 启动、Sunshine 的会话认证、H.264 编码器和退出流程。
+
+若当前会话有可用的 Wayland 套接字，脚本还会运行 `tests/linux_portal.py`。它使用合成器查询图形格式，模拟门户拒绝打开新的 PipeWire 连接，检查 Sunshine 能否报告采集失败并正常退出。没有 Wayland 套接字时会显示跳过提示。这项测试不登录账号，不能验证授权后的真实画面、串流中途撤权或远端解码。
+
+端到端验收需另用控制端进入桌面，依次切到 RustDesk、Moonlight 和 RustDesk。每次切换后都在被控端文本编辑器中点击不同位置、输入大小写文本并回车，确认画面更新及光标位置。Wayland 下应只需授权一次，结束共享后应停止传输。多显示器环境还需确认所选屏幕和键鼠坐标一致。
 
 桌面应用在同级目录启动 Rust 核心和 RustDesk 会话引擎。可用 `--engine PATH` 指定会话程序。
 
@@ -200,7 +228,7 @@ Sunshine、Moonlight Qt 及各自使用的 GameStream 协议源码保存在 `ven
 bash tools/build-streaming.sh all
 ```
 
-构建产物放在 `bin/streaming/`。源码构建需要 Qt 6、CMake、Node.js、编译器及各平台的构建库。构建脚本会验证并缓存固定版本的第三方 FFmpeg、SDL 等构建依赖，Sunshine 的 Web 界面使用锁定的 npm 依赖。macOS 使用 Xcode 和带 Qt Quick、SVG 的 Qt 6，另需 OpenSSL、Opus、miniupnpc 及 pkg-config。Windows 分别在 Qt/MSVC 环境构建 Moonlight、在 MSYS2 UCRT64 构建 Sunshine。Linux 使用发行版的 Qt、SDL、FFmpeg、Vulkan 头文件和抓屏依赖。源码版本与本地改动见 [vendor 说明](vendor/README.md)。
+Linux 的构建产物放在 `bin/linux/streaming/`，其他平台放在 `bin/streaming/`。源码构建需要 Qt 6、CMake、Node.js、编译器及各平台的构建库。构建脚本会验证并缓存固定版本的第三方 FFmpeg、SDL 等构建依赖，Sunshine 的 Web 界面使用锁定的 npm 依赖。macOS 使用 Xcode 和带 Qt Quick、SVG 的 Qt 6，另需 OpenSSL、Opus、miniupnpc 及 pkg-config。Windows 分别在 Qt/MSVC 环境构建 Moonlight、在 MSYS2 UCRT64 构建 Sunshine。Linux 使用发行版的 Qt、SDL、FFmpeg、Vulkan 头文件和抓屏依赖。源码版本与本地改动见 [vendor 说明](vendor/README.md)。
 
 macOS 打包脚本会把两套组件放入 `MeetDesk.app/Contents/Helpers/`。使用散装客户端时，把 `streaming/` 放在 `meetdesk` 和 `meetdesk-native` 同级。
 

@@ -60,6 +60,7 @@
 #include <QStyleHints>
 #include <QStyledItemDelegate>
 #include <QMap>
+#include <QMenu>
 #include <QMessageBox>
 #include <QProcess>
 #include <QProgressBar>
@@ -465,12 +466,14 @@ public:
         setCentralWidget(pages);
         buildLogin();
         buildWorkspace();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
         connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
             applyMeetDeskStyle();
             updateShortcutIcon();
             rebuildDevices(value(account(), "deviceId"));
             for (auto *button : directoryDetails) button->setEnabled(!busy);
         }, Qt::QueuedConnection);
+#endif
 
         connect(&core, &QProcess::started, this, [this] { request({{"action", "refresh"}}); });
         connect(&core, &QProcess::readyReadStandardOutput, this, [this] { receive(); });
