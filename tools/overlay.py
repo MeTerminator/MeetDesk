@@ -22,7 +22,48 @@ def replace(path, old, new):
 
 if sys.argv[3] == "server":
     replace("src/main.rs", "    crate::common::check_software_update();\n", "    // MeetDesk checks for updates through its deployment.\n")
+    # A returning host can keep its identity and IP but get a new UDP port.
+    # Refresh the in-memory route before acknowledging even an unchanged key.
+    replace(
+        "src/rendezvous_server.rs",
+        """                    if changed {
+                        self.pm.update_pk(id, peer, addr, rk.uuid, rk.pk, ip).await;
+                    }""",
+        """                    if changed {
+                        self.pm.update_pk(id, peer, addr, rk.uuid, rk.pk, ip).await;
+                    } else {
+                        let mut registered = peer.write().await;
+                        registered.socket_addr = addr;
+                        registered.last_reg_time = Instant::now();
+                    }""",
+    )
     sys.exit()
+
+# Older hbbs versions acknowledge a known public key without renewing the
+# UDP route. Finish registration before the first online heartbeat. Keep
+# the send timestamp for the peer response and leave TCP registration alone.
+replace(
+    "src/rendezvous_mediator.rs",
+    """            Some(rendezvous_message::Union::RegisterPkResponse(rpr)) => {
+                update_latency();""",
+    """            Some(rendezvous_message::Union::RegisterPkResponse(rpr)) => {
+                let confirm_route = crate::meetdesk_session::active()
+                    && matches!(sink, Sink::Framed(..))
+                    && matches!(rpr.result.enum_value(), Ok(register_pk_response::Result::OK));
+                if !confirm_route {
+                    update_latency();
+                }""",
+)
+replace(
+    "src/rendezvous_mediator.rs",
+    """                        NEEDS_DEPLOY.store(false, Ordering::SeqCst);
+                        #[cfg(target_os = "android")]""",
+    """                        NEEDS_DEPLOY.store(false, Ordering::SeqCst);
+                        if confirm_route {
+                            self.register_peer(sink).await?;
+                        }
+                        #[cfg(target_os = "android")]""",
+)
 
 # Mutter maps portal keysyms to physical keys. Supply Shift for uppercase text sequences.
 replace(
