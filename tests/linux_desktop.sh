@@ -15,7 +15,20 @@ done
 
 # Keep the login window and X11 capture away from the developer's desktop.
 work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
+cleanup() {
+    # The private D-Bus session can start xdg-document-portal. Its FUSE
+    # mount can outlive dbus-run-session briefly. Never descend into it.
+    for attempt in {1..50}; do
+        if ! mountpoint -q "$work/doc"; then
+            rm -rf --one-file-system -- "$work"
+            return
+        fi
+        sleep 0.1
+    done
+    echo "Document portal still mounted in $work" >&2
+    return 1
+}
+trap cleanup EXIT
 # Sunshine queries the compositor's DMA-BUF formats before opening a portal
 # stream. Preserve the socket path only for the denied-portal test.
 compositor="${WAYLAND_DISPLAY:-wayland-0}"
@@ -25,7 +38,7 @@ fi
 export HOME="$work" XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data"
 export XDG_RUNTIME_DIR="$work" XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb
 unset WAYLAND_DISPLAY RUSTDESK_FORCED_DISPLAY_SERVER MEETDESK_PORTAL
-dbus-run-session -- xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" \
+xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" dbus-run-session -- \
     bash -eu -c '
         "$1/meetdesk" >"$HOME/frontend.log" 2>&1 &
         ui=$!
