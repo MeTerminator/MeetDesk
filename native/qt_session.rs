@@ -9,7 +9,7 @@ use std::{
         atomic::{AtomicI32, Ordering},
         mpsc, Arc, Mutex, OnceLock,
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use base::{fs, message_proto::*};
@@ -73,7 +73,18 @@ struct Frame {
 
 enum Packet {
     Event(Vec<u8>),
+    Portal(bool),
     Frame,
+}
+
+impl Frame {
+    // Both decoders deliver packed BGRA. Ignore alpha and a few levels of
+    // quantization noise. A dark corner or a letterbox alone is not blank.
+    fn blank(&self) -> bool {
+        let dark = |p: &[u8]| p[0] <= 4 && p[1] <= 4 && p[2] <= 4;
+        self.pixels.chunks_exact(4).step_by(509).all(dark)
+            && self.pixels.chunks_exact(4).all(dark)
+    }
 }
 
 #[derive(Default)]
@@ -143,14 +154,45 @@ fn write_packets(
     latest: Arc<Mutex<FrameQueue>>,
 ) -> io::Result<()> {
     let mut stream = BufWriter::new(stream);
-    while let Ok(packet) = receiver.recv() {
-        match packet {
-            Packet::Event(bytes) => {
+    let mut portal = false;
+    let mut last_blank = false;
+    let mut held: Option<(Instant, Frame)> = None;
+    loop {
+        // During KWin scale changes the new surface can be cleared for a
+        // compositor tick. Coalesce that frame with its replacement, without
+        // blocking input, events, or either decoder. Never extend the deadline.
+        let packet = if let Some((deadline, _)) = &held {
+            let wait = deadline.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                None
+            } else {
+                match receiver.recv_timeout(wait) {
+                    Ok(packet) => Some(packet),
+                    Err(mpsc::RecvTimeoutError::Timeout) => None,
+                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                }
+            }
+        } else {
+            let Ok(packet) = receiver.recv() else { break };
+            Some(packet)
+        };
+        let frame = match packet {
+            Some(Packet::Portal(enabled)) => {
+                portal = enabled;
+                if !enabled {
+                    held = None;
+                    last_blank = false;
+                }
+                continue;
+            }
+            Some(Packet::Event(bytes)) => {
                 stream.write_all(&((bytes.len() + 1) as u32).to_le_bytes())?;
                 stream.write_all(&[b'J'])?;
                 stream.write_all(&bytes)?;
+                stream.flush()?;
+                continue;
             }
-            Packet::Frame => {
+            Some(Packet::Frame) => {
                 let Some(frame) = latest
                     .lock()
                     .ok()
@@ -158,15 +200,32 @@ fn write_packets(
                 else {
                     continue;
                 };
-                stream.write_all(&((frame.pixels.len() + 9) as u32).to_le_bytes())?;
-                stream.write_all(&[b'V'])?;
-                stream.write_all(&frame.width.to_le_bytes())?;
-                stream.write_all(&frame.height.to_le_bytes())?;
-                stream.write_all(&frame.pixels)?;
-                if let Ok(mut queue) = latest.lock() {
-                    queue.spare = frame.pixels;
+                if portal && frame.blank() {
+                    if !last_blank {
+                        // Software AV1 may take several refresh intervals to
+                        // deliver the next image even on a local connection.
+                        held.get_or_insert_with(|| (Instant::now() + Duration::from_millis(150), frame));
+                        continue;
+                    }
+                } else {
+                    held = None;
+                    last_blank = false;
                 }
+                frame
             }
+            None => {
+                let Some((_, frame)) = held.take() else { continue };
+                last_blank = true;
+                frame
+            }
+        };
+        stream.write_all(&((frame.pixels.len() + 9) as u32).to_le_bytes())?;
+        stream.write_all(&[b'V'])?;
+        stream.write_all(&frame.width.to_le_bytes())?;
+        stream.write_all(&frame.height.to_le_bytes())?;
+        stream.write_all(&frame.pixels)?;
+        if let Ok(mut queue) = latest.lock() {
+            queue.spare = frame.pixels;
         }
         stream.flush()?;
     }
@@ -206,6 +265,10 @@ impl QtUi {
     }
 
     fn displays(&self, displays: &[DisplayInfo]) {
+        if let Some(output) = &self.output {
+            let portal = !displays.is_empty() && displays.iter().all(|d| d.name.starts_with("portal-"));
+            let _ = output.sender.send(Packet::Portal(portal));
+        }
         let displays: Vec<_> = displays.iter().map(|display| json!({
             "rate":display.meetdesk_refresh_rate, "fpsLimit":display.meetdesk_physical_fps_limit, "device":display.name, "name": if display.friendly_name.is_empty() { &display.name } else { &display.friendly_name },
             "x":display.x, "y":display.y, "width":display.width, "height":display.height,
