@@ -752,7 +752,7 @@ public:
         return;
       }
       reconnectTimer.stop();
-      status->setText("连接已中断，正在重新连接…");
+      showConnectionProgress("连接已中断，正在重新连接…");
       send({{"action", "retry"}});
     });
     resize(1080, 700);
@@ -893,11 +893,12 @@ public:
     sessionToast->hide();
     // A missed lease renewal need not mean the video path is down. Avoid
     // moving the live image (and the pointer target) while the broker retries.
-    renewalNotice = new QLabel("会话授权暂时无法续期，正在重试…", screen);
-    renewalNotice->setAttribute(Qt::WA_TransparentForMouseEvents);
-    renewalNotice->setObjectName("sessionToast");
-    renewalNotice->move(12, 8);
-    renewalNotice->hide();
+    connectionNotice = new QLabel(screen);
+    connectionNotice->setAttribute(Qt::WA_TransparentForMouseEvents);
+    connectionNotice->setObjectName("sessionToast");
+    connectionNotice->setTextFormat(Qt::PlainText);
+    connectionNotice->move(12, 8);
+    connectionNotice->hide();
     toastTimer = new QTimer(this);
     toastTimer->setSingleShot(true);
     connect(toastTimer, &QTimer::timeout, sessionToast, &QWidget::hide);
@@ -928,7 +929,10 @@ protected:
     if (!clock.isValid())
       clock.start();
     // A buffered frame can arrive in the same inbox batch as a disconnect.
-    if (ready) status->hide();
+    if (ready) {
+      status->hide();
+      if (!grantPending && !connectionNotice->isHidden()) connectionNotice->hide();
+    }
     const bool firstFrame = ready && !receivedFrame;
     if (firstFrame) receivedFrame = true;
     const bool resized = screen->frame.size() != image.size();
@@ -956,15 +960,14 @@ protected:
     }
     if (type == "grantUpdated" || type == "grantResumed") {
       grantPending = false;
-      renewalNotice->hide();
+      connectionNotice->hide();
       if (sessionEnded) return;
       if (type == "grantResumed" && (!established || ready)) return;
       established = true;
       markDisconnected();
       reconnectTimer.stop();
       retryDelay = 1;
-      status->setText(type == "grantUpdated" ? "授权已更新，正在重新连接…" : "网络已恢复，正在重新连接…");
-      status->show();
+      showConnectionProgress(type == "grantUpdated" ? "授权已更新，正在重新连接…" : "网络已恢复，正在重新连接…");
       send({{"action", "retry"}});
       return;
     } else if (type == "peer") {
@@ -1001,7 +1004,15 @@ protected:
       established = false;
       sessionEnded = true;
       markDisconnected();
-      renewalNotice->hide();
+      connectionNotice->hide();
+    }
+    if (type == "message" && text(event, "kind") == "meetdesk-connection-stage" &&
+        established && !screen->frame.isNull()) {
+      if (!grantPending && !receivedFrame) {
+        const auto stage = text(event, "text");
+        showConnectionProgress(stage.isEmpty() ? text(event, "title") : stage);
+      }
+      return;
     }
     SessionWindow::receive(event);
     if (type == "peer" && grantPending) showGrantWait();
@@ -1511,20 +1522,27 @@ private:
   int secondsToRetry = 0;
   void showRetryCountdown()
   {
-    status->setText(QString("连接已中断，%1 秒后自动重连…").arg(secondsToRetry));
-    status->show();
+    showConnectionProgress(QString("连接已中断，%1 秒后自动重连…").arg(secondsToRetry));
   }
   bool grantPending = false;
-  QLabel* renewalNotice;
-  void showGrantWait()
+  QLabel* connectionNotice;
+  void showConnectionProgress(const QString& message)
   {
-    renewalNotice->setVisible(ready);
-    if (ready) {
-      renewalNotice->adjustSize();
+    // Keep the last image and scroll ranges fixed until the first new frame.
+    if (screen->frame.isNull() && !ready) {
+      status->setText(message);
+      status->show();
       return;
     }
-    status->setText("连接已中断，正在等待会话授权…");
-    status->show();
+    status->hide();
+    connectionNotice->setText(message);
+    connectionNotice->adjustSize();
+    connectionNotice->raise();
+    connectionNotice->show();
+  }
+  void showGrantWait()
+  {
+    showConnectionProgress(ready ? "会话授权暂时无法续期，正在重试…" : "连接已中断，正在等待会话授权…");
   }
   bool established = false;
   bool sessionEnded = false;

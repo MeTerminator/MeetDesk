@@ -10,9 +10,67 @@
 
 using namespace meetdesk::session;
 
+// Feed viewer events directly. Ignore pipe notifications (including stdin EOF).
+class ReconnectWindow final : public RemoteWindow
+{
+public:
+  ReconnectWindow() : RemoteWindow("test", true) {}
+  using RemoteWindow::receive;
+  using RemoteWindow::showFrame;
+  using SessionWindow::status;
+  void customEvent(QEvent*) override {}
+};
+
+static void checkReconnectLayout(QApplication& app)
+{
+  ReconnectWindow window;
+  window.show();
+  const QJsonObject peer{{"event", "peer"}, {"platform", "Linux"}};
+  const QJsonObject timeout{{"event", "message"}, {"kind", "error"},
+                            {"title", "Connection Error"}, {"text", "Timeout"}};
+  QImage frame(1920, 1080, QImage::Format_RGB32);
+  frame.fill(Qt::black);
+  window.receive(peer);
+  window.showFrame(frame);
+  window.resize(640, 400);
+  app.processEvents();
+  const auto content = window.centralWidget();
+  auto* layout = content->layout();
+  auto* viewport = layout->itemAt(layout->count() - 1)->widget();
+  const auto initial = viewport->geometry();
+  assert(!initial.isEmpty());
+  const auto check = [&](bool visible) {
+    app.processEvents();
+    assert(viewport->geometry() == initial);
+    assert(window.status->isHidden());
+    bool notice = false;
+    for (auto* label : viewport->findChildren<QLabel*>("sessionToast"))
+      notice |= label->isVisible() && !label->text().isEmpty();
+    assert(notice == visible);
+  };
+  check(false);
+  window.receive(timeout);
+  check(true);
+  window.receive({{"event", "message"}, {"kind", "meetdesk-connection-stage"}, {"text", "Relay"}});
+  check(true);
+  window.receive({{"event", "grantPending"}});
+  window.showFrame(frame);
+  check(true);
+  window.receive(peer);
+  window.showFrame(frame);
+  check(true);
+  window.receive({{"event", "grantResumed"}});
+  check(false);
+  window.receive(timeout);
+  window.receive(peer);
+  window.showFrame(frame);
+  check(false);
+}
+
 int main(int argc, char** argv)
 {
   QApplication app(argc, argv);
+  checkReconnectLayout(app);
   QJsonObject last;
   auto* screen = new Screen(false, [&](QJsonObject event) { last = event; });
   ActualSizeViewport viewport(screen);
