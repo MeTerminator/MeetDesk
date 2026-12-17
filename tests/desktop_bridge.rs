@@ -369,7 +369,21 @@ cat >/dev/null
     assert_eq!(recovered["devices"][0]["online"], true);
     assert_eq!(recovered["devices"][0]["sharing"], true);
 
-    for mode in ["control", "view", "files", "tunnel", "terminal"] {
+    // The remote may already be visible while our own signaling host is starting.
+    // One launch should succeed even if the first local online pulse arrives late.
+    client.post(format!("{base}/v1/pulse")).bearer_auth(token)
+        .json(&json!({"signaling_online":false})).send().await?.error_for_status()?;
+    let (launched, online) = tokio::join!(
+        exchange(&mut input, &mut output, json!({"action":"launch", "device":id, "mode":"control"})),
+        async {
+            sleep(Duration::from_millis(450)).await;
+            client.post(format!("{base}/v1/pulse")).bearer_auth(token)
+                .json(&json!({"signaling_online":true})).send().await?.error_for_status()
+        }
+    );
+    online?;
+    assert!(launched?["notice"].is_null());
+    for mode in ["view", "files", "tunnel", "terminal"] {
         let result = exchange(
             &mut input,
             &mut output,

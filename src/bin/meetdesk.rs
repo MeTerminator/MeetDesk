@@ -489,6 +489,27 @@ impl Panel {
         bail!("未开启访问或已有会话")
     }
 
+    // Login can expose remote devices before the controller's first signaling
+    // pulse. Wait only for that transition, never for a busy or unshared peer.
+    async fn controller_came_online(&self, user: &SignedIn, target: &str) -> Result<bool> {
+        for delay in [0, 200, 400, 800, 1000, 1000] {
+            if delay != 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
+            let devices = self.api(user, Method::GET, "devices").send().await?
+                .error_for_status()?.json::<Vec<Device>>().await?;
+            if !devices.iter().any(|d| d.id == target && d.online && d.sharing) {
+                return Ok(false);
+            }
+            let local = devices.iter().find(|d| d.id == user.welcome.device_id)
+                .context("本机已移除")?;
+            if local.online {
+                return Ok(delay != 0);
+            }
+        }
+        Ok(false)
+    }
+
     async fn start_viewer(
         self: &Arc<Self>,
         user: SignedIn,
@@ -516,16 +537,19 @@ impl Panel {
         };
         let (mut child, mut input) = self.spawn("viewer", &launch).await?;
         let request = Start { target, mode };
+        let desktop = mode.supports_desktop_video() && power.is_none()
+            && !launch.start_menu.as_deref().is_some_and(|s| s.starts_with("list:"));
         let grant: Result<Grant> = async {
-            Ok(checked(
-                self.api(&user, Method::POST, "sessions")
-                    .json(&request)
-                    .send()
-                    .await?,
-            )
-            .await?
-            .json()
-            .await?)
+            let start = || self.api(&user, Method::POST, "sessions").json(&request).send();
+            let mut response = start().await?;
+            if desktop && response.status() == reqwest::StatusCode::CONFLICT
+                && matches!(tokio::time::timeout(Duration::from_secs(5),
+                    self.controller_came_online(&user, &request.target)).await, Ok(Ok(true)))
+                && matches!(child.try_wait(), Ok(None))
+            {
+                response = start().await?;
+            }
+            Ok(checked(response).await?.json().await?)
         }
         .await;
         let mut path = grant
@@ -561,8 +585,6 @@ impl Panel {
             return Ok(());
         }
         let panel = self.clone();
-        let desktop = mode.supports_desktop_video()
-            && !launch.start_menu.as_deref().is_some_and(|s| s.starts_with("list:"));
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(2));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
