@@ -762,6 +762,16 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
             }
             _ => None,
         };
+        // Only a confirmed broker response can withdraw a pending picker.
+        // A missed pulse alone must not dismiss a local permission dialog.
+        #[cfg(target_os = "linux")]
+        if let Some(presence) = &available {
+            scrap::wayland::pipewire::update_desktop_grants(
+                presence.grants.iter()
+                    .filter(|g| presence.sharing && g.target == settings.profile.id && g.mode.supports_desktop_video())
+                    .map(|g| g.id.as_str()),
+            );
+        }
         if let Ok(mut state) = GRANTS.write() {
             *state = available.as_ref().filter(|p| p.sharing).map(|presence| {
                 let grants = presence

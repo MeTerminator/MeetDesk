@@ -33,6 +33,9 @@ use super::remote_desktop_portal::OrgFreedesktopPortalRemoteDesktop as remote_de
 use super::request_portal::OrgFreedesktopPortalRequestResponse;
 use super::screencast_portal::OrgFreedesktopPortalScreenCast as screencast_portal;
 
+mod picker;
+pub use picker::update_desktop_grants;
+
 lazy_static! {
     pub static ref RDP_SESSION_INFO: Mutex<Option<RdpSessionInfo>> = Mutex::new(None);
     pub static ref GNOME_PORTAL: bool = std::env::var("XDG_CURRENT_DESKTOP")
@@ -1338,7 +1341,8 @@ pub fn get_available_cursor_modes() -> Result<u32, dbus::Error> {
 
 // mostly inspired by https://gitlab.gnome.org/-/snippets/39
 pub fn request_remote_desktop(capture_cursor: bool) -> ResultType<PortalResponse> {
-    request_remote_desktop_while(capture_cursor, || true)
+    let picker = picker::begin();
+    request_remote_desktop_while(capture_cursor, || picker.active())
 }
 
 type PortalResponse = (
@@ -1353,6 +1357,9 @@ fn request_remote_desktop_while(
     capture_cursor: bool,
     active: impl Fn() -> bool,
 ) -> ResultType<PortalResponse> {
+    if !active() {
+        bail!("Sharing ended before portal request");
+    }
     gstreamer::init()?;
     let conn =
         SyncConnection::new_session().map_err(|e| anyhow!(dbus_stage_err("session-bus", &e)))?;
@@ -1428,6 +1435,9 @@ fn request_remote_desktop_while(
         if trace_res.failed.load(Ordering::SeqCst) {
             break;
         }
+    }
+    if !active() {
+        bail!("Sharing ended during portal request");
     }
     let fd_res = fd_res.lock().unwrap();
     let streams_res = streams_res.lock().unwrap();
