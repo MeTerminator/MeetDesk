@@ -87,10 +87,28 @@ static void checkReconnectLayout(QApplication& app)
   window.receive(timeout);
   window.receive(peer);
   check(true);
+  // Renewal can resume after the handshake but before the first live frame.
+  window.receive({{"event", "grantPending"}});
+  window.receive({{"event", "grantResumed"}});
+  check(true);
+  assert(std::any_of(notices.begin(), notices.end(), [](const QLabel* label) {
+    return label->isVisible() && label->text().contains("等待新画面");
+  }));
+  const auto checkCountdown = [&](int seconds) {
+    window.receive(timeout);
+    check(true);
+    assert(std::any_of(notices.begin(), notices.end(), [seconds](const QLabel* label) {
+      return label->isVisible() && label->text().contains(QString("%1 秒后自动重连").arg(seconds));
+    }));
+    window.receive(peer);
+  };
+  // Repeated handshakes without video should not reset retry backoff.
+  for (int delay : {2, 4, 8, 15, 15}) checkCountdown(delay);
   assert(surface->frame == late);
   window.showFrame(frame);
   assert(surface->frame == frame);
   check(false);
+  checkCountdown(1);
 }
 
 int main(int argc, char** argv)

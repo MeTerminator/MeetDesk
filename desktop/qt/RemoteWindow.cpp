@@ -940,6 +940,8 @@ protected:
     if (firstFrame) {
       screen->resetInput();
       receivedFrame = true;
+      // A handshake alone may be followed immediately by another outage.
+      retryDelay = 1;
       if (!grantPending) connectionNotice->hide();
     }
     const bool resized = screen->frame.size() != image.size();
@@ -969,7 +971,10 @@ protected:
       grantPending = false;
       connectionNotice->hide();
       if (sessionEnded) return;
-      if (type == "grantResumed" && (!established || ready)) return;
+      if (type == "grantResumed" && (!established || ready)) {
+        if (ready && !receivedFrame) showFrameWait();
+        return;
+      }
       established = true;
       markDisconnected();
       reconnectTimer.stop();
@@ -981,7 +986,6 @@ protected:
       sessionEnded = false;
       established = true;
       reconnectTimer.stop();
-      retryDelay = 1;
     } else if (type == "message" && text(event, "kind") == "error" &&
                (text(event, "title") == "Connection Error" || text(event, "title") == "Login Error")) {
       const auto detail = text(event, "text");
@@ -1031,8 +1035,7 @@ protected:
     SessionWindow::receive(event);
     if (type == "peer") {
       if (grantPending) showGrantWait();
-      else if (!receivedFrame && !screen->frame.isNull())
-        showConnectionProgress("已重新连接，正在等待新画面…");
+      else if (!receivedFrame && !screen->frame.isNull()) showFrameWait();
     }
     if (type == "geometry") {
       screen->setRemoteGeometry(event);
@@ -1544,6 +1547,10 @@ private:
   }
   bool grantPending = false;
   QLabel* connectionNotice;
+  void showFrameWait()
+  {
+    showConnectionProgress(screen->frame.isNull() ? "已连接，正在等待画面…" : "已重新连接，正在等待新画面…");
+  }
   void showConnectionProgress(const QString& message)
   {
     // Keep the last image and scroll ranges fixed until the first new frame.

@@ -68,11 +68,11 @@ def check(executable, mode):
             expect(None, 2.2)
             send(frame, "grantPending", error, "grantResumed")
             expect("retry", 3)
-            # Duplicate errors share a timer. Backoff resets on the next peer.
+            # Duplicate errors share a timer. Only live video resets backoff.
             send(peer, frame, error, error, frame)
             expect(None, 0.6)
             expect("retry", 2)
-            send(error)
+            send(peer, "grantPending", "grantResumed", error)
             expect(None, 1.5)
             expect("retry", 2)
             # A late grant must not undo an explicit peer disconnect.
