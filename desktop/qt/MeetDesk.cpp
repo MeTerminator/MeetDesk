@@ -66,6 +66,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QScopedValueRollback>
 #include <QSettings>
 #include <QSplitter>
 #include <QStackedWidget>
@@ -78,6 +79,7 @@
 #include <QTreeWidget>
 #include <QToolButton>
 #include <array>
+#include <functional>
 #include <utility>
 
 namespace {
@@ -910,7 +912,9 @@ private:
     void refreshPresence()
     {
         const auto user = account();
-        if (user.isEmpty() || busy || closing || resolvingNetwork || QApplication::activeModalWidget()) return;
+        if (user.isEmpty() || busy || closing || resolvingNetwork) return;
+        auto *modal = QApplication::activeModalWidget();
+        if (modal && modal != openSettings.dialog) return;
         if (wakePending || flag(state, "devicesStale")
             || (!firstHeartbeat.isActive() && !flag(device(value(user, "deviceId")), "online"))) {
             requestWithRoute(value(user, "server"), {{"action", "reconnect"}, {"wake", wakePending}});
@@ -980,6 +984,7 @@ private:
         bar->addWidget(progress);
         refresh = new QPushButton("刷新");
         settings = new QPushButton("设置");
+        settings->setObjectName("dashboardSettings");
         bar->addWidget(refresh);
         bar->addWidget(settings);
         auto *menuButton = new QToolButton;
@@ -1364,6 +1369,7 @@ private:
 
     void render()
     {
+        if (openSettings.sync) openSettings.sync();
         const auto signedIn = account();
         const bool authenticated = !signedIn.isEmpty();
         pages->setCurrentIndex(authenticated ? 1 : 0);
@@ -1590,7 +1596,7 @@ private:
     void settingsDialog(bool beforeLogin = false)
     {
         const auto user = account();
-        const auto local = device(value(user, "deviceId"));
+        const auto localId = value(user, "deviceId");
         QDialog dialog(this);
         dialog.setWindowTitle("设置");
         dialog.setMinimumWidth(420);
@@ -1754,25 +1760,14 @@ private:
         selectMode();
         misc->addStretch();
         connect(debug, &QPushButton::clicked, &dialog, [&] { SessionDiagnostics::show(&dialog); });
-        const bool shared = flag(local, "sharing");
+        bool shared = flag(device(localId), "sharing");
         auto *share = new QCheckBox("允许同账号设备访问本机");
+        share->setObjectName("allowDeviceAccess");
         share->setChecked(shared);
-        share->setEnabled(shared || flag(local, "online"));
         security->addWidget(share);
-        if (!share->isEnabled()) {
-            auto *reason = new QLabel;
-            if (flag(state, "devicesStale"))
-                reason->setText("暂时无法确认本机状态，正在重新连接。");
-            else if (local.isEmpty())
-                reason->setText("尚未获取本机设备信息，请刷新设备列表后重试。");
-            else if (firstHeartbeat.isActive())
-                reason->setText("本机正在连接，连接成功后即可开启访问。");
-            else
-                reason->setText("本机当前离线，恢复在线后即可开启访问。");
-            if (!firstHeartbeat.isActive()) reason->setProperty("type", "error");
-            reason->setWordWrap(true);
-            security->addWidget(reason);
-        }
+        auto *reason = new QLabel;
+        reason->setWordWrap(true);
+        security->addWidget(reason);
 #ifdef __APPLE__
         auto *permissions = new QPushButton("系统权限未完整配置 · 立即配置");
         permissions->setVisible(shared && !macHostPermissionsReady());
@@ -1795,8 +1790,12 @@ private:
         save->setText("保存");
         save->setEnabled(false);
         buttons->button(QDialogButtonBox::Cancel)->setText("关闭");
-        const auto updateSave = [=] {
-            bool changed = share->isChecked() != shared || prefs.mode != mode->currentData().toString()
+        bool canChangeSharing = false;
+        const auto updateSave = [=, &shared, &canChangeSharing] {
+            const bool sharingChanged = share->isChecked() != shared;
+            // Let the user undo an edit even if connectivity was lost mid-edit.
+            share->setEnabled(canChangeSharing || sharingChanged);
+            bool changed = sharingChanged || prefs.mode != mode->currentData().toString()
                 || (mode->currentData() == "custom" && prefs.address != proxyAddress->text().trimmed());
 #ifdef Q_OS_WIN
             changed |= audio->currentData().toByteArray() != savedAudio;
@@ -1806,7 +1805,9 @@ private:
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
             changed |= startup->checkState() != initialStartup;
 #endif
-            save->setEnabled(changed);
+            // A refresh owns the core pipe until its reply arrives. Never lose
+            // a sharing request or enable access from a stale presence snapshot.
+            save->setEnabled(changed && (!sharingChanged || (!busy && canChangeSharing)));
         };
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         connect(startup, &QCheckBox::clicked, &dialog, updateSave);
@@ -1881,9 +1882,45 @@ private:
         };
         connect(tabs, &QTabWidget::currentChanged, &dialog, fitPage);
         connect(mode, &QComboBox::currentIndexChanged, &dialog, fitPage);
+        const auto sync = [&] {
+            if (account() != user) {
+                dialog.reject();
+                return;
+            }
+            const auto local = device(localId);
+            const bool stale = flag(state, "devicesStale");
+            if (!stale && !local.isEmpty()) {
+                const bool edited = share->isChecked() != shared;
+                shared = flag(local, "sharing");
+                if (!edited) {
+                    const QSignalBlocker block(share);
+                    share->setChecked(shared);
+                }
+            }
+            canChangeSharing = !stale && !local.isEmpty() && (shared || flag(local, "online"));
+            QString message;
+            if (stale)
+                message = "暂时无法确认本机状态，正在重新连接。";
+            else if (local.isEmpty())
+                message = "尚未获取本机设备信息，请刷新设备列表后重试。";
+            else if (!canChangeSharing)
+                message = firstHeartbeat.isActive() ? "本机正在连接，连接成功后即可开启访问。"
+                                                    : "本机当前离线，恢复在线后即可开启访问。";
+            reason->setVisible(!message.isEmpty());
+            if (reason->text() != message) {
+                reason->setText(message);
+                if (tabs->currentWidget() == securityPage) fitPage();
+            }
+            updateSave();
+        };
+        sync();
         fitPage();
 
-        if (dialog.exec() == QDialog::Accepted && share->isChecked() != shared)
+        {
+            QScopedValueRollback<SettingsSession> active(openSettings, {&dialog, sync});
+            if (dialog.exec() != QDialog::Accepted) return;
+        }
+        if (share->isChecked() != shared && account() == user)
             request({{"action", "setSharing"}, {"enabled", share->isChecked()}});
     }
 
@@ -1940,6 +1977,10 @@ private:
             request({{"action", "rename"}, {"device", id}, {"name", name->text().trimmed()}});
     }
 
+    struct SettingsSession {
+        QDialog *dialog = nullptr;
+        std::function<void()> sync;
+    } openSettings;
     bool startupLogin = true;
     bool autoLogin = false;
     bool wakePending = false;
