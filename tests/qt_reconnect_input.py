@@ -1,4 +1,7 @@
-"""Run python3 tests/qt_reconnect_input.py <Linux Qt executable> with Xvfb and libXtst."""
+"""Run python tests/qt_reconnect_input.py <Qt executable> on Windows or Linux.
+
+Linux requires xvfb-run, xauth and libXtst. Neither test targets the user's desktop.
+"""
 
 import ctypes as c
 import json
@@ -10,7 +13,7 @@ import sys
 import time
 
 
-def check(executable, display):
+def x11_input(display):
     x = c.CDLL("libX11.so.6")
     xt = c.CDLL("libXtst.so.6")
     x.XOpenDisplay.restype = c.c_void_p
@@ -22,7 +25,12 @@ def check(executable, display):
         x.XSync(conn, 0)
         time.sleep(0.15)
 
-    def key(symbol, down):
+    def focus():
+        xt.XTestFakeMotionEvent(conn, 0, 600, 400, 0)
+        flush()
+
+    def key(name, down):
+        symbol = {"ctrl": 0xffe3, "backspace": 0xff08}[name]
         code = x.XKeysymToKeycode(conn, symbol)
         assert code
         xt.XTestFakeKeyEvent(conn, code, down, 0)
@@ -33,10 +41,21 @@ def check(executable, display):
         xt.XTestFakeButtonEvent(conn, button, 0, 0)
         flush()
 
-    env = dict(os.environ, DISPLAY=display, QT_QPA_PLATFORM="xcb", QT_SCALE_FACTOR="1")
+    return focus, key, click, lambda: x.XCloseDisplay(conn)
+
+
+def check(executable, display, during):
+    windows = sys.platform == "win32"
+    env = dict(os.environ, QT_QPA_PLATFORM="windows" if windows else "xcb", QT_SCALE_FACTOR="1")
     env.pop("MEETDESK_START_MENU", None)
+    command = [executable, "--meetdesk-session", "control", "device:input-test"]
+    if windows:
+        import qt_input_windows
+        command = [sys.executable, qt_input_windows.__file__, display, *command]
+    else:
+        env["DISPLAY"] = display
     with subprocess.Popen(
-        [executable, "--meetdesk-session", "control", "device:input-test"],
+        command,
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env,
     ) as viewer:
         def send(data):
@@ -52,37 +71,44 @@ def check(executable, display):
             send(b"V" + struct.pack("<II", 1280, 720) + bytes(1280 * 720 * 4))
             time.sleep(0.8)
 
-        ctrl, backspace = 0xffe3, 0xff08
+        if windows:
+            focus, key, click, close = qt_input_windows.inputs(int(viewer.stdout.readline()))
+        else:
+            focus, key, click, close = x11_input(display)
         try:
             connect()
-            xt.XTestFakeMotionEvent(conn, 0, 600, 400, 0)
-            flush()
+            focus()
             click(1)
-            key(ctrl, True)
+            if not during:
+                key("ctrl", True)
             click(4)
             send(dict(event="grantPending"))
             send(dict(event="message", kind="error", title="Connection Error", text="Timeout"))
             time.sleep(0.3)
+            if during:
+                key("ctrl", True)
             send(dict(event="grantUpdated"))
             time.sleep(0.2)
             connect()
             click(4)
             click(1)
-            key(backspace, True)
-            key(backspace, False)
-            key(ctrl, False)
+            key("backspace", True)
+            key("backspace", False)
+            key("ctrl", False)
             click(5)
-            key(ctrl, True)
+            key("ctrl", True)
             click(4)
-            key(ctrl, False)
+            key("ctrl", False)
         finally:
-            x.XCloseDisplay(conn)
-            viewer.stdin.close()
             try:
-                viewer.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                viewer.kill()
-                raise
+                close()
+            finally:
+                viewer.stdin.close()
+                try:
+                    viewer.wait(timeout=22 if windows else 5)
+                except subprocess.TimeoutExpired:
+                    viewer.kill()
+                    raise
         assert viewer.returncode == 0
         events = [json.loads(line) for line in viewer.stdout]
 
@@ -97,16 +123,31 @@ def check(executable, display):
             target.append((event["mask"], event["mods"]["ctrl"]))
         elif action == "key":
             target.append((event["key"], event["down"]))
-    assert before == [(9, False), (10, False), ("VK_CONTROL", True), (3, True)], before
+        elif action in ("physicalKey", "text"):
+            raise AssertionError(f"Unexpected {action} input")
+    initial = [(3, False)] if during else [("VK_CONTROL", True), (3, True)]
+    assert before == [(9, False), (10, False), *initial], before
     assert after == [(3, False), ("VK_CONTROL", True), (3, True), ("VK_CONTROL", False)], after
-    print("Held Ctrl did not cross the reconnect boundary")
+    print("Passed with Ctrl pressed", "during outage" if during else "before outage")
+
+
+def run(executable, display):
+    for during in (False, True):
+        check(executable, display, during)
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run without -O to enable input assertions")
+    if sys.platform == "win32":
+        import qt_input_windows
+        with qt_input_windows.private_desktop() as desktop:
+            run(str(Path(sys.argv[1]).resolve()), desktop)
+        sys.exit(0)
     # Always create a private display with its own Xauthority cookie.
     os.execvp("xvfb-run", [
         "xvfb-run", "-a", "-s", "-screen 0 1280x800x24 -nolisten tcp",
         sys.executable, "-c",
-        "import os, runpy, sys; runpy.run_path(sys.argv[1])['check'](sys.argv[2], os.environ['DISPLAY'])",
+        "import os, runpy, sys; runpy.run_path(sys.argv[1])['run'](sys.argv[2], os.environ['DISPLAY'])",
         __file__, str(Path(sys.argv[1]).resolve()),
     ])

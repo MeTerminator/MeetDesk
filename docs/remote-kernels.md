@@ -71,7 +71,9 @@ Windows 控制端通过隔离中继连接 Fedora 45 和 Ubuntu 26.04 双屏 Xorg
 
 首帧恢复时，Qt 控制端记录仍按住的 Ctrl、Alt、Shift 和 Meta。旧修饰键未松开时，不发送依赖它们的按键、鼠标点击和滚动，也不会把 Ctrl+退格降为单独的退格。松开后可以正常操作。若焦点切到其他窗口时松开，下一次不含该修饰键的输入也会清除旧状态。
 
-运行 `python3 tests/qt_reconnect_input.py <Linux Qt 可执行文件>`，需要 `xvfb-run`、`xauth` 和 libXtst。测试在独立 X11 桌面运行真实 Qt 控制窗口，通过管道模拟断线、授权更新和重新出画，用 XTest 保持 Ctrl 跨过重连并检查窗口发送的指令。旧版多发一次 Ctrl+滚轮、一次 Ctrl+点击和一次 Ctrl+退格。修复版只在松开后发送普通滚轮，在重新按下后发送 Ctrl+滚轮。Windows 和 Linux 的 `check-actual-size` 另覆盖按键自动重复、四种修饰键、像素滚动以及焦点切换时的释放。
+运行 `python tests/qt_reconnect_input.py <Qt 可执行文件>`。Windows 可直接指定解压后的便携包中的 `MeetDesk.exe`。测试创建独立的 Windows 桌面，仅在测试窗口的输入队列中设置修饰键状态并投递消息。Linux 需要 `xvfb-run`、`xauth` 和 libXtst，测试通过 XTest 向独立的 X11 桌面发送输入。
+
+测试启动真实 Qt 控制窗口，通过管道模拟断线、授权更新和重新出画，分别在断线前和等待授权期间按住 Ctrl。检查窗口发出的命令，旧版多发一次 Ctrl+滚轮、一次 Ctrl+点击和一次 Ctrl+退格。Windows 便携包和 Ubuntu 测试包均通过两轮验证，松开后普通滚轮恢复，重新按下后 Ctrl+滚轮恢复。该测试不使用物理键盘或中继。Windows 和 Linux 的 `check-actual-size` 另覆盖按键自动重复、四种修饰键、像素滚动以及焦点切换时的释放。
 
 ### 关闭等待共享确认的窗口
 
