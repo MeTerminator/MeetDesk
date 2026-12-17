@@ -177,6 +177,32 @@ pub struct RdpSessionInfo {
 
 type PortalRoute = (Arc<SyncConnection>, dbus::Path<'static>);
 
+impl Drop for RdpSessionInfo {
+    fn drop(&mut self) {
+        if std::env::var_os("MEETDESK_CM_ID").is_none() {
+            return;
+        }
+        // Capturables can outlive this slot and keep their D-Bus connections
+        // alive. End the actual portal sessions without waiting under the lock.
+        let close = |conn: &SyncConnection, path: &dbus::Path<'static>| {
+            use dbus::channel::Sender;
+            if let Ok(mut msg) = Message::new_method_call(
+                "org.freedesktop.portal.Desktop",
+                path.clone(),
+                "org.freedesktop.portal.Session",
+                "Close",
+            ) {
+                msg.set_no_reply(true);
+                let _ = conn.send(msg);
+            }
+        };
+        for (conn, path) in self.extra.values() {
+            close(conn, path);
+        }
+        close(&self.conn, &self.session);
+    }
+}
+
 impl RdpSessionInfo {
     // A PipeWire node and absolute pointer events belong to the session
     // that granted that node, even when another session covers the same seat.
