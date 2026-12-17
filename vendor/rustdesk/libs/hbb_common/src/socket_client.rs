@@ -146,6 +146,36 @@ pub async fn connect_tcp<
     connect_tcp_local(target, None, ms_timeout).await
 }
 
+/// A restarting relay may refuse one leg just before accepting the other.
+/// Keep the negotiated pairing ID, but never replay a sent RequestRelay.
+pub async fn connect_relay(target: String, ms_timeout: u64) -> ResultType<Stream> {
+    use std::io::{Error, ErrorKind};
+    use tokio::time::{sleep, timeout_at, Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_millis(ms_timeout);
+    let mut result = connect_tcp(target.as_str(), ms_timeout).await;
+    for delay in [250, 500, 1000] {
+        let refused = result
+            .as_ref()
+            .err()
+            .and_then(|err| err.downcast_ref::<Error>())
+            .is_some_and(|err| err.kind() == ErrorKind::ConnectionRefused);
+        let delay = Duration::from_millis(delay);
+        if !refused || Instant::now() + delay >= deadline {
+            break;
+        }
+        sleep(delay).await;
+        let remaining = deadline
+            .saturating_duration_since(Instant::now())
+            .as_millis() as u64;
+        if remaining == 0 {
+            break;
+        }
+        result = timeout_at(deadline, connect_tcp(target.as_str(), remaining)).await?;
+    }
+    result
+}
+
 // This function connects directly to the target without checking for websocket endpoints.
 pub async fn connect_tcp_local<
     't,
@@ -315,6 +345,46 @@ mod tests {
     use std::net::ToSocketAddrs;
 
     use super::*;
+
+    #[tokio::test]
+    async fn relay_listening_just_after_refusal_keeps_both_legs() -> ResultType<()> {
+        use tokio::{net::TcpSocket, time::Duration};
+
+        // Reserve the port without listening until the first leg has dialled.
+        let socket = TcpSocket::new_v4()?;
+        socket.bind("127.0.0.1:0".parse()?)?;
+        let target = socket.local_addr()?.to_string();
+        let first = connect_relay(target.clone(), 4000);
+        let second = async {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let listener = socket.listen(2)?;
+            let second = connect_relay(target, 4000).await?;
+            let _a = listener.accept().await?;
+            let _b = listener.accept().await?;
+            Ok::<_, anyhow::Error>(second)
+        };
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::try_join!(first, second)
+        }).await??;
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn relay_does_not_sleep_past_short_dial_budget() -> ResultType<()> {
+        let socket = tokio::net::TcpSocket::new_v4()?;
+        socket.bind("127.0.0.1:0".parse()?)?;
+        let result = tokio::time::timeout(
+            std::time::Duration::from_millis(200),
+            connect_relay(socket.local_addr()?.to_string(), 100),
+        ).await?;
+        let err = result.err().expect("port is not listening");
+        assert_eq!(
+            err.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::ConnectionRefused
+        );
+        Ok(())
+    }
 
     #[cfg(target_os = "macos")]
     #[tokio::test]

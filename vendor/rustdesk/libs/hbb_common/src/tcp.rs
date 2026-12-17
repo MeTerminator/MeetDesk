@@ -187,6 +187,7 @@ impl FramedStream {
         };
         #[cfg(not(target_os = "macos"))]
         let addresses = lookup_host(&remote_addr).await?;
+        let mut refused = None;
         for remote_addr in addresses {
             let local = if let Some(addr) = local_addr {
                 addr
@@ -196,9 +197,16 @@ impl FramedStream {
             if let Ok(socket) = new_socket(local, true) {
                 #[cfg(target_os = "macos")]
                 bind_lan_interface(&socket, remote_addr.ip())?;
-                if let Ok(Ok(stream)) =
-                    super::timeout(ms_timeout, socket.connect(remote_addr)).await
-                {
+                if let Ok(result) = super::timeout(ms_timeout, socket.connect(remote_addr)).await {
+                    let stream = match result {
+                        Ok(stream) => stream,
+                        Err(err) => {
+                            if err.kind() == ErrorKind::ConnectionRefused {
+                                refused = Some(err);
+                            }
+                            continue;
+                        }
+                    };
                     stream.set_nodelay(true).ok();
                     let addr = stream.local_addr()?;
                     return Ok(Self(
@@ -209,6 +217,9 @@ impl FramedStream {
                     ));
                 }
             }
+        }
+        if let Some(err) = refused {
+            return Err(err).with_context(|| format!("Failed to connect to {remote_addr}"));
         }
         bail!(format!("Failed to connect to {remote_addr}"));
     }
