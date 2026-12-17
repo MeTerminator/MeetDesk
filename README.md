@@ -94,6 +94,7 @@ sudo pacman -S --needed qt6-base qt6-svg qt6-declarative gtk3 libpulse libxtst o
 
 - **Wayland** 需要 PipeWire、GStreamer 的 PipeWire 插件和支持 RemoteDesktop、ScreenCast 的桌面门户。GNOME 和 KDE 分别使用对应的 GNOME、KDE 后端。在系统对话框选择显示器并开启「允许远程交互」。只有 ScreenCast 的桌面无法通过这条路径完成键鼠控制。Sunshine 使用同一次授权的 PipeWire 节点，切换内核时无需另选屏幕。可见范围由合成器决定，系统撤销共享后需重新授权。
 - **X11** 从目标 X 会话启动，需要有效的 DISPLAY、X 授权、XTest 和 libxdo。RustDesk 负责键鼠，Sunshine 使用 X11 采集。嵌套 X 会话应明确设置 `XDG_SESSION_TYPE=x11`，以免误选外层 Wayland 桌面。
+  如果画面正常但鼠标无法操作，请在被控端检查 `libxdo`。它在运行时加载，用 `ldd` 检查主程序时不会列出。Fedora 可执行 `sudo dnf install libxdo`，Ubuntu 可执行 `sudo apt install libxdo3`。安装完成后等两秒再移动鼠标，原会话会重试初始化，无需退出共享。
 - **声音** 通过 MeetDesk 会话使用 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务。两个内核的图像采集均不要求以 root 身份启动客户端。
 - **保持在线** 桌面提供系统托盘时，关闭主窗口会保留被控服务。点击托盘图标或再次启动同一图形会话、同一配置目录下的 MeetDesk 可唤回窗口。要停止服务，请从托盘选择「退出 MeetDesk」。没有托盘时，关闭主窗口会退出，使用 `--background` 启动也会显示主窗口。
 

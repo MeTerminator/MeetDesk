@@ -10,6 +10,7 @@ use hbb_common::{
     log,
 };
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 pub use hbb_common::x11::xlib::{Display, Screen, Window};
 
@@ -244,18 +245,44 @@ impl XdoLib {
     }
 }
 
-static XDO_LIB: OnceLock<Option<XdoLib>> = OnceLock::new();
+static XDO_LIB: OnceLock<XdoLib> = OnceLock::new();
 
 fn get_lib() -> Option<&'static XdoLib> {
-    XDO_LIB
-        .get_or_init(|| {
-            let lib = XdoLib::load();
-            if lib.is_none() {
-                log::info!("libxdo-sys libxdo not found, xdo functions will be disabled");
-            }
-            lib
-        })
-        .as_ref()
+    if let Some(lib) = XDO_LIB.get() {
+        return Some(lib);
+    }
+    // A tarball user can install the runtime library while sharing is active.
+    // Only publish a successful load. Concurrent initializers share the winner.
+    let lib = XdoLib::load()?;
+    Some(XDO_LIB.get_or_init(|| lib))
+}
+
+/// Own a context for the default display. Both libxdo and the X connection
+/// can be unavailable at startup. Rate-limit attempts on high-frequency input.
+#[derive(Default)]
+pub struct XdoContext {
+    handle: *mut xdo_t,
+    last_attempt: Option<Instant>,
+}
+
+impl XdoContext {
+    pub fn get(&mut self) -> *mut xdo_t {
+        if self.handle.is_null()
+            && !self
+                .last_attempt
+                .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+        {
+            self.last_attempt = Some(Instant::now());
+            self.handle = unsafe { xdo_new(std::ptr::null()) };
+        }
+        self.handle
+    }
+}
+
+impl Drop for XdoContext {
+    fn drop(&mut self) {
+        unsafe { xdo_free(self.handle) };
+    }
 }
 
 pub unsafe extern "C" fn xdo_new(display: *const c_char) -> *mut xdo_t {

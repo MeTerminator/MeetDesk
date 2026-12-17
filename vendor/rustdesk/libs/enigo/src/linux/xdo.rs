@@ -9,7 +9,7 @@ use crate::{Key, KeyboardControllable, MouseButton, MouseControllable};
 
 use hbb_common::libc::c_int;
 use hbb_common::x11::xlib::{Display, XCloseDisplay, XGetPointerMapping, XOpenDisplay};
-use libxdo_sys::{self, xdo_t, CURRENTWINDOW};
+use libxdo_sys::{self, XdoContext, CURRENTWINDOW};
 use std::{borrow::Cow, ffi::CString};
 
 /// Default delay per keypress in microseconds.
@@ -80,7 +80,7 @@ fn check_x11_button_map() {
 
 /// The main struct for handling the event emitting
 pub(super) struct EnigoXdo {
-    xdo: *mut xdo_t,
+    xdo: XdoContext,
     delay: u64,
 }
 // This is safe, we have a unique pointer.
@@ -90,12 +90,11 @@ unsafe impl Send for EnigoXdo {}
 impl Default for EnigoXdo {
     /// Create a new EnigoXdo instance.
     ///
-    /// If libxdo is not available, the xdo pointer will be null and all
-    /// input operations will be no-ops.
+    /// Input retries initialization if the first attempt fails.
     fn default() -> Self {
-        let xdo = unsafe { libxdo_sys::xdo_new(std::ptr::null()) };
-        if xdo.is_null() {
-            log::warn!("Failed to create xdo context, xdo functions will be disabled");
+        let mut xdo = XdoContext::default();
+        if xdo.get().is_null() {
+            log::warn!("X11 input unavailable, will retry libxdo on input");
         } else {
             log::info!("xdo context created successfully");
             check_x11_button_map();
@@ -134,16 +133,6 @@ impl EnigoXdo {
     }
 }
 
-impl Drop for EnigoXdo {
-    fn drop(&mut self) {
-        if !self.xdo.is_null() {
-            unsafe {
-                libxdo_sys::xdo_free(self.xdo);
-            }
-        }
-    }
-}
-
 impl MouseControllable for EnigoXdo {
     fn as_any(&self) -> &dyn std::any::Any {
         self
@@ -154,48 +143,53 @@ impl MouseControllable for EnigoXdo {
     }
 
     fn mouse_move_to(&mut self, x: i32, y: i32) {
-        if self.xdo.is_null() {
+        let xdo = self.xdo.get();
+        if xdo.is_null() {
             return;
         }
         unsafe {
-            libxdo_sys::xdo_move_mouse(self.xdo as *const _, x, y, 0);
+            libxdo_sys::xdo_move_mouse(xdo as *const _, x, y, 0);
         }
     }
 
     fn mouse_move_relative(&mut self, x: i32, y: i32) {
-        if self.xdo.is_null() {
+        let xdo = self.xdo.get();
+        if xdo.is_null() {
             return;
         }
         unsafe {
-            libxdo_sys::xdo_move_mouse_relative(self.xdo as *const _, x, y);
+            libxdo_sys::xdo_move_mouse_relative(xdo as *const _, x, y);
         }
     }
 
     fn mouse_down(&mut self, button: MouseButton) -> crate::ResultType {
-        if self.xdo.is_null() {
+        let xdo = self.xdo.get();
+        if xdo.is_null() {
             return Ok(());
         }
         unsafe {
-            libxdo_sys::xdo_mouse_down(self.xdo as *const _, CURRENTWINDOW, mousebutton(button));
+            libxdo_sys::xdo_mouse_down(xdo as *const _, CURRENTWINDOW, mousebutton(button));
         }
         Ok(())
     }
 
     fn mouse_up(&mut self, button: MouseButton) {
-        if self.xdo.is_null() {
+        let xdo = self.xdo.get();
+        if xdo.is_null() {
             return;
         }
         unsafe {
-            libxdo_sys::xdo_mouse_up(self.xdo as *const _, CURRENTWINDOW, mousebutton(button));
+            libxdo_sys::xdo_mouse_up(xdo as *const _, CURRENTWINDOW, mousebutton(button));
         }
     }
 
     fn mouse_click(&mut self, button: MouseButton) {
-        if self.xdo.is_null() {
+        let xdo = self.xdo.get();
+        if xdo.is_null() {
             return;
         }
         unsafe {
-            libxdo_sys::xdo_click_window(self.xdo as *const _, CURRENTWINDOW, mousebutton(button));
+            libxdo_sys::xdo_click_window(xdo as *const _, CURRENTWINDOW, mousebutton(button));
         }
     }
 
@@ -345,7 +339,8 @@ impl KeyboardControllable for EnigoXdo {
     }
 
     fn get_key_state(&mut self, key: Key) -> bool {
-        if self.xdo.is_null() {
+        let xdo = self.xdo.get();
+        if xdo.is_null() {
             return false;
         }
         /*
@@ -365,7 +360,7 @@ impl KeyboardControllable for EnigoXdo {
         let mod_alt = 1 << 3;
         let mod_numlock = 1 << 4;
         let mod_meta = 1 << 6;
-        let mask = unsafe { libxdo_sys::xdo_get_input_state(self.xdo as *const _) };
+        let mask = unsafe { libxdo_sys::xdo_get_input_state(xdo as *const _) };
         match key {
             Key::Shift => mask & mod_shift != 0,
             Key::CapsLock => mask & mod_lock != 0,
@@ -378,13 +373,14 @@ impl KeyboardControllable for EnigoXdo {
     }
 
     fn key_sequence(&mut self, sequence: &str) {
-        if self.xdo.is_null() {
+        let xdo = self.xdo.get();
+        if xdo.is_null() {
             return;
         }
         if let Ok(string) = CString::new(sequence) {
             unsafe {
                 libxdo_sys::xdo_enter_text_window(
-                    self.xdo as *const _,
+                    xdo as *const _,
                     CURRENTWINDOW,
                     string.as_ptr(),
                     self.delay as libxdo_sys::useconds_t,
@@ -394,13 +390,14 @@ impl KeyboardControllable for EnigoXdo {
     }
 
     fn key_down(&mut self, key: Key) -> crate::ResultType {
-        if self.xdo.is_null() {
+        let xdo = self.xdo.get();
+        if xdo.is_null() {
             return Ok(());
         }
         let string = CString::new(&*keysequence(key))?;
         unsafe {
             libxdo_sys::xdo_send_keysequence_window_down(
-                self.xdo as *const _,
+                xdo as *const _,
                 CURRENTWINDOW,
                 string.as_ptr(),
                 self.delay as libxdo_sys::useconds_t,
@@ -410,13 +407,14 @@ impl KeyboardControllable for EnigoXdo {
     }
 
     fn key_up(&mut self, key: Key) {
-        if self.xdo.is_null() {
+        let xdo = self.xdo.get();
+        if xdo.is_null() {
             return;
         }
         if let Ok(string) = CString::new(&*keysequence(key)) {
             unsafe {
                 libxdo_sys::xdo_send_keysequence_window_up(
-                    self.xdo as *const _,
+                    xdo as *const _,
                     CURRENTWINDOW,
                     string.as_ptr(),
                     self.delay as libxdo_sys::useconds_t,
@@ -426,13 +424,14 @@ impl KeyboardControllable for EnigoXdo {
     }
 
     fn key_click(&mut self, key: Key) {
-        if self.xdo.is_null() {
+        let xdo = self.xdo.get();
+        if xdo.is_null() {
             return;
         }
         if let Ok(string) = CString::new(&*keysequence(key)) {
             unsafe {
                 libxdo_sys::xdo_send_keysequence_window(
-                    self.xdo as *const _,
+                    xdo as *const _,
                     CURRENTWINDOW,
                     string.as_ptr(),
                     self.delay as libxdo_sys::useconds_t,

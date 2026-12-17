@@ -21,7 +21,7 @@ use hbb_common::{
     users::{get_user_by_name, os::unix::UserExt},
 };
 use base::message_proto::{DisplayInfo, Resolution};
-use libxdo_sys::{self, xdo_t, Window};
+use libxdo_sys::{self, Window, XdoContext};
 use std::{
     cell::RefCell,
     ffi::{OsStr, OsString},
@@ -275,17 +275,7 @@ fn get_active_user_id_name_from_cache() -> Option<(String, String)> {
 }
 
 thread_local! {
-    // XDO context - created via libxdo-sys (which uses dynamic loading stub).
-    // If libxdo is not available, xdo will be null and xdo-based functions become no-ops.
-    static XDO: RefCell<*mut xdo_t> = RefCell::new({
-        let xdo = unsafe { libxdo_sys::xdo_new(std::ptr::null()) };
-        if xdo.is_null() {
-            log::warn!("Failed to create xdo context, xdo functions will be disabled");
-        } else {
-            log::info!("xdo context created successfully");
-        }
-        xdo
-    });
+    static XDO: RefCell<XdoContext> = RefCell::new(XdoContext::default());
     static DISPLAY: RefCell<*mut c_void> = RefCell::new(unsafe { XOpenDisplay(std::ptr::null())});
 }
 
@@ -536,7 +526,8 @@ fn sleep_millis(millis: u64) {
 pub fn get_cursor_pos() -> Option<(i32, i32)> {
     let mut res = None;
     XDO.with(|xdo| {
-        if let Ok(xdo) = xdo.try_borrow() {
+        if let Ok(mut context) = xdo.try_borrow_mut() {
+            let xdo = context.get();
             if xdo.is_null() {
                 return;
             }
@@ -544,7 +535,7 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
             let mut y: c_int = 0;
             unsafe {
                 libxdo_sys::xdo_get_mouse_location(
-                    *xdo as *const _,
+                    xdo as *const _,
                     &mut x as _,
                     &mut y as _,
                     std::ptr::null_mut(),
@@ -559,14 +550,15 @@ pub fn get_cursor_pos() -> Option<(i32, i32)> {
 pub fn set_cursor_pos(x: i32, y: i32) -> bool {
     let mut res = false;
     XDO.with(|xdo| {
-        match xdo.try_borrow() {
-            Ok(xdo) => {
+        match xdo.try_borrow_mut() {
+            Ok(mut context) => {
+                let xdo = context.get();
                 if xdo.is_null() {
                     log::debug!("set_cursor_pos: xdo is null");
                     return;
                 }
                 unsafe {
-                    let ret = libxdo_sys::xdo_move_mouse(*xdo as *const _, x, y, 0);
+                    let ret = libxdo_sys::xdo_move_mouse(xdo as *const _, x, y, 0);
                     if ret != 0 {
                         log::debug!(
                             "set_cursor_pos: xdo_move_mouse failed with code {} for coordinates ({}, {})",
@@ -611,7 +603,8 @@ pub fn reset_input_cache() {}
 pub fn get_focused_display(displays: Vec<DisplayInfo>) -> Option<usize> {
     let mut res = None;
     XDO.with(|xdo| {
-        if let Ok(xdo) = xdo.try_borrow() {
+        if let Ok(mut context) = xdo.try_borrow_mut() {
+            let xdo = context.get();
             if xdo.is_null() {
                 return;
             }
@@ -622,7 +615,7 @@ pub fn get_focused_display(displays: Vec<DisplayInfo>) -> Option<usize> {
             let mut window: Window = 0;
 
             unsafe {
-                if libxdo_sys::xdo_get_active_window(*xdo as *const _, &mut window) != 0 {
+                if libxdo_sys::xdo_get_active_window(xdo as *const _, &mut window) != 0 {
                     return;
                 }
 
@@ -635,7 +628,7 @@ pub fn get_focused_display(displays: Vec<DisplayInfo>) -> Option<usize> {
                 let prev_handler = XSetErrorHandler(Some(handle_x_error));
 
                 let loc_ret = libxdo_sys::xdo_get_window_location(
-                    *xdo as *const _,
+                    xdo as *const _,
                     window,
                     &mut x as _,
                     &mut y as _,
@@ -643,7 +636,7 @@ pub fn get_focused_display(displays: Vec<DisplayInfo>) -> Option<usize> {
                 );
                 let size_ret = if loc_ret == XDO_SUCCESS {
                     libxdo_sys::xdo_get_window_size(
-                        *xdo as *const _,
+                        xdo as *const _,
                         window,
                         &mut width,
                         &mut height,
