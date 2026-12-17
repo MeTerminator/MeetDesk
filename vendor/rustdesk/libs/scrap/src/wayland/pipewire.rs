@@ -374,6 +374,17 @@ impl PortalAddition {
     }
 }
 
+// Node IDs are local to a PipeWire session. Expose only connectors bound to
+// live, approved nodes, never the compositor's list of unshared monitors.
+pub fn portal_output_names() -> HashMap<String, String> {
+    let Ok(state) = RDP_SESSION_INFO.try_lock() else { return HashMap::new() };
+    let Some(info) = state.as_ref() else { return HashMap::new() };
+    info.streams.iter().zip(&info.outputs)
+        .filter(|(stream, name)| stream.size.0 > 0 && !name.is_empty())
+        .map(|(stream, name)| (format!("portal-{}", stream.path), name.clone()))
+        .collect()
+}
+
 // Bind output names once, while the grant still describes the current layout.
 // Never infer a new node from a later monitor occupying the same rectangle.
 fn bind_outputs(streams: &[PwStreamInfo], outputs: &[WaylandDisplayInfo]) -> Option<Vec<String>> {

@@ -683,6 +683,19 @@ fn refresh_portal_displays() {
 }
 
 #[cfg(target_os = "linux")]
+fn label_portal_outputs(displays: &mut [DisplayInfo]) {
+    if !displays.iter().any(|d| d.name.starts_with("portal-")) {
+        return;
+    }
+    let names = scrap::wayland::pipewire::portal_output_names();
+    for display in displays {
+        if let Some(name) = names.get(&display.name) {
+            display.friendly_name.clone_from(name);
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
 pub(super) fn publish_portal_displays(
     mut displays: Vec<DisplayInfo>,
     streams: &[scrap::wayland::pipewire::PwStreamInfo],
@@ -705,6 +718,7 @@ pub(super) fn publish_portal_displays(
             d.scale = 1.0;
         }
     }
+    label_portal_outputs(&mut displays);
     SYNC_DISPLAYS.lock().unwrap().check_changed(&displays);
 }
 
@@ -899,7 +913,10 @@ fn wayland_has_compositor() -> bool {
 
 // Return the converted input snapshot while updating the shared display cache.
 pub(super) fn update_sync_displays(all: &Vec<Display>) -> Vec<DisplayInfo> {
-    let displays = display_infos(all, all.len() > 1);
+    #[allow(unused_mut)]
+    let mut displays = display_infos(all, all.len() > 1);
+    #[cfg(target_os = "linux")]
+    label_portal_outputs(&mut displays);
     SYNC_DISPLAYS.lock().unwrap().check_changed(&displays);
     displays
 }

@@ -768,6 +768,37 @@ private:
   }
 };
 
+// A portal can recycle a node ID for a different monitor after consent.
+// New Linux hosts publish the approved connector as the friendly name.
+static int restoredDisplayIndex(const QJsonObject& preferred, const QJsonArray& items)
+{
+  if (preferred.isEmpty()) return -1;
+  const auto device = text(preferred, "device");
+  const bool portal = device.startsWith("portal-");
+  const auto connector = text(preferred, "name");
+  const bool named = portal && !connector.isEmpty() && connector != device;
+  int match = -1;
+  for (int i = 0; i < items.size(); ++i) {
+    const auto item = items.at(i).toObject();
+    const auto candidate = text(item, "device");
+    if (portal != candidate.startsWith("portal-")) continue;
+    if (named) {
+      if (text(item, "name") != connector) continue;
+    } else if (!portal && !device.isEmpty()) {
+      if (candidate != device) continue;
+    } else {
+      // Older hosts have only the logical origin and the frame dimensions.
+      if (!preferred["width"].isDouble() || !preferred["height"].isDouble() ||
+          item["x"] != preferred["x"] || item["y"] != preferred["y"] ||
+          item["width"] != preferred["width"] || item["height"] != preferred["height"])
+        continue;
+    }
+    if (match >= 0) return -1;
+    match = i;
+  }
+  return match;
+}
+
 class RemoteWindow : public SessionWindow
 {
 public:
@@ -1175,6 +1206,7 @@ protected:
       connection->setIcon(bundledControlIcon("cellularbars", false));
 #endif
       connection->setText(path);
+      connection->setAccessibleName("网络状态 · " + path);
       connection->setToolTip(path + " · 查看网络状态与传输统计");
 #endif
       refreshStats();
@@ -1410,11 +1442,11 @@ protected:
 #ifndef Q_OS_MACOS
     if (event->type() == QEvent::Resize && controlCenter) {
       const bool wide = width() >= 840;
-      if (displayTabs->property("wide").toBool() != wide) {
+      if (!displayTabs->property("wide").isValid() || displayTabs->property("wide").toBool() != wide) {
         displayTabs->setProperty("wide", wide);
         displayTabs->setStyleSheet(wide ? QStringLiteral("QTabBar::tab:only-one { padding-right: 140px; }")
-                                       : QString());
-        displayTabs->setMaximumWidth(qMin(420, displayTabs->sizeHint().width()));
+                                       : QStringLiteral("QTabBar::tab:!only-one { min-width: 34px; padding: 3px 5px; }"));
+        updateDisplayTabLabels();
       }
       const bool compact = width() < 640;
       const auto style = compact ? Qt::ToolButtonIconOnly : Qt::ToolButtonTextBesideIcon;
@@ -1570,6 +1602,18 @@ private:
   void markDisconnected()
   {
     ready = false;
+    relay->setEnabled(false);
+    path.clear();
+    transport.clear();
+#ifndef Q_OS_MACOS
+    const auto state = sessionEnded ? QStringLiteral("连接已结束") : QStringLiteral("正在重连");
+    connection->setText(state);
+    connection->setAccessibleName("网络状态 · " + state);
+    connection->setToolTip(state + " · 查看网络状态与传输统计");
+#ifdef Q_OS_WIN
+    connection->setIcon(bundledControlIcon("cellularbars"));
+#endif
+#endif
     resetMeasurements();
     toastTimer->stop();
     sessionToast->hide();
@@ -2157,21 +2201,7 @@ private:
 
   void restoreDisplay()
   {
-    if (preferredDisplay.isEmpty()) return;
-    const auto device = text(preferredDisplay, "device");
-    int match = -1;
-    for (int i = 0; i < displayItems.size(); ++i) {
-      const auto item = displayItems.at(i).toObject();
-      if (!device.isEmpty() && text(item, "device") == device) {
-        match = i;
-        break;
-      }
-      // PipeWire node identifiers can change when the portal reopens.
-      if ((device.isEmpty() || device.startsWith("portal-")) &&
-          item["x"] == preferredDisplay["x"] && item["y"] == preferredDisplay["y"] &&
-          item["width"] == preferredDisplay["width"] && item["height"] == preferredDisplay["height"])
-        match = i;
-    }
+    const int match = restoredDisplayIndex(preferredDisplay, displayItems);
     if (match >= 0 && match != currentDisplay) selectDisplay(match);
   }
 
@@ -2186,6 +2216,19 @@ private:
     if (key > 0 && key < INT_MAX - 3)
       send({ { "action", "virtualDisplay" }, { "index", -3 - key }, { "enabled", false } });
   }
+
+#ifndef Q_OS_MACOS
+  void updateDisplayTabLabels()
+  {
+    // Keep the monitor number visible even when the full name is elided.
+    const bool compact = displayTabs->count() > 1 && width() < 840;
+    for (int i = 0; i < displayTabs->count(); ++i) {
+      const auto label = compact ? QString::number(i + 1) : displayTabs->tabToolTip(i);
+      displayTabs->setTabText(i, label);
+    }
+    displayTabs->setMaximumWidth(qMin(420, displayTabs->sizeHint().width()));
+  }
+#endif
 
   void refreshDisplay()
   {
@@ -2219,6 +2262,7 @@ private:
     for (auto* choice : choices) {
       const int tab = displayTabs->addTab(choice->text());
       displayTabs->setTabToolTip(tab, choice->text());
+      displayTabs->setAccessibleTabName(tab, choice->text());
 #ifdef Q_OS_WIN
       displayTabs->setTabIcon(tab, bundledControlIcon(isVirtualDisplay(choice) ? "screen-virtual" : "screen"));
 #else
@@ -2241,7 +2285,7 @@ private:
       }
     }
     displayTabs->setCurrentIndex(currentDisplay);
-    displayTabs->setMaximumWidth(qMin(420, displayTabs->sizeHint().width()));
+    updateDisplayTabLabels();
 #endif
   }
 

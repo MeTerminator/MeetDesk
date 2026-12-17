@@ -21,6 +21,80 @@ public:
   void customEvent(QEvent*) override {}
 };
 
+static void checkRestoredDisplay()
+{
+  const QJsonObject selected{{"device", "portal-42"}, {"name", "DP-2"},
+                             {"x", 1280}, {"y", 0}, {"width", 1280}, {"height", 720}};
+  auto other = selected;
+  other["name"] = "DP-1";
+  auto moved = selected;
+  moved["device"] = "portal-67";
+  moved["x"] = -1024;
+  moved["width"] = 1024;
+  // Both the old rectangle and the old node now belong to a different output.
+  assert(restoredDisplayIndex(selected, {other, moved}) == 1);
+  assert(restoredDisplayIndex(selected, {moved, other}) == 0);
+  assert(restoredDisplayIndex(selected, {other}) == -1);
+  assert(restoredDisplayIndex(selected, {moved, selected}) == -1);
+  auto legacy = selected;
+  legacy["name"] = legacy.value("device");
+  auto recycled = legacy;
+  recycled["x"] = 0;
+  auto fresh = legacy;
+  fresh["device"] = "portal-77";
+  fresh["name"] = fresh.value("device");
+  assert(restoredDisplayIndex(legacy, {recycled, fresh}) == 1);
+  assert(restoredDisplayIndex(legacy, {legacy, fresh}) == -1);
+  auto x11 = selected;
+  x11["device"] = "DP-2";
+  auto resized = x11;
+  resized["width"] = 1920;
+  assert(restoredDisplayIndex(x11, {selected, resized}) == 1);
+}
+
+#ifndef Q_OS_MACOS
+static void checkDisplayTabs(QApplication& app)
+{
+  ReconnectWindow window;
+  window.show();
+  window.resize(640, 400);
+  const QJsonArray items{QJsonObject{{"device", "portal-46"}, {"name", "Meta-0"}},
+                         QJsonObject{{"device", "portal-49"}, {"name", "Meta-1"}}};
+  window.receive({{"event", "displays"}, {"items", items}});
+  window.receive({{"event", "display"}, {"index", 1}});
+  app.processEvents();
+  auto* tabs = window.findChild<QTabBar*>();
+  assert(tabs && tabs->count() == 2);
+  const auto full = tabs->tabToolTip(1);
+  assert(full.contains("Meta-1") && tabs->accessibleTabName(1) == full);
+  assert(tabs->tabText(0) == "1" && tabs->tabText(1) == "2");
+  window.resize(1024, 640);
+  app.processEvents();
+  assert(tabs->tabText(1) == full);
+  window.resize(640, 400);
+  app.processEvents();
+  assert(tabs->currentIndex() == 1 && tabs->tabText(1) == "2");
+  const QJsonObject connected{{"event", "connection"}, {"direct", true}, {"secured", true}};
+  window.receive(connected);
+  window.receive({{"event", "peer"}, {"platform", "Linux"}});
+  auto* bar = window.findChild<QWidget*>("sessionBar");
+  assert(bar);
+  QToolButton* network = nullptr;
+  for (auto* button : bar->findChildren<QToolButton*>())
+    if (button->accessibleName().startsWith("网络状态")) network = button;
+  assert(network && network->toolTip().contains("直连"));
+  window.receive({{"event", "grantPending"}});
+  assert(network->toolTip().contains("直连"));
+  window.receive({{"event", "message"}, {"kind", "error"},
+                  {"title", "Connection Error"}, {"text", "Timeout"}});
+  assert(network->toolTip().contains("正在重连"));
+  assert(!network->accessibleName().contains("加密"));
+  window.receive({{"event", "grantUpdated"}});
+  window.receive({{"event", "connection"}, {"direct", false}, {"secured", true}});
+  assert(network->toolTip().contains("中继") && network->accessibleName().contains("加密"));
+}
+#endif
+
 static void checkReconnectLayout(QApplication& app)
 {
   ReconnectWindow window;
@@ -218,6 +292,10 @@ static void checkWheel(Screen* screen, QJsonObject& last)
 int main(int argc, char** argv)
 {
   QApplication app(argc, argv);
+  checkRestoredDisplay();
+#ifndef Q_OS_MACOS
+  checkDisplayTabs(app);
+#endif
   checkReconnectLayout(app);
   QJsonObject last;
   auto* screen = new Screen(false, [&](QJsonObject event) { last = event; });
