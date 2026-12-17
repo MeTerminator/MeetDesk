@@ -75,6 +75,19 @@ def check(executable, mode):
             send(peer, "grantPending", "grantResumed", error)
             expect(None, 1.5)
             expect("retry", 2)
+            # The host's short grant cache can expire before the broker notices
+            # lost presence. Do not end the viewer on this early login error.
+            missing = dict(error, title="Login Error", text="MeetDesk account authorization is required")
+            send(peer, frame, missing, "grantPending")
+            expect(None, 1.3)
+            send("grantUpdated")
+            expect("retry", 3)
+            # A brief loss can also heal without the controller losing its lease.
+            send(peer, frame, dict(error, text="MeetDesk session authorization expired"))
+            expect("retry", 4)
+            # Other login rejections remain terminal.
+            send(peer, frame, dict(missing, text="Access denied"), "grantUpdated")
+            expect(None, 1.3)
             # A late grant must not undo an explicit peer disconnect.
             send(peer, frame, "grantPending", dict(error, text="Closed manually by the peer"), "grantUpdated")
             expect(None, 1.3)

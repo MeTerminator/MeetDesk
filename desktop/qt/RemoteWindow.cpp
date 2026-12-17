@@ -1000,17 +1000,20 @@ protected:
     } else if (type == "message" && text(event, "kind") == "error" &&
                (text(event, "title") == "Connection Error" || text(event, "title") == "Login Error")) {
       const auto detail = text(event, "text");
-      if (grantPending && established &&
-          (isTransportFailure(detail) || detail == "MeetDesk session authorization expired" ||
-           detail == "MeetDesk account authorization is required")) {
+      // The host stops accepting stale grants before the broker's presence
+      // timeout. Its rejection can therefore arrive before grantPending.
+      const bool grantSync = detail == "MeetDesk session authorization expired" ||
+                             detail == "MeetDesk account authorization is required";
+      const bool transportFailure = isTransportFailure(detail);
+      if (grantPending && established && (transportFailure || grantSync)) {
         markDisconnected();
         showGrantWait();
         return;
       }
       // The native manual retry flag excludes offline and failed relay dials.
-      // Only recover known transport failures, never arbitrary peer close reasons.
-      if (established && text(event, "title") == "Connection Error" &&
-          isTransportFailure(detail)) {
+      // Only retry an established session. The parent still enforces revocation.
+      if (established && (grantSync ||
+          (text(event, "title") == "Connection Error" && transportFailure))) {
         markDisconnected();
         if (!reconnectTimer.isActive()) {
           secondsToRetry = retryDelay;
