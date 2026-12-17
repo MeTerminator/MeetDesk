@@ -150,21 +150,27 @@ pub async fn connect_tcp<
 /// Keep the negotiated pairing ID, but never replay a sent RequestRelay.
 pub async fn connect_relay(target: String, ms_timeout: u64) -> ResultType<Stream> {
     use std::io::{Error, ErrorKind};
-    use tokio::time::{sleep, timeout_at, Duration, Instant};
+    use tokio::time::{sleep_until, timeout_at, Duration, Instant};
 
-    let deadline = Instant::now() + Duration::from_millis(ms_timeout);
+    let start = Instant::now();
+    let deadline = start + Duration::from_millis(ms_timeout);
+    // Windows can take seconds to report a refusal that Linux reports
+    // immediately. Stop redialling by elapsed time, not by attempt count.
+    let last_retry = start + Duration::from_secs(10);
+    let mut delay = Duration::from_millis(250);
     let mut result = connect_tcp(target.as_str(), ms_timeout).await;
-    for delay in [250, 500, 1000] {
+    while Instant::now() < last_retry {
         let refused = result
             .as_ref()
             .err()
             .and_then(|err| err.downcast_ref::<Error>())
             .is_some_and(|err| err.kind() == ErrorKind::ConnectionRefused);
-        let delay = Duration::from_millis(delay);
-        if !refused || Instant::now() + delay >= deadline {
+        let next = (Instant::now() + delay).min(last_retry);
+        if !refused || next >= deadline {
             break;
         }
-        sleep(delay).await;
+        sleep_until(next).await;
+        delay = (delay * 2).min(Duration::from_secs(1));
         let remaining = deadline
             .saturating_duration_since(Instant::now())
             .as_millis() as u64;

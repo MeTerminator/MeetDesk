@@ -27,7 +27,7 @@ async fn restart_between_the_two_relay_dials() -> ResultType<()> {
     let binary = std::env::var("MEETDESK_TEST_HBBR")?;
     let host = std::env::var("MEETDESK_TEST_RELAY_IP")?.parse::<Ipv4Addr>()?;
     assert!(host.is_private());
-    for delay in [100, 550, 1300] {
+    for delay in [100, 550, 1300, 7000] {
         let socket = TcpSocket::new_v4()?;
         socket.bind((host, 0).into())?;
         let addr = socket.local_addr()?;
@@ -55,7 +55,7 @@ async fn restart_between_the_two_relay_dials() -> ResultType<()> {
             let peer = join_relay(addr.to_string(), id, key).await?;
             Ok::<_, anyhow::Error>((relay, peer))
         };
-        timeout(Duration::from_secs(5), async {
+        timeout(Duration::from_millis(delay + 3000), async {
             let (mut a, (mut relay, mut b)) = tokio::try_join!(first, restart)?;
             a.send_raw(b"ready".to_vec()).await?;
             assert_eq!(&b.next().await.expect("relay closed")?[..], b"ready");
