@@ -1369,7 +1369,10 @@ impl Connection {
                         let mut mouse_input = mouse_input;
                         #[cfg(target_os = "linux")]
                         if crate::platform::linux::is_x11() {
-                            use crate::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_WHEEL};
+                            use crate::input::{
+                                MOUSE_TYPE_DOWN, MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD,
+                                MOUSE_TYPE_UP, MOUSE_TYPE_WHEEL,
+                            };
                             let event = &mut mouse_input.msg;
                             match event.mask & MOUSE_TYPE_MASK {
                                 MOUSE_TYPE_TRACKPAD => {
@@ -1381,7 +1384,8 @@ impl Connection {
                                     }
                                     event.mask = MOUSE_TYPE_WHEEL;
                                 }
-                                MOUSE_TYPE_WHEEL => scroll = Default::default(),
+                                // A click can change the scroll target on the same display.
+                                MOUSE_TYPE_DOWN | MOUSE_TYPE_UP | MOUSE_TYPE_WHEEL => scroll.reset(),
                                 _ => {}
                             }
                         }
@@ -1395,6 +1399,9 @@ impl Connection {
                         );
                     }
                     MessageInput::Key((mut msg, press)) => {
+                        // Focus or modifiers may change and return between two pixel samples.
+                        #[cfg(target_os = "linux")]
+                        scroll.reset();
                         // Set the press state to false, use `down` only in `handle_key()`.
                         msg.press = false;
                         if press {
