@@ -142,7 +142,9 @@ Fedora 和 Arch 使用隔离的用户空间，KWin 使用嵌套桌面。Wayland 
 
 **启动与重连**　用 `python3 tests/signaling_restart.py /path/to/hbbs` 测试本地信令服务，需要安装 `protoc`。脚本使用临时数据库和回环地址，分别在首次注册、重启并复用身份后立刻发起连接。客户端收到 UDP 公钥注册成功回复后会主动确认路由，因此也能配合未升级的信令服务。
 
-**文件传输**　在控制端空目录运行 `python3 tests/linux_files.py send`，将 `send` 里的文件和子目录通过文件窗口上传到被控端空目录，再下载到控制端的 `received` 目录。运行 `python3 tests/linux_files.py send received`，检查 8 MiB 随机文件、零字节文件、带空格和中文的嵌套路径以及 SHA-256。两端应使用不同的文件路径。
+**文件传输**　在控制端空目录运行 `python3 tests/linux_files.py send`，将 `send` 里的文件和子目录通过文件窗口上传到被控端空目录，再下载到控制端的 `received` 目录。运行 `python3 tests/linux_files.py send received`，检查 8 MiB 随机文件、零字节文件、带空格和中文的嵌套路径以及 SHA-256。两端应使用不同的文件路径。要分别验证上传和下载，可在各端运行 `python3 tests/linux_files.py --manifest 目录`，比对原件、上传副本与下载副本输出的 JSON。相对路径统一使用正斜杠。
+
+**Windows 控制 X11 验收**　在 Ubuntu 26.04 和 Fedora 45 的独立 Xorg dummy 会话中，Windows 文件窗口上传和下载的目录均通过校验。远控期间在 1280×900 主屏右侧启用 1280×800 副屏，切到副屏后改为 1024×768，再移除副屏，两端都能自动回到主屏。在副屏运行 `GDK_SCALE=2` 的 GTK 3 测试窗口，点击四分点的逻辑坐标误差不超过 1 像素。该驱动不支持 RandR 输出变换，应用缩放与输出缩放需分别验证。
 
 **显示器与缩放**　运行 `QT_SCALE_FACTOR=1.5 python3 tests/linux_display.py /opt/meetdesk/meetdesk`。脚本在独立 Xvfb 里向 Qt 窗口提供模拟的 Linux 画面和几何信息，切换 100%、125%、200% 三种远端缩放，检查正负偏移和点击坐标。可把本地缩放改为 1、1.25、2 复测。这项测试只检查控制端映射，实际采集和输入还需要连接被控端验证。
 
