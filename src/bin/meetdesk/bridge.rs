@@ -7,7 +7,7 @@ use meetdesk::protocol::{ConnectionRoute, Device, Mode};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::{Action, LoginIdentity, Panel};
+use super::{Action, LoginIdentity, Panel, SharingIntent};
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -78,6 +78,7 @@ struct Account {
 #[serde(rename_all = "camelCase")]
 struct State {
     account: Option<Account>,
+    sharing_intent: SharingIntent,
     saved_login: Option<LoginIdentity>,
     devices: Vec<Device>,
     shortcuts: BTreeMap<String, Vec<Mode>>,
@@ -215,6 +216,7 @@ impl State {
             self.notice = error.map(|error| error.to_string());
         }
         self.saved_login = snapshot.saved_login;
+        self.sharing_intent = snapshot.sharing_intent;
         if snapshot.expired {
             self.notice = Some("服务器拒绝了登录凭据，请检查账号和密码后重新登录。".into());
         }
@@ -242,6 +244,9 @@ impl State {
                 }
                 self.connection_notice = Some(format!("无法刷新设备列表，正在重连：{error}"));
             }
+        }
+        if self.sharing_intent == SharingIntent::Disabling {
+            self.connection_notice = Some("本机被控服务已暂停，正在等待服务器确认关闭访问。请保持客户端运行。".into());
         }
         self.account = account;
     }

@@ -43,12 +43,31 @@ struct SignedIn {
     route: ConnectionRoute,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+enum SharingIntent {
+    #[default]
+    FollowServer,
+    Restore,
+    Disabling,
+}
+
 struct Host {
     login: Login,
     account: SignedIn,
     child: Child,
     input: Option<ChildStdin>,
-    restore_sharing: bool,
+    sharing_intent: SharingIntent,
+}
+
+impl Host {
+    async fn stop_engine(&mut self) {
+        // Closing the private pipe also shuts down the capture helpers.
+        drop(self.input.take());
+        if tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await.is_err() {
+            let _ = self.child.kill().await;
+        }
+    }
 }
 
 struct Panel {
@@ -318,7 +337,7 @@ impl Panel {
             account,
             child,
             input: Some(input),
-            restore_sharing: false,
+            sharing_intent: SharingIntent::FollowServer,
         });
         if remember {
             let login = SavedLogin {
@@ -773,6 +792,7 @@ async fn checked(response: reqwest::Response) -> Result<reqwest::Response> {
 }
 
 struct Snapshot {
+    sharing_intent: SharingIntent,
     account: Option<SignedIn>,
     saved_login: Option<LoginIdentity>,
     devices: Result<Vec<Device>>,
@@ -819,6 +839,7 @@ impl Panel {
         let mut active = self.host.lock().await;
         let Some(host) = active.as_mut() else {
             return Snapshot {
+                sharing_intent: SharingIntent::FollowServer,
                 account: None,
                 saved_login: self.saved_identity().await,
                 devices: Ok(Vec::new()),
@@ -853,21 +874,24 @@ impl Panel {
             devices
                 .sort_by_cached_key(|d| (d.id != account.welcome.device_id, d.name.to_lowercase()));
             if let Some(local) = devices.iter_mut().find(|d| d.id == account.welcome.device_id) {
+                if host.sharing_intent == SharingIntent::Disabling {
+                    // Even an offline device may have a saved sharing preference.
+                    // Wait for the explicit revoke before restarting its engine.
+                    self.revoke_sharing(&account).await?;
+                    host.sharing_intent = SharingIntent::FollowServer;
+                    local.sharing = false;
+                }
                 let restart = host.input.is_none()
                     || account.route != host.account.route
                     || !matches!(host.child.try_wait(), Ok(None))
                     || (reconnect.as_ref().is_some_and(|(_, wake)| *wake) && !local.online);
                 if restart {
-                    // Close the pipe first so the old engine can shut down its helpers.
-                    drop(host.input.take());
-                    if tokio::time::timeout(Duration::from_secs(2), host.child.wait()).await.is_err() {
-                        let _ = host.child.kill().await;
-                    }
+                    host.stop_engine().await;
                     let (child, input) = self.spawn_host(&account).await?;
                     host.child = child;
                     host.input = Some(input);
                 }
-                if local.online && !local.sharing && host.restore_sharing {
+                if local.online && !local.sharing && host.sharing_intent == SharingIntent::Restore {
                     let response = self
                         .api(&account, Method::PUT, "sharing")
                         .json(&serde_json::json!({ "enabled": true }))
@@ -883,6 +907,7 @@ impl Panel {
         if credentials_rejected {
             active.take();
             return Snapshot {
+                sharing_intent: SharingIntent::FollowServer,
                 account: None,
                 saved_login: self.saved_identity().await,
                 devices: Ok(Vec::new()),
@@ -890,11 +915,19 @@ impl Panel {
             };
         }
         Snapshot {
+            sharing_intent: host.sharing_intent,
             account: Some(host.account.clone()),
             saved_login: None,
             devices,
             expired: false,
         }
+    }
+
+    async fn revoke_sharing(&self, account: &SignedIn) -> Result<()> {
+        let response = self.api(account, Method::PUT, "sharing")
+            .json(&serde_json::json!({ "enabled": false })).send().await?;
+        checked(response).await?;
+        Ok(())
     }
 
     async fn set_sharing(&self, enabled: bool) -> Result<()> {
@@ -903,7 +936,16 @@ impl Panel {
         let mut active = self.host.lock().await;
         let host = active.as_mut().context("请先登录")?;
         if !enabled {
-            host.restore_sharing = false;
+            host.sharing_intent = SharingIntent::Disabling;
+            if self.revoke_sharing(&host.account).await.is_ok() {
+                host.sharing_intent = SharingIntent::FollowServer;
+            } else {
+                host.stop_engine().await;
+            }
+            return Ok(());
+        }
+        if host.sharing_intent == SharingIntent::Disabling {
+            bail!("正在等待服务器确认关闭访问");
         }
         let mut delays = [200, 400, 800, 1000, 1000].into_iter();
         loop {
@@ -912,7 +954,7 @@ impl Panel {
                 .send().await?;
             // Login can finish before the native host's first online pulse.
             // Only an explicit offline rejection is safe to retry.
-            if enabled && response.status() == reqwest::StatusCode::CONFLICT {
+            if response.status() == reqwest::StatusCode::CONFLICT {
                 if let Some(ms) = delays.next() {
                     drop(response);
                     tokio::time::sleep(Duration::from_millis(ms)).await;
@@ -921,7 +963,7 @@ impl Panel {
                 bail!("本机尚未连接到信令服务器，请在上线后重新开启访问");
             }
             checked(response).await?;
-            host.restore_sharing = enabled;
+            host.sharing_intent = SharingIntent::Restore;
             return Ok(());
         }
     }

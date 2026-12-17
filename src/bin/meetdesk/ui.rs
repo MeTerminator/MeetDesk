@@ -11,7 +11,7 @@ use eframe::egui::{self, Color32, Id, RichText, Stroke, Vec2};
 use meetdesk::protocol::{Device, Mode};
 use tokio::runtime::Handle;
 
-use super::{Action, LoginIdentity, Panel, SignedIn, Snapshot};
+use super::{Action, LoginIdentity, Panel, SharingIntent, SignedIn, Snapshot};
 
 const INK: Color32 = Color32::from_rgb(22, 37, 49);
 const MUTED: Color32 = Color32::from_rgb(83, 104, 120);
@@ -80,6 +80,7 @@ struct Desktop {
     receive: mpsc::Receiver<Completed>,
     send: mpsc::Sender<Completed>,
     account: Option<SignedIn>,
+    sharing_intent: SharingIntent,
     devices: Vec<Device>,
     pending: bool,
     last_refresh: Instant,
@@ -130,6 +131,7 @@ impl Desktop {
             send,
             receive,
             account: None,
+            sharing_intent: SharingIntent::FollowServer,
             devices: Vec::new(),
             pending: false,
             last_refresh: Instant::now(),
@@ -192,6 +194,7 @@ impl Desktop {
                 self.notice = result.action_error;
             }
             let Snapshot {
+                sharing_intent,
                 account,
                 saved_login,
                 devices,
@@ -232,6 +235,7 @@ impl Desktop {
                 }
             }
             self.account = account;
+            self.sharing_intent = sharing_intent;
         }
         if self.account.is_some() && !self.pending {
             if self.last_refresh.elapsed() >= REFRESH {
@@ -730,10 +734,15 @@ impl Desktop {
             .devices
             .iter()
             .find(|device| device.id == account.welcome.device_id);
-        let mut enabled = local.is_some_and(|device| device.sharing);
+        let disabling = self.sharing_intent == SharingIntent::Disabling;
+        if disabling {
+            ui.label("本机被控服务已暂停，正在等待服务器确认关闭访问。请保持客户端运行。");
+        }
+        let mut enabled = !disabling && (self.sharing_intent == SharingIntent::Restore
+            || local.is_some_and(|device| device.sharing));
         if ui
             .add_enabled(
-                !self.pending && (enabled || local.is_some_and(|device| device.online)),
+                !self.pending && !disabling && (enabled || local.is_some_and(|device| device.online)),
                 egui::Checkbox::new(&mut enabled, "允许同账号设备访问本机"),
             )
             .changed()

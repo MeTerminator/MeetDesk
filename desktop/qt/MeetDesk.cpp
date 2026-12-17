@@ -1889,17 +1889,25 @@ private:
             }
             const auto local = device(localId);
             const bool stale = flag(state, "devicesStale");
-            if (!stale && !local.isEmpty()) {
+            const auto intent = value(state, "sharingIntent");
+            const bool restoring = intent == "restore";
+            const bool disabling = intent == "disabling";
+            if (restoring || disabling || (!stale && !local.isEmpty())) {
                 const bool edited = share->isChecked() != shared;
-                shared = flag(local, "sharing");
-                if (!edited) {
+                shared = !disabling && (restoring || flag(local, "sharing"));
+                if (!edited || disabling) {
                     const QSignalBlocker block(share);
                     share->setChecked(shared);
                 }
             }
-            canChangeSharing = !stale && !local.isEmpty() && (shared || flag(local, "online"));
+            canChangeSharing = !disabling && (restoring ||
+                (!stale && !local.isEmpty() && (shared || flag(local, "online"))));
             QString message;
-            if (stale)
+            if (disabling)
+                message = "本机被控服务已暂停，正在等待服务器确认关闭访问。请保持客户端运行。";
+            else if (restoring && (stale || !flag(local, "online") || !flag(local, "sharing")))
+                message = "连接恢复后将自动开启访问。取消勾选并保存可停止自动恢复。";
+            else if (stale)
                 message = "暂时无法确认本机状态，正在重新连接。";
             else if (local.isEmpty())
                 message = "尚未获取本机设备信息，请刷新设备列表后重试。";

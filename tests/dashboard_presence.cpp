@@ -16,15 +16,18 @@ static int serve()
         if (action == "shutdown") return 0;
         if (action != "refresh" && action != "reconnect" && action != "setSharing") continue;
         ++step;
-        if ((step == 7) != (action == "setSharing") || (step == 7 && !command["enabled"].toBool()))
+        if (((step == 7 || step == 8) != (action == "setSharing")) ||
+            (action == "setSharing" && command["enabled"] != QJsonValue(step == 7)))
             return 3;
         const QJsonObject account{{"deviceId", "local"}, {"server", "https://127.0.0.1"},
-                                  {"username", step >= 8 ? "second" : "first"}};
+                                  {"username", step >= 10 ? "second" : "first"}};
         const QJsonArray devices{
             QJsonObject{{"id", "local"}, {"name", "Local"}, {"platform", "linux"},
-                        {"online", step == 2 || step == 6 || step == 7}, {"sharing", step == 7}},
+                        {"online", step == 2 || step == 6 || step == 9}, {"sharing", false}},
             QJsonObject{{"id", "remote"}, {"name", "Remote"}, {"platform", "linux"}, {"online", false}}};
-        const QJsonObject reply{{"account", account}, {"devices", devices}, {"devicesStale", step == 4}};
+        const QJsonObject reply{{"account", account}, {"devices", devices},
+                                {"sharingIntent", step == 7 ? "restore" : step == 8 ? "disabling" : "followServer"},
+                                {"devicesStale", step == 4 || step == 8}};
         std::cout << QJsonDocument(reply).toJson(QJsonDocument::Compact).constData() << std::endl;
     }
     return 0;
@@ -48,27 +51,44 @@ int main(int argc, char **argv)
         if (button->text() == "刷新") refresh = button;
     if (!tree || !refresh || !settings) return 2;
 
-    const QStringList expected{"连接中", "在线", "离线", "状态未知", "离线", "在线", "在线", "连接中", "离线"};
+    const QStringList expected{"连接中", "在线", "离线", "状态未知", "离线", "在线",
+                               "离线", "状态未知", "在线", "连接中", "离线"};
     int index = 0;
     QElapsedTimer clock;
     clock.start();
     QTimer check;
     QObject::connect(&check, &QTimer::timeout, [&] {
-        if (clock.elapsed() > (index == 8 ? 12500 : 2500))
+        if (clock.elapsed() > (index == 10 ? 12500 : 2500))
             qFatal("Presence transition %d timed out", index);
         if (!tree->topLevelItemCount() || !refresh->isEnabled()) return;
         auto *section = tree->topLevelItem(0);
         if (section->childCount() != 2) qFatal("Missing devices");
         const auto local = section->child(0)->text(2);
         const auto remote = section->child(1)->text(2);
-        if ((index >= 1 && index <= 5) || index == 8) {
+        if ((index >= 1 && index <= 8) || index == 10) {
             auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
-            if (!dialog) return;
+            if (!dialog) {
+                if (index >= 6 && index <= 8) QTimer::singleShot(0, settings, &QPushButton::click);
+                return;
+            }
             auto *share = dialog->findChild<QCheckBox *>("allowDeviceAccess");
             if (!share) qFatal("Missing sharing switch");
             if (share->isEnabled() != (local == "在线" || share->isChecked())) qFatal("Stale sharing switch");
             if (local == "连接中") return;
-            if (index == 8) {
+            if (index >= 6 && index <= 8) {
+                if (share->isChecked() != (index == 6)) qFatal("Incorrect sharing intent");
+                const QString hint = index == 6 ? "自动开启访问" : "等待服务器确认";
+                bool explained = false;
+                for (auto *label : dialog->findChildren<QLabel *>())
+                    explained |= label->text().contains(hint);
+                if (index != 8 && !explained) qFatal("Missing recovery explanation");
+                if (index == 6) {
+                    share->click();
+                    auto *save = dialog->findChild<QDialogButtonBox *>()->button(QDialogButtonBox::Save);
+                    if (!save->isEnabled()) qFatal("Cannot disable restoration offline");
+                    save->click();
+                } else dialog->reject();
+            } else if (index == 10) {
                 bool offline = false;
                 for (auto *label : dialog->findChildren<QLabel *>())
                     offline |= label->text().contains("本机当前离线");
@@ -82,18 +102,18 @@ int main(int argc, char **argv)
                 if (index == 5) save->click();
             }
         }
-        if (local != expected[index] || remote != (index == 3 ? "状态未知" : "离线"))
+        if (local != expected[index] || remote != (index == 3 || index == 7 ? "状态未知" : "离线"))
             qFatal("Unexpected presence at %d: %s / %s", index, qPrintable(local), qPrintable(remote));
-        if (index == 8 && clock.elapsed() < 9500) qFatal("Early offline status");
+        if (index == 10 && clock.elapsed() < 9500) qFatal("Early offline status");
         qInfo("Step %d: %s / %s after %lld ms", index, qPrintable(local), qPrintable(remote),
               static_cast<long long>(clock.restart()));
         if (++index == expected.size()) {
             check.stop();
             window.quitDesktop();
-        } else if (index == 1 || index == 8) {
+        } else if (index == 1 || index == 10) {
             // Exercise the nested event loop while the heartbeat or timeout arrives.
             QTimer::singleShot(0, settings, &QPushButton::click);
-        } else if (index != 6) {
+        } else if (index != 6 && index != 7) {
             refresh->click();
         }
     });

@@ -89,6 +89,7 @@ else
     esac
 fi
 cat >/dev/null
+touch "$(dirname "$0")/stopped-$$"
 "#,
     )?;
     std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
@@ -116,6 +117,8 @@ cat >/dev/null
     let first_stall = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let throttle = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let throttle_request = throttle.clone();
+    let sharing_unavailable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let block_sharing = sharing_unavailable.clone();
     let router = Arc::new(Broker::new(
         HashMap::from([("owner".into(), "test-password".into())]),
         network,
@@ -124,6 +127,8 @@ cat >/dev/null
     .routes()
     .layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
         let code = status.load(std::sync::atomic::Ordering::Relaxed);
+        let sharing_down = req.uri().path() == "/v1/sharing"
+            && block_sharing.load(std::sync::atomic::Ordering::Relaxed);
         let stall = req.method() == "GET" && req.uri().path() == *stalled.lock().unwrap();
         let unavailable = stall && first_stall.swap(false, std::sync::atomic::Ordering::Relaxed);
         let limited = req.method() == "POST" && req.uri().path() == "/v1/sessions"
@@ -137,6 +142,9 @@ cat >/dev/null
         let legacy_conflict = legacy_conflict.clone();
         async move {
             use axum::response::IntoResponse;
+            if sharing_down {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
             if limited {
                 return StatusCode::TOO_MANY_REQUESTS.into_response();
             }
@@ -579,6 +587,35 @@ cat >/dev/null
     }).await?;
     assert_eq!(std::fs::read_to_string(folder.path().join("grant-events"))?,
                "grantPending\nupdated\ngrantPending\nupdated\n");
+
+    // A live broker can still lose the sharing endpoint. A failed disable
+    // must stop local hosting and be acknowledged before the host restarts.
+    heartbeat(token).send().await?.error_for_status()?;
+    let active = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+    assert_eq!(active["devices"][0]["sharing"], true);
+    assert_eq!(active["sharingIntent"], "restore");
+    let pid = std::fs::read_to_string(&host_pid)?;
+    sharing_unavailable.store(true, std::sync::atomic::Ordering::Relaxed);
+    let stopped = exchange(&mut input, &mut output, json!({"action":"setSharing","enabled":false})).await?;
+    assert_eq!(stopped["devices"][0]["sharing"], false);
+    assert_eq!(stopped["sharingIntent"], "disabling");
+    assert!(folder.path().join(format!("stopped-{}", pid.trim())).exists());
+    let blocked = exchange(&mut input, &mut output, json!({"action":"setSharing","enabled":true})).await?;
+    assert_eq!(blocked["sharingIntent"], "disabling");
+    let pending = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+    assert_eq!(pending["sharingIntent"], "disabling");
+    assert_eq!(std::fs::read_to_string(&host_pid)?, pid);
+    sharing_unavailable.store(false, std::sync::atomic::Ordering::Relaxed);
+    let synced = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+    assert_eq!(synced["sharingIntent"], "followServer");
+    assert_eq!(synced["devices"][0]["sharing"], false);
+    timeout(Duration::from_secs(3), async {
+        while !std::fs::read_to_string(&host_pid).is_ok_and(|cur| !cur.trim().is_empty() && cur != pid) {
+            sleep(Duration::from_millis(20)).await;
+        }
+    }).await?;
+    let presence: Value = heartbeat(token).send().await?.error_for_status()?.json().await?;
+    assert_eq!(presence["sharing"], false);
 
     let signed_out = exchange(&mut input, &mut output, json!({"action":"logout"})).await?;
     assert!(signed_out["account"].is_null());
