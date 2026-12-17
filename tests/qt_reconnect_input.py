@@ -80,6 +80,9 @@ def check(executable, display, during):
         try:
             connect()
             focus()
+            # The first key should reach the remote desktop without a click.
+            key("backspace", True)
+            key("backspace", False)
             click(1)
             if not during:
                 key("ctrl", True)
@@ -147,7 +150,7 @@ def check(executable, display, during):
         elif action in ("physicalKey", "text"):
             raise AssertionError(f"Unexpected {action} input")
     initial = [(3, False)] if during else [("VK_CONTROL", True), (3, True)]
-    assert before == [(9, False), (10, False), *initial], before
+    assert before == [("VK_BACK", True), ("VK_BACK", False), (9, False), (10, False), *initial], before
     chord = [("VK_CONTROL", True), (3, True), ("VK_CONTROL", False)]
     assert after == [(3, False), *chord, *chord, (3, False), (9, False), (10, False)], after
     presses = [e for e in events if e["action"] == "mouse" and e["mask"] == 9]

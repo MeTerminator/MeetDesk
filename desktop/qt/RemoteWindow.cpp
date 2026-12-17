@@ -421,6 +421,12 @@ public:
 protected:
   void mouseMoveEvent(QMouseEvent* event) override { pointer(event, 0); }
 
+  void leaveEvent(QEvent* event) override
+  {
+    wheelRemainder = {};
+    QWidget::leaveEvent(event);
+  }
+
   void mousePressEvent(QMouseEvent* event) override
   {
     setFocus(Qt::MouseFocusReason);
@@ -455,8 +461,12 @@ protected:
     }
     // Qt reports eighths of a degree. The remote wheel expects whole
     // 15-degree steps. QPoint division would round each event separately.
-    if (event->phase() == Qt::ScrollBegin || mods != wheelModifiers)
+    // Devices without scroll phases need an idle boundary. Use the same
+    // interval as the X11 host's pixel-to-notch accumulator.
+    if (event->phase() == Qt::ScrollBegin || mods != wheelModifiers ||
+        (wheelClock.isValid() && wheelClock.elapsed() >= 400))
       wheelRemainder = {};
+    wheelClock.start();
     wheelModifiers = mods;
     const QPoint delta = wheelRemainder + event->angleDelta();
     const QPoint steps(delta.x() / 120, delta.y() / 120);
@@ -468,6 +478,7 @@ protected:
 private:
   bool viewOnly;
   QPoint wheelRemainder;
+  QElapsedTimer wheelClock;
   Qt::KeyboardModifiers wheelModifiers;
   bool localImeDisabled = false;
   QString stats;
@@ -642,6 +653,8 @@ private:
     if (event->isAutoRepeat() && !heldKeys.contains(id)) return;
     const auto modifier = modifierForKey(event->key());
     if (modifier != Qt::NoModifier && !event->isAutoRepeat()) {
+      // A release and re-press can leave identical flags on two wheel events.
+      wheelRemainder = {};
       staleModifiers.setFlag(modifier, false);
       heldModifiers.setFlag(modifier, down);
     }
@@ -753,6 +766,7 @@ private:
 
   void pointer(QMouseEvent* event, int action)
   {
+    if (action != 0) wheelRemainder = {};
     if (viewOnly || (layoutPending && action != 2) || frame.isNull() || remote.isEmpty())
       return;
     const auto canvas = area();
@@ -1023,6 +1037,9 @@ public:
     screen->installEventFilter(this);
     layout->addWidget(screen->viewport, 1);
     setCentralWidget(content);
+    // Put keyboard input on the desktop before the first click. The send
+    // callback still blocks input until the first live frame.
+    if (!viewOnly) screen->setFocus(Qt::OtherFocusReason);
 #ifdef Q_OS_MACOS
     toolbar = std::make_unique<MacSessionToolbar>(*this, device, securityMenu, *controls, virtualDisplay, voice);
 #endif
@@ -2129,8 +2146,10 @@ private:
     displayTabs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     displayTabs->setAccessibleName("选择远端显示屏");
     connect(displayTabs, &QTabBar::tabBarClicked, this, [this](int i) {
+      if (i < 0) return;
+      if (!viewOnly) screen->setFocus(Qt::MouseFocusReason);
       // The current tab can supersede an automatic switch still in flight.
-      if (i >= 0 && i != selectedDisplay()) selectDisplay(i);
+      if (i != selectedDisplay()) selectDisplay(i);
     });
     bar->addWidget(displayTabs, 0, Qt::AlignBottom);
     if (virtualDisplay) {

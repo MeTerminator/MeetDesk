@@ -2,6 +2,7 @@
 // c++ -std=c++17 -O1 -fPIC -ffunction-sections -fdata-sections -Wl,--gc-sections tests/actual_size.cpp desktop/qt/SessionWindow.cpp $(pkg-config --cflags --libs Qt6Widgets Qt6Network Qt6Svg) -o /tmp/actual_size
 // for d in 1 1.25 1.5 1.75 2; do QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=$d /tmp/actual_size || exit 1; done
 #include "../desktop/qt/RemoteWindow.cpp"
+#include <QThread>
 #include <cassert>
 #include <cstdio>
 #ifdef NDEBUG
@@ -14,7 +15,7 @@ using namespace meetdesk::session;
 class ReconnectWindow final : public RemoteWindow
 {
 public:
-  ReconnectWindow() : RemoteWindow("test", true) {}
+  explicit ReconnectWindow(bool viewOnly = true) : RemoteWindow("test", viewOnly) {}
   using RemoteWindow::receive;
   using RemoteWindow::showFrame;
   using SessionWindow::status;
@@ -53,9 +54,9 @@ static void checkRestoredDisplay()
 }
 
 #ifndef Q_OS_MACOS
-static void checkDisplayRestoreFrames(QApplication& app)
+static void checkDisplayRestoreFrames(QApplication& app, bool viewOnly)
 {
-  ReconnectWindow window;
+  ReconnectWindow window(viewOnly);
   window.show();
   const QJsonObject peer{{"event", "peer"}, {"platform", "Linux"}};
   const QJsonObject primary{{"event", "display"}, {"index", 0}};
@@ -70,15 +71,18 @@ static void checkDisplayRestoreFrames(QApplication& app)
   app.processEvents();
   auto* tabs = window.findChild<QTabBar*>();
   assert(tabs && tabs->count() == 2);
+  Screen* surface = nullptr;
+  for (auto* widget : window.findChildren<QWidget*>())
+    if (auto* screen = dynamic_cast<Screen*>(widget)) surface = screen;
+  assert(surface && (window.focusWidget() == surface) == !viewOnly);
+  tabs->setFocus();
   tabs->tabBarClicked(1);
+  assert((window.focusWidget() == surface) == !viewOnly);
   window.receive(secondary);
   QImage old(1920, 1080, QImage::Format_RGB32);
   old.fill(Qt::green);
   window.showFrame(old);
-  Screen* surface = nullptr;
-  for (auto* widget : window.findChildren<QWidget*>())
-    if (auto* screen = dynamic_cast<Screen*>(widget)) surface = screen;
-  assert(surface && surface->frame == old);
+  assert(surface->frame == old);
 
   window.receive({{"event", "message"}, {"kind", "error"},
                   {"title", "Connection Error"}, {"text", "Timeout"}});
@@ -497,6 +501,41 @@ static void checkWheel(Screen* screen, QJsonObject& last, const int& moves)
   geometry["scale"] = scale;
   screen->setRemoteGeometry(geometry);
   screen->resetInput();
+
+  // Windows wheel events may have no phase markers. Each interruption
+  // must discard the old 90 units, but keep the new 30 for the next step.
+  auto interrupted = [&](auto interrupt, Qt::KeyboardModifiers mods = {}) {
+    wheel({-90, 90}, {}, mods);
+    assert(last.isEmpty());
+    interrupt();
+    wheel({-30, 30}, {}, mods);
+    assert(last.isEmpty());
+    wheel({-90, 90}, {}, mods);
+    assert(last["mask"] == 3 && last["x"] == -1 && last["y"] == 1);
+  };
+  interrupted([] { QThread::msleep(420); });
+  interrupted([&] {
+    QEvent leave(QEvent::Leave);
+    QApplication::sendEvent(screen, &leave);
+  });
+  interrupted([&] {
+    const QPointF point = screen->rect().center();
+    for (const bool down : {true, false}) {
+      QMouseEvent event(down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease,
+                        point, screen->mapToGlobal(point), Qt::LeftButton,
+                        down ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+      QApplication::sendEvent(screen, &event);
+    }
+  });
+  const auto ctrl = [&](bool down) {
+    QKeyEvent event(down ? QEvent::KeyPress : QEvent::KeyRelease, Qt::Key_Control,
+                    down ? Qt::NoModifier : Qt::ControlModifier);
+    QApplication::sendEvent(screen, &event);
+  };
+  ctrl(true);
+  interrupted([&] { ctrl(false); ctrl(true); }, Qt::ControlModifier);
+  ctrl(false);
+  screen->resetInput();
 }
 
 int main(int argc, char** argv)
@@ -505,7 +544,8 @@ int main(int argc, char** argv)
   checkRestoredDisplay();
 #ifndef Q_OS_MACOS
   checkDisplayTabs(app);
-  checkDisplayRestoreFrames(app);
+  checkDisplayRestoreFrames(app, true);
+  checkDisplayRestoreFrames(app, false);
 #endif
   checkReconnectLayout(app);
   QJsonObject last;
