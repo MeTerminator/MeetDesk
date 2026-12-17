@@ -75,6 +75,9 @@ static void checkDisplayRestoreFrames(QApplication& app, bool viewOnly)
   for (auto* widget : window.findChildren<QWidget*>())
     if (auto* screen = dynamic_cast<Screen*>(widget)) surface = screen;
   assert(surface && (window.focusWidget() == surface) == !viewOnly);
+  surface->setLocalImeDisabled(false);
+  const auto imeEnabled = [&] { return surface->testAttribute(Qt::WA_InputMethodEnabled); };
+  assert(!imeEnabled()); // A handshake alone must not start local composition.
   tabs->setFocus();
   tabs->tabBarClicked(1);
   assert((window.focusWidget() == surface) == !viewOnly);
@@ -83,9 +86,14 @@ static void checkDisplayRestoreFrames(QApplication& app, bool viewOnly)
   old.fill(Qt::green);
   window.showFrame(old);
   assert(surface->frame == old);
+  assert(imeEnabled() == !viewOnly);
 
   window.receive({{"event", "message"}, {"kind", "error"},
                   {"title", "Connection Error"}, {"text", "Timeout"}});
+  assert(!imeEnabled());
+  surface->setLocalImeDisabled(true);
+  surface->setLocalImeDisabled(false);
+  assert(!imeEnabled());
   window.receive(primary);
   window.receive(displays);
   window.receive(peer);
@@ -95,10 +103,13 @@ static void checkDisplayRestoreFrames(QApplication& app, bool viewOnly)
   assert(surface->frame == old);
   window.receive(secondary);
   assert(surface->frame == old && surface->remote.x() == 1280);
+  assert(!imeEnabled());
   QImage restored(old.size(), old.format());
   restored.fill(Qt::blue);
   window.showFrame(restored);
   assert(surface->frame == restored);
+  assert(imeEnabled() == !viewOnly);
+  surface->setLocalImeDisabled(true);
 
   // The host removes the preferred display while only a single static
   // frame of its remaining monitor is available.
@@ -112,6 +123,8 @@ static void checkDisplayRestoreFrames(QApplication& app, bool viewOnly)
   window.receive({{"event", "displays"},
                   {"items", QJsonArray{displays["items"].toArray().at(0)}}});
   assert(surface->frame == wrong && surface->remote.x() == 0);
+  assert(!imeEnabled());
+  surface->setLocalImeDisabled(false);
 
   // The user clicks the primary tab while the automatic request for DP-2
   // is still in flight. A late reply must not enable input on DP-2.
@@ -131,9 +144,13 @@ static void checkDisplayRestoreFrames(QApplication& app, bool viewOnly)
 
   // If the host coalesces both requests and confirms the primary directly,
   // its cached static frame is still valid.
+  assert(imeEnabled() == !viewOnly);
   tabs->tabBarClicked(1);
+  assert(!imeEnabled());
   window.receive(secondary);
+  assert(!imeEnabled());
   window.showFrame(restored);
+  assert(imeEnabled() == !viewOnly);
   window.receive({{"event", "message"}, {"kind", "error"},
                   {"title", "Connection Error"}, {"text", "Timeout"}});
   window.receive(primary);
@@ -320,6 +337,33 @@ static void checkReconnectLayout(QApplication& app)
   assert(surface->frame == frame);
   check(false);
   checkCountdown(1);
+}
+
+static void checkImeCommits()
+{
+  QStringList sent;
+  Screen screen(false, [&](QJsonObject command) {
+    assert(command["action"] == "text");
+    sent.append(command["text"].toString());
+  });
+  auto commit = [&](const QString& text) {
+    QInputMethodEvent event;
+    event.setCommitString(text);
+    QApplication::sendEvent(&screen, &event);
+  };
+  screen.setPeerPlatform("Linux");
+  commit(QStringLiteral("未连接"));
+  screen.setFrameReady(true);
+  commit(QStringLiteral("连接"));
+  QInputMethodEvent preedit(QStringLiteral("zhong"), {});
+  QApplication::sendEvent(&screen, &preedit);
+  screen.setFrameReady(false);
+  commit(QStringLiteral("中"));
+  screen.setFrameReady(true);
+  commit(QStringLiteral("重连"));
+  screen.setLocalImeDisabled(true);
+  commit(QStringLiteral("禁用"));
+  assert(sent == QStringList({QStringLiteral("连接"), QStringLiteral("重连")}));
 }
 
 static void checkHeldInput(Screen* screen, QJsonObject& last)
@@ -541,6 +585,7 @@ static void checkWheel(Screen* screen, QJsonObject& last, const int& moves)
 int main(int argc, char** argv)
 {
   QApplication app(argc, argv);
+  checkImeCommits();
   checkRestoredDisplay();
 #ifndef Q_OS_MACOS
   checkDisplayTabs(app);

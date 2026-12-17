@@ -267,6 +267,14 @@ public:
     buttons.clear();
   }
 
+  void setFrameReady(bool ready)
+  {
+    // Dropping outgoing events alone cannot cancel an IME preedit. It could
+    // otherwise commit into a different session or display after recovery.
+    frameReady = ready;
+    updateInputMethod();
+  }
+
   void setPeerPlatform(const QString& platform)
   {
     androidPeer = platform.compare("Android", Qt::CaseInsensitive) == 0;
@@ -481,6 +489,7 @@ private:
   QElapsedTimer wheelClock;
   Qt::KeyboardModifiers wheelModifiers;
   bool localImeDisabled = false;
+  bool frameReady = false;
   QString stats;
   QRect statsBounds() const
   {
@@ -495,7 +504,7 @@ private:
 
   void updateInputMethod()
   {
-    bool enabled = !viewOnly && !localImeDisabled;
+    bool enabled = frameReady && !viewOnly && !localImeDisabled;
 #ifdef Q_OS_WIN
     enabled = enabled && !macPeer;
 #endif
@@ -1077,7 +1086,7 @@ protected:
     const bool firstFrame = !receivedFrame;
     if (firstFrame) {
       screen->resetInput(screen->frame.isNull() ? Qt::NoModifier : QGuiApplication::keyboardModifiers());
-      receivedFrame = true;
+      setFrameReady(true);
       // A handshake alone may be followed immediately by another outage.
       retryDelay = 1;
       if (!grantPending) connectionNotice->hide();
@@ -1676,11 +1685,17 @@ private:
   }
 
   QTimer reconnectTimer;
+  void setFrameReady(bool readyForInput)
+  {
+    receivedFrame = readyForInput;
+    screen->setFrameReady(readyForInput);
+  }
+
   void resetMeasurements()
   {
     cancelDisplayRestore();
     measurements = {};
-    receivedFrame = false;
+    setFrameReady(false);
     activeMoonlight = false;
     paintInterval.invalidate();
     paintFps.clear();
@@ -2335,7 +2350,7 @@ private:
   {
     if (receivedFrame) {
       screen->releaseInput();
-      receivedFrame = false;
+      setFrameReady(false);
     }
     if (ready && !grantPending) showConnectionProgress("正在切换显示屏，等待新画面…");
   }
