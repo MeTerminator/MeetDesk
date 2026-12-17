@@ -390,7 +390,11 @@ void SessionWindow::receive(const QJsonObject& event)
     }
   } else if (type == "message") {
     const auto kind = text(event, "kind");
-    const auto detail = text(event, "text");
+    auto detail = text(event, "text");
+    if (kind == "error" && detail == "RustDesk could not load a GStreamer component needed for screen capture ({pipewiresrc})") {
+      detail = "被控端无法加载 Wayland 屏幕采集插件 pipewiresrc。请检查 GStreamer 插件，重启被控端后重新连接。"
+               "\nUbuntu / Debian：gstreamer1.0-pipewire\nFedora：pipewire-gstreamer\nArch Linux：gst-plugin-pipewire";
+    }
     status->setText(detail);
     if (kind == "error" || kind == "meetdesk-virtual-display-error" || kind == "meetdesk-mute-error" || flag(event, "retry")) {
       auto* box = new QMessageBox(QMessageBox::Warning, "会话提示", detail, QMessageBox::Close, this);

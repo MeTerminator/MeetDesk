@@ -85,7 +85,7 @@ Fedora 45 和 Arch 在本轮测试中使用 Qt 6.12 和 FFmpeg 9。Qt 窗口与 
 # Fedora 45
 sudo dnf upgrade 'qt6-*'  # 45 初版镜像的 Qt 6.11 需更新到 6.12
 sudo dnf install qt6-qtbase-gui qt6-qtsvg qt6-qtdeclarative gtk3 pulseaudio-libs libXtst opus libvpx libaom libyuv \
-  gstreamer1-plugins-base SDL2_ttf ffmpeg-free libva miniupnpc numactl-libs libevdev vulkan-loader pipewire-libs xdotool openssl3-libs
+  gstreamer1-plugins-base pipewire-gstreamer SDL2_ttf ffmpeg-free libva miniupnpc numactl-libs libevdev vulkan-loader pipewire-libs xdotool openssl3-libs
 
 # Arch Linux
 sudo pacman -S --needed qt6-base qt6-svg qt6-declarative gtk3 libpulse libxtst opus libvpx aom libyuv gst-plugins-base \
@@ -93,6 +93,7 @@ sudo pacman -S --needed qt6-base qt6-svg qt6-declarative gtk3 libpulse libxtst o
 ```
 
 - **Wayland** 需要 PipeWire、GStreamer 的 PipeWire 插件和支持 RemoteDesktop、ScreenCast 的桌面门户。GNOME 和 KDE 分别使用对应的 GNOME、KDE 后端。在系统对话框选择显示器并开启「允许远程交互」。只有 ScreenCast 的桌面无法通过这条路径完成键鼠控制。Sunshine 使用同一次授权的 PipeWire 节点，切换内核时无需另选屏幕。可见范围由合成器决定，系统撤销共享后需重新授权。
+  可在被控端运行 `gst-inspect-1.0 pipewiresrc` 检查采集插件。Ubuntu 和 Debian 安装 `gstreamer1.0-tools gstreamer1.0-pipewire`，Fedora 安装 `gstreamer1 pipewire-gstreamer`，Arch 安装 `gstreamer gst-plugin-pipewire`。补装后重启被控端，再发起连接。
 - **X11** 从目标 X 会话启动，需要有效的 DISPLAY、X 授权、XTest 和 libxdo。RustDesk 负责键鼠，Sunshine 使用 X11 采集。嵌套 X 会话应明确设置 `XDG_SESSION_TYPE=x11`，以免误选外层 Wayland 桌面。
   如果画面正常但鼠标无法操作，请在被控端检查 `libxdo`。它在运行时加载，用 `ldd` 检查主程序时不会列出。Fedora 可执行 `sudo dnf install libxdo`，Ubuntu 可执行 `sudo apt install libxdo3`。安装完成后等两秒再移动鼠标，原会话会重试初始化，无需退出共享。
 - **声音** 通过 MeetDesk 会话使用 PulseAudio 或 PipeWire 的 PulseAudio 兼容服务。两个内核的图像采集均不要求以 root 身份启动客户端。

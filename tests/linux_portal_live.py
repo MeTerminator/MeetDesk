@@ -104,6 +104,15 @@ def check_stream(executable, portal, session, stream, data):
 
 
 def main(executable, multiple):
+    # Check runtime plugins before asking the user to grant remote control.
+    try:
+        subprocess.run(["gst-inspect-1.0", "pipewiresrc"], stdout=subprocess.DEVNULL,
+                       timeout=15, check=True)
+    except FileNotFoundError:
+        sys.exit("Install the GStreamer tools (gst-inspect-1.0 and gst-launch-1.0).")
+    except subprocess.CalledProcessError:
+        sys.exit("Cannot load pipewiresrc. Check gstreamer1.0-pipewire (Ubuntu/Debian), "
+                 "pipewire-gstreamer (Fedora) or gst-plugin-pipewire (Arch Linux).")
     DBusGMainLoop(set_as_default=True)
     bus = dbus.SessionBus()
     service = "org.freedesktop.portal.Desktop"
