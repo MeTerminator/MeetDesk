@@ -2278,12 +2278,15 @@ fn legacy_keyboard_mode(evt: &KeyEvent) {
             process_control_key(&mut en, &ck, down)
         }
         Some(key_event::Union::Chr(chr)) => {
-            // For character input in Legacy mode, we need to release Shift first.
-            // The character has already been converted by the client, so we should
-            // input it directly without Shift modifier affecting the result.
-            // Only Ctrl/Alt/Meta should be kept for hotkeys like Ctrl+C.
+            // Qt sends the base letter and Shift separately, including for
+            // Ctrl+Shift shortcuts. Symbols such as '!' are already shifted.
             #[cfg(target_os = "linux")]
-            release_shift_for_char_input(&mut en);
+            if !(crate::meetdesk_session::active()
+                && (u32::from(b'a')..=u32::from(b'z')).contains(&chr)
+                && evt.modifiers.contains(&ControlKey::Shift.into()))
+            {
+                release_shift_for_char_input(&mut en);
+            }
 
             let record_key = chr as u64 + KEY_CHAR_START;
             record_pressed_key(KeysDown::EnigoKey(record_key), down);
