@@ -128,6 +128,15 @@ pub fn hold_portal(owner: String) {
         info.timer_running = true;
     }
     info.reconnect = Some((owner, deadline));
+    if *GNOME_PORTAL {
+        // The retained virtual pointer otherwise keeps a touchpad gesture
+        // active across disconnects, including the next discrete wheel tick.
+        let mut options = PropMap::new();
+        options.insert("finish".into(), Variant(Box::new(true)));
+        let _ = remote_desktop_portal::notify_pointer_axis(
+            &get_portal(&info.conn), &info.session, options, 0.0, 0.0,
+        );
+    }
 }
 
 pub fn resume_portal(owner: &str) {
