@@ -1,0 +1,76 @@
+//! Run with rustc --edition=2021 --test tests/linux_buttons.rs -o /tmp/linux_buttons
+//! and /tmp/linux_buttons. No display server or native engine build is needed.
+mod input {
+    pub const MOUSE_BUTTON_LEFT: i32 = 1;
+    pub const MOUSE_BUTTON_RIGHT: i32 = 2;
+    pub const MOUSE_BUTTON_WHEEL: i32 = 4;
+    pub const MOUSE_BUTTON_BACK: i32 = 8;
+    pub const MOUSE_BUTTON_FORWARD: i32 = 16;
+}
+
+mod server {
+    use super::input::*;
+    use std::sync::Mutex;
+
+    #[derive(Debug, PartialEq)]
+    enum MouseButton {
+        Left,
+        Right,
+        Middle,
+        Back,
+        Forward,
+    }
+    struct Enigo(Vec<(MouseButton, bool)>);
+    static ENIGO: Mutex<Enigo> = Mutex::new(Enigo(Vec::new()));
+    trait MouseControllable {
+        fn mouse_down(&mut self, button: MouseButton) -> Result<(), ()>;
+        fn mouse_up(&mut self, button: MouseButton);
+    }
+    impl MouseControllable for Enigo {
+        fn mouse_down(&mut self, button: MouseButton) -> Result<(), ()> {
+            if button == MouseButton::Forward {
+                return Err(());
+            }
+            self.0.push((button, true));
+            Ok(())
+        }
+        fn mouse_up(&mut self, button: MouseButton) {
+            self.0.push((button, false));
+        }
+    }
+    mod linux_buttons {
+        include!("../vendor/rustdesk/src/server/input_service/linux_buttons.rs");
+    }
+
+    #[test]
+    fn disconnect_releases_only_the_last_holder() {
+        use linux_buttons::{release_mouse_buttons, update};
+        use MouseButton::*;
+        {
+            let mut en = ENIGO.lock().unwrap();
+            update(&mut en, 1, MOUSE_BUTTON_LEFT, true);
+            update(&mut en, 1, MOUSE_BUTTON_LEFT, true);
+            update(&mut en, 1, MOUSE_BUTTON_RIGHT, true);
+            update(&mut en, 1, MOUSE_BUTTON_FORWARD, true); // failed injection
+            update(&mut en, 2, MOUSE_BUTTON_LEFT, true);
+            update(&mut en, 2, MOUSE_BUTTON_RIGHT, false); // unrelated release
+            update(&mut en, 2, MOUSE_BUTTON_BACK, true);
+            update(&mut en, 2, MOUSE_BUTTON_BACK, false);
+        }
+        release_mouse_buttons(1);
+        release_mouse_buttons(1);
+        let events = std::mem::take(&mut ENIGO.lock().unwrap().0);
+        assert_eq!(
+            events,
+            [
+                (Left, true),
+                (Right, true),
+                (Back, true),
+                (Back, false),
+                (Right, false)
+            ]
+        );
+        release_mouse_buttons(2);
+        assert_eq!(ENIGO.lock().unwrap().0, [(Left, false)]);
+    }
+}

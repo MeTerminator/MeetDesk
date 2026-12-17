@@ -18,6 +18,10 @@ use rdev::{CGEventSourceStateID, CGEventTapLocation, VirtualInput};
 use scrap::wayland::pipewire::RDP_SESSION_INFO;
 #[cfg(target_os = "linux")]
 use std::sync::mpsc;
+#[cfg(target_os = "linux")]
+mod linux_buttons;
+#[cfg(target_os = "linux")]
+pub(super) use linux_buttons::release_mouse_buttons;
 use std::{
     convert::TryFrom,
     ops::{Deref, DerefMut},
@@ -1401,6 +1405,11 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                 };
             }
         }
+        #[cfg(target_os = "linux")]
+        MOUSE_TYPE_DOWN | MOUSE_TYPE_UP => {
+            linux_buttons::update(&mut en, conn, buttons, evt_type == MOUSE_TYPE_DOWN);
+        }
+        #[cfg(not(target_os = "linux"))]
         MOUSE_TYPE_DOWN => match buttons {
             MOUSE_BUTTON_LEFT => {
                 allow_err!(en.mouse_down(MouseButton::Left));
@@ -1419,6 +1428,7 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
             }
             _ => {}
         },
+        #[cfg(not(target_os = "linux"))]
         MOUSE_TYPE_UP => match buttons {
             MOUSE_BUTTON_LEFT => {
                 en.mouse_up(MouseButton::Left);

@@ -736,7 +736,7 @@ impl Connection {
         conn.stream.set_send_timeout(SEND_TIMEOUT_VIDEO);
 
         #[cfg(not(any(target_os = "android", target_os = "ios")))]
-        std::thread::spawn(move || Self::handle_input(_rx_input, tx_cloned));
+        std::thread::spawn(move || Self::handle_input(_rx_input, tx_cloned, id));
         let mut second_timer = crate::rustdesk_interval(time::interval(Duration::from_secs(1)));
 
         #[cfg(feature = "unix-file-copy-paste")]
@@ -1330,7 +1330,7 @@ impl Connection {
     }
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender) {
+    fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender, _conn_id: i32) {
         #[cfg(windows)]
         let mut touch_connection = None;
         let mut block_input_mode = false;
@@ -1437,7 +1437,10 @@ impl Connection {
             handle_pointer(&cancel_screen_touch(), id);
         }
         #[cfg(target_os = "linux")]
-        clear_remapped_keycode();
+        {
+            release_mouse_buttons(_conn_id);
+            clear_remapped_keycode();
+        }
         log::debug!("Input thread exited");
     }
 
