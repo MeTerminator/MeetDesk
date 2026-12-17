@@ -21,20 +21,32 @@ def x11_input(display):
     if not conn.value:
         raise RuntimeError("Cannot open test display")
 
-    def flush():
+    def flush(delay=0.15):
         x.XSync(conn, 0)
-        time.sleep(0.15)
+        time.sleep(delay)
 
     def focus():
         xt.XTestFakeMotionEvent(conn, 0, 600, 400, 0)
         flush()
+        # Xvfb has no window manager. Pointer focus delivers raw keys but
+        # does not give Qt's input context an active focus object.
+        root, child = c.c_ulong(), c.c_ulong()
+        coords = [c.c_int() for _ in range(4)]
+        mask = c.c_uint()
+        x.XDefaultRootWindow.restype = c.c_ulong
+        x.XQueryPointer(conn, c.c_ulong(x.XDefaultRootWindow(conn)), c.byref(root),
+                        c.byref(child), *(c.byref(i) for i in coords), c.byref(mask))
+        if not child.value:
+            raise RuntimeError("No viewer window under the Xvfb pointer")
+        x.XSetInputFocus(conn, child, 2, 0)
+        flush()
 
     def key(name, down):
-        symbol = {"ctrl": 0xffe3, "backspace": 0xff08}[name]
+        symbol = ord(name) if len(name) == 1 else {"ctrl": 0xffe3, "backspace": 0xff08}[name]
         code = x.XKeysymToKeycode(conn, symbol)
         assert code
         xt.XTestFakeKeyEvent(conn, code, down, 0)
-        flush()
+        flush(0.05 if len(name) == 1 else 0.15)
 
     def click(button):
         xt.XTestFakeButtonEvent(conn, button, 1, 0)
@@ -44,7 +56,7 @@ def x11_input(display):
     return focus, key, click, lambda: x.XCloseDisplay(conn)
 
 
-def check(executable, display, during):
+def run_viewer(executable, display, exercise):
     windows = sys.platform == "win32"
     env = dict(os.environ, QT_QPA_PLATFORM="windows" if windows else "xcb", QT_SCALE_FACTOR="1")
     env.pop("MEETDESK_START_MENU", None)
@@ -78,51 +90,7 @@ def check(executable, display, during):
         else:
             focus, key, click, close = x11_input(display)
         try:
-            connect()
-            focus()
-            # The first key should reach the remote desktop without a click.
-            key("backspace", True)
-            key("backspace", False)
-            click(1)
-            if not during:
-                key("ctrl", True)
-            click(4)
-            send(dict(event="grantPending"))
-            send(dict(event="message", kind="error", title="Connection Error", text="Timeout"))
-            time.sleep(0.3)
-            if during:
-                key("ctrl", True)
-            send(dict(event="grantUpdated"))
-            time.sleep(0.2)
-            connect()
-            click(4)
-            click(1)
-            key("backspace", True)
-            key("backspace", False)
-            key("ctrl", False)
-            click(5)
-            key("ctrl", True)
-            click(4)
-            key("ctrl", False)
-
-            # A late display acknowledgement can interrupt a live chord.
-            # Release it on the old screen. No input is safe until video
-            # from the new screen arrives, even with identical dimensions.
-            key("ctrl", True)
-            click(4)
-            send(dict(event="display", index=1))
-            send(dict(event="geometry", x=1280, y=0, width=1280, height=720, scale=1.0))
-            time.sleep(0.25)
-            key("ctrl", False)
-            click(1)
-            key("backspace", True)
-            key("backspace", False)
-            click(5)
-            send(frame)
-            time.sleep(0.35)
-            # Scroll without moving the local pointer after switching screens.
-            click(5)
-            click(1)
+            exercise(connect, focus, key, click, send, frame)
         finally:
             try:
                 close()
@@ -134,8 +102,58 @@ def check(executable, display, during):
                     viewer.kill()
                     raise
         assert viewer.returncode == 0
-        events = [json.loads(line) for line in viewer.stdout]
+        return [json.loads(line) for line in viewer.stdout]
 
+
+def check(executable, display, during):
+    def exercise(connect, focus, key, click, send, frame):
+        connect()
+        focus()
+        # The first key should reach the remote desktop without a click.
+        key("backspace", True)
+        key("backspace", False)
+        click(1)
+        if not during:
+            key("ctrl", True)
+        click(4)
+        send(dict(event="grantPending"))
+        send(dict(event="message", kind="error", title="Connection Error", text="Timeout"))
+        time.sleep(0.3)
+        if during:
+            key("ctrl", True)
+        send(dict(event="grantUpdated"))
+        time.sleep(0.2)
+        connect()
+        click(4)
+        click(1)
+        key("backspace", True)
+        key("backspace", False)
+        key("ctrl", False)
+        click(5)
+        key("ctrl", True)
+        click(4)
+        key("ctrl", False)
+
+        # A late display acknowledgement can interrupt a live chord.
+        # Release it on the old screen. No input is safe until video
+        # from the new screen arrives, even with identical dimensions.
+        key("ctrl", True)
+        click(4)
+        send(dict(event="display", index=1))
+        send(dict(event="geometry", x=1280, y=0, width=1280, height=720, scale=1.0))
+        time.sleep(0.25)
+        key("ctrl", False)
+        click(1)
+        key("backspace", True)
+        key("backspace", False)
+        click(5)
+        send(frame)
+        time.sleep(0.35)
+        # Scroll without moving the local pointer after switching screens.
+        click(5)
+        click(1)
+
+    events = run_viewer(executable, display, exercise)
     before, after = [], []
     target = before
     for event in events:
