@@ -100,6 +100,8 @@ cat >/dev/null
     let stalled = stall_renewal.clone();
     let dropped = Arc::new(tokio::sync::Notify::new());
     let signal = dropped.clone();
+    let offline = Arc::new(tokio::sync::Notify::new());
+    let rejected = offline.clone();
     let router = Arc::new(Broker::new(
         HashMap::from([("owner".into(), "test-password".into())]),
         network,
@@ -110,6 +112,7 @@ cat >/dev/null
         let code = status.load(std::sync::atomic::Ordering::Relaxed);
         let stall = req.method() == "GET" && req.uri().path() == *stalled.lock().unwrap();
         let signal = signal.clone();
+        let rejected = rejected.clone();
         async move {
             use axum::response::IntoResponse;
             if stall {
@@ -120,7 +123,12 @@ cat >/dev/null
             if req.uri().path() == "/v1/login" && code != 200 {
                 StatusCode::from_u16(code).unwrap().into_response()
             } else {
-                next.run(req).await
+                let sharing = req.uri().path() == "/v1/sharing";
+                let response = next.run(req).await;
+                if sharing && response.status() == StatusCode::CONFLICT {
+                    rejected.notify_one();
+                }
+                response
             }
         }
     }));
@@ -211,7 +219,10 @@ cat >/dev/null
     })
     .await?;
     let token = host["token"].as_str().context("missing local token")?;
-    for token in [token, remote_token] {
+    // Start sharing before the first heartbeat. Wait for a real 409 from the
+    // broker, then let the host come online without another UI action.
+    let first_pulse = async {
+        timeout(Duration::from_secs(3), offline.notified()).await?;
         client
             .post(format!("{base}/v1/pulse"))
             .bearer_auth(token)
@@ -219,7 +230,14 @@ cat >/dev/null
             .send()
             .await?
             .error_for_status()?;
-    }
+        Ok::<_, anyhow::Error>(())
+    };
+    let (sharing, ()) = tokio::try_join!(
+        exchange(&mut input, &mut output, json!({"action":"setSharing", "enabled":true})),
+        first_pulse
+    )?;
+    assert_eq!(sharing["devices"][0]["sharing"], true);
+    assert!(sharing["notice"].as_str().unwrap_or_default().is_empty());
     let remote_presence: Value = client
         .post(format!("{base}/v1/pulse"))
         .bearer_auth(remote_token)

@@ -829,9 +829,39 @@ impl Panel {
         }
     }
 
+    async fn set_sharing(&self, enabled: bool) -> Result<()> {
+        // Serialize with logout and host replacement so a pending enable
+        // cannot be applied to another login or overtake a later disable.
+        let mut active = self.host.lock().await;
+        let host = active.as_mut().context("请先登录")?;
+        if !enabled {
+            host.restore_sharing = false;
+        }
+        let mut delays = [200, 400, 800, 1000, 1000].into_iter();
+        loop {
+            let response = self.api(&host.account, Method::PUT, "sharing")
+                .json(&serde_json::json!({ "enabled": enabled }))
+                .send().await?;
+            // Login can finish before the native host's first online pulse.
+            // Only an explicit offline rejection is safe to retry.
+            if enabled && response.status() == reqwest::StatusCode::CONFLICT {
+                if let Some(ms) = delays.next() {
+                    drop(response);
+                    tokio::time::sleep(Duration::from_millis(ms)).await;
+                    continue;
+                }
+                bail!("本机尚未连接到信令服务器，请在上线后重新开启访问");
+            }
+            checked(response).await?;
+            host.restore_sharing = enabled;
+            return Ok(());
+        }
+    }
+
     async fn perform(self: &Arc<Self>, action: Action) -> Result<()> {
         let action = match action {
             Action::Refresh => return Ok(()),
+            Action::SetSharing(enabled) => return self.set_sharing(enabled).await,
             Action::Login {
                 server,
                 username,
@@ -845,18 +875,7 @@ impl Panel {
             action => action,
         };
         let account = self.account().await.context("请先登录")?;
-        let mut sharing = None;
         let request = match action {
-            Action::SetSharing(enabled) => {
-                sharing = Some(enabled);
-                if !enabled {
-                    if let Some(host) = self.host.lock().await.as_mut() {
-                        host.restore_sharing = false;
-                    }
-                }
-                self.api(&account, Method::PUT, "sharing")
-                    .json(&serde_json::json!({ "enabled": enabled }))
-            }
             Action::Rename { device, name } => self
                 .api(&account, Method::PUT, &format!("devices/{device}"))
                 .json(&serde_json::json!({ "name": name })),
@@ -869,11 +888,6 @@ impl Panel {
             _ => unreachable!("account actions are handled before fetching the account"),
         };
         checked(request.send().await?).await?;
-        if sharing == Some(true) {
-            if let Some(host) = self.host.lock().await.as_mut() {
-                host.restore_sharing = true;
-            }
-        }
         Ok(())
     }
 }
