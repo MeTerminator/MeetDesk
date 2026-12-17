@@ -271,6 +271,10 @@ replace(
     "                _ = second_timer.tick() => {",
     '''                _ = second_timer.tick() => {
                     if conn.meetdesk_grant.as_ref().is_some_and(|grant| !crate::meetdesk_session::grant_live(&grant.id)) {
+                        #[cfg(target_os = "linux")]
+                        if let Some(grant) = conn.meetdesk_grant.as_ref().filter(|g| g.mode.supports_desktop_video()) {
+                            crate::server::wayland::hold_expiring_portal(format!("{}:{}", grant.controller, grant.mode == crate::meetdesk_protocol::Mode::Control));
+                        }
                         conn.send_close_reason_no_retry("MeetDesk session authorization expired").await;
                         conn.on_close("MeetDesk session authorization expired", true).await;
                         break;
@@ -376,6 +380,10 @@ replace(
                     self.privacy_mode = true;
                 }
                 log::info!("MeetDesk authorized a same-account native session");
+                #[cfg(target_os = "linux")]
+                if grant.mode.supports_desktop_video() {
+                    scrap::wayland::pipewire::resume_portal(&format!("{}:{}", grant.controller, grant.mode == Mode::Control));
+                }
                 self.meetdesk_grant = Some(grant);
             }
             if self.authorized''',

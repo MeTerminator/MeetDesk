@@ -724,6 +724,14 @@ pub(super) fn clear_if_idle() {
     }
 }
 
+pub(super) fn hold_expiring_portal(owner: String) {
+    if !is_x11() && AUTHED_CONNS.lock().unwrap().iter()
+        .filter(|c| c.conn_type == AuthConnType::Remote).count() == 1
+    {
+        scrap::wayland::pipewire::hold_portal(owner);
+    }
+}
+
 pub fn clear() {
     if is_x11() {
         return;

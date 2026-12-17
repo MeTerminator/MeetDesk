@@ -84,6 +84,63 @@ pub fn is_rdp_session_hold() -> bool {
     matches!(RDP_SESSION_INFO.try_lock(), Ok(info) if info.is_some())
 }
 
+// Retain only the existing selection. A new account grant is still mandatory,
+// and dropping the portal session also invalidates its pending timeout.
+const RECONNECT_GRACE: Duration = Duration::from_secs(300);
+
+pub fn hold_portal(owner: String) {
+    let Ok(mut state) = RDP_SESSION_INFO.try_lock() else { return };
+    let Some(info) = state.as_mut() else { return };
+    if *GNOME_PORTAL || info.streams.len() < 2 || info.watch.changed
+        || info.outputs.is_empty() || info.watch.known != info.watch.candidate
+    {
+        return;
+    }
+    let deadline = std::time::Instant::now() + RECONNECT_GRACE;
+    if !info.timer_running {
+        let conn = Arc::downgrade(&info.conn);
+        if std::thread::Builder::new().name("portal-grace".into()).spawn(move || {
+            let mut until = deadline;
+            loop {
+                std::thread::sleep(until.saturating_duration_since(std::time::Instant::now()));
+                let mut state = RDP_SESSION_INFO.lock().unwrap();
+                let Some(info) = state.as_mut().filter(|i| Arc::as_ptr(&i.conn) == conn.as_ptr())
+                    else { return };
+                if let Some((_, next)) = &info.reconnect {
+                    until = *next;
+                    if until > std::time::Instant::now() {
+                        continue;
+                    }
+                    *state = None;
+                    clear_wayland_displays_cache();
+                    HAS_POSITION_ATTR.store(false, Ordering::SeqCst);
+                } else {
+                    info.timer_running = false;
+                }
+                return;
+            }
+        }).is_err() {
+            return;
+        }
+        info.timer_running = true;
+    }
+    info.reconnect = Some((owner, deadline));
+}
+
+pub fn resume_portal(owner: &str) {
+    let mut state = RDP_SESSION_INFO.lock().unwrap();
+    let Some(info) = state.as_mut() else { return };
+    let Some((previous, until)) = info.reconnect.take() else { return };
+    if previous != owner || std::time::Instant::now() >= until || info.watch.changed
+        || !base::platform::linux::get_wayland_displays()
+            .is_ok_and(|ds| output_names(&ds) == info.watch.known)
+    {
+        *state = None;
+        clear_wayland_displays_cache();
+        HAS_POSITION_ATTR.store(false, Ordering::SeqCst);
+    }
+}
+
 pub fn try_close_session() {
     let mut rdp_info = RDP_SESSION_INFO.lock().unwrap();
     let mut close = false;
@@ -91,7 +148,7 @@ pub fn try_close_session() {
         // A later viewer must select any new or replaced monitor explicitly.
         if (is_server_running() && rdp_info.is_support_restore_token)
             || (std::env::var_os("MEETDESK_CM_ID").is_some()
-                && (rdp_info.streams.len() > 1 || rdp_info.watch.changed))
+                && ((rdp_info.streams.len() > 1 && rdp_info.reconnect.is_none()) || rdp_info.watch.changed))
         {
             close = true;
         }
@@ -104,6 +161,8 @@ pub fn try_close_session() {
 }
 
 pub struct RdpSessionInfo {
+    reconnect: Option<(String, std::time::Instant)>,
+    timer_running: bool,
     watch: OutputWatch,
     extra: HashMap<u64, PortalRoute>,
     outputs: Vec<String>,
@@ -1662,6 +1721,8 @@ pub fn get_capturables() -> Result<Vec<PipeWireCapturable>, Box<dyn Error>> {
             Vec::new()
         };
         let rdp_info = RdpSessionInfo {
+            reconnect: None,
+            timer_running: false,
             watch,
             extra: Default::default(),
             outputs,
