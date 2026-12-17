@@ -83,6 +83,9 @@ else
             printf '%s' "${command#grant:}" > "$(dirname "$0")/updated-grant"
         fi
     done
+    case "$config" in
+        *'"tool":"control"'*) touch "$(dirname "$0")/control-ended" ;;
+    esac
 fi
 cat >/dev/null
 "#,
@@ -102,6 +105,9 @@ cat >/dev/null
     let signal = dropped.clone();
     let offline = Arc::new(tokio::sync::Notify::new());
     let rejected = offline.clone();
+    let first_stall = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let throttle = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let throttle_request = throttle.clone();
     let router = Arc::new(Broker::new(
         HashMap::from([("owner".into(), "test-password".into())]),
         network,
@@ -111,10 +117,19 @@ cat >/dev/null
     .layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
         let code = status.load(std::sync::atomic::Ordering::Relaxed);
         let stall = req.method() == "GET" && req.uri().path() == *stalled.lock().unwrap();
+        let unavailable = stall && first_stall.swap(false, std::sync::atomic::Ordering::Relaxed);
+        let limited = req.method() == "POST" && req.uri().path() == "/v1/sessions"
+            && throttle_request.swap(false, std::sync::atomic::Ordering::Relaxed);
         let signal = signal.clone();
         let rejected = rejected.clone();
         async move {
             use axum::response::IntoResponse;
+            if limited {
+                return StatusCode::TOO_MANY_REQUESTS.into_response();
+            }
+            if unavailable {
+                return StatusCode::SERVICE_UNAVAILABLE.into_response();
+            }
             if stall {
                 signal.notify_one();
                 sleep(Duration::from_secs(7)).await;
@@ -420,7 +435,7 @@ cat >/dev/null
     let old = pulse["grants"].as_array().unwrap().iter()
         .find(|g| g["mode"] == "control").unwrap()["id"].as_str().unwrap();
     *stall_renewal.lock().unwrap() = format!("/v1/sessions/{old}");
-    timeout(Duration::from_secs(4), dropped.notified()).await?;
+    timeout(Duration::from_secs(6), dropped.notified()).await?;
     let heartbeat = |token: &str| client.post(format!("{base}/v1/pulse"))
         .bearer_auth(token).json(&json!({"signaling_online":true}));
     for _ in 0..7 {
@@ -430,6 +445,8 @@ cat >/dev/null
     let expired: Value = heartbeat(remote_token).send().await?.error_for_status()?.json().await?;
     assert!(expired["grants"].as_array().unwrap().is_empty());
     heartbeat(token).send().await?.error_for_status()?;
+    // The first replacement grant is rate limited after the outage.
+    throttle.store(true, std::sync::atomic::Ordering::Relaxed);
     stall_renewal.lock().unwrap().clear();
     timeout(Duration::from_secs(10), async {
         loop {
@@ -445,6 +462,7 @@ cat >/dev/null
                     sleep(Duration::from_millis(50)).await;
                     continue;
                 }
+                assert!(!throttle.load(std::sync::atomic::Ordering::Relaxed));
                 assert_eq!(updated.unwrap()["id"], grants[0]["id"]);
                 assert_eq!(std::fs::read_to_string(folder.path().join("grant-events"))?,
                            "grantPending\nupdated\n");
@@ -454,6 +472,19 @@ cat >/dev/null
             sleep(Duration::from_millis(250)).await;
         }
     }).await??;
+
+    // A missing grant without a preceding outage must end the viewer.
+    let updated: Value = serde_json::from_slice(&std::fs::read(folder.path().join("updated-grant"))?)?;
+    let current = updated["id"].as_str().context("missing renewed grant ID")?;
+    client.delete(format!("{base}/v1/sessions/{current}"))
+        .bearer_auth(token).send().await?.error_for_status()?;
+    timeout(Duration::from_secs(5), async {
+        while !folder.path().join("control-ended").is_file() {
+            sleep(Duration::from_millis(50)).await;
+        }
+    }).await?;
+    assert_eq!(std::fs::read_to_string(folder.path().join("grant-events"))?,
+               "grantPending\nupdated\n");
 
     let signed_out = exchange(&mut input, &mut output, json!({"action":"logout"})).await?;
     assert!(signed_out["account"].is_null());

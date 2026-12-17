@@ -241,6 +241,11 @@ fn url(input: &str) -> Result<String> {
     Ok(parsed.as_str().trim_end_matches('/').into())
 }
 
+fn temporarily_unavailable(status: reqwest::StatusCode) -> bool {
+    status.is_server_error()
+        || matches!(status, reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::REQUEST_TIMEOUT)
+}
+
 impl Panel {
     async fn account(&self) -> Option<SignedIn> {
         self.host.lock().await.as_ref().map(|h| h.account.clone())
@@ -296,9 +301,7 @@ impl Panel {
             arch: std::env::consts::ARCH.into(),
         };
         let response = send_login(&client, &server, &login, &route).await?;
-        let unavailable = response.status().is_server_error()
-            || matches!(response.status(), reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::REQUEST_TIMEOUT);
-        if unavailable {
+        if temporarily_unavailable(response.status()) {
             response.error_for_status_ref().context("账号服务暂时不可用")?;
         }
         let welcome = read_welcome(response).await?;
@@ -453,7 +456,7 @@ impl Panel {
         .await
     }
 
-    // Only called after a transport failure followed by a missing lease.
+    // Only called after a broker interruption followed by a missing lease.
     // None means the network or device presence is not ready for a new grant yet.
     async fn recover_desktop(&self, user: &SignedIn, request: &Start) -> Result<Option<Grant>> {
         if !self.account().await.is_some_and(|a| a.welcome.token == user.welcome.token) {
@@ -462,6 +465,9 @@ impl Panel {
         let Ok(response) = self.api(user, Method::POST, "sessions").json(request).send().await else {
             return Ok(None);
         };
+        if temporarily_unavailable(response.status()) {
+            return Ok(None);
+        }
         if response.status() != reqwest::StatusCode::CONFLICT {
             return Ok(Some(response.error_for_status()?.json().await?));
         }
@@ -471,6 +477,9 @@ impl Panel {
         let Ok(response) = self.api(user, Method::GET, "devices").send().await else {
             return Ok(None);
         };
+        if temporarily_unavailable(response.status()) {
+            return Ok(None);
+        }
         let devices = response.error_for_status()?.json::<Vec<Device>>().await?;
         let peer = devices.iter().find(|d| d.id == request.target).context("设备已移除")?;
         let local = devices.iter().find(|d| d.id == user.welcome.device_id).context("本机已移除")?;
@@ -581,7 +590,7 @@ impl Panel {
                                 interrupted = false;
                                 continue;
                             }
-                            Err(_) if desktop => {
+                            result if desktop && result.as_ref().map_or(true, |r| temporarily_unavailable(r.status())) => {
                                 if !interrupted && input.write_all(b"grantPending\n").await.is_err() {
                                     break;
                                 }
