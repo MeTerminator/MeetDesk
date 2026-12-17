@@ -111,6 +111,70 @@ static void checkReconnectLayout(QApplication& app)
   checkCountdown(1);
 }
 
+static void checkHeldInput(Screen* screen, QJsonObject& last)
+{
+  const auto backspace = [&](bool down, bool repeat) {
+    last = {};
+    QKeyEvent event(down ? QEvent::KeyPress : QEvent::KeyRelease,
+                    Qt::Key_Backspace, Qt::NoModifier, 14, 0, 0, {}, repeat);
+    QApplication::sendEvent(screen, &event);
+  };
+  for (bool focusLost : {false, true}) {
+    backspace(true, false);
+    assert(last["key"] == "VK_BACK" && last["down"].toBool());
+    backspace(false, true);
+    assert(last.isEmpty());
+    backspace(true, true);
+    assert(last["down"].toBool());
+    if (focusLost) {
+      QFocusEvent lost(QEvent::FocusOut);
+      QApplication::sendEvent(screen, &lost);
+      assert(last["key"] == "VK_BACK" && last["down"] == false);
+    } else {
+      screen->resetInput(); // First frame after reconnect.
+    }
+    backspace(true, true);
+    assert(last.isEmpty());
+    backspace(false, false);
+    assert(last.isEmpty());
+  }
+  backspace(true, false);
+  assert(last["down"].toBool());
+  backspace(false, false);
+  assert(last["key"] == "VK_BACK" && last["down"] == false);
+
+  const auto accent = [&](bool repeat) {
+    last = {};
+    QKeyEvent event(QEvent::KeyPress, Qt::Key_E, Qt::NoModifier, QStringLiteral("é"), repeat);
+    QApplication::sendEvent(screen, &event);
+  };
+  accent(false);
+  assert(last["action"] == "text");
+  accent(true);
+  assert(last["text"] == QStringLiteral("é"));
+  screen->resetInput();
+  accent(true);
+  assert(last.isEmpty());
+
+  const auto left = [&](bool down) {
+    last = {};
+    const QPointF point = screen->area().center();
+    QMouseEvent event(down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease,
+                      point, screen->mapToGlobal(point), Qt::LeftButton,
+                      down ? Qt::LeftButton : Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(screen, &event);
+  };
+  left(true);
+  assert(last["mask"].toInt() == 9);
+  screen->resetInput();
+  left(false);
+  assert(last.isEmpty());
+  left(true);
+  assert(last["mask"].toInt() == 9);
+  left(false);
+  assert(last["mask"].toInt() == 10);
+}
+
 int main(int argc, char** argv)
 {
   QApplication app(argc, argv);
@@ -135,6 +199,7 @@ int main(int argc, char** argv)
     screen->refreshViewport();
   };
   mode(Screen::Sizing::Actual);
+  checkHeldInput(screen, last);
   const auto bars = viewport.findChildren<QScrollBar*>();
   assert(bars.size() == 2);
   for (auto* bar : bars) {

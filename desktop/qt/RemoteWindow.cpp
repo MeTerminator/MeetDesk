@@ -252,6 +252,7 @@ public:
     pressedScans.clear();
 #endif
     pressed.clear();
+    heldKeys.clear();
     pending.clear();
     localKeys.clear();
     stopOnNextContact = false;
@@ -470,6 +471,7 @@ private:
   };
   std::vector<PendingModifier> pending;
   QSet<quint32> localKeys;
+  QSet<quint32> heldKeys;
 
   void reloadKeyboard()
   {
@@ -582,6 +584,15 @@ private:
       if (!down && !event->isAutoRepeat()) localKeys.remove(id);
       event->ignore();
       return;
+    }
+    // The OS can keep repeating a held key across reconnects or focus changes.
+    // Track text-only presses too, since they have no entry in pressed.
+    if (event->isAutoRepeat()) {
+      if (!heldKeys.contains(id)) return;
+    } else if (down) {
+      heldKeys.insert(id);
+    } else {
+      heldKeys.remove(id);
     }
     const auto modifier = modifierForKey(event->key());
     if (modifier != Qt::NoModifier) {
