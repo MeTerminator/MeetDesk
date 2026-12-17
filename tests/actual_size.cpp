@@ -37,6 +37,10 @@ static void checkReconnectLayout(QApplication& app)
   const auto content = window.centralWidget();
   auto* layout = content->layout();
   auto* viewport = layout->itemAt(layout->count() - 1)->widget();
+  Screen* surface = nullptr;
+  for (auto* child : viewport->children())
+    if (auto* screen = dynamic_cast<Screen*>(child)) surface = screen;
+  assert(surface);
   const auto initial = viewport->geometry();
   assert(!initial.isEmpty());
   const auto check = [&](bool visible) {
@@ -54,16 +58,26 @@ static void checkReconnectLayout(QApplication& app)
   window.receive({{"event", "message"}, {"kind", "meetdesk-connection-stage"}, {"text", "Relay"}});
   check(true);
   window.receive({{"event", "grantPending"}});
-  window.showFrame(frame);
+  // A late frame from a different output must not replace the frozen image.
+  QImage late(1280, 720, QImage::Format_RGB32);
+  late.fill(Qt::red);
+  window.showFrame(late);
+  assert(surface->frame == frame);
   check(true);
   window.receive(peer);
   window.showFrame(frame);
   check(true);
+  // A lease outage alone must still allow live frames to reach the screen.
+  window.showFrame(late);
+  assert(surface->frame == late);
   window.receive({{"event", "grantResumed"}});
   check(false);
   window.receive(timeout);
   window.receive(peer);
+  check(true);
+  assert(surface->frame == late);
   window.showFrame(frame);
+  assert(surface->frame == frame);
   check(false);
 }
 

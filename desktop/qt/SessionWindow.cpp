@@ -195,6 +195,10 @@ readPackets(const std::shared_ptr<Inbox>& inbox)
         break;
       const auto event = QJsonDocument::fromJson(message).object();
       std::lock_guard lock(inbox->mutex);
+      // The GUI dispatches all control events before the coalesced frame.
+      // A frame preceding peer must never become the new session's first image.
+      if (text(event, "event") == "peer" && !inbox->latest.isNull())
+        inbox->spare = std::exchange(inbox->latest, QImage{});
       inbox->events.push_back(event);
       inbox->notify();
     } else if (type == 'V' && size > 9) {

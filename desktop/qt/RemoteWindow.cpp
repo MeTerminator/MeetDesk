@@ -874,7 +874,8 @@ public:
 #endif
     layout->addWidget(status);
     screen = new Screen(viewOnly, [this](QJsonObject action) {
-      if (ready) send(action);
+      // Until a new frame arrives the visible desktop can still be the old one.
+      if (ready && receivedFrame) send(action);
     });
     if (!viewOnly) {
       auto* disableIme = more->addAction("远控窗口禁用输入法");
@@ -926,15 +927,21 @@ protected:
 
   void showFrame(QImage image) override
   {
+    // The reader may already have queued a frame when the transport fails.
+    // Keep the frozen image and its viewport until a new peer is ready.
+    if (!ready) {
+      recycleFrame(std::move(image));
+      return;
+    }
     if (!clock.isValid())
       clock.start();
-    // A buffered frame can arrive in the same inbox batch as a disconnect.
-    if (ready) {
-      status->hide();
-      if (!grantPending && !connectionNotice->isHidden()) connectionNotice->hide();
+    status->hide();
+    const bool firstFrame = !receivedFrame;
+    if (firstFrame) {
+      screen->resetInput();
+      receivedFrame = true;
+      if (!grantPending) connectionNotice->hide();
     }
-    const bool firstFrame = ready && !receivedFrame;
-    if (firstFrame) receivedFrame = true;
     const bool resized = screen->frame.size() != image.size();
     screen->frame.swap(image);
     if (resized) screen->refreshViewport();
@@ -971,8 +978,6 @@ protected:
       send({{"action", "retry"}});
       return;
     } else if (type == "peer") {
-      // Do not carry a drag or a deferred modifier into a different connection.
-      if (!ready) screen->resetInput();
       sessionEnded = false;
       established = true;
       reconnectTimer.stop();
@@ -1015,7 +1020,11 @@ protected:
       return;
     }
     SessionWindow::receive(event);
-    if (type == "peer" && grantPending) showGrantWait();
+    if (type == "peer") {
+      if (grantPending) showGrantWait();
+      else if (!receivedFrame && !screen->frame.isNull())
+        showConnectionProgress("已重新连接，正在等待新画面…");
+    }
     if (type == "geometry") {
       screen->setRemoteGeometry(event);
       refreshResolution();

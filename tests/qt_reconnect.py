@@ -61,7 +61,12 @@ def check(executable, mode):
             expect(None, 2.2)
             send("grantUpdated")
             expect("retry", 3)
-            send(peer, frame, "grantPending", error, "grantResumed")
+            # A frame queued just before the next peer belongs to the dead stream.
+            # Keep the batch small enough to fit in one pipe write.
+            late = b"V" + struct.pack("<II", 2, 2) + bytes(16)
+            send(late, peer, sample)
+            expect(None, 2.2)
+            send(frame, "grantPending", error, "grantResumed")
             expect("retry", 3)
             # Duplicate errors share a timer. Backoff resets on the next peer.
             send(peer, frame, error, error, frame)
