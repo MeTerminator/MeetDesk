@@ -108,6 +108,57 @@ static void checkDisplayRestoreFrames(QApplication& app)
   window.receive({{"event", "displays"},
                   {"items", QJsonArray{displays["items"].toArray().at(0)}}});
   assert(surface->frame == wrong && surface->remote.x() == 0);
+
+  // The user clicks the primary tab while the automatic request for DP-2
+  // is still in flight. A late reply must not enable input on DP-2.
+  window.receive({{"event", "message"}, {"kind", "error"},
+                  {"title", "Connection Error"}, {"text", "Timeout"}});
+  window.receive(primary);
+  window.receive(displays);
+  window.receive(peer);
+  window.showFrame(wrong);
+  tabs->tabBarClicked(0);
+  window.receive(secondary);
+  window.showFrame(restored);
+  assert(surface->frame == wrong);
+  window.receive(primary);
+  window.showFrame(old);
+  assert(surface->frame == old && surface->remote.x() == 0);
+
+  // If the host coalesces both requests and confirms the primary directly,
+  // its cached static frame is still valid.
+  tabs->tabBarClicked(1);
+  window.receive(secondary);
+  window.showFrame(restored);
+  window.receive({{"event", "message"}, {"kind", "error"},
+                  {"title", "Connection Error"}, {"text", "Timeout"}});
+  window.receive(primary);
+  window.receive(displays);
+  window.receive(peer);
+  window.showFrame(wrong);
+  tabs->tabBarClicked(0);
+  window.receive(primary);
+  assert(surface->frame == wrong && surface->remote.x() == 0);
+
+  // A new output takes DP-2's old slot before its acknowledgement.
+  tabs->tabBarClicked(1);
+  window.receive(secondary);
+  window.showFrame(restored);
+  window.receive({{"event", "message"}, {"kind", "error"},
+                  {"title", "Connection Error"}, {"text", "Timeout"}});
+  window.receive(primary);
+  window.receive(displays);
+  window.receive(peer);
+  auto reordered = displays["items"].toArray();
+  reordered.insert(1, QJsonObject{{"device", "DP-3"}, {"x", -1280},
+                                  {"width", 1280}, {"height", 720}, {"scale", 1}});
+  window.receive({{"event", "displays"}, {"items", reordered}});
+  window.receive(secondary);
+  window.showFrame(wrong);
+  assert(surface->frame == restored);
+  window.receive({{"event", "display"}, {"index", 2}});
+  window.showFrame(old);
+  assert(surface->frame == old && surface->remote.x() == 1280);
 }
 
 static void checkDisplayTabs(QApplication& app)

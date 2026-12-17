@@ -1165,8 +1165,13 @@ protected:
         displayLimits.append(number(value.toObject(), "fpsLimit"));
       }
       applyDisplayGeometry();
-      if (displayRestoreTimer.isActive() && restoredDisplayIndex(preferredDisplay, items) < 0)
-        useCurrentDisplay();
+      if (displayRestoreTimer.isActive()) {
+        const int match = restoredDisplayIndex(preferredDisplay, items);
+        if (match < 0) useCurrentDisplay();
+        // Hotplug can renumber the target before the first reply. Keep the
+        // original deadline even if the host repeats the new topology.
+        else if (match != requestedDisplay) selectDisplay(match);
+      }
       for (int i = 0; i < items.size(); ++i) {
         const auto name = text(items.at(i).toObject(), "name").trimmed();
         auto* choice = new QAction(displayChoices);
@@ -1196,8 +1201,8 @@ protected:
         currentDisplay = index;
         applyDisplayGeometry();
       }
-      if (displayRestoreTimer.isActive() && index == restoredDisplayIndex(preferredDisplay, displayItems))
-        cancelDisplayRestore();
+      if (displayRestoreTimer.isActive() && index == requestedDisplay)
+        useCurrentDisplay();
       refreshDisplay();
     } else if (type == "resolutions" && resolution) {
       resolution->clear();
@@ -2107,7 +2112,8 @@ private:
     displayTabs->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     displayTabs->setAccessibleName("选择远端显示屏");
     connect(displayTabs, &QTabBar::tabBarClicked, this, [this](int i) {
-      if (i >= 0 && i != currentDisplay) selectDisplay(i);
+      // The current tab can supersede an automatic switch still in flight.
+      if (i >= 0 && (i != currentDisplay || displayRestoreTimer.isActive())) selectDisplay(i);
     });
     bar->addWidget(displayTabs, 0, Qt::AlignBottom);
     if (virtualDisplay) {
@@ -2247,6 +2253,7 @@ private:
 
   QJsonArray displayItems;
   QJsonObject preferredDisplay;
+  int requestedDisplay = -1; // Only meaningful while displayRestoreTimer is active.
   QTimer displayRestoreTimer;
   QImage fallbackFrame;
 
@@ -2291,6 +2298,7 @@ private:
   {
     if (index < 0 || index >= displayItems.size()) return;
     preferredDisplay = displayItems.at(index).toObject();
+    if (displayRestoreTimer.isActive()) requestedDisplay = index;
     send({ { "action", "display" }, { "index", index } });
   }
 
