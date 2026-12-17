@@ -1488,6 +1488,16 @@ pub fn handle_mouse_simulation_(evt: &MouseEvent, conn: i32) {
                 y *= WHEEL_DELTA as i32;
             }
 
+            #[cfg(target_os = "linux")]
+            if !crate::platform::linux::is_x11() {
+                if let Some(mouse) = en.get_custom_mouse().as_mut()
+                    .and_then(|m| m.as_mut_any().downcast_mut::<RdpInputMouse>())
+                {
+                    mouse.scroll(x, y, evt_type == MOUSE_TYPE_TRACKPAD);
+                    return;
+                }
+            }
+
             #[cfg(not(target_os = "macos"))]
             {
                 if y != 0 {

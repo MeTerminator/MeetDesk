@@ -8,6 +8,8 @@ use scrap::wayland::remote_desktop_portal::OrgFreedesktopPortalRemoteDesktop as 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+mod scroll;
+
 pub mod client {
     use base::platform::linux::{DISPLAY_DESKTOP_KDE, XDG_CURRENT_DESKTOP};
 
@@ -309,6 +311,8 @@ pub mod client {
     }
 
     lazy_static::lazy_static! {
+        static ref KDE_PORTAL: bool = std::env::var(XDG_CURRENT_DESKTOP)
+            .is_ok_and(|desktop| desktop.split(':').any(|name| name.eq_ignore_ascii_case(DISPLAY_DESKTOP_KDE)));
         static ref SHOULD_SCALE_POINTER_COORDINATES: bool =
             std::env::var(XDG_CURRENT_DESKTOP)
                 .map(|desktop| desktop == DISPLAY_DESKTOP_KDE || desktop_is_niri(&desktop))
@@ -322,6 +326,26 @@ pub mod client {
     }
 
     impl RdpInputMouse {
+        pub fn scroll(&self, x: i32, y: i32, trackpad: bool) {
+            let portal = get_portal(&self.conn);
+            // KWin also treats NotifyPointerAxisDiscrete steps as small axis
+            // deltas. Use its continuous interface for a full wheel notch.
+            if *KDE_PORTAL || trackpad {
+                let (dx, dy) = scroll::axis(x, y, trackpad, *KDE_PORTAL);
+                let _ = remote_desktop_portal::notify_pointer_axis(
+                    &portal, &self.session, HashMap::new(), dx, dy,
+                );
+            } else {
+                for (axis, steps) in [(0, y), (1, x)] {
+                    if steps != 0 {
+                        let _ = remote_desktop_portal::notify_pointer_axis_discrete(
+                            &portal, &self.session, HashMap::new(), axis, steps,
+                        );
+                    }
+                }
+            }
+        }
+
         pub fn new(
             conn: Arc<SyncConnection>,
             session: Path<'static>,
@@ -463,24 +487,10 @@ pub mod client {
             handle_mouse(false, button, self.conn.clone(), &self.session);
         }
         fn mouse_scroll_x(&mut self, length: i32) {
-            let portal = get_portal(&self.conn);
-            let _ = remote_desktop_portal::notify_pointer_axis(
-                &portal,
-                &self.session,
-                HashMap::new(),
-                length as f64,
-                0 as f64,
-            );
+            self.scroll(length, 0, false);
         }
         fn mouse_scroll_y(&mut self, length: i32) {
-            let portal = get_portal(&self.conn);
-            let _ = remote_desktop_portal::notify_pointer_axis(
-                &portal,
-                &self.session,
-                HashMap::new(),
-                0 as f64,
-                length as f64,
-            );
+            self.scroll(0, length, false);
         }
     }
 

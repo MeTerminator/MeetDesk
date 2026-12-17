@@ -3,6 +3,18 @@
 #[path = "../vendor/rustdesk/src/server/connection/x11_scroll.rs"]
 mod x11_scroll;
 
+#[path = "../vendor/rustdesk/src/server/rdp_input/scroll.rs"]
+mod portal_scroll;
+
+#[test]
+fn kde_wheel_notches_and_touchpad_pixels_keep_their_units() {
+    // The input service has already converted the controller's sign convention.
+    assert_eq!(portal_scroll::axis(0, -1, false, true), (0., 10.));
+    assert_eq!(portal_scroll::axis(-1, 2, false, true), (-10., -20.));
+    assert_eq!(portal_scroll::axis(-3, -17, true, true), (-3., 17.));
+    assert_eq!(portal_scroll::axis(-3, -17, true, false), (-3., -17.));
+}
+
 #[test]
 fn x11_scroll_conserves_small_deltas_in_both_directions() {
     let mut scroll = x11_scroll::Scroll::<u8>::default();
