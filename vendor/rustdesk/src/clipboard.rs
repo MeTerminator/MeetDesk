@@ -1,7 +1,7 @@
 #[cfg(not(target_os = "android"))]
 use arboard::{ClipboardData, ClipboardFormat};
 #[cfg(target_os = "linux")]
-use arboard::{LinuxClipboardKind, SetExtLinux};
+mod wayland_paste;
 use hbb_common::{bail, log, ResultType};
 use base::message_proto::*;
 use std::{
@@ -304,8 +304,7 @@ pub fn set_text_clipboard_with_owner_sync(text: &str, side: ClipboardSide) -> Re
         Some(ctx) => ctx,
         None => bail!("Failed to create clipboard context"),
     };
-    let data = append_owner_marker(vec![ClipboardData::Text(text.to_owned())], side);
-    clipboard_ctx.set_with_owner_marker_for_linux(&data)
+    clipboard_ctx.paste_text(text, side)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -318,6 +317,8 @@ pub fn update_clipboard(multi_clipboards: Vec<Clipboard>, side: ClipboardSide) {
 #[cfg(not(target_os = "android"))]
 pub struct ClipboardContext {
     inner: arboard::Clipboard,
+    #[cfg(target_os = "linux")]
+    paste: Option<wayland_paste::Pending>,
 }
 
 #[cfg(not(target_os = "android"))]
@@ -353,7 +354,11 @@ impl ClipboardContext {
             }
         }
 
-        Ok(ClipboardContext { inner: board })
+        Ok(ClipboardContext {
+            inner: board,
+            #[cfg(target_os = "linux")]
+            paste: None,
+        })
     }
 
     fn get_formats(&mut self, formats: &[ClipboardFormat]) -> ResultType<Vec<ClipboardData>> {
@@ -462,24 +467,6 @@ impl ClipboardContext {
     fn set(&mut self, data: &[ClipboardData]) -> ResultType<()> {
         let _lock = ARBOARD_MTX.lock().unwrap();
         self.inner.set_formats(data)?;
-        Ok(())
-    }
-
-    #[cfg(target_os = "linux")]
-    fn set_with_owner_marker_for_linux(&mut self, data: &[ClipboardData]) -> ResultType<()> {
-        let _lock = ARBOARD_MTX.lock().unwrap();
-        self.inner
-            .set()
-            .clipboard(LinuxClipboardKind::Clipboard)
-            .formats(data)?;
-        if let Err(e) = self
-            .inner
-            .set()
-            .clipboard(LinuxClipboardKind::Primary)
-            .formats(data)
-        {
-            log::warn!("Failed to set PRIMARY clipboard with owner marker: {}", e);
-        }
         Ok(())
     }
 

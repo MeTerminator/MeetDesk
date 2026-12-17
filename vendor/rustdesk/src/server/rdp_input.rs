@@ -230,7 +230,6 @@ pub mod client {
     /// Input text via clipboard + Shift+Insert.
     /// Shift+Insert is more universal than Ctrl+V, works in both GUI apps and terminals.
     ///
-    /// Note: Clipboard content is NOT restored after paste - see `set_clipboard_for_paste_sync` for rationale.
     fn input_text_via_clipboard(text: &str, conn: Arc<SyncConnection>, session: &Path<'static>) {
         if text.is_empty() {
             return;
@@ -265,9 +264,6 @@ pub mod client {
         ) {
             log::error!("input_text_via_clipboard: failed to press Insert: {:?}", e);
             // Still try to release Shift.
-            // Note: clipboard has already been set by set_clipboard_for_paste_sync but paste
-            // never happened. We don't attempt to restore the previous clipboard contents
-            // because reading the clipboard on Wayland requires focus/permission.
             let _ = remote_desktop_portal::notify_keyboard_keycode(
                 &portal,
                 session,
@@ -302,6 +298,9 @@ pub mod client {
         ) {
             log::error!("input_text_via_clipboard: failed to release Shift: {:?}", e);
         }
+        // Portal notifications return before the editor requests the selection.
+        // Give it two 60 Hz frames before another commit can replace the text.
+        std::thread::sleep(std::time::Duration::from_millis(35));
     }
 
     fn desktop_is_niri(desktop: &str) -> bool {

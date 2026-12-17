@@ -2123,10 +2123,7 @@ fn set_clipboard_content(text: &str) -> bool {
 
 /// Set clipboard content for paste operation (sync version for use in blocking contexts).
 ///
-/// Note: The original clipboard content is intentionally NOT restored after paste.
-/// Restoring clipboard could cause race conditions where subsequent keystrokes
-/// might accidentally paste the old clipboard content instead of the intended input.
-/// This trade-off prioritizes input reliability over preserving clipboard state.
+/// The clipboard backend defers text restoration until the paste burst is idle.
 #[cfg(target_os = "linux")]
 #[inline]
 pub(super) fn set_clipboard_for_paste_sync(text: &str) -> bool {
@@ -2158,7 +2155,6 @@ fn input_char_via_clipboard_server(en: &mut Enigo, chr: char) {
 /// Input text via clipboard + Shift+Insert in server process.
 /// Shift+Insert is more universal than Ctrl+V, works in both GUI apps and terminals.
 ///
-/// Note: Clipboard content is NOT restored after paste - see `set_clipboard_for_paste_sync` for rationale.
 #[cfg(target_os = "linux")]
 fn input_text_via_clipboard_server(en: &mut Enigo, text: &str) {
     if text.is_empty() {
