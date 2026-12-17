@@ -839,7 +839,10 @@ public:
     setWindowTitle((viewOnly ? "观看模式 · " : "远程桌面 · ") + device);
     sampleClock.start();
     displayRestoreTimer.setSingleShot(true);
-    connect(&displayRestoreTimer, &QTimer::timeout, this, &RemoteWindow::useCurrentDisplay);
+    connect(&displayRestoreTimer, &QTimer::timeout, this, [this] {
+      useCurrentDisplay();
+      refreshDisplay();
+    });
     reconnectTimer.setTimerType(Qt::PreciseTimer);
     connect(&reconnectTimer, &QTimer::timeout, this, [this] {
       if (--secondsToRetry > 0) {
@@ -888,7 +891,8 @@ public:
       refreshScale();
     }
     nextDisplay = controls->addAction("切换下一个屏幕", this, [this] {
-      selectDisplay((currentDisplay + 1) % displayChoices->actions().size());
+      const int count = displayItems.size();
+      if (count > 1) selectDisplay((selectedDisplay() + 1) % count);
     });
     withSymbol(nextDisplay, "rectangle.on.rectangle", QStyle::SP_ArrowForward);
     nextDisplay->setEnabled(false);
@@ -1192,11 +1196,7 @@ protected:
       if (index != currentDisplay) {
         // The acknowledgement can arrive after the fallback timeout, or
         // while the user is dragging on the previous display.
-        if (receivedFrame) {
-          screen->releaseInput();
-          receivedFrame = false;
-          if (!grantPending) showConnectionProgress("正在切换显示屏，等待新画面…");
-        }
+        suspendDisplayInput();
         recycleFrame(std::exchange(fallbackFrame, QImage{}));
         currentDisplay = index;
         applyDisplayGeometry();
@@ -2113,7 +2113,7 @@ private:
     displayTabs->setAccessibleName("选择远端显示屏");
     connect(displayTabs, &QTabBar::tabBarClicked, this, [this](int i) {
       // The current tab can supersede an automatic switch still in flight.
-      if (i >= 0 && (i != currentDisplay || displayRestoreTimer.isActive())) selectDisplay(i);
+      if (i >= 0 && i != selectedDisplay()) selectDisplay(i);
     });
     bar->addWidget(displayTabs, 0, Qt::AlignBottom);
     if (virtualDisplay) {
@@ -2280,7 +2280,6 @@ private:
     // switch request or the preferred output disappears during reconnect.
     displayRestoreTimer.stop();
     if (!fallbackFrame.isNull()) showFrame(std::exchange(fallbackFrame, QImage{}));
-    if (!grantPending && !receivedFrame) showFrameWait();
   }
 
   void restoreDisplay()
@@ -2288,17 +2287,41 @@ private:
     cancelDisplayRestore();
     const int match = restoredDisplayIndex(preferredDisplay, displayItems);
     if (match < 0 || match == currentDisplay) return;
-    // Keep the previous viewport and input gate until the host acknowledges
-    // the preferred monitor. The default monitor often produces video first.
-    if (!screen->frame.isNull() && !receivedFrame) displayRestoreTimer.start(5000);
     selectDisplay(match);
+  }
+
+  int selectedDisplay() const
+  {
+    return displayRestoreTimer.isActive() ? requestedDisplay : currentDisplay;
+  }
+
+  void suspendDisplayInput()
+  {
+    if (receivedFrame) {
+      screen->releaseInput();
+      receivedFrame = false;
+    }
+    if (ready && !grantPending) showConnectionProgress("正在切换显示屏，等待新画面…");
   }
 
   void selectDisplay(int index)
   {
     if (index < 0 || index >= displayItems.size()) return;
     preferredDisplay = displayItems.at(index).toObject();
-    if (displayRestoreTimer.isActive()) requestedDisplay = index;
+    // Another request can arrive after an acknowledgement but before its
+    // first frame. Only a live frame from the current session is a safe
+    // fallback if the host ignores the request on a static desktop.
+    if (ready && index != currentDisplay && !displayRestoreTimer.isActive()) {
+      if (receivedFrame) fallbackFrame = screen->frame;
+      suspendDisplayInput();
+      displayRestoreTimer.start(5000);
+    }
+    if (displayRestoreTimer.isActive()) {
+      requestedDisplay = index;
+      // These settings still describe the acknowledged monitor.
+      refreshResolution();
+      refreshScale();
+    }
     send({ { "action", "display" }, { "index", index } });
   }
 
@@ -2336,9 +2359,9 @@ private:
       choice->setProperty("displayCaption", caption);
       const auto name = choice->property("displayName").toString();
       choice->setText(name.isEmpty() || name == caption ? caption : caption + " (" + name + ')');
-      choice->setChecked(index++ == currentDisplay);
+      choice->setChecked(index++ == selectedDisplay());
     }
-    const auto* current = choices.value(currentDisplay);
+    const auto* current = choices.value(selectedDisplay());
     displayMenu->setTitle(current ? current->property("displayCaption").toString() : QStringLiteral("显示屏"));
     const bool available = !choices.isEmpty() || (nativeDisplays && !viewOnly);
     displayMenu->setEnabled(available);
@@ -2346,7 +2369,7 @@ private:
     refreshResolution();
     refreshScale();
 #ifdef Q_OS_MACOS
-    toolbar->setDisplays(choices, ownedDisplays, currentDisplay, [this](int key) { removeDisplay(key); }, !viewOnly && !superEnabled && !virtualOnly);
+    toolbar->setDisplays(choices, ownedDisplays, selectedDisplay(), [this](int key) { removeDisplay(key); }, !viewOnly && !superEnabled && !virtualOnly);
 #else
     while (displayTabs->count()) displayTabs->removeTab(0);
     for (auto* choice : choices) {
@@ -2374,7 +2397,7 @@ private:
         displayTabs->setTabButton(tab, QTabBar::RightSide, close);
       }
     }
-    displayTabs->setCurrentIndex(currentDisplay);
+    displayTabs->setCurrentIndex(selectedDisplay());
     updateDisplayTabLabels();
 #endif
   }
@@ -2383,7 +2406,7 @@ private:
   {
     if (!resolution)
       return;
-    resolution->setEnabled(!resolution->isEmpty() && currentDisplay >= 0);
+    resolution->setEnabled(!displayRestoreTimer.isActive() && !resolution->isEmpty() && currentDisplay >= 0);
     for (auto* choice : resolution->actions())
       choice->setChecked(choice->data().toSize() == screen->remote.size());
   }
@@ -2395,7 +2418,7 @@ private:
     const int percent = displayDpi.value(currentDisplay);
     for (auto* choice : scaleChoices) {
       choice->setVisible(isWindows);
-      choice->setEnabled(percent > 0);
+      choice->setEnabled(!displayRestoreTimer.isActive() && percent > 0);
       if (choice->isCheckable())
         choice->setChecked(choice->data().toInt() == percent);
     }

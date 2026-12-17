@@ -159,6 +159,31 @@ static void checkDisplayRestoreFrames(QApplication& app)
   window.receive({{"event", "display"}, {"index", 2}});
   window.showFrame(old);
   assert(surface->frame == old && surface->remote.x() == 1280);
+
+  // The restore acknowledgement arrives before video. A newer selection
+  // must keep the late DP-2 frame from opening the input gate.
+  window.receive({{"event", "message"}, {"kind", "error"},
+                  {"title", "Connection Error"}, {"text", "Timeout"}});
+  window.receive(primary);
+  window.receive(displays);
+  window.receive(peer);
+  window.receive(secondary);
+  tabs->tabBarClicked(0);
+  window.showFrame(restored);
+  assert(surface->frame == old);
+  window.receive(primary);
+  window.showFrame(wrong);
+  assert(surface->frame == wrong && surface->remote.x() == 0);
+
+  // Two manual switches can also cross before either is acknowledged.
+  tabs->tabBarClicked(1);
+  tabs->tabBarClicked(0);
+  window.receive(secondary);
+  window.showFrame(restored);
+  assert(surface->frame == wrong);
+  window.receive(primary);
+  window.showFrame(old);
+  assert(surface->frame == old && surface->remote.x() == 0);
 }
 
 static void checkDisplayTabs(QApplication& app)
