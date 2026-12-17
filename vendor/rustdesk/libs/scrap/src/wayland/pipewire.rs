@@ -35,6 +35,8 @@ use super::screencast_portal::OrgFreedesktopPortalScreenCast as screencast_porta
 
 lazy_static! {
     pub static ref RDP_SESSION_INFO: Mutex<Option<RdpSessionInfo>> = Mutex::new(None);
+    pub static ref GNOME_PORTAL: bool = std::env::var("XDG_CURRENT_DESKTOP")
+        .is_ok_and(|desktop| desktop.split(':').any(|d| d.eq_ignore_ascii_case("GNOME")));
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,8 +145,8 @@ fn output_names(outputs: &[WaylandDisplayInfo]) -> Vec<String> {
 }
 
 impl OutputWatch {
-    // Wait for two identical enumerations. Scaling, rearrangement, or
-    // deselecting an existing screen must never cause another prompt.
+    // Wait for two identical enumerations. A declined output stays known
+    // until unplugged. Only expired grants are explicitly forgotten.
     fn observe(&mut self, names: Vec<String>) -> Option<PortalAddition> {
         if names.is_empty()
             || names.iter().any(String::is_empty)
@@ -244,7 +246,7 @@ impl PortalAddition {
             || self.grants.iter().any(|(name, stream, _)| {
                 !info.watch.candidate.contains(name)
                     || info.outputs.contains(name)
-                    || info.streams.iter().any(|old| old.path == stream.path)
+                    || info.streams.iter().any(|old| old.size.0 > 0 && old.path == stream.path)
             })
         {
             return None;
@@ -252,7 +254,9 @@ impl PortalAddition {
         let mut indices = Vec::new();
         for (name, stream, route) in self.grants {
             info.extra.insert(stream.path, route);
-            if let Some(i) = info.outputs.iter().position(String::is_empty) {
+            let vacant = info.streams.iter().position(|s| s.size.0 == 0 && s.path == stream.path)
+                .or_else(|| info.outputs.iter().position(String::is_empty));
+            if let Some(i) = vacant {
                 indices.push(i);
                 info.outputs[i] = name;
                 info.streams[i] = stream;
@@ -316,6 +320,25 @@ fn remap_outputs(
     Some(next)
 }
 
+// Mutter closes an individual monitor stream when its logical rectangle
+// changes, even though the RemoteDesktop session remains open. Reusing its
+// node would freeze the picture and can misdirect absolute pointer events.
+fn retire_mutter_streams(
+    watch: &mut OutputWatch,
+    names: &[String],
+    previous: &[PwStreamInfo],
+    next: &mut [PwStreamInfo],
+) {
+    for ((name, old), new) in names.iter().zip(previous).zip(next) {
+        if !name.is_empty() && new.size.0 > 0 && old.size.0 > 0
+            && (old.size != new.size || old.position != new.position)
+        {
+            watch.known.retain(|n| n != name);
+            new.size = (0, 0);
+        }
+    }
+}
+
 pub fn refresh_portal_layout() -> Option<(Vec<PwStreamInfo>, Option<PortalAddition>)> {
     let conn = {
         let state = RDP_SESSION_INFO.try_lock().ok()?;
@@ -331,6 +354,14 @@ pub fn refresh_portal_layout() -> Option<(Vec<PwStreamInfo>, Option<PortalAdditi
     let mut next = remap_outputs(&info.streams, &info.outputs, &outputs)?;
     let names = output_names(&outputs);
     let stable = names == info.watch.candidate;
+    if *GNOME_PORTAL {
+        if !stable {
+            // Do not lose the previous rectangles during hotplug debounce.
+            info.watch.observe(names);
+            return None;
+        }
+        retire_mutter_streams(&mut info.watch, &info.outputs, &info.streams, &mut next);
+    }
     let addition = info.watch.observe(names);
     if stable {
         // A replug may have the same connector name but a new PipeWire node.
@@ -443,6 +474,35 @@ fn portal_hotplug_prompts_once_until_a_stable_replug() {
     let request = watch.observe(both).unwrap();
     drop(watch);
     assert!(request.lifetime.upgrade().is_none());
+}
+
+#[test]
+fn portal_mutter_requests_only_expired_rectangles_once() {
+    let names = vec!["DP-1".to_string(), "DP-2".to_string()];
+    let first = PwStreamInfo {
+        path: 7,
+        source_type: 1,
+        position: (0, 0),
+        size: (1280, 900),
+    };
+    let previous = [first, PwStreamInfo { path: 8, position: (1280, 0), ..first }];
+    for (position, size) in [((1280, 0), (1024, 720)), ((-1280, 0), (1280, 900))] {
+        let mut watch = OutputWatch {
+            known: names.clone(),
+            candidate: names.clone(),
+            ..Default::default()
+        };
+        let mut next = previous;
+        next[1].position = position;
+        next[1].size = size;
+        retire_mutter_streams(&mut watch, &names, &previous, &mut next);
+        assert_eq!(next[0].size, first.size);
+        assert_eq!(next[1].size, (0, 0));
+        let request = watch.observe(names.clone()).unwrap();
+        assert_eq!(request.names, ["DP-2"]);
+        drop(request);
+        assert!(watch.observe(names.clone()).is_none());
+    }
 }
 
 #[test]

@@ -460,6 +460,15 @@ impl Round {
         self.display = None;
     }
 
+    // Sunshine inherits a socket tied to the old portal session. A profile
+    // update alone cannot redirect that socket to a replacement grant.
+    pub(crate) fn reopen_portal(&mut self, index: i32, width: i32, height: i32) -> Option<Message> {
+        if index < 0 || width <= 0 || height <= 0 {
+            return None;
+        }
+        self.start_display(Display { index, width, height })
+    }
+
     pub(crate) fn switch_display(
         &mut self,
         index: i32,

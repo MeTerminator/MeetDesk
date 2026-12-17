@@ -382,7 +382,7 @@ pub mod client {
         fn mouse_move_to(&mut self, x: i32, y: i32) {
             // Snapshot the stream and its grant together. Never hold the
             // session lock across a D-Bus call.
-            let (stream, (conn, session)) = {
+            let (stream, (conn, session), monitor) = {
                 let Ok(state) = scrap::wayland::pipewire::RDP_SESSION_INFO.lock() else {
                     return;
                 };
@@ -390,10 +390,11 @@ pub mod client {
                     return;
                 };
                 let single = info.streams.len() == 1;
-                let Some(stream) = info
+                let Some((index, stream)) = info
                     .streams
                     .iter()
-                    .find(|s| s.get_size().0 > 0 && (single || s.contains(x, y)))
+                    .enumerate()
+                    .find(|(_, s)| s.get_size().0 > 0 && (single || s.contains(x, y)))
                 else {
                     return;
                 };
@@ -406,10 +407,18 @@ pub mod client {
                 } else {
                     None
                 };
-                (*stream, info.route(stream.path))
+                (*stream, info.route(stream.path), (!single).then_some(index))
             };
             let (left, top) = stream.get_position();
-            let scale = self.scale.unwrap_or(1.0);
+            // The viewer sends logical desktop coordinates for multiple
+            // outputs. Mutter transforms stream pixels to logical units itself.
+            let scale = if *scrap::wayland::pipewire::GNOME_PORTAL {
+                monitor.and_then(super::super::display_service::get_display_info)
+                    .filter(|d| d.scale > 0.0)
+                    .map_or(1.0, |d| d.scale.recip())
+            } else {
+                self.scale.unwrap_or(1.0)
+            };
             let x = (x as f64 - left as f64) / scale;
             let y = (y as f64 - top as f64) / scale;
             let portal = get_portal(&conn);

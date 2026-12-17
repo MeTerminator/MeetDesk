@@ -1007,12 +1007,24 @@ replace(
                         let current = {
                             let mut lc = self.handler.lc.write().unwrap();
                             lc.peer_info.as_mut().map(|current| {
+                                let index = current.current_display as usize;
+                                // A new portal grant can reuse the same index, dimensions
+                                // and even the same PipeWire node number.
+                                let renewed = current.displays.get(index).zip(pi.displays.get(index))
+                                    .is_some_and(|(old, new)| old.name.starts_with("portal-")
+                                        && new.name.starts_with("portal-") && new.online
+                                        && (!old.online || old.name != new.name));
                                 current.displays.clone_from(&pi.displays);
-                                current.current_display
+                                (current.current_display, renewed)
                             })
                         };
-                        if let Some((index, display)) = current.and_then(|i| pi.displays.get(i as usize).map(|d| (i,d))) {
-                            if let Some(request) = round.switch_display(index, display.width, display.height) {
+                        if let Some((index, renewed, display)) = current.and_then(|(i, r)| pi.displays.get(i as usize).map(|d| (i, r, d))) {
+                            let request = if renewed {
+                                round.reopen_portal(index, display.width, display.height)
+                            } else {
+                                round.switch_display(index, display.width, display.height)
+                            };
+                            if let Some(request) = request {
                                 if peer.send(&request).await.is_err() { return false; }
                             }
                         }
