@@ -1,4 +1,5 @@
 #include "SessionWindowBase.h"
+#include "ActualSizeViewport.h"
 #include "VideoKernel.h"
 #include "ElidedLabel.h"
 #include "KeyboardPreferences.h"
@@ -280,6 +281,13 @@ public:
   }
   enum class Sizing { Fit, Actual, Stretch };
   Sizing sizing = Sizing::Fit;
+  ActualSizeViewport* viewport = nullptr;
+  void refreshViewport()
+  {
+    viewport->setActualSize(sizing == Sizing::Actual && !frame.isNull()
+      ? (QSizeF(frame.size()) / devicePixelRatioF()).toSize().expandedTo(QSize(1, 1))
+      : QSize{});
+  }
   void setStats(const QString& value)
   {
     if (stats == value)
@@ -554,9 +562,9 @@ public:
   {
     if (sizing == Sizing::Stretch || frame.isNull())
       return rect();
-    const auto size = sizing == Sizing::Actual
-      ? (QSizeF(frame.size()) / devicePixelRatioF()).toSize().expandedTo(QSize(1, 1))
-      : frame.size().scaled(this->size(), Qt::KeepAspectRatio);
+    if (sizing == Sizing::Actual)
+      return viewport->canvas();
+    const auto size = frame.size().scaled(this->size(), Qt::KeepAspectRatio);
     return QRect(QPoint((width() - size.width()) / 2, (height() - size.height()) / 2), size);
   }
 
@@ -889,8 +897,9 @@ public:
     toastTimer = new QTimer(this);
     toastTimer->setSingleShot(true);
     connect(toastTimer, &QTimer::timeout, sessionToast, &QWidget::hide);
+    screen->viewport = new ActualSizeViewport(screen);
     screen->installEventFilter(this);
-    layout->addWidget(screen, 1);
+    layout->addWidget(screen->viewport, 1);
     setCentralWidget(content);
 #ifdef Q_OS_MACOS
     toolbar = std::make_unique<MacSessionToolbar>(*this, device, securityMenu, *controls, virtualDisplay, voice);
@@ -920,6 +929,7 @@ protected:
     if (firstFrame) receivedFrame = true;
     const bool resized = screen->frame.size() != image.size();
     screen->frame.swap(image);
+    if (resized) screen->refreshViewport();
     if (initialSizePending && !screen->frame.isNull()) {
       initialSizePending = false;
       fitInitialViewport();
@@ -1181,7 +1191,10 @@ protected:
       refreshDisplay();
       updateVirtualDisplay();
     } else if (type == "message" && virtualOnlyAction && text(event, "kind").startsWith("meetdesk-virtual-only-")) {
-      if (screen->layoutPending) screen->frame = {};
+      if (screen->layoutPending) {
+        screen->frame = {};
+        screen->refreshViewport();
+      }
       screen->layoutPending = false;
       setVirtualOnly(text(event, "kind") == "meetdesk-virtual-only-on");
       removeVirtual->setEnabled(!virtualOnly && !ownedDisplays.isEmpty());
@@ -1358,8 +1371,10 @@ protected:
 #if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
         || event->type() == QEvent::DevicePixelRatioChange
 #endif
-    )
+    ) {
+      if (screen && screen->viewport) screen->refreshViewport();
       applyRemoteCursor();
+    }
     return handled;
   }
 
@@ -1756,6 +1771,7 @@ private:
     const auto addMode = [this, menu, sizing](const QString& name, Screen::Sizing mode, const char* symbol) {
       auto* action = menu->addAction(name, this, [this, mode] {
         screen->sizing = mode;
+        screen->refreshViewport();
         applyRemoteCursor();
         screen->update();
       });
