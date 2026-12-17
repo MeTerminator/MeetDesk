@@ -30,6 +30,11 @@ static void checkReconnectLayout(QApplication& app)
                             {"title", "Connection Error"}, {"text", "Timeout"}};
   QImage frame(1920, 1080, QImage::Format_RGB32);
   frame.fill(Qt::black);
+  const QJsonObject portal{{"event", "message"}, {"kind", "nook-nocancel-hasclose"},
+                           {"title", "Wayland"},
+                           {"text", "Please Select the screen to be shared(Operate on the peer side)."}};
+  window.receive(portal);
+  assert(window.status->text().contains("正在准备 Wayland"));
   window.receive(peer);
   window.showFrame(frame);
   window.resize(640, 400);
@@ -57,6 +62,13 @@ static void checkReconnectLayout(QApplication& app)
   check(true);
   window.receive({{"event", "message"}, {"kind", "meetdesk-connection-stage"}, {"text", "Relay"}});
   check(true);
+  // Wayland reports initialization even when the previous selection is reusable.
+  window.receive(portal);
+  check(true);
+  const auto notices = viewport->findChildren<QLabel*>("sessionToast");
+  assert(std::any_of(notices.begin(), notices.end(), [](const QLabel* label) {
+    return label->isVisible() && label->text().contains("正在准备 Wayland");
+  }));
   window.receive({{"event", "grantPending"}});
   // A late frame from a different output must not replace the frozen image.
   QImage late(1280, 720, QImage::Format_RGB32);

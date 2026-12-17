@@ -1011,6 +1011,15 @@ protected:
       markDisconnected();
       connectionNotice->hide();
     }
+    // An empty Wayland capture cache also occurs when reusing a portal session.
+    // The host does not yet know whether the compositor will show a picker.
+    if (type == "message" && text(event, "kind") == "nook-nocancel-hasclose" &&
+        text(event, "title") == "Wayland" &&
+        text(event, "text") == "Please Select the screen to be shared(Operate on the peer side).") {
+      if (!receivedFrame && !grantPending && !sessionEnded)
+        showConnectionProgress("正在准备 Wayland 共享，如被控端弹出请求，请在被控端确认。");
+      return;
+    }
     if (type == "message" && text(event, "kind") == "meetdesk-connection-stage" &&
         established && !screen->frame.isNull()) {
       if (!grantPending && !receivedFrame) {
