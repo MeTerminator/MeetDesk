@@ -40,6 +40,7 @@ struct Registry {
     devices: HashMap<String, Registered>,
     members: HashMap<String, Member>,
     leases: HashMap<String, Lease>,
+    interrupted: HashMap<String, InterruptedDesktop>,
     failures: Vec<Instant>,
 }
 
@@ -75,6 +76,15 @@ struct Lease {
     expires: Instant,
     direct: DirectRequest,
     ice: Option<IceExchange>,
+}
+
+// Keep only the reason for a failed renewal, never the expired credentials,
+// direct candidates or ICE exchange. This record cannot authorize a connection.
+struct InterruptedDesktop {
+    from: String,
+    to: String,
+    mode: Mode,
+    expires: Instant,
 }
 
 struct IceExchange {
@@ -246,13 +256,23 @@ impl Registry {
                 d.device.sharing = false;
             }
         }
-        self.leases.retain(|_, l| {
-            l.expires > now
-                && self.devices.get(&l.from).is_some_and(is_online)
-                && self
-                    .devices
-                    .get(&l.to)
-                    .is_some_and(|d| is_online(d) && d.device.sharing)
+        self.interrupted.retain(|_, item| item.expires > now);
+        self.leases.retain(|id, l| {
+            let Some(host) = self.devices.get(&l.to) else { return false };
+            if !is_online(host) {
+                if l.grant.mode.supports_desktop_video() {
+                    self.interrupted.insert(id.clone(), InterruptedDesktop {
+                        from: l.from.clone(),
+                        to: l.to.clone(),
+                        mode: l.grant.mode,
+                        // Both devices can lose their network at once. The
+                        // controller may not poll again until well after expiry.
+                        expires: now + TOKEN_FOR,
+                    });
+                }
+                return false;
+            }
+            l.expires > now && host.device.sharing && self.devices.get(&l.from).is_some_and(is_online)
         });
     }
 
@@ -263,6 +283,7 @@ impl Registry {
 
     fn revoke_device(&mut self, device: &str) {
         self.members.retain(|_, item| item.device != device);
+        self.interrupted.retain(|_, item| item.from != device && item.to != device);
         self.leases
             .retain(|_, l| l.to != device && l.from != device);
         if let Some(item) = self.devices.get_mut(device) {

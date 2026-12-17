@@ -13,7 +13,7 @@ use super::{
 };
 use crate::protocol::{
     global_ipv6_candidate, peer_id, public_candidate, DirectHost, DirectRequest, Grant, IceAnswer,
-    IceSignal, Start, CONTROLLER_OFFLINE_HEADER,
+    IceSignal, Start, CONTROLLER_OFFLINE_HEADER, HOST_INTERRUPTED_HEADER,
 };
 
 pub(super) async fn start(
@@ -49,6 +49,9 @@ pub(super) async fn start(
         secret: key()?,
         mode: input.mode,
     };
+    state.interrupted.retain(|_, item| {
+        item.from != user.device || item.to != input.target || item.mode != input.mode
+    });
     state.leases.insert(
         grant.id.clone(),
         Lease {
@@ -197,9 +200,15 @@ pub(super) async fn renew(
     State(b): State<Arc<Broker>>,
     headers: HeaderMap,
     Route(id): Route<String>,
-) -> Result<StatusCode, ApiError> {
+) -> axum::response::Result<StatusCode> {
     let mut state = b.registry()?;
     let user = state.member(&headers)?;
+    if let Some(item) = state.interrupted.get(&id).filter(|item| item.from == user.device) {
+        // A host can register before its desktop client restores sharing.
+        let ready = state.devices.get(&item.to).is_some_and(|d| is_online(d) && d.device.sharing);
+        let reason = if ready { "ready" } else { "waiting" };
+        return Err((NOT_FOUND.0, [(HOST_INTERRUPTED_HEADER, reason)], NOT_FOUND.1).into());
+    }
     let lease = state
         .leases
         .get_mut(&id)
@@ -216,6 +225,11 @@ pub(super) async fn stop(
 ) -> Result<Response, ApiError> {
     let mut state = b.registry()?;
     let user = state.member(&headers)?;
+    if state.interrupted.get(&id).is_some_and(|item| {
+        item.from == user.device || item.to == user.device
+    }) {
+        state.interrupted.remove(&id);
+    }
     if state
         .leases
         .get(&id)

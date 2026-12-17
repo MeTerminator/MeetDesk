@@ -537,9 +537,35 @@ cat >/dev/null
         }
     }).await??;
 
-    // A missing grant without a preceding outage must end the viewer.
+    // Only the host loses signaling. The controller can still renew over HTTP,
+    // so it must distinguish a host interruption from an explicit revocation.
     let updated: Value = serde_json::from_slice(&std::fs::read(folder.path().join("updated-grant"))?)?;
-    let current = updated["id"].as_str().context("missing renewed grant ID")?;
+    client.post(format!("{base}/v1/pulse")).bearer_auth(remote_token)
+        .json(&json!({"signaling_online":false})).send().await?.error_for_status()?;
+    heartbeat(token).send().await?.error_for_status()?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            assert!(!folder.path().join("control-ended").is_file(), "host outage closed viewer");
+            if std::fs::read_to_string(folder.path().join("grant-events")).unwrap_or_default()
+                == "grantPending\nupdated\ngrantPending\n" { break; }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }).await?;
+    let before: Value = heartbeat(remote_token).send().await?.error_for_status()?.json().await?;
+    assert!(before["grants"].as_array().unwrap().is_empty());
+    let current = timeout(Duration::from_secs(6), async {
+        loop {
+            let data = std::fs::read(folder.path().join("updated-grant")).unwrap_or_default();
+            if let Ok(next) = serde_json::from_slice::<Value>(&data) {
+                if next["id"] != updated["id"] { break next; }
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    }).await?;
+    assert_eq!(current["mode"], "control");
+    assert_eq!(std::fs::read_to_string(&pids)?, original);
+    // A missing grant without a preceding outage must end the viewer.
+    let current = current["id"].as_str().context("missing renewed grant ID")?;
     client.delete(format!("{base}/v1/sessions/{current}"))
         .bearer_auth(token).send().await?.error_for_status()?;
     timeout(Duration::from_secs(5), async {
@@ -548,7 +574,7 @@ cat >/dev/null
         }
     }).await?;
     assert_eq!(std::fs::read_to_string(folder.path().join("grant-events"))?,
-               "grantPending\nupdated\n");
+               "grantPending\nupdated\ngrantPending\nupdated\n");
 
     let signed_out = exchange(&mut input, &mut output, json!({"action":"logout"})).await?;
     assert!(signed_out["account"].is_null());

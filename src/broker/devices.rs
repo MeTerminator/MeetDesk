@@ -164,6 +164,7 @@ pub(super) async fn sharing(
     device.device.sharing = is_online(device) && input.enabled;
     if !input.enabled {
         state.leases.retain(|_, l| l.to != user.device);
+        state.interrupted.retain(|_, item| item.to != user.device);
     }
     Ok(StatusCode::NO_CONTENT)
 }

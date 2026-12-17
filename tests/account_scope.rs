@@ -396,6 +396,7 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
         .send()
         .await?;
     assert_eq!(renewal.status(), StatusCode::NOT_FOUND);
+    assert!(!renewal.headers().contains_key(HOST_INTERRUPTED_HEADER));
     assert_eq!(
         client
             .get(&direct_url)
@@ -405,6 +406,41 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
             .status(),
         StatusCode::NOT_FOUND
     );
+    // Losing signaling must not keep an old grant usable. Only its controller
+    // may see the reason, and explicit actions must cancel pending recovery.
+    for cancel in ["stop", "disable", "logout"] {
+        let pulse = |online| client.post(format!("{base}/pulse"))
+            .bearer_auth(&b.token).json(&json!({"signaling_online":online}));
+        let sharing = |enabled| client.put(format!("{base}/sharing"))
+            .bearer_auth(&b.token).json(&json!({"enabled":enabled}));
+        pulse(true).send().await?.error_for_status()?;
+        sharing(true).send().await?.error_for_status()?;
+        let interrupted: Grant = client.post(format!("{base}/sessions"))
+            .bearer_auth(&a.token).json(&start).send().await?.error_for_status()?.json().await?;
+        let url = format!("{base}/sessions/{}", interrupted.id);
+        pulse(false).send().await?.error_for_status()?;
+        for user in [&a, &b, &foreign] {
+            let response = client.get(&url).bearer_auth(&user.token).send().await?;
+            assert_eq!(response.status(), StatusCode::NOT_FOUND);
+            let hint = response.headers().get(HOST_INTERRUPTED_HEADER);
+            if user.device_id == a.device_id {
+                assert_eq!(hint.unwrap(), "waiting");
+            } else {
+                assert!(hint.is_none());
+            }
+        }
+        assert_eq!(client.get(format!("{url}/direct")).bearer_auth(&a.token)
+            .send().await?.status(), StatusCode::NOT_FOUND);
+        match cancel {
+            "stop" => client.delete(&url).bearer_auth(&b.token),
+            "disable" => sharing(false),
+            _ => client.post(format!("{base}/logout")).bearer_auth(&b.token),
+        }.send().await?.error_for_status()?;
+        let response = client.get(&url).bearer_auth(&a.token).send().await?;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        assert!(!response.headers().contains_key(HOST_INTERRUPTED_HEADER));
+    }
+    let b = register("me", 2).await?;
     client
         .delete(format!("{base}/devices/{}", b.device_id))
         .bearer_auth(&a.token)

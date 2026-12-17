@@ -597,6 +597,7 @@ impl Panel {
             let mut timer = tokio::time::interval(Duration::from_secs(2));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut interrupted = false;
+            let mut host_interrupted = false;
             loop {
                 tokio::select! {
                     _ = child.wait() => break,
@@ -627,7 +628,22 @@ impl Panel {
                                 interrupted = true;
                                 continue;
                             }
-                            Ok(r) if interrupted && r.status() == reqwest::StatusCode::NOT_FOUND => {}
+                            Ok(r) if desktop && r.status() == reqwest::StatusCode::NOT_FOUND => {
+                                match r.headers().get(HOST_INTERRUPTED_HEADER).map(|v| v.as_bytes()) {
+                                    Some(reason @ (b"waiting" | b"ready")) => {
+                                        if !interrupted && input.write_all(b"grantPending\n").await.is_err() {
+                                            break;
+                                        }
+                                        interrupted = true;
+                                        host_interrupted = true;
+                                        if reason == b"waiting" { continue; }
+                                    }
+                                    // Once the broker identified an interrupted host, a
+                                    // subsequent plain 404 means that recovery was revoked.
+                                    None if interrupted && !host_interrupted => {}
+                                    _ => break,
+                                }
+                            }
                             _ => break,
                         }
                         // A long outage can expire both presence and the session.
@@ -648,6 +664,7 @@ impl Panel {
                             break;
                         }
                         interrupted = false;
+                        host_interrupted = false;
                     }
                 }
             }

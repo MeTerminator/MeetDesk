@@ -81,6 +81,8 @@ impl Mode {
 
 /// Set only when the controller's missing signaling pulse prevented a grant.
 pub const CONTROLLER_OFFLINE_HEADER: &str = "x-meetdesk-controller-offline";
+/// On a missing desktop lease, distinguish lost host presence from revocation.
+pub const HOST_INTERRUPTED_HEADER: &str = "x-meetdesk-host-interrupted";
 
 #[derive(Deserialize, Serialize)]
 pub struct Start {
