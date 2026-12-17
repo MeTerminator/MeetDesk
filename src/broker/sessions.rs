@@ -13,14 +13,14 @@ use super::{
 };
 use crate::protocol::{
     global_ipv6_candidate, peer_id, public_candidate, DirectHost, DirectRequest, Grant, IceAnswer,
-    IceSignal, Start,
+    IceSignal, Start, CONTROLLER_OFFLINE_HEADER,
 };
 
 pub(super) async fn start(
     State(b): State<Arc<Broker>>,
     headers: HeaderMap,
     Json(input): Json<Start>,
-) -> Result<Json<Grant>, ApiError> {
+) -> axum::response::Result<Json<Grant>> {
     let mut state = b.registry()?;
     let user = state.member(&headers)?;
     let target = state
@@ -30,13 +30,17 @@ pub(super) async fn start(
         .ok_or(NOT_FOUND)?;
     if !target.device.sharing
         || !is_online(target)
-        || !state.devices.get(&user.device).is_some_and(is_online)
         || state
             .leases
             .values()
             .any(|l| l.from == user.device && l.to == input.target && l.grant.mode == input.mode)
     {
-        return Err(CONFLICT);
+        return Err(CONFLICT.into());
+    }
+    // Preserve the 409 and its body for older clients. A subsequent devices
+    // query may already reflect the first pulse, so report the cause here.
+    if !state.devices.get(&user.device).is_some_and(is_online) {
+        return Err((CONFLICT.0, [(CONTROLLER_OFFLINE_HEADER, "1")], CONFLICT.1).into());
     }
     let grant = Grant {
         id: key()?,

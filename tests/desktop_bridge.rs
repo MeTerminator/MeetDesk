@@ -3,7 +3,7 @@
 use std::{collections::HashMap, os::unix::fs::PermissionsExt, process::Stdio, sync::Arc};
 
 use anyhow::{Context, Result};
-use meetdesk::{broker::Broker, protocol::Network};
+use meetdesk::{broker::Broker, protocol::{Network, CONTROLLER_OFFLINE_HEADER}};
 use reqwest::{Client, StatusCode};
 use serde_json::{json, Value};
 use tokio::{
@@ -105,6 +105,13 @@ cat >/dev/null
     let signal = dropped.clone();
     let offline = Arc::new(tokio::sync::Notify::new());
     let rejected = offline.clone();
+    let legacy_conflict = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let hold_conflict = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let hold = hold_conflict.clone();
+    let session_rejected = Arc::new(tokio::sync::Notify::new());
+    let session_signal = session_rejected.clone();
+    let pulse_sent = Arc::new(tokio::sync::Notify::new());
+    let resume = pulse_sent.clone();
     let first_stall = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let throttle = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let throttle_request = throttle.clone();
@@ -122,6 +129,11 @@ cat >/dev/null
             && throttle_request.swap(false, std::sync::atomic::Ordering::Relaxed);
         let signal = signal.clone();
         let rejected = rejected.clone();
+        let hold_response = req.method() == "POST" && req.uri().path() == "/v1/sessions"
+            && hold.swap(false, std::sync::atomic::Ordering::Relaxed);
+        let session_signal = session_signal.clone();
+        let resume = resume.clone();
+        let legacy_conflict = legacy_conflict.clone();
         async move {
             use axum::response::IntoResponse;
             if limited {
@@ -139,7 +151,16 @@ cat >/dev/null
                 StatusCode::from_u16(code).unwrap().into_response()
             } else {
                 let sharing = req.uri().path() == "/v1/sharing";
-                let response = next.run(req).await;
+                let mut response = next.run(req).await;
+                if hold_response && response.status() == StatusCode::CONFLICT {
+                    session_signal.notify_one();
+                    resume.notified().await;
+                } else if response.headers().contains_key(CONTROLLER_OFFLINE_HEADER)
+                    && legacy_conflict.swap(false, std::sync::atomic::Ordering::Relaxed)
+                {
+                    // Simulate a legacy broker for the delayed-pulse case.
+                    response.headers_mut().remove(CONTROLLER_OFFLINE_HEADER);
+                }
                 if sharing && response.status() == StatusCode::CONFLICT {
                     rejected.notify_one();
                 }
@@ -374,7 +395,7 @@ cat >/dev/null
     client.post(format!("{base}/v1/pulse")).bearer_auth(token)
         .json(&json!({"signaling_online":false})).send().await?.error_for_status()?;
     let (launched, online) = tokio::join!(
-        exchange(&mut input, &mut output, json!({"action":"launch", "device":id, "mode":"control"})),
+        exchange(&mut input, &mut output, json!({"action":"launch", "device":id, "mode":"view"})),
         async {
             sleep(Duration::from_millis(450)).await;
             client.post(format!("{base}/v1/pulse")).bearer_auth(token)
@@ -383,6 +404,35 @@ cat >/dev/null
     );
     online?;
     assert!(launched?["notice"].is_null());
+    let pulse: Value = client.post(format!("{base}/v1/pulse")).bearer_auth(remote_token)
+        .json(&json!({"signaling_online":true})).send().await?.error_for_status()?.json().await?;
+    assert_eq!(pulse["grants"][0]["mode"], "view");
+    // Deliver the next rejection only after the online pulse. The viewer's
+    // first devices query can no longer see the original offline state.
+    client.post(format!("{base}/v1/pulse")).bearer_auth(token)
+        .json(&json!({"signaling_online":false})).send().await?.error_for_status()?;
+    hold_conflict.store(true, std::sync::atomic::Ordering::Relaxed);
+    let (control, online) = tokio::join!(
+        exchange(&mut input, &mut output, json!({"action":"launch", "device":id, "mode":"control"})),
+        async {
+            timeout(Duration::from_secs(3), session_rejected.notified()).await?;
+            let result = client.post(format!("{base}/v1/pulse")).bearer_auth(token)
+                .json(&json!({"signaling_online":true})).send().await;
+            pulse_sent.notify_one();
+            result?.error_for_status()?;
+            Ok::<_, anyhow::Error>(())
+        }
+    );
+    online?;
+    assert!(control?["notice"].is_null());
+    let pulse: Value = client.post(format!("{base}/v1/pulse")).bearer_auth(remote_token)
+        .json(&json!({"signaling_online":true})).send().await?.error_for_status()?.json().await?;
+    assert_eq!(pulse["grants"][0]["mode"], "control");
+    let duplicate = client.post(format!("{base}/v1/sessions")).bearer_auth(token)
+        .json(&json!({"target":id,"mode":"control"})).send().await?;
+    assert_eq!(duplicate.status(), StatusCode::CONFLICT);
+    assert!(!duplicate.headers().contains_key(CONTROLLER_OFFLINE_HEADER));
+    // Going offline revoked the first view lease.
     for mode in ["view", "files", "tunnel", "terminal"] {
         let result = exchange(
             &mut input,

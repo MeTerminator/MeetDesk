@@ -79,6 +79,9 @@ impl Mode {
     }
 }
 
+/// Set only when the controller's missing signaling pulse prevented a grant.
+pub const CONTROLLER_OFFLINE_HEADER: &str = "x-meetdesk-controller-offline";
+
 #[derive(Deserialize, Serialize)]
 pub struct Start {
     pub target: String,

@@ -471,6 +471,9 @@ impl Panel {
         if response.status() != reqwest::StatusCode::CONFLICT {
             return Ok(Some(response.error_for_status()?.json().await?));
         }
+        if controller_offline(&response) {
+            return Ok(None);
+        }
 
         // A conflict can also mean disabled sharing or an existing session.
         // Wait for missing presence only, never take over another session.
@@ -491,7 +494,9 @@ impl Panel {
 
     // Login can expose remote devices before the controller's first signaling
     // pulse. Wait only for that transition, never for a busy or unshared peer.
-    async fn controller_came_online(&self, user: &SignedIn, target: &str) -> Result<bool> {
+    async fn controller_came_online(
+        &self, user: &SignedIn, target: &str, rejected_offline: bool,
+    ) -> Result<bool> {
         for delay in [0, 200, 400, 800, 1000, 1000] {
             if delay != 0 {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
@@ -504,7 +509,9 @@ impl Panel {
             let local = devices.iter().find(|d| d.id == user.welcome.device_id)
                 .context("本机已移除")?;
             if local.online {
-                return Ok(delay != 0);
+                // Older brokers do not identify the cause of a conflict. For
+                // those, require an offline observation in a previous poll.
+                return Ok(rejected_offline || delay != 0);
             }
         }
         Ok(false)
@@ -544,7 +551,8 @@ impl Panel {
             let mut response = start().await?;
             if desktop && response.status() == reqwest::StatusCode::CONFLICT
                 && matches!(tokio::time::timeout(Duration::from_secs(5),
-                    self.controller_came_online(&user, &request.target)).await, Ok(Ok(true)))
+                    self.controller_came_online(&user, &request.target, controller_offline(&response))
+                ).await, Ok(Ok(true)))
                 && matches!(child.try_wait(), Ok(None))
             {
                 response = start().await?;
@@ -715,6 +723,10 @@ async fn read_welcome(response: reqwest::Response) -> Result<Welcome> {
         bail!("服务器返回无效设备身份");
     }
     Ok(welcome)
+}
+
+fn controller_offline(response: &reqwest::Response) -> bool {
+    response.headers().get(CONTROLLER_OFFLINE_HEADER).is_some_and(|value| value == "1")
 }
 
 async fn checked(response: reqwest::Response) -> Result<reqwest::Response> {
