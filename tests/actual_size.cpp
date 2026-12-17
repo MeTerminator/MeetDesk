@@ -175,6 +175,46 @@ static void checkHeldInput(Screen* screen, QJsonObject& last)
   assert(last["mask"].toInt() == 10);
 }
 
+static void checkWheel(Screen* screen, QJsonObject& last)
+{
+  const auto wheel = [&](QPoint angle, QPoint pixel = {}, Qt::KeyboardModifiers mods = {},
+                         Qt::ScrollPhase phase = Qt::NoScrollPhase) {
+    last = {};
+    const QPointF point = screen->rect().center();
+    QWheelEvent event(point, screen->mapToGlobal(point), pixel, angle, Qt::NoButton, mods, phase, false);
+    QApplication::sendEvent(screen, &event);
+  };
+  for (int i = 0; i < 3; ++i) {
+    wheel({0, 30});
+    assert(last.isEmpty());
+  }
+  wheel({0, 30});
+  assert(last["mask"] == 3 && last["y"] == 1);
+  wheel({-60, 180});
+  assert(last["x"] == 0 && last["y"] == 1);
+  wheel({-60, 60});
+  assert(last["x"] == -1 && last["y"] == 1);
+  wheel({0, -90});
+  assert(last.isEmpty());
+  screen->resetInput();
+  wheel({0, -30});
+  assert(last.isEmpty());
+  wheel({0, -90}, {}, Qt::ControlModifier);
+  assert(last.isEmpty());
+  wheel({0, -30}, {}, Qt::ControlModifier);
+  assert(last["mask"] == 3 && last["y"] == -1);
+  wheel({0, 90});
+  wheel({}, {}, {}, Qt::ScrollEnd);
+  assert(last.isEmpty());
+  wheel({0, 30});
+  assert(last.isEmpty());
+  wheel({0, 120}, {4, -17});
+  assert(last["mask"] == 4 && last["x"] == 4 && last["y"] == -17);
+  wheel({0, 90});
+  assert(last.isEmpty());
+  screen->resetInput();
+}
+
 int main(int argc, char** argv)
 {
   QApplication app(argc, argv);
@@ -200,6 +240,7 @@ int main(int argc, char** argv)
   };
   mode(Screen::Sizing::Actual);
   checkHeldInput(screen, last);
+  checkWheel(screen, last);
   const auto bars = viewport.findChildren<QScrollBar*>();
   assert(bars.size() == 2);
   for (auto* bar : bars) {

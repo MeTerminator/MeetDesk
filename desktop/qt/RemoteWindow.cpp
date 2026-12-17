@@ -253,6 +253,7 @@ public:
 #endif
     pressed.clear();
     heldKeys.clear();
+    wheelRemainder = {};
     pending.clear();
     localKeys.clear();
     stopOnNextContact = false;
@@ -276,8 +277,10 @@ public:
 
   void setRemoteGeometry(const QJsonObject& geometry)
   {
-    remote = QRect(number(geometry, "x"), number(geometry, "y"),
-                   number(geometry, "width"), number(geometry, "height"));
+    const QRect next(number(geometry, "x"), number(geometry, "y"),
+                     number(geometry, "width"), number(geometry, "height"));
+    if (remote != next) wheelRemainder = {};
+    remote = next;
     const auto scale = geometry["scale"].toDouble(1.0);
     remoteScale = scale > 0.0 ? scale : 1.0;
   }
@@ -411,15 +414,33 @@ protected:
 
   void wheelEvent(QWheelEvent* event) override
   {
-    if (viewOnly || !QRectF(area()).contains(event->position()))
+    if (viewOnly || layoutPending || !QRectF(area()).contains(event->position())) {
+      wheelRemainder = {};
       return;
+    }
     const auto pixel = event->pixelDelta();
-    const auto angle = event->angleDelta() / 120;
-    sendMouse(pixel.isNull() ? 3 : 4, pixel.isNull() ? angle : pixel, event->modifiers());
+    const auto mods = event->modifiers();
+    if (!pixel.isNull()) {
+      wheelRemainder = {};
+      sendMouse(4, pixel, mods);
+      return;
+    }
+    // Qt reports eighths of a degree. The remote wheel expects whole
+    // 15-degree steps. QPoint division would round each event separately.
+    if (event->phase() == Qt::ScrollBegin || mods != wheelModifiers)
+      wheelRemainder = {};
+    wheelModifiers = mods;
+    const QPoint delta = wheelRemainder + event->angleDelta();
+    const QPoint steps(delta.x() / 120, delta.y() / 120);
+    wheelRemainder = event->phase() == Qt::ScrollEnd ? QPoint()
+        : QPoint(delta.x() % 120, delta.y() % 120);
+    if (!steps.isNull()) sendMouse(3, steps, mods);
   }
 
 private:
   bool viewOnly;
+  QPoint wheelRemainder;
+  Qt::KeyboardModifiers wheelModifiers;
   bool localImeDisabled = false;
   QString stats;
   QRect statsBounds() const
