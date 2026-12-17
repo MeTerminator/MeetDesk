@@ -25,8 +25,9 @@ def check(executable, mode):
 
         def read():
             for line in viewer.stdout:
-                if json.loads(line).get("action") == "retry":
-                    actions.put("retry")
+                action = json.loads(line).get("action")
+                if action in ("retry", "debugPaint"):
+                    actions.put(action)
             actions.put("exit")
 
         def send(*events):
@@ -51,11 +52,13 @@ def check(executable, mode):
         error = dict(event="message", kind="error", title="Connection Error", text="Timeout")
         try:
             # A broker outage alone must not restart a working data channel.
-            send(peer, frame, "grantPending", frame, "grantResumed")
-            expect(None, 1.3)
+            sample = dict(event="quality", kernel="moonlight", stream="60.0 8.8 20 0 2 1 0 265")
+            send(peer, frame, sample, "grantPending", frame, "grantResumed")
+            expect("debugPaint", 3)
             # Even an already scheduled retry must wait for a fresh credential.
-            send(error, "grantPending", frame, dict(error, text="MeetDesk session authorization expired"))
-            expect(None, 1.3)
+            # A queued sample and frame cannot restart reporting on a dead stream.
+            send(error, "grantPending", frame, sample, dict(error, text="MeetDesk session authorization expired"))
+            expect(None, 2.2)
             send("grantUpdated")
             expect("retry", 3)
             send(peer, frame, "grantPending", error, "grantResumed")

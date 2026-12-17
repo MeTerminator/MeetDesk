@@ -5,6 +5,7 @@
 #include "ControlMenuIcons.h"
 #include "SessionWindow.h"
 #include "SessionDiagnostics.h"
+#include "SessionQuality.h"
 
 #include <QAction>
 #include <QActionGroup>
@@ -731,6 +732,7 @@ public:
     , viewOnly(viewOnly)
   {
     setWindowTitle((viewOnly ? "观看模式 · " : "远程桌面 · ") + device);
+    sampleClock.start();
     reconnectTimer.setTimerType(Qt::PreciseTimer);
     connect(&reconnectTimer, &QTimer::timeout, this, [this] {
       if (--secondsToRetry > 0) {
@@ -914,6 +916,8 @@ protected:
       clock.start();
     // A buffered frame can arrive in the same inbox batch as a disconnect.
     if (ready) status->hide();
+    const bool firstFrame = ready && !receivedFrame;
+    if (firstFrame) receivedFrame = true;
     const bool resized = screen->frame.size() != image.size();
     screen->frame.swap(image);
     if (initialSizePending && !screen->frame.isNull()) {
@@ -921,6 +925,7 @@ protected:
       fitInitialViewport();
     }
     recycleFrame(std::move(image));
+    if (firstFrame || resized) refreshStats();
     if (resized) applyRemoteCursor();
     screen->update();
   }
@@ -940,8 +945,8 @@ protected:
       renewalNotice->hide();
       if (sessionEnded) return;
       if (type == "grantResumed" && (!established || ready)) return;
-      ready = false;
       established = true;
+      markDisconnected();
       reconnectTimer.stop();
       retryDelay = 1;
       status->setText(type == "grantUpdated" ? "授权已更新，正在重新连接…" : "网络已恢复，正在重新连接…");
@@ -961,7 +966,7 @@ protected:
       if (grantPending && established &&
           (isTransportFailure(detail) || detail == "MeetDesk session authorization expired" ||
            detail == "MeetDesk account authorization is required")) {
-        ready = false;
+        markDisconnected();
         showGrantWait();
         return;
       }
@@ -969,7 +974,7 @@ protected:
       // Only recover known transport failures, never arbitrary peer close reasons.
       if (established && text(event, "title") == "Connection Error" &&
           isTransportFailure(detail)) {
-        ready = false;
+        markDisconnected();
         if (!reconnectTimer.isActive()) {
           secondsToRetry = retryDelay;
           showRetryCountdown();
@@ -981,7 +986,7 @@ protected:
       reconnectTimer.stop();
       established = false;
       sessionEnded = true;
-      ready = false;
+      markDisconnected();
       renewalNotice->hide();
     }
     SessionWindow::receive(event);
@@ -1076,7 +1081,7 @@ protected:
         superScreen->setChecked(false);
         superScreen->setEnabled(false);
       }
-      quality = {};
+      resetMeasurements();
       refreshVideoMode();
       transport = text(event, "transport");
       relay->setEnabled(flag(event, "direct"));
@@ -1093,6 +1098,7 @@ protected:
 #endif
       refreshStats();
     } else if (type == "quality") {
+      if (!ready) return;
       const VideoKernel kernel{text(event, "kernel")};
       if (modeRequest.isValid() || modeTimedOut) {
         const bool onTarget = targetMoonlight ? kernel.streaming() : !kernel.streaming() && !kernel.starting();
@@ -1126,19 +1132,17 @@ protected:
       if (!notices.isEmpty()) {
         sessionToast->setText(notices.join(QStringLiteral(" · ")));
         sessionToast->adjustSize();
-        sessionToast->move((screen->width() - sessionToast->width()) / 2, 24);
+        positionToast();
         sessionToast->raise();
         sessionToast->show();
         toastTimer->start(2000);
       }
-      for (auto field = event.constBegin(); field != event.constEnd(); ++field) {
-        if (!field.value().isNull())
-          quality.insert(field.key(), field.value());
-      }
+      measurements.record(event, sampleClock.elapsed());
       refreshVideoMode();
       refreshStats();
     } else if (type == "peer") {
       remotePlatform = text(event, "platform");
+      refreshStats();
       restoreDisplay();
       screen->setPeerPlatform(remotePlatform);
       applyRemoteCursor();
@@ -1252,9 +1256,17 @@ protected:
     }
   }
 
+  void positionToast()
+  {
+    sessionToast->move(qMax(0, (screen->width() - sessionToast->width()) / 2), 24);
+  }
+
   bool eventFilter(QObject* object, QEvent* event) override
   {
-    if (object == screen && event->type() == QEvent::Resize) applyRemoteCursor();
+    if (object == screen && event->type() == QEvent::Resize) {
+      applyRemoteCursor();
+      if (!sessionToast->isHidden()) positionToast();
+    }
     return SessionWindow::eventFilter(object, event);
   }
 
@@ -1451,6 +1463,24 @@ private:
   }
 
   QTimer reconnectTimer;
+  void resetMeasurements()
+  {
+    measurements = {};
+    receivedFrame = false;
+    activeMoonlight = false;
+    paintInterval.invalidate();
+    paintFps.clear();
+    lastPaintCount = screen->paintedFrames;
+  }
+
+  void markDisconnected()
+  {
+    ready = false;
+    resetMeasurements();
+    toastTimer->stop();
+    sessionToast->hide();
+    refreshStats();
+  }
   int secondsToRetry = 0;
   void showRetryCountdown()
   {
@@ -1534,7 +1564,9 @@ private:
   };
   QHash<QString, RemoteCursor> cursors;
   QString currentCursorId;
-  QJsonObject quality;
+  QElapsedTimer sampleClock;
+  SessionQuality measurements;
+  bool receivedFrame = false;
   QString path;
   QString transport;
   QString remotePlatform;
@@ -1648,10 +1680,11 @@ private:
 
     quality->addSeparator();
     const auto selectColor = [this](bool enabled) {
-      const VideoKernel kernel{text(this->quality, "kernel")};
+      const VideoKernel kernel{text(measurements.values(), "kernel")};
       pendingMoonlight = kernel.streaming();
       trackMode(pendingMoonlight || kernel.starting(), "trueColor", enabled);
-      pendingColor = this->quality["trueColor"].isBool() && this->quality["trueColor"].toBool() == enabled ? -1 : int(enabled);
+      const auto current = measurements.values().value("trueColor");
+      pendingColor = current.isBool() && current.toBool() == enabled ? -1 : int(enabled);
       trueColorRequested = enabled;
       send({ { "action", "color" }, { "trueColor", enabled } });
       refreshVideoMode();
@@ -2156,6 +2189,7 @@ private:
 
   void refreshVideoMode()
   {
+    const auto& quality = measurements.values();
     const VideoKernel kernel{text(quality, "kernel")};
     const bool usingMoonlight = kernel.streaming();
     const QString requirement = kernel.streamRequirement();
@@ -2269,9 +2303,13 @@ private:
     const auto timed = [](const QJsonValue& value) {
       return value.isDouble() ? QString("%1 ms").arg(value.toDouble()) : QStringLiteral("—");
     };
+    measurements.expire(sampleClock.elapsed());
+    const auto& quality = measurements.values();
     const bool moonlight = VideoKernel{text(quality, "kernel")}.streaming();
-    const auto kernel = moonlight ? QStringLiteral("Moonlight")
-      : clock.isValid() ? QStringLiteral("RustDesk") : QStringLiteral("等待画面");
+    const auto kernel = !ready ? (sessionEnded ? QStringLiteral("连接已结束")
+      : established ? QStringLiteral("正在重连") : QStringLiteral("正在连接"))
+      : !receivedFrame ? QStringLiteral("等待画面")
+      : moonlight ? QStringLiteral("Moonlight") : QStringLiteral("RustDesk");
     const auto stream = moonlight ? text(quality, "stream").split(' ', Qt::SkipEmptyParts) : QStringList{};
     const auto sample = [&stream](qsizetype field, const char* unit) {
       bool valid = false;
@@ -2296,8 +2334,8 @@ private:
       ? stream.value(7) == "265" ? QStringLiteral("H.265")
         : stream.value(7) == "264" ? QStringLiteral("H.264") : QString()
       : text(quality, "codec");
-    const auto channel = transport.isEmpty() ? path : QString("%1 · %2").arg(transport, path);
-    const auto size = screen->frame.size();
+    const auto channel = !ready ? QString() : transport.isEmpty() ? path : QString("%1 · %2").arg(transport, path);
+    const auto size = receivedFrame ? screen->frame.size() : QSize{};
     const auto resolutionText = size.isEmpty() ? QStringLiteral("—")
       : QString("%1 × %2").arg(size.width()).arg(size.height());
     const auto bitrate = targetKbps == 500 ? QStringLiteral("500 kbps")
@@ -2307,9 +2345,10 @@ private:
       : QStringLiteral("—");
     if (flag(quality, "hdr"))
       color += " · HDR";
-    if (!paintInterval.isValid()) {
+    if (receivedFrame && !paintInterval.isValid()) {
+      lastPaintCount = screen->paintedFrames;
       paintInterval.start();
-    } else if (paintInterval.elapsed() >= 900) {
+    } else if (receivedFrame && paintInterval.elapsed() >= 900) {
       const auto elapsedMs = paintInterval.restart();
       if (moonlight) recordInputSample(elapsedMs);
       paintFps = QString("%1 fps").arg((screen->paintedFrames - lastPaintCount) * 1000.0 / elapsedMs, 0, 'f', 1);
@@ -2353,9 +2392,15 @@ private:
     }
     networkDetails->setText(html + "</table>");
 #endif
-    const auto overlay = showStats ? QString("%1\n%2\n%3\n%4\n%5\n%6\n%7\n目标码率 %8")
-        .arg(time, kernel, valueOrDash(channel).replace(" · ", " "), fps, speedLabel + " " + valueOrDash(speed), observedDelay, resolutionText, bitrate)
-      : QString();
+    QString overlay;
+    if (showStats) {
+      overlay = time + "  " + kernel;
+      if (receivedFrame) {
+        overlay += QString("\n%1\n输出 %2\n绘制 %3\n%4\n延迟 %5\n%6\n目标码率 %7")
+          .arg(valueOrDash(channel).replace(" · ", " "), fps, valueOrDash(paintFps),
+               speedLabel + " " + valueOrDash(speed), observedDelay, resolutionText, bitrate);
+      }
+    }
     screen->setStats(overlay);
   }
 };
