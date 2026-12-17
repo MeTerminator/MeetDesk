@@ -20,7 +20,8 @@ async fn exchange(
     let mut data = serde_json::to_vec(&request)?;
     data.push(b'\n');
     input.write_all(&data).await?;
-    let response = timeout(Duration::from_secs(8), output.next_line())
+    let seconds = if request["action"] == "launch" { 12 } else { 8 };
+    let response = timeout(Duration::from_secs(seconds), output.next_line())
         .await??
         .context("desktop core closed its response pipe")?;
     Ok(serde_json::from_str(&response)?)
@@ -391,22 +392,25 @@ cat >/dev/null
     assert_eq!(recovered["devices"][0]["sharing"], true);
 
     // The remote may already be visible while our own signaling host is starting.
-    // One launch should succeed even if the first local online pulse arrives late.
-    client.post(format!("{base}/v1/pulse")).bearer_auth(token)
-        .json(&json!({"signaling_online":false})).send().await?.error_for_status()?;
-    let (launched, online) = tokio::join!(
-        exchange(&mut input, &mut output, json!({"action":"launch", "device":id, "mode":"view"})),
-        async {
-            sleep(Duration::from_millis(450)).await;
-            client.post(format!("{base}/v1/pulse")).bearer_auth(token)
-                .json(&json!({"signaling_online":true})).send().await?.error_for_status()
-        }
-    );
-    online?;
-    assert!(launched?["notice"].is_null());
-    let pulse: Value = client.post(format!("{base}/v1/pulse")).bearer_auth(remote_token)
-        .json(&json!({"signaling_online":true})).send().await?.error_for_status()?.json().await?;
-    assert_eq!(pulse["grants"][0]["mode"], "view");
+    // First simulate a legacy broker without an offline hint. Then use the
+    // explicit hint with a seven-second registration cooldown before the pulse.
+    for delay_ms in [450, 7450] {
+        client.post(format!("{base}/v1/pulse")).bearer_auth(token)
+            .json(&json!({"signaling_online":false})).send().await?.error_for_status()?;
+        let (launched, online) = tokio::join!(
+            exchange(&mut input, &mut output, json!({"action":"launch", "device":id, "mode":"view"})),
+            async {
+                sleep(Duration::from_millis(delay_ms)).await;
+                client.post(format!("{base}/v1/pulse")).bearer_auth(token)
+                    .json(&json!({"signaling_online":true})).send().await?.error_for_status()
+            }
+        );
+        online?;
+        assert!(launched?["notice"].is_null());
+        let pulse: Value = client.post(format!("{base}/v1/pulse")).bearer_auth(remote_token)
+            .json(&json!({"signaling_online":true})).send().await?.error_for_status()?.json().await?;
+        assert_eq!(pulse["grants"][0]["mode"], "view");
+    }
     // Deliver the next rejection only after the online pulse. The viewer's
     // first devices query can no longer see the original offline state.
     client.post(format!("{base}/v1/pulse")).bearer_auth(token)

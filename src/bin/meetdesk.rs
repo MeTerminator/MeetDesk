@@ -497,7 +497,10 @@ impl Panel {
     async fn controller_came_online(
         &self, user: &SignedIn, target: &str, rejected_offline: bool,
     ) -> Result<bool> {
-        for delay in [0, 200, 400, 800, 1000, 1000] {
+        // A cold host may need a seven-second registration cooldown and
+        // another pulse. Keep legacy, unclassified conflicts on the short path.
+        let checks = if rejected_offline { 8 } else { 2 };
+        for delay in [0, 200, 400, 800].into_iter().chain(std::iter::repeat(1000).take(checks)) {
             if delay != 0 {
                 tokio::time::sleep(Duration::from_millis(delay)).await;
             }
@@ -549,13 +552,18 @@ impl Panel {
         let grant: Result<Grant> = async {
             let start = || self.api(&user, Method::POST, "sessions").json(&request).send();
             let mut response = start().await?;
-            if desktop && response.status() == reqwest::StatusCode::CONFLICT
-                && matches!(tokio::time::timeout(Duration::from_secs(5),
-                    self.controller_came_online(&user, &request.target, controller_offline(&response))
-                ).await, Ok(Ok(true)))
-                && matches!(child.try_wait(), Ok(None))
-            {
-                response = start().await?;
+            if desktop && response.status() == reqwest::StatusCode::CONFLICT {
+                let offline = controller_offline(&response);
+                let deadline = Duration::from_secs(if offline { 10 } else { 5 });
+                let online = tokio::select! {
+                    _ = child.wait() => bail!("远控窗口已关闭"),
+                    result = tokio::time::timeout(deadline,
+                        self.controller_came_online(&user, &request.target, offline)
+                    ) => matches!(result, Ok(Ok(true))),
+                };
+                if online && matches!(child.try_wait(), Ok(None)) {
+                    response = start().await?;
+                }
             }
             Ok(checked(response).await?.json().await?)
         }

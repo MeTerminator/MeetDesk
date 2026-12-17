@@ -39,6 +39,41 @@ if sys.argv[3] == "server":
     )
     sys.exit()
 
+# A cold host may hit hbbs's per-device registration limit after several
+# rapid restarts. A rejection isn't a latency sample or a successful pulse.
+replace(
+    "src/rendezvous_mediator.rs",
+    "        let mut last_register_resp: Option<Instant> = None;",
+    """        let mut last_register_resp: Option<Instant> = None;
+        let mut registration_backoff: Option<Instant> = None;""",
+)
+replace(
+    "src/rendezvous_mediator.rs",
+    "                                rz.handle_resp(msg.union, Sink::Framed(&mut socket, &addr), &server, &mut update_latency).await?;",
+    """                                if crate::meetdesk_session::active() && !Config::get_key_confirmed()
+                                    && matches!(&msg.union, Some(rendezvous_message::Union::RegisterPkResponse(r))
+                                        if r.result.enum_value() == Ok(register_pk_response::Result::TOO_FREQUENT))
+                                {
+                                    // hbbs resets its registration window after >6 whole seconds.
+                                    // Repeated throttling keeps the normal registration interval.
+                                    if last_register_sent.is_some() {
+                                        let delay = if registration_backoff.is_none() { 7000 } else { REG_INTERVAL };
+                                        registration_backoff = Some(Instant::now() + std::time::Duration::from_millis(delay as u64));
+                                        last_register_sent = None;
+                                    }
+                                    continue;
+                                }
+                                rz.handle_resp(msg.union, Sink::Framed(&mut socket, &addr), &server, &mut update_latency).await?;""",
+)
+replace(
+    "src/rendezvous_mediator.rs",
+    "                    let now = Some(Instant::now());",
+    """                    if registration_backoff.is_some_and(|until| Instant::now() < until) {
+                        continue;
+                    }
+                    let now = Some(Instant::now());""",
+)
+
 # Older hbbs versions acknowledge a known public key without renewing the
 # UDP route. Finish registration before the first online heartbeat. Keep
 # the send timestamp for the peer response and leave TCP registration alone.
