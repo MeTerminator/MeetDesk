@@ -40,6 +40,7 @@ export XDG_RUNTIME_DIR="$work" XDG_SESSION_TYPE=x11 QT_QPA_PLATFORM=xcb
 unset WAYLAND_DISPLAY RUSTDESK_FORCED_DISPLAY_SERVER MEETDESK_PORTAL
 xvfb-run -a -s "-screen 0 1280x720x24 -nolisten tcp" dbus-run-session -- \
     bash -eu -c '
+        python3 "$2/x11_input.py"
         "$1/meetdesk" >"$HOME/frontend.log" 2>&1 &
         ui=$!
         trap "kill $ui 2>/dev/null || true" EXIT

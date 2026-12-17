@@ -135,7 +135,7 @@ Fedora 和 Arch 使用隔离的用户空间，KWin 使用嵌套桌面。Wayland 
 
 双屏验收时在两块屏幕显示不同底色和四分位标记，切屏往返并分别点击标记，同时核对控制端解码画面和被控端接收的坐标。KWin 6.8.4 嵌套桌面完全静止时，Moonlight 首帧偶尔为黑色，桌面重绘后恢复。显示动态计数器时能正常收到首帧。
 
-安装 `xvfb`、`xauth` 和提供 `dbus-run-session` 的软件包后，可运行 `bash tests/linux_desktop.sh /opt/meetdesk`，或把参数换成压缩包解压出的 `meetdesk` 目录。测试使用临时用户配置和独立 X11 显示器，检查五个程序的链接库、Qt 启动、Sunshine 的会话认证、H.264 编码器和退出流程。
+安装 `xvfb`、`xauth` 和提供 `dbus-run-session` 的软件包后，可运行 `bash tests/linux_desktop.sh /opt/meetdesk`，或把参数换成压缩包解压出的 `meetdesk` 目录。测试使用临时用户配置和独立 X11 显示器，检查五个程序的链接库、libxdo 动态加载和鼠标定位、Qt 启动、Sunshine 的会话认证、H.264 编码器和退出流程。
 
 若当前会话有可用的 Wayland 套接字，脚本还会运行 `tests/linux_portal.py`。它使用合成器查询图形格式，模拟门户拒绝打开新的 PipeWire 连接，检查 Sunshine 能否报告采集失败并正常退出。没有 Wayland 套接字时会显示跳过提示。这项测试不登录账号，不能验证授权后的真实画面、串流中途撤权或远端解码。
 
