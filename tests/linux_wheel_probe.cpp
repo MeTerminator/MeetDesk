@@ -1,4 +1,5 @@
 // Run inside the test desktop. F6-F8 test keyboard focus. Escape closes all panels.
+// Add --check-text to compare two rounds of Unicode input without logging typed text.
 // c++ -std=c++17 -fPIC tests/linux_wheel_probe.cpp $(pkg-config --cflags --libs Qt6Widgets) -o wheel-probe
 #include <QtWidgets>
 #include <cstdio>
@@ -11,6 +12,22 @@ public:
     setAttribute(Qt::WA_DeleteOnClose);
     setScreen(output);
     setGeometry(output->geometry());
+    if (qApp->arguments().contains("--check-text")) {
+      editor = new QLineEdit(this);
+      editor->setPlaceholderText("Unicode input test");
+      auto* layout = new QVBoxLayout(this);
+      layout->addWidget(editor, 0, Qt::AlignTop);
+      connect(editor, &QLineEdit::textChanged, this, [this](const QString& text) {
+        const auto sample = QStringLiteral("你好中国Aé文9，。远程桌面🚀");
+        const auto expected = sample + sample;
+        const char* status = !expected.startsWith(text) ? "mismatch"
+                           : text == expected ? "round 2 matched"
+                           : text == sample ? "round 1 matched" : nullptr;
+        if (!status) return;
+        std::printf("%s text %s\n", qPrintable(screen()->name()), status);
+        std::fflush(stdout);
+      });
+    }
     connect(qApp, &QGuiApplication::screenRemoved, this, [this, output](QScreen* removed) {
       if (removed == output) close();
     });
@@ -31,6 +48,10 @@ protected:
 
   void mousePressEvent(QMouseEvent* event) override
   {
+    if (editor) {
+      activateWindow();
+      editor->setFocus();
+    }
     record("press", event->position(), event->globalPosition());
   }
 
@@ -59,6 +80,7 @@ protected:
   }
 
 private:
+  QLineEdit* editor = nullptr;
   QString lastEvent;
   QString lastKey;
   QPoint marker;
