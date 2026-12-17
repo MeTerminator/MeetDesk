@@ -1067,7 +1067,7 @@ impl Connection {
                     if let Some(res) = res {
                         match res {
                             Err(err) => {
-                                conn.on_close(&err.to_string(), true).await;
+                                conn.on_transport_loss(&err.to_string(), true).await;
                                 break;
                             },
                             Ok(bytes) => {
@@ -1095,7 +1095,7 @@ impl Connection {
                             }
                         }
                     } else {
-                        conn.on_close("Reset by the peer", true).await;
+                        conn.on_transport_loss("Reset by the peer", true).await;
                         break;
                     }
                 },
@@ -1132,7 +1132,7 @@ impl Connection {
                         }
                     }
                     if let Err(err) = conn.stream.send(&value as &Message).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_transport_loss(&err.to_string(), false).await;
                         break;
                     }
                 },
@@ -1197,7 +1197,7 @@ impl Connection {
                             #[cfg(not(target_os = "ios"))]
                             if let Some(msg_out) = crate::clipboard::get_msg_if_not_support_multi_clip(&conn.lr.version, &conn.lr.my_platform, _multi_clipboards) {
                                 if let Err(err) = conn.stream.send(&msg_out).await {
-                                    conn.on_close(&err.to_string(), false).await;
+                                    conn.on_transport_loss(&err.to_string(), false).await;
                                     break;
                                 }
                                 continue;
@@ -1208,7 +1208,7 @@ impl Connection {
 
                     let msg: &Message = &msg;
                     if let Err(err) = conn.stream.send(msg).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_transport_loss(&err.to_string(), false).await;
                         break;
                     }
                 },
@@ -1265,7 +1265,7 @@ impl Connection {
                 }
                 _ = test_delay_timer.tick() => {
                     if last_recv_time.elapsed() >= SEC30 {
-                        conn.on_close("Timeout", true).await;
+                        conn.on_transport_loss("Timeout", true).await;
                         break;
                     }
                     // The control end will jump out of the loop after receiving LoginResponse and will not reply to the TestDelay
@@ -5800,6 +5800,26 @@ impl Connection {
                 "Not supported".to_string(),
                 impl_key,
             ),
+        }
+    }
+
+    // A relay may disappear before the broker expires the grant. Only keep
+    // the existing selection for transport failures, never an explicit close.
+    async fn on_transport_loss(&mut self, reason: &str, lock: bool) {
+        #[cfg(target_os = "linux")]
+        self.hold_portal_for_reconnect();
+        self.on_close(reason, lock).await;
+    }
+
+    #[cfg(target_os = "linux")]
+    fn hold_portal_for_reconnect(&self) {
+        if !self.authorized || self.closed {
+            return;
+        }
+        if let Some(grant) = self.meetdesk_grant.as_ref().filter(|g| g.mode.supports_desktop_video()) {
+            crate::server::wayland::hold_expiring_portal(format!(
+                "{}:{}", grant.controller, grant.mode == crate::meetdesk_protocol::Mode::Control
+            ));
         }
     }
 
