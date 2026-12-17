@@ -27,6 +27,7 @@ static int serve()
             QJsonObject{{"id", "remote"}, {"name", "Remote"}, {"platform", "linux"}, {"online", false}}};
         const QJsonObject reply{{"account", account}, {"devices", devices},
                                 {"sharingIntent", step == 7 ? "restore" : step == 8 ? "disabling" : "followServer"},
+                                {"connectionNotice", step == 8 ? "正在等待服务器确认关闭访问。" : ""},
                                 {"devicesStale", step == 4 || step == 8}};
         std::cout << QJsonDocument(reply).toJson(QJsonDocument::Compact).constData() << std::endl;
     }

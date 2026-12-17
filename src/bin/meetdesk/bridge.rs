@@ -221,6 +221,8 @@ impl State {
             self.notice = Some("服务器拒绝了登录凭据，请检查账号和密码后重新登录。".into());
         }
 
+        let recorded = self.sharing_intent == SharingIntent::Disabling
+            && snapshot.account.as_ref().is_some_and(|user| panel.revocation_path(user).is_file());
         let account = snapshot.account.map(|user| Account {
             username: user.username,
             server: user.server,
@@ -246,7 +248,11 @@ impl State {
             }
         }
         if self.sharing_intent == SharingIntent::Disabling {
-            self.connection_notice = Some("本机被控服务已暂停，正在等待服务器确认关闭访问。请保持客户端运行。".into());
+            self.connection_notice = Some(if recorded {
+                "本机被控服务已暂停，正在等待服务器确认关闭访问。重新登录后会继续重试。"
+            } else {
+                "本机被控服务已暂停，无法保存关闭请求。请在服务器确认前保持登录。"
+            }.into());
         }
         self.account = account;
     }

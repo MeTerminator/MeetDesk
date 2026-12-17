@@ -1904,7 +1904,7 @@ private:
                 (!stale && !local.isEmpty() && (shared || flag(local, "online"))));
             QString message;
             if (disabling)
-                message = "本机被控服务已暂停，正在等待服务器确认关闭访问。请保持客户端运行。";
+                message = value(state, "connectionNotice");
             else if (restoring && (stale || !flag(local, "online") || !flag(local, "sharing")))
                 message = "连接恢复后将自动开启访问。取消勾选并保存可停止自动恢复。";
             else if (stale)

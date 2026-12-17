@@ -55,22 +55,23 @@ enum SharingIntent {
 struct Host {
     login: Login,
     account: SignedIn,
-    child: Child,
-    input: Option<ChildStdin>,
+    engine: Option<(Child, ChildStdin)>,
     sharing_intent: SharingIntent,
 }
 
 impl Host {
     async fn stop_engine(&mut self) {
         // Closing the private pipe also shuts down the capture helpers.
-        drop(self.input.take());
-        if tokio::time::timeout(Duration::from_secs(2), self.child.wait()).await.is_err() {
-            let _ = self.child.kill().await;
+        let Some((mut child, input)) = self.engine.take() else { return };
+        drop(input);
+        if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+            let _ = child.kill().await;
         }
     }
 }
 
 struct Panel {
+    data_dir: PathBuf,
     install: String,
     hostname: String,
     engine: PathBuf,
@@ -161,6 +162,7 @@ fn main() -> Result<()> {
     let credentials = Credentials::new(&data, &install);
     let saved_login = credentials.load().ok().flatten();
     let panel = Arc::new(Panel {
+        data_dir: data.clone(),
         install,
         hostname: hostname(),
         engine,
@@ -331,13 +333,20 @@ impl Panel {
             client,
             route,
         };
-        let (child, input) = self.spawn_host(&account).await?;
+        // The first Windows pulse can restore a saved server preference.
+        // Never send that pulse ahead of an outstanding local revocation.
+        let pending = self.revocation_path(&account).try_exists()
+            .context("无法检查本机待确认的关闭访问请求")?;
+        let (engine, sharing_intent) = if pending {
+            (None, SharingIntent::Disabling)
+        } else {
+            (Some(self.spawn_host(&account).await?), SharingIntent::FollowServer)
+        };
         *active = Some(Host {
             login,
             account,
-            child,
-            input: Some(input),
-            sharing_intent: SharingIntent::FollowServer,
+            engine,
+            sharing_intent,
         });
         if remember {
             let login = SavedLogin {
@@ -429,10 +438,10 @@ impl Panel {
 
     async fn logout(&self) {
         if let Some(mut host) = self.host.lock().await.take() {
-            drop(host.input);
+            let logout = self.api(&host.account, Method::POST, "logout");
             let _ = tokio::join!(
-                self.api(&host.account, Method::POST, "logout").send(),
-                tokio::time::timeout(Duration::from_secs(2), host.child.wait()),
+                logout.send(),
+                host.stop_engine(),
             );
         }
     }
@@ -866,7 +875,7 @@ impl Panel {
                 account.welcome = welcome;
                 // Keep the renewed token even if the follow-up device request fails.
                 host.account = account.clone();
-                drop(host.input.take());
+                host.stop_engine().await;
                 response = self.api(&account, Method::GET, "devices").send().await?;
             }
             let mut devices = checked(response).await?.json::<Vec<Device>>().await?;
@@ -881,15 +890,12 @@ impl Panel {
                     host.sharing_intent = SharingIntent::FollowServer;
                     local.sharing = false;
                 }
-                let restart = host.input.is_none()
+                let restart = host.engine.as_mut().is_none_or(|(child, _)| !matches!(child.try_wait(), Ok(None)))
                     || account.route != host.account.route
-                    || !matches!(host.child.try_wait(), Ok(None))
                     || (reconnect.as_ref().is_some_and(|(_, wake)| *wake) && !local.online);
                 if restart {
                     host.stop_engine().await;
-                    let (child, input) = self.spawn_host(&account).await?;
-                    host.child = child;
-                    host.input = Some(input);
+                    host.engine = Some(self.spawn_host(&account).await?);
                 }
                 if local.online && !local.sharing && host.sharing_intent == SharingIntent::Restore {
                     let response = self
@@ -923,10 +929,27 @@ impl Panel {
         }
     }
 
+    fn revocation_path(&self, account: &SignedIn) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let key = Sha256::new()
+            .chain_update(account.server.as_bytes())
+            .chain_update([0])
+            .chain_update(account.username.as_bytes())
+            .chain_update([0])
+            .chain_update(account.welcome.device_id.as_bytes())
+            .finalize();
+        self.data_dir.join(format!("pending-disable-{key:x}"))
+    }
+
     async fn revoke_sharing(&self, account: &SignedIn) -> Result<()> {
         let response = self.api(account, Method::PUT, "sharing")
             .json(&serde_json::json!({ "enabled": false })).send().await?;
         checked(response).await?;
+        match fs::remove_file(self.revocation_path(account)) {
+            Ok(()) => (),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e).context("无法清除待确认的关闭访问请求"),
+        }
         Ok(())
     }
 
@@ -937,10 +960,18 @@ impl Panel {
         let host = active.as_mut().context("请先登录")?;
         if !enabled {
             host.sharing_intent = SharingIntent::Disabling;
+            // Persist before network I/O so even an interrupted PUT is retried.
+            let recorded = fs::File::create_new(self.revocation_path(&host.account))
+                .map(|_| ())
+                .or_else(|e| match e.kind() {
+                    std::io::ErrorKind::AlreadyExists => Ok(()),
+                    _ => Err(e),
+                });
             if self.revoke_sharing(&host.account).await.is_ok() {
                 host.sharing_intent = SharingIntent::FollowServer;
             } else {
                 host.stop_engine().await;
+                recorded.context("无法保存关闭请求，请在确认关闭前保持登录")?;
             }
             return Ok(());
         }

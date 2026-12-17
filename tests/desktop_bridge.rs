@@ -676,16 +676,42 @@ touch "$(dirname "$0")/stopped-$$"
         "username":"owner","password":"test-password"})).await?;
     assert_eq!(result["account"], signed_in["account"]);
     let final_token = next_host_token(&host_settings, &renewed_token).await?;
+    // A new process must not start the host until the broker acknowledges
+    // a disable left pending by the previous login.
+    sharing_unavailable.store(true, std::sync::atomic::Ordering::Relaxed);
+    let pending = exchange(&mut input, &mut output, json!({"action":"setSharing","enabled":false})).await?;
+    assert_eq!(pending["sharingIntent"], "disabling");
+    let stopped_pid = std::fs::read_to_string(&host_pid)?;
     drop(input);
     assert!(timeout(Duration::from_secs(9), core.wait())
         .await??
         .success());
     let revoked = client
         .get(format!("{base}/v1/devices"))
-        .bearer_auth(final_token)
+        .bearer_auth(&final_token)
         .send()
         .await?;
     assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    let mut resumed = start_core()?;
+    let mut input = resumed.stdin.take().unwrap();
+    let mut output = BufReader::new(resumed.stdout.take().unwrap()).lines();
+    let result = exchange(&mut input, &mut output, json!({"action":"login","server":base,
+        "username":"owner","password":"test-password"})).await?;
+    assert_eq!(result["account"], signed_in["account"]);
+    assert_eq!(result["sharingIntent"], "disabling");
+    assert!(result["connectionNotice"].as_str().unwrap().contains("重新登录"));
+    assert_eq!(std::fs::read_to_string(&host_pid)?, stopped_pid);
+    sharing_unavailable.store(false, std::sync::atomic::Ordering::Relaxed);
+    let synced = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+    assert_eq!(synced["sharingIntent"], "followServer");
+    let resumed_token = next_host_token(&host_settings, &final_token).await?;
+    assert!(!std::fs::read_dir(folder.path())?.any(|item| {
+        item.unwrap().file_name().to_string_lossy().starts_with("pending-disable-")
+    }));
+    let presence: Value = heartbeat(&resumed_token).send().await?.error_for_status()?.json().await?;
+    assert_eq!(presence["sharing"], false);
+    drop(input);
+    assert!(timeout(Duration::from_secs(9), resumed.wait()).await??.success());
     server.abort();
     Ok(())
 }
