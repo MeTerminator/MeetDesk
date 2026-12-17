@@ -373,11 +373,15 @@ pub mod client {
             } else {
                 None
             };
-            Ok(Self {
-                conn,
-                session,
-                scale,
-            })
+            // On headless Mutter the first motion creates the virtual mouse.
+            // Let clients bind wl_pointer before the first real positioning
+            // event. Do not move the cursor or synthesize a button press.
+            if *scrap::wayland::pipewire::GNOME_PORTAL {
+                let _ = remote_desktop_portal::notify_pointer_motion(
+                    &get_portal(&conn), &session, HashMap::new(), 0.0, 0.0,
+                );
+            }
+            Ok(Self { conn, session, scale })
         }
     }
 
