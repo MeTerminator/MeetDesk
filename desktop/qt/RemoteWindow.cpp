@@ -1309,17 +1309,25 @@ protected:
       POINT client = {short(LOWORD(msg->lParam)), short(HIWORD(msg->lParam))};
       ScreenToClient(msg->hwnd, &client);
       const QPoint point = (QPointF(client.x, client.y) / devicePixelRatioF()).toPoint();
+      QWidget* target = childAt(point);
       if (!isMaximized()) {
-        const bool l = point.x() < 7, r = point.x() >= width() - 7;
-        const bool t = point.y() < 7, b = point.y() >= height() - 7;
+        // The normal resize band covers the center of a 12-DIP scrollbar.
+        // Keep its track and thumb draggable, with a narrow outer resize edge.
+        const bool overScrollBar = qobject_cast<QScrollBar*>(target) != nullptr;
+        const int edge = overScrollBar ? 2 : 7;
+        const bool l = point.x() < edge, r = point.x() >= width() - edge;
+        const bool t = point.y() < edge, b = point.y() >= height() - edge;
         if (l || r || t || b) {
           *result = t ? (l ? HTTOPLEFT : r ? HTTOPRIGHT : HTTOP)
                       : b ? (l ? HTBOTTOMLEFT : r ? HTBOTTOMRIGHT : HTBOTTOM)
                           : l ? HTLEFT : HTRIGHT;
           return true;
         }
+        if (overScrollBar) {
+          *result = HTCLIENT;
+          return true;
+        }
       }
-      QWidget* target = childAt(point);
       if (target && (target->objectName() == "sessionBar" || target->property("caption").toBool())) {
         *result = HTCAPTION;
         return true;
