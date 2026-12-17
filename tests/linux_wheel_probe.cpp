@@ -1,4 +1,4 @@
-// Run inside the test desktop. Escape closes all panels.
+// Run inside the test desktop. F6-F8 test keyboard focus. Escape closes all panels.
 // c++ -std=c++17 -fPIC tests/linux_wheel_probe.cpp $(pkg-config --cflags --libs Qt6Widgets) -o wheel-probe
 #include <QtWidgets>
 #include <cstdio>
@@ -25,7 +25,8 @@ protected:
   {
     const auto angle = event->angleDelta();
     const auto pixel = event->pixelDelta();
-    record("wheel", event->position(), event->globalPosition(), angle, pixel);
+    record(event->modifiers().testFlag(Qt::ControlModifier) ? "ctrl+wheel" : "wheel",
+           event->position(), event->globalPosition(), angle, pixel);
   }
 
   void mousePressEvent(QMouseEvent* event) override
@@ -36,7 +37,12 @@ protected:
   void keyPressEvent(QKeyEvent* event) override
   {
     if (event->key() == Qt::Key_Escape) QApplication::closeAllWindows();
-    else QWidget::keyPressEvent(event);
+    else if (!recordTestKey(event, "down")) QWidget::keyPressEvent(event);
+  }
+
+  void keyReleaseEvent(QKeyEvent* event) override
+  {
+    if (!recordTestKey(event, "up")) QWidget::keyReleaseEvent(event);
   }
 
   void paintEvent(QPaintEvent*) override
@@ -48,13 +54,26 @@ protected:
     const auto title = QString("%1   %2 × %3   %4%   %5")
         .arg(screen()->name()).arg(width()).arg(height())
         .arg(qRound(devicePixelRatioF() * 100)).arg(QTime::currentTime().toString("HH:mm:ss"));
-    p.drawText(rect(), Qt::AlignCenter, title + "\n" + lastEvent);
+    p.drawText(rect(), Qt::AlignCenter, title + "\n" + lastEvent + "\n" + lastKey);
     if (!lastEvent.isEmpty()) p.drawEllipse(marker, 10, 10);
   }
 
 private:
   QString lastEvent;
+  QString lastKey;
   QPoint marker;
+
+  bool recordTestKey(QKeyEvent* event, const char* direction)
+  {
+    // Limit the log to the designated test keys, never typed text.
+    if (event->key() < Qt::Key_F6 || event->key() > Qt::Key_F8) return false;
+    lastKey = QString("F%1 %2").arg(event->key() - Qt::Key_F1 + 1).arg(direction);
+    if (event->isAutoRepeat()) lastKey += " repeat";
+    std::printf("%s %s\n", qPrintable(screen()->name()), qPrintable(lastKey));
+    std::fflush(stdout);
+    update();
+    return true;
+  }
 
   void record(const char* kind, QPointF local, QPointF global, QPoint angle = {}, QPoint pixel = {})
   {
