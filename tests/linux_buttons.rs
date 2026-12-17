@@ -16,6 +16,19 @@ fn kde_wheel_notches_and_touchpad_pixels_keep_their_units() {
 }
 
 #[test]
+fn x11_switch_discards_both_axes_without_losing_new_motion() {
+    let now = std::time::Instant::now();
+    let later = now + std::time::Duration::from_millis(120);
+    for modifiers in [&[][..], &[1, 2][..]] {
+        let mut scroll = x11_scroll::Scroll::<u8>::default();
+        assert_eq!(scroll.steps(-39, 39, modifiers, now), (0, 0));
+        scroll.reset();
+        assert_eq!(scroll.steps(-1, 1, modifiers, later), (0, 0));
+        assert_eq!(scroll.steps(-39, 39, modifiers, later), (-1, 1));
+    }
+}
+
+#[test]
 fn x11_scroll_conserves_small_deltas_in_both_directions() {
     let mut scroll = x11_scroll::Scroll::<u8>::default();
     let now = std::time::Instant::now();

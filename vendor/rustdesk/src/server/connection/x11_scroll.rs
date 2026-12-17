@@ -10,12 +10,17 @@ pub(super) struct Scroll<M> {
 }
 
 impl<M: Clone + PartialEq> Scroll<M> {
+    pub(super) fn reset(&mut self) {
+        self.remainder = (0, 0);
+        self.modifiers.clear();
+        self.last = None;
+    }
+
     pub(super) fn steps(&mut self, x: i32, y: i32, modifiers: &[M], now: Instant) -> (i32, i32) {
         if self.modifiers != modifiers
             || self.last.is_some_and(|t| now.duration_since(t) >= Duration::from_millis(400))
         {
-            self.remainder = (0, 0);
-            self.modifiers.clear();
+            self.reset();
             self.modifiers.extend_from_slice(modifiers);
         }
         self.last = Some(now);

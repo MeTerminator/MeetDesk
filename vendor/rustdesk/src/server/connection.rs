@@ -261,6 +261,8 @@ struct InputMouse {
 }
 
 enum MessageInput {
+    #[cfg(target_os = "linux")]
+    DisplayChanged,
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     Mouse(InputMouse),
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
@@ -1360,6 +1362,8 @@ impl Connection {
                         if (press || key.down || key.press) && super::wayland::choosing_output() => {}
                     #[cfg(target_os = "linux")]
                     MessageInput::Pointer(_) if super::wayland::choosing_output() => {}
+                    #[cfg(target_os = "linux")]
+                    MessageInput::DisplayChanged => scroll.reset(),
                     MessageInput::Mouse(mouse_input) => {
                         #[cfg(target_os = "linux")]
                         let mut mouse_input = mouse_input;
@@ -5105,6 +5109,12 @@ impl Connection {
             lock.subscribe(&old_service_name, self.inner.clone(), false);
         }
         lock.subscribe(&new_service_name, self.inner.clone(), true);
+        #[cfg(target_os = "linux")]
+        if display_idx != self.display_idx {
+            // Order the reset between old and new input, even if the viewer
+            // switches back before sending another pointer event.
+            self.tx_input.send(MessageInput::DisplayChanged).ok();
+        }
         self.display_idx = display_idx;
         #[cfg(any(windows, target_os = "macos"))]
         if let Some(lease) = &self.display_lease {
