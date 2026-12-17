@@ -1,8 +1,12 @@
-// Standalone Linux Qt test for the private Screen widget and its wire commands.
+// Run with Qt on PATH: cmake --build <qt-build> --config Release --target check-actual-size
 // c++ -std=c++17 -O1 -fPIC -ffunction-sections -fdata-sections -Wl,--gc-sections tests/actual_size.cpp desktop/qt/SessionWindow.cpp $(pkg-config --cflags --libs Qt6Widgets Qt6Network Qt6Svg) -o /tmp/actual_size
-// for d in 1 1.25 1.5 2; do QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=$d /tmp/actual_size || exit 1; done
+// for d in 1 1.25 1.5 1.75 2; do QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=$d /tmp/actual_size || exit 1; done
 #include "../desktop/qt/RemoteWindow.cpp"
 #include <cassert>
+#include <cstdio>
+#ifdef NDEBUG
+#error "This test requires assertions"
+#endif
 
 using namespace meetdesk::session;
 
@@ -16,6 +20,10 @@ int main(int argc, char** argv)
   viewport.resize(640, 360);
   viewport.show();
   app.processEvents();
+  const auto ratio = screen->devicePixelRatioF();
+  std::printf("Testing actual size at scale %g\n", ratio);
+  if (qEnvironmentVariableIsSet("QT_SCALE_FACTOR"))
+    assert(qFuzzyCompare(ratio, qEnvironmentVariable("QT_SCALE_FACTOR").toDouble()));
   screen->frame = QImage(3840, 2160, QImage::Format_RGB32);
   screen->frame.fill(Qt::black);
   screen->setRemoteGeometry({{"width", 3840}, {"height", 2160},
@@ -40,7 +48,9 @@ int main(int argc, char** argv)
         bar->setValue(end ? bar->maximum() : 0);
       }
       assert(last.isEmpty());
-      const QPoint point(right ? screen->width() - 1 : 0, bottom ? screen->height() - 1 : 0);
+      const auto dpr = screen->devicePixelRatioF();
+      const QPointF point(right ? (qRound(screen->width() * dpr) - 1) / dpr : 0,
+                          bottom ? (qRound(screen->height() * dpr) - 1) / dpr : 0);
       for (auto type : {QEvent::MouseButtonPress, QEvent::MouseButtonRelease}) {
         const bool down = type == QEvent::MouseButtonPress;
         QMouseEvent click(type, point, screen->mapToGlobal(point), Qt::LeftButton,
@@ -54,7 +64,7 @@ int main(int argc, char** argv)
   }
 
   for (auto* bar : bars) bar->setValue(bar->maximum() / 3);
-  const QRect previous = screen->area();
+  const QRectF previous = screen->area();
   for (auto other : {Screen::Sizing::Fit, Screen::Sizing::Stretch}) {
     mode(other);
     assert(screen->size() == viewport.size());
@@ -74,10 +84,27 @@ int main(int argc, char** argv)
   assert(screen->area() == previous);
 
   for (const auto size : {QSize(641, 360), QSize(640, 361)}) {
-    viewport.setActualSize(size);
+    viewport.setActualSize(size, 1);
     for (auto* bar : bars) assert(bar->isVisible());
   }
-  viewport.setActualSize({640, 360});
+  viewport.setActualSize({640, 360}, 1);
   assert(viewport.canvas() == viewport.rect());
   for (auto* bar : bars) assert(!bar->isVisible());
+
+  // Unaligned dimensions must not turn 1:1 into a resampled image.
+  screen->frame = QImage(1366, 769, QImage::Format_RGB32);
+  for (int y = 0; y < screen->frame.height(); ++y)
+    for (int x = 0; x < screen->frame.width(); ++x)
+      screen->frame.setPixel(x, y, qRgb(x % 256, y % 256, (x + y) % 2 ? 255 : 0));
+  screen->refreshViewport();
+  for (bool end : {false, true}) {
+    for (auto* bar : bars) bar->setValue(end ? bar->maximum() : 0);
+    const auto image = screen->grab().toImage();
+    const QPoint offset = end ? QPoint(screen->frame.width() - image.width(),
+                                       screen->frame.height() - image.height()) : QPoint();
+    assert(!image.isNull());
+    for (int y = 0; y < image.height(); ++y)
+      for (int x = 0; x < image.width(); ++x)
+        assert(image.pixel(x, y) == screen->frame.pixel(offset + QPoint(x, y)));
+  }
 }

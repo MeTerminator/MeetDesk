@@ -13,9 +13,9 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 qt_standard_project_setup()
 
-qt_add_executable(meetdesk WIN32 MACOSX_BUNDLE
-    MeetDesk.cpp QuickAppIcons.cpp QuickAppDialog.cpp Style.cpp SessionWindow.cpp RemoteWindow.cpp FileWindow.cpp
+set(session_sources QuickAppIcons.cpp QuickAppDialog.cpp Style.cpp SessionWindow.cpp FileWindow.cpp
     TunnelWindow.cpp TerminalWindow.cpp TerminalScreen.cpp)
+qt_add_executable(meetdesk WIN32 MACOSX_BUNDLE MeetDesk.cpp RemoteWindow.cpp ${session_sources})
 file(GLOB quick_app_icons CONFIGURE_DEPENDS "quick-app-icons/*.png" "quick-app-icons/*.svg")
 qt_add_resources(meetdesk "quick_app_icons" PREFIX "/quick-app-icons" BASE "quick-app-icons" FILES ${quick_app_icons})
 qt_add_resources(meetdesk "device_cover" PREFIX "/artwork" BASE "../../assets" FILES ../../assets/desktop-cover.jpg)
@@ -123,6 +123,26 @@ set_target_properties(meetdesk PROPERTIES
 if(MSVC)
     target_compile_options(meetdesk PRIVATE /utf-8 /Zi)
     target_link_options(meetdesk PRIVATE /DEBUG:FULL /OPT:REF /OPT:ICF)
+endif()
+
+if(NOT APPLE)
+    # actual_size.cpp includes RemoteWindow.cpp to exercise the private Screen widget.
+    add_executable(actual_size EXCLUDE_FROM_ALL ../../tests/actual_size.cpp ${session_sources})
+    target_compile_features(actual_size PRIVATE cxx_std_17)
+    target_compile_options(actual_size PRIVATE
+        $<$<CXX_COMPILER_ID:MSVC>:/utf-8> $<$<CXX_COMPILER_ID:MSVC>:/UNDEBUG>
+        $<$<NOT:$<CXX_COMPILER_ID:MSVC>>:-UNDEBUG>)
+    target_link_libraries(actual_size PRIVATE Qt6::Concurrent Qt6::Network Qt6::Widgets Qt6::Svg meetdesk_vterm)
+    if(WIN32)
+        target_link_libraries(actual_size PRIVATE shell32 shlwapi ole32 user32 dwmapi advapi32)
+    endif()
+    add_custom_target(check-actual-size DEPENDS actual_size)
+    foreach(scale IN ITEMS 1 1.25 1.5 1.75 2)
+        add_custom_command(TARGET check-actual-size POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen QT_SCALE_FACTOR=${scale}
+                    $<TARGET_FILE:actual_size>
+            VERBATIM)
+    endforeach()
 endif()
 
 install(TARGETS meetdesk BUNDLE DESTINATION . RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")

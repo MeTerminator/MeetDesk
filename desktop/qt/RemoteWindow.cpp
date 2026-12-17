@@ -225,8 +225,9 @@ public:
         sendMouse(9, last, {});
       }
       trackpadPoint += delta;
-      trackpadPoint.setX(qBound(qreal(canvas.left()), trackpadPoint.x(), qreal(canvas.right())));
-      trackpadPoint.setY(qBound(qreal(canvas.top()), trackpadPoint.y(), qreal(canvas.bottom())));
+      const qreal pixel = sizing == Sizing::Actual ? 1.0 / devicePixelRatioF() : 1.0;
+      trackpadPoint.setX(qBound(canvas.left(), trackpadPoint.x(), canvas.right() - pixel));
+      trackpadPoint.setY(qBound(canvas.top(), trackpadPoint.y(), canvas.bottom() - pixel));
       last = remotePoint(trackpadPoint);
       sendMouse(0, last, {});
       return true;
@@ -284,9 +285,7 @@ public:
   ActualSizeViewport* viewport = nullptr;
   void refreshViewport()
   {
-    viewport->setActualSize(sizing == Sizing::Actual && !frame.isNull()
-      ? (QSizeF(frame.size()) / devicePixelRatioF()).toSize().expandedTo(QSize(1, 1))
-      : QSize{});
+    viewport->setActualSize(sizing == Sizing::Actual ? frame.size() : QSize{}, devicePixelRatioF());
   }
   void setStats(const QString& value)
   {
@@ -301,9 +300,12 @@ protected:
   void paintEvent(QPaintEvent* event) override
   {
     QPainter painter(this);
-    const QRect destination = frame.isNull() ? QRect{} : area();
+    const QRectF destination = frame.isNull() ? QRectF{} : area();
     if (!destination.contains(event->rect())) {
-      const auto margins = event->region().subtracted(QRegion(destination));
+      // Clear partial logical pixels too, before drawing the native image over them.
+      const auto inner = sizing == Sizing::Actual && !destination.isEmpty()
+        ? destination.toAlignedRect().adjusted(1, 1, -1, -1) : destination.toRect();
+      const auto margins = event->region().subtracted(QRegion(inner));
       for (const auto& margin : margins)
         painter.fillRect(margin, QColor("#0b1420"));
     }
@@ -558,7 +560,7 @@ private:
   QPoint last;
 
 public:
-  QRect area() const
+  QRectF area() const
   {
     if (sizing == Sizing::Stretch || frame.isNull())
       return rect();
@@ -657,7 +659,9 @@ private:
 
   QPoint remotePoint(QPointF point) const
   {
-    const auto canvas = area();
+    const bool actual = sizing == Sizing::Actual && !frame.isNull();
+    const QRect canvas = actual ? viewport->pixelCanvas() : area().toRect();
+    if (actual) point *= devicePixelRatioF();
     const int inputWidth = qMax(1, qRound(remote.width() / (macPeer ? 1.0 : remoteScale)));
     const int inputHeight = qMax(1, qRound(remote.height() / (macPeer ? 1.0 : remoteScale)));
     // Map the first and last visible pixel to the corresponding remote desktop edges.
@@ -1449,7 +1453,7 @@ private:
     }
     const QSize source = screen->remote.size().isEmpty() ? screen->frame.size() : screen->remote.size();
     if (source.isEmpty()) return;
-    const QSize canvas = screen->area().size();
+    const QSizeF canvas = screen->area().size();
     const qreal sx = qreal(canvas.width()) / source.width();
     const qreal sy = qreal(canvas.height()) / source.height();
     const qreal dpr = screen->devicePixelRatioF();

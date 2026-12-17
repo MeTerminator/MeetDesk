@@ -28,18 +28,25 @@ public:
   }
 
   // Empty in fit/stretch mode or while waiting for a replacement frame.
-  void setActualSize(QSize size)
+  void setActualSize(QSize size, qreal ratio)
   {
-    if (source == size) return;
+    if (source == size && dpr == ratio) return;
     source = size;
+    dpr = ratio;
     arrange();
     surface->update();
   }
 
-  QRect canvas() const
+  QRect pixelCanvas() const
   {
-    return QRect(QPoint(qMax(0, surface->width() - source.width()) / 2 - horizontal->value(),
-                        qMax(0, surface->height() - source.height()) / 2 - vertical->value()), source);
+    return QRect(QPoint(qMax(0, horizontal->pageStep() - source.width()) / 2 - horizontal->value(),
+                        qMax(0, vertical->pageStep() - source.height()) / 2 - vertical->value()), source);
+  }
+
+  QRectF canvas() const
+  {
+    const auto pixels = pixelCanvas();
+    return {QPointF(pixels.topLeft()) / dpr, QSizeF(pixels.size()) / dpr};
   }
 
 protected:
@@ -63,15 +70,16 @@ private:
     const int h = horizontal->sizeHint().height();
     const int w = vertical->sizeHint().width();
     // Either bar can cause overflow on the other axis.
-    bool needX = source.width() > width();
-    const bool needY = source.height() > height() - (needX ? h : 0);
-    needX = source.width() > width() - (needY ? w : 0);
+    bool needX = source.width() > qRound(width() * dpr);
+    const bool needY = source.height() > qRound((height() - (needX ? h : 0)) * dpr);
+    needX = source.width() > qRound((width() - (needY ? w : 0)) * dpr);
     const int pageX = qMax(0, width() - (needY ? w : 0));
     const int pageY = qMax(0, height() - (needX ? h : 0));
     horizontal->setGeometry(0, pageY, pageX, h);
     vertical->setGeometry(pageX, 0, w, pageY);
-    configure(horizontal, source.width(), pageX, anchor.x());
-    configure(vertical, source.height(), pageY, anchor.y());
+    // A logical step can skip a source pixel at fractional display scales.
+    configure(horizontal, source.width(), qRound(pageX * dpr), anchor.x());
+    configure(vertical, source.height(), qRound(pageY * dpr), anchor.y());
     surface->setGeometry(0, 0, pageX, pageY);
   }
 
@@ -79,6 +87,7 @@ private:
   QScrollBar* horizontal = new QScrollBar(Qt::Horizontal, this);
   QScrollBar* vertical = new QScrollBar(Qt::Vertical, this);
   QSize source;
+  qreal dpr = 1;
   QPointF anchor{0.5, 0.5};
 };
 
