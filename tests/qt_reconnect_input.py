@@ -64,11 +64,13 @@ def check(executable, display, during):
             viewer.stdin.write(struct.pack("<I", len(data)) + data)
             viewer.stdin.flush()
 
+        frame = b"V" + struct.pack("<II", 1280, 720) + bytes(1280 * 720 * 4)
+
         def connect():
             send(dict(event="connection", direct=False, secured=True))
             send(dict(event="geometry", x=0, y=0, width=1280, height=720, scale=1.0))
             send(dict(event="peer", platform="Linux"))
-            send(b"V" + struct.pack("<II", 1280, 720) + bytes(1280 * 720 * 4))
+            send(frame)
             time.sleep(0.8)
 
         if windows:
@@ -99,6 +101,23 @@ def check(executable, display, during):
             key("ctrl", True)
             click(4)
             key("ctrl", False)
+
+            # A late display acknowledgement can interrupt a live chord.
+            # Release it on the old screen. No input is safe until video
+            # from the new screen arrives, even with identical dimensions.
+            key("ctrl", True)
+            click(4)
+            send(dict(event="display", index=1))
+            send(dict(event="geometry", x=1280, y=0, width=1280, height=720, scale=1.0))
+            time.sleep(0.25)
+            key("ctrl", False)
+            click(1)
+            key("backspace", True)
+            key("backspace", False)
+            click(5)
+            send(frame)
+            time.sleep(0.35)
+            click(1)
         finally:
             try:
                 close()
@@ -127,8 +146,12 @@ def check(executable, display, during):
             raise AssertionError(f"Unexpected {action} input")
     initial = [(3, False)] if during else [("VK_CONTROL", True), (3, True)]
     assert before == [(9, False), (10, False), *initial], before
-    assert after == [(3, False), ("VK_CONTROL", True), (3, True), ("VK_CONTROL", False)], after
-    print("Passed with Ctrl pressed", "during outage" if during else "before outage")
+    chord = [("VK_CONTROL", True), (3, True), ("VK_CONTROL", False)]
+    assert after == [(3, False), *chord, *chord, (9, False), (10, False)], after
+    presses = [e for e in events if e["action"] == "mouse" and e["mask"] == 9]
+    assert presses[1]["x"] == presses[0]["x"] + 1280, presses
+    assert presses[1]["y"] == presses[0]["y"], presses
+    print("Reconnect and monitor switch passed with Ctrl pressed", "during outage" if during else "before outage")
 
 
 def run(executable, display):
