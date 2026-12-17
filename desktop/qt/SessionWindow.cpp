@@ -184,6 +184,7 @@ void
 readPackets(const std::shared_ptr<Inbox>& inbox)
 {
   uchar header[4];
+  int display = -1;
   while (std::fread(header, 1, sizeof(header), stdin) == sizeof(header)) {
     const quint32 size = qFromLittleEndian<quint32>(header);
     if (size < 2 || size > maximumPacket)
@@ -196,8 +197,12 @@ readPackets(const std::shared_ptr<Inbox>& inbox)
       const auto event = QJsonDocument::fromJson(message).object();
       std::lock_guard lock(inbox->mutex);
       // The GUI dispatches all control events before the coalesced frame.
-      // A frame preceding peer must never become the new session's first image.
-      if (text(event, "event") == "peer" && !inbox->latest.isNull())
+      // Never present an earlier session or monitor's queued frame after
+      // dispatching the new peer or display selection.
+      const auto kind = text(event, "event");
+      const bool switched = kind == "display" && display != number(event, "index");
+      if (switched) display = number(event, "index");
+      if ((kind == "peer" || switched) && !inbox->latest.isNull())
         inbox->spare = std::exchange(inbox->latest, QImage{});
       inbox->events.push_back(event);
       inbox->notify();

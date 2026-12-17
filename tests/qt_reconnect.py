@@ -66,6 +66,13 @@ def check(executable, mode):
             late = b"V" + struct.pack("<II", 2, 2) + bytes(16)
             send(late, peer, sample)
             expect(None, 2.2)
+            # An acknowledgement can share the GUI wakeup with a frame
+            # from the previous monitor. Wait for a frame after the switch.
+            send(dict(event="display", index=0), late, dict(event="display", index=1), sample)
+            expect(None, 2.2)
+            # A duplicate acknowledgement must not discard the only new frame.
+            send(late, dict(event="display", index=1), sample)
+            expect("debugPaint", 3)
             send(frame, "grantPending", error, "grantResumed")
             expect("retry", 3)
             # Duplicate errors share a timer. Only live video resets backoff.

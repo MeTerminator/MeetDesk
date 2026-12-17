@@ -393,6 +393,13 @@ protected:
 
   void focusOutEvent(QFocusEvent* event) override
   {
+    releaseInput();
+    QWidget::focusOutEvent(event);
+  }
+
+public:
+  void releaseInput()
+  {
 #ifdef Q_OS_WIN
     for (const auto scan : pressedScans)
       sendPhysicalKey(scan, false);
@@ -404,9 +411,9 @@ protected:
     for (int button : buttons)
       sendMouse((button << 3) | 2, last, {});
     resetInput();
-    QWidget::focusOutEvent(event);
   }
 
+protected:
   void mouseMoveEvent(QMouseEvent* event) override { pointer(event, 0); }
 
   void mousePressEvent(QMouseEvent* event) override
@@ -831,6 +838,8 @@ public:
   {
     setWindowTitle((viewOnly ? "观看模式 · " : "远程桌面 · ") + device);
     sampleClock.start();
+    displayRestoreTimer.setSingleShot(true);
+    connect(&displayRestoreTimer, &QTimer::timeout, this, &RemoteWindow::useCurrentDisplay);
     reconnectTimer.setTimerType(Qt::PreciseTimer);
     connect(&reconnectTimer, &QTimer::timeout, this, [this] {
       if (--secondsToRetry > 0) {
@@ -1019,6 +1028,11 @@ protected:
       recycleFrame(std::move(image));
       return;
     }
+    if (displayRestoreTimer.isActive()) {
+      fallbackFrame.swap(image);
+      recycleFrame(std::move(image));
+      return;
+    }
     if (!clock.isValid())
       clock.start();
     status->hide();
@@ -1141,6 +1155,8 @@ protected:
       for (auto* choice : displayChoices->actions())
         delete choice;
       const auto items = event["items"].toArray();
+      if (!fallbackFrame.isNull() && items.at(currentDisplay) != displayItems.at(currentDisplay))
+        recycleFrame(std::exchange(fallbackFrame, QImage{}));
       displayItems = items;
       displayDpi.clear();
       displayLimits.clear();
@@ -1148,14 +1164,9 @@ protected:
         displayDpi.append(number(value.toObject(), "dpiScale"));
         displayLimits.append(number(value.toObject(), "fpsLimit"));
       }
-      if (currentDisplay >= 0 && currentDisplay < items.size()) {
-        const auto geometry = items.at(currentDisplay).toObject();
-        if (geometry.contains("scale") && number(geometry, "width") > 0 && number(geometry, "height") > 0) {
-          screen->setRemoteGeometry(geometry);
-          applyRemoteCursor();
-          refreshResolution();
-        }
-      }
+      applyDisplayGeometry();
+      if (displayRestoreTimer.isActive() && restoredDisplayIndex(preferredDisplay, items) < 0)
+        useCurrentDisplay();
       for (int i = 0; i < items.size(); ++i) {
         const auto name = text(items.at(i).toObject(), "name").trimmed();
         auto* choice = new QAction(displayChoices);
@@ -1172,7 +1183,21 @@ protected:
       nextDisplay->setEnabled(items.size() > 1);
       refreshDisplay();
     } else if (type == "display") {
-      currentDisplay = number(event, "index");
+      const int index = number(event, "index");
+      if (index != currentDisplay) {
+        // The acknowledgement can arrive after the fallback timeout, or
+        // while the user is dragging on the previous display.
+        if (receivedFrame) {
+          screen->releaseInput();
+          receivedFrame = false;
+          if (!grantPending) showConnectionProgress("正在切换显示屏，等待新画面…");
+        }
+        recycleFrame(std::exchange(fallbackFrame, QImage{}));
+        currentDisplay = index;
+        applyDisplayGeometry();
+      }
+      if (displayRestoreTimer.isActive() && index == restoredDisplayIndex(preferredDisplay, displayItems))
+        cancelDisplayRestore();
       refreshDisplay();
     } else if (type == "resolutions" && resolution) {
       resolution->clear();
@@ -1614,6 +1639,7 @@ private:
   QTimer reconnectTimer;
   void resetMeasurements()
   {
+    cancelDisplayRestore();
     measurements = {};
     receivedFrame = false;
     activeMoonlight = false;
@@ -2221,11 +2247,44 @@ private:
 
   QJsonArray displayItems;
   QJsonObject preferredDisplay;
+  QTimer displayRestoreTimer;
+  QImage fallbackFrame;
+
+  void applyDisplayGeometry()
+  {
+    if (currentDisplay < 0 || currentDisplay >= displayItems.size()) return;
+    const auto geometry = displayItems.at(currentDisplay).toObject();
+    if (geometry.contains("scale") && number(geometry, "width") > 0 && number(geometry, "height") > 0) {
+      screen->setRemoteGeometry(geometry);
+      applyRemoteCursor();
+      refreshResolution();
+    }
+  }
+
+  void cancelDisplayRestore()
+  {
+    displayRestoreTimer.stop();
+    recycleFrame(std::exchange(fallbackFrame, QImage{}));
+  }
+
+  void useCurrentDisplay()
+  {
+    // A static desktop may not send another frame if the host ignores a
+    // switch request or the preferred output disappears during reconnect.
+    displayRestoreTimer.stop();
+    if (!fallbackFrame.isNull()) showFrame(std::exchange(fallbackFrame, QImage{}));
+    if (!grantPending && !receivedFrame) showFrameWait();
+  }
 
   void restoreDisplay()
   {
+    cancelDisplayRestore();
     const int match = restoredDisplayIndex(preferredDisplay, displayItems);
-    if (match >= 0 && match != currentDisplay) selectDisplay(match);
+    if (match < 0 || match == currentDisplay) return;
+    // Keep the previous viewport and input gate until the host acknowledges
+    // the preferred monitor. The default monitor often produces video first.
+    if (!screen->frame.isNull() && !receivedFrame) displayRestoreTimer.start(5000);
+    selectDisplay(match);
   }
 
   void selectDisplay(int index)

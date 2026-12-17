@@ -53,6 +53,63 @@ static void checkRestoredDisplay()
 }
 
 #ifndef Q_OS_MACOS
+static void checkDisplayRestoreFrames(QApplication& app)
+{
+  ReconnectWindow window;
+  window.show();
+  const QJsonObject peer{{"event", "peer"}, {"platform", "Linux"}};
+  const QJsonObject primary{{"event", "display"}, {"index", 0}};
+  const QJsonObject secondary{{"event", "display"}, {"index", 1}};
+  const QJsonObject displays{{"event", "displays"}, {"items", QJsonArray{
+    QJsonObject{{"device", "DP-1"}, {"width", 1280}, {"height", 720}, {"scale", 1}},
+    QJsonObject{{"device", "DP-2"}, {"x", 1280}, {"width", 1920}, {"height", 1080}, {"scale", 1}}
+  }}};
+  window.receive(primary);
+  window.receive(displays);
+  window.receive(peer);
+  app.processEvents();
+  auto* tabs = window.findChild<QTabBar*>();
+  assert(tabs && tabs->count() == 2);
+  tabs->tabBarClicked(1);
+  window.receive(secondary);
+  QImage old(1920, 1080, QImage::Format_RGB32);
+  old.fill(Qt::green);
+  window.showFrame(old);
+  Screen* surface = nullptr;
+  for (auto* widget : window.findChildren<QWidget*>())
+    if (auto* screen = dynamic_cast<Screen*>(widget)) surface = screen;
+  assert(surface && surface->frame == old);
+
+  window.receive({{"event", "message"}, {"kind", "error"},
+                  {"title", "Connection Error"}, {"text", "Timeout"}});
+  window.receive(primary);
+  window.receive(displays);
+  window.receive(peer);
+  QImage wrong(1280, 720, QImage::Format_RGB32);
+  wrong.fill(Qt::red);
+  window.showFrame(wrong);
+  assert(surface->frame == old);
+  window.receive(secondary);
+  assert(surface->frame == old && surface->remote.x() == 1280);
+  QImage restored(old.size(), old.format());
+  restored.fill(Qt::blue);
+  window.showFrame(restored);
+  assert(surface->frame == restored);
+
+  // The host removes the preferred display while only a single static
+  // frame of its remaining monitor is available.
+  window.receive({{"event", "message"}, {"kind", "error"},
+                  {"title", "Connection Error"}, {"text", "Timeout"}});
+  window.receive(primary);
+  window.receive(displays);
+  window.receive(peer);
+  window.showFrame(wrong);
+  assert(surface->frame == restored);
+  window.receive({{"event", "displays"},
+                  {"items", QJsonArray{displays["items"].toArray().at(0)}}});
+  assert(surface->frame == wrong && surface->remote.x() == 0);
+}
+
 static void checkDisplayTabs(QApplication& app)
 {
   ReconnectWindow window;
@@ -352,6 +409,7 @@ int main(int argc, char** argv)
   checkRestoredDisplay();
 #ifndef Q_OS_MACOS
   checkDisplayTabs(app);
+  checkDisplayRestoreFrames(app);
 #endif
   checkReconnectLayout(app);
   QJsonObject last;
