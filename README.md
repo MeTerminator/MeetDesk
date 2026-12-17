@@ -83,6 +83,7 @@ Fedora 45 和 Arch 在本轮测试中使用 Qt 6.12 和 FFmpeg 9。Qt 窗口与 
 
 ```bash
 # Fedora 45
+sudo dnf upgrade 'qt6-*'  # 45 初版镜像的 Qt 6.11 需更新到 6.12
 sudo dnf install qt6-qtbase-gui qt6-qtsvg qt6-qtdeclarative gtk3 pulseaudio-libs libXtst opus libvpx libaom libyuv \
   gstreamer1-plugins-base SDL2_ttf ffmpeg-free libva miniupnpc numactl-libs libevdev vulkan-loader pipewire-libs xdotool openssl3-libs
 
@@ -118,7 +119,11 @@ Fedora 和 Arch 使用隔离的用户空间，KWin 使用嵌套桌面。Wayland 
 
 **Wayland 热插拔**　共享期间检测到稳定的新显示器后，被控端会向桌面门户申请额外授权。原连接和原屏画面保留，请在被控端本机操作授权框。选择期间暂停远程键鼠操作。授权并启动采集后，控制端自动刷新列表，只添加能与新输出唯一匹配的已授权屏幕。拒绝后原屏仍可用，不会重复提示。重新插入屏幕可再次申请。若桌面不支持并行共享、无法唯一匹配或系统撤销了共享，请结束所有远控连接后重新选择屏幕。
 
-**热插拔和缩放验收**　另用 Arch Linux 虚拟机上的 KWin 6.8.4 Wayland、KWin 虚拟输出和 Linux Qt 桥接协议完成以下测试。未覆盖实体插拔或其他桌面的授权窗口。
+**GNOME Wayland**　缩放或移动屏幕可能让 GNOME 停止共享逻辑位置或尺寸发生变化的屏幕。请在被控端重新勾选受影响的屏幕，开启允许远程交互并确认共享。若控制端已回到主屏，等待副屏重新出现在列表中再切换过去。授权框可能出现在副屏上。拒绝后不会反复弹窗，如需重新授权可拔插副屏或结束全部连接后重连。
+
+**Windows 控制 GNOME 验收**　在 Ubuntu 26.04（GNOME 50.1）和 Fedora 45（GNOME 51.0）虚拟机中使用 Mutter 虚拟副屏。两台机器都验证了拒绝新增屏幕、重新接入并允许、主屏 125% 搭配副屏 100%、副屏改为 125% 后重新授权，以及移除当前副屏自动回到主屏。用 Windows 控制窗口点击测试标记，核对 Linux 收到的坐标。Ubuntu 首次授权等待超过 150 秒后仍能通过中继进入桌面。未覆盖实体线缆插拔。
+
+**KWin 热插拔和缩放验收**　另用 Arch Linux 虚拟机上的 KWin 6.8.4 Wayland、KWin 虚拟输出和 Linux Qt 桥接协议完成以下测试。
 
 | 操作 | 实测结果 |
 | --- | --- |
