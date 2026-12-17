@@ -721,6 +721,11 @@ public:
     , viewOnly(viewOnly)
   {
     setWindowTitle((viewOnly ? "观看模式 · " : "远程桌面 · ") + device);
+    reconnectTimer.setSingleShot(true);
+    connect(&reconnectTimer, &QTimer::timeout, this, [this] {
+      status->setText("连接已中断，正在重新连接…");
+      send({{"action", "retry"}});
+    });
     resize(1080, 700);
     setMinimumSize(550, 320);
     auto* content = new QWidget;
@@ -872,11 +877,18 @@ public:
   }
 
 protected:
+  void closeEvent(QCloseEvent* event) override
+  {
+    reconnectTimer.stop();
+    established = false;
+    SessionWindow::closeEvent(event);
+  }
+
   void showFrame(QImage image) override
   {
     if (!clock.isValid())
       clock.start();
-    status->hide();
+    if (!reconnectTimer.isActive()) status->hide();
     const bool resized = screen->frame.size() != image.size();
     screen->frame.swap(image);
     if (initialSizePending && !screen->frame.isNull()) {
@@ -890,8 +902,30 @@ protected:
 
   void receive(const QJsonObject& event) override
   {
-    SessionWindow::receive(event);
     const auto type = text(event, "event");
+    if (type == "peer") {
+      established = true;
+      reconnectTimer.stop();
+      retryDelay = 1;
+    } else if (type == "message" && text(event, "kind") == "error") {
+      const auto detail = text(event, "text");
+      // The native manual retry flag excludes offline and failed relay dials.
+      // Only recover known transport failures, never arbitrary peer close reasons.
+      if (established && text(event, "title") == "Connection Error" &&
+          isTransportFailure(detail)) {
+        ready = false;
+        if (!reconnectTimer.isActive()) {
+          status->setText(QString("连接已中断，%1 秒后自动重连…").arg(retryDelay));
+          status->show();
+          reconnectTimer.start(retryDelay * 1000);
+          retryDelay = qMin(15, retryDelay * 2);
+        }
+        return;
+      }
+      reconnectTimer.stop();
+      established = false;
+    }
+    SessionWindow::receive(event);
     if (type == "geometry") {
       screen->setRemoteGeometry(event);
       refreshResolution();
@@ -1337,6 +1371,21 @@ private:
     screen->setCursor(QCursor(pixmap, qRound(it->hotspot.x() * sx), qRound(it->hotspot.y() * sy)));
   }
 
+  static bool isTransportFailure(const QString& detail)
+  {
+    const auto reason = detail.toLower();
+    return reason == "reset by the peer" || reason == "timeout" ||
+           reason == "remote desktop is offline" ||
+           reason.startsWith("failed to connect") ||
+           reason.startsWith("failed to resolve") ||
+           reason.contains("connection reset") || reason.contains("timed out") ||
+           reason.contains("network is unreachable") || reason.contains("broken pipe") ||
+           reason.contains("os error 1005") || reason.contains("os error 10060");
+  }
+
+  QTimer reconnectTimer;
+  bool established = false;
+  int retryDelay = 1;
   const bool viewOnly;
   Screen* screen = nullptr;
   QJsonObject ownedDisplays;
