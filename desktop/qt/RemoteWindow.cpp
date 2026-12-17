@@ -1375,12 +1375,17 @@ private:
   {
     const auto reason = detail.toLower();
     return reason == "reset by the peer" || reason == "timeout" ||
+           reason == "deadline has elapsed" || reason == "rendezvous connection is reset by the peer" ||
+           reason == "failed to make direct connection to remote desktop" ||
            reason == "remote desktop is offline" ||
            reason.startsWith("failed to connect") ||
            reason.startsWith("failed to resolve") ||
            reason.contains("connection reset") || reason.contains("timed out") ||
            reason.contains("network is unreachable") || reason.contains("broken pipe") ||
-           reason.contains("os error 1005") || reason.contains("os error 10060");
+           reason.contains("os error 10050") || reason.contains("os error 10051") ||
+           reason.contains("os error 10052") || reason.contains("os error 10053") ||
+           reason.contains("os error 10054") || reason.contains("os error 10060") ||
+           reason.contains("os error 10061") || reason.contains("os error 10065");
   }
 
   QTimer reconnectTimer;
