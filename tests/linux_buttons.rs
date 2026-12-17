@@ -1,5 +1,24 @@
 //! Run with rustc --edition=2021 --test tests/linux_buttons.rs -o /tmp/linux_buttons
 //! and /tmp/linux_buttons. No display server or native engine build is needed.
+#[path = "../vendor/rustdesk/src/server/connection/x11_scroll.rs"]
+mod x11_scroll;
+
+#[test]
+fn x11_scroll_conserves_small_deltas_in_both_directions() {
+    let mut scroll = x11_scroll::Scroll::<u8>::default();
+    let now = std::time::Instant::now();
+    let mut total = (0, 0);
+    for _ in 0..40 {
+        let (x, y) = scroll.steps(-3, 7, &[], now);
+        total.0 += x;
+        total.1 += y;
+    }
+    assert_eq!(total, (-3, 7));
+    assert_eq!(scroll.steps(13, -19, &[], now), (0, 0));
+    assert_eq!(scroll.steps(-13, 19, &[], now), (0, 0));
+    assert_eq!(scroll.steps(39, -39, &[], now), (0, 0));
+}
+
 mod input {
     pub const MOUSE_BUTTON_LEFT: i32 = 1;
     pub const MOUSE_BUTTON_RIGHT: i32 = 2;

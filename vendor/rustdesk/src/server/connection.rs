@@ -78,6 +78,8 @@ pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 mod trusted_devices;
 #[cfg(any(windows, target_os = "macos"))]
 mod display_lease;
+#[cfg(target_os = "linux")]
+mod x11_scroll;
 
 const FAILURE_IDX_ID_WHITELIST: usize = 2;
 // How long a rejection counts, so also how long a blocked address stays blocked. Longer
@@ -1331,6 +1333,8 @@ impl Connection {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     fn handle_input(receiver: std_mpsc::Receiver<MessageInput>, tx: Sender, _conn_id: i32) {
+        #[cfg(target_os = "linux")]
+        let mut scroll = x11_scroll::Scroll::default();
         #[cfg(windows)]
         let mut touch_connection = None;
         let mut block_input_mode = false;
@@ -1357,6 +1361,26 @@ impl Connection {
                     #[cfg(target_os = "linux")]
                     MessageInput::Pointer(_) if super::wayland::choosing_output() => {}
                     MessageInput::Mouse(mouse_input) => {
+                        #[cfg(target_os = "linux")]
+                        let mut mouse_input = mouse_input;
+                        #[cfg(target_os = "linux")]
+                        if crate::platform::linux::is_x11() {
+                            use crate::input::{MOUSE_TYPE_MASK, MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_WHEEL};
+                            let event = &mut mouse_input.msg;
+                            match event.mask & MOUSE_TYPE_MASK {
+                                MOUSE_TYPE_TRACKPAD => {
+                                    (event.x, event.y) = scroll.steps(
+                                        event.x, event.y, event.modifiers.as_slice(), std::time::Instant::now(),
+                                    );
+                                    if event.x == 0 && event.y == 0 {
+                                        continue;
+                                    }
+                                    event.mask = MOUSE_TYPE_WHEEL;
+                                }
+                                MOUSE_TYPE_WHEEL => scroll = Default::default(),
+                                _ => {}
+                            }
+                        }
                         handle_mouse(
                             &mouse_input.msg,
                             mouse_input.conn_id,
