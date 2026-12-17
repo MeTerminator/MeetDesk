@@ -88,6 +88,10 @@ cat >/dev/null
     }))?;
     let login_status = Arc::new(std::sync::atomic::AtomicU16::new(200));
     let status = login_status.clone();
+    let stall_renewal = Arc::new(std::sync::Mutex::new(String::new()));
+    let stalled = stall_renewal.clone();
+    let dropped = Arc::new(tokio::sync::Notify::new());
+    let signal = dropped.clone();
     let router = Arc::new(Broker::new(
         HashMap::from([("owner".into(), "test-password".into())]),
         network,
@@ -96,8 +100,15 @@ cat >/dev/null
     .routes()
     .layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
         let code = status.load(std::sync::atomic::Ordering::Relaxed);
+        let stall = req.method() == "GET" && req.uri().path() == *stalled.lock().unwrap();
+        let signal = signal.clone();
         async move {
             use axum::response::IntoResponse;
+            if stall {
+                signal.notify_one();
+                sleep(Duration::from_secs(7)).await;
+                return StatusCode::REQUEST_TIMEOUT.into_response();
+            }
             if req.uri().path() == "/v1/login" && code != 200 {
                 StatusCode::from_u16(code).unwrap().into_response()
             } else {
@@ -374,6 +385,36 @@ cat >/dev/null
             sleep(Duration::from_millis(20)).await;
         }
     }).await?;
+
+    // Simulate the controller going offline. Keep the host online while the
+    // broker expires its grants, then restore controller presence.
+    let old = pulse["grants"].as_array().unwrap().iter()
+        .find(|g| g["mode"] == "control").unwrap()["id"].as_str().unwrap();
+    *stall_renewal.lock().unwrap() = format!("/v1/sessions/{old}");
+    timeout(Duration::from_secs(4), dropped.notified()).await?;
+    let heartbeat = |token: &str| client.post(format!("{base}/v1/pulse"))
+        .bearer_auth(token).json(&json!({"signaling_online":true}));
+    for _ in 0..7 {
+        heartbeat(remote_token).send().await?.error_for_status()?;
+        sleep(Duration::from_secs(2)).await;
+    }
+    let expired: Value = heartbeat(remote_token).send().await?.error_for_status()?.json().await?;
+    assert!(expired["grants"].as_array().unwrap().is_empty());
+    heartbeat(token).send().await?.error_for_status()?;
+    stall_renewal.lock().unwrap().clear();
+    timeout(Duration::from_secs(10), async {
+        loop {
+            let pulse: Value = heartbeat(remote_token).send().await?.error_for_status()?.json().await?;
+            let grants = pulse["grants"].as_array().unwrap();
+            if !grants.is_empty() {
+                assert_eq!(grants.len(), 1);
+                assert_eq!(grants[0]["mode"], "control");
+                assert_ne!(grants[0]["id"], old);
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    }).await??;
 
     let signed_out = exchange(&mut input, &mut output, json!({"action":"logout"})).await?;
     assert!(signed_out["account"].is_null());

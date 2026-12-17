@@ -453,6 +453,33 @@ impl Panel {
         .await
     }
 
+    // Only called after a transport failure followed by a missing lease.
+    // None means the network or device presence is not ready for a new grant yet.
+    async fn recover_desktop(&self, user: &SignedIn, request: &Start) -> Result<Option<Grant>> {
+        if !self.account().await.is_some_and(|a| a.welcome.token == user.welcome.token) {
+            bail!("登录状态已改变");
+        }
+        let Ok(response) = self.api(user, Method::POST, "sessions").json(request).send().await else {
+            return Ok(None);
+        };
+        if response.status() != reqwest::StatusCode::CONFLICT {
+            return Ok(Some(response.error_for_status()?.json().await?));
+        }
+
+        // A conflict can also mean disabled sharing or an existing session.
+        // Wait for missing presence only, never take over another session.
+        let Ok(response) = self.api(user, Method::GET, "devices").send().await else {
+            return Ok(None);
+        };
+        let devices = response.error_for_status()?.json::<Vec<Device>>().await?;
+        let peer = devices.iter().find(|d| d.id == request.target).context("设备已移除")?;
+        let local = devices.iter().find(|d| d.id == user.welcome.device_id).context("本机已移除")?;
+        if !peer.online || (peer.sharing && !local.online) {
+            return Ok(None);
+        }
+        bail!("未开启访问或已有会话")
+    }
+
     async fn start_viewer(
         self: &Arc<Self>,
         user: SignedIn,
@@ -466,27 +493,24 @@ impl Panel {
         use tokio::io::AsyncWriteExt;
 
         let target_peer = target.get(..23).context("无效的设备编号")?;
-        let (mut child, mut input) = self
-            .spawn(
-                "viewer",
-                &NativeViewerLaunch {
-                    power,
-                    start_menu,
-                    profile: self.profile(&user.welcome, &user.route),
-                    target: format!("m{target_peer}"),
-                    target_name,
-                    tool: mode,
-                    account: NativeAccount {
-                        server: user.server.clone(),
-                        token: user.welcome.token.clone(),
-                    },
-                },
-            )
-            .await?;
+        let mut launch = NativeViewerLaunch {
+            power,
+            start_menu,
+            profile: self.profile(&user.welcome, &user.route),
+            target: format!("m{target_peer}"),
+            target_name,
+            tool: mode,
+            account: NativeAccount {
+                server: user.server.clone(),
+                token: user.welcome.token.clone(),
+            },
+        };
+        let (mut child, mut input) = self.spawn("viewer", &launch).await?;
+        let request = Start { target, mode };
         let grant: Result<Grant> = async {
             Ok(checked(
                 self.api(&user, Method::POST, "sessions")
-                    .json(&Start { target, mode })
+                    .json(&request)
                     .send()
                     .await?,
             )
@@ -495,7 +519,7 @@ impl Panel {
             .await?)
         }
         .await;
-        let path = grant
+        let mut path = grant
             .as_ref()
             .ok()
             .map(|grant| format!("sessions/{}", grant.id));
@@ -528,8 +552,14 @@ impl Panel {
             return Ok(());
         }
         let panel = self.clone();
+        let desktop = mode.supports_desktop_video()
+            && !launch.start_menu.as_deref().is_some_and(|s| s.starts_with("list:"));
+        // A reconnect must never repeat a remote app launch.
+        launch.start_menu = None;
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(2));
+            timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            let mut interrupted = false;
             loop {
                 tokio::select! {
                     _ = child.wait() => break,
@@ -544,10 +574,50 @@ impl Panel {
                             break;
                         }
                     }
-                    Some(path) = async { timer.tick().await; path.as_ref() }, if path.is_some() => {
-                        if !panel.api(&user, Method::GET, path).send().await.is_ok_and(|r| r.status().is_success()) {
+                    Some(current) = async { timer.tick().await; path.as_deref() }, if path.is_some() => {
+                        match panel.api(&user, Method::GET, current).send().await {
+                            Ok(r) if r.status().is_success() => {
+                                interrupted = false;
+                                continue;
+                            }
+                            Err(_) if desktop => {
+                                interrupted = true;
+                                continue;
+                            }
+                            Ok(r) if interrupted && r.status() == reqwest::StatusCode::NOT_FOUND => {}
+                            _ => break,
+                        }
+                        // A long outage can expire both presence and the session.
+                        // Require a fresh broker grant, including its sharing checks.
+                        if !matches!(child.try_wait(), Ok(None)) {
                             break;
                         }
+                        let grant = match panel.recover_desktop(&user, &request).await {
+                            Ok(Some(grant)) => grant,
+                            Ok(None) => continue,
+                            Err(_) => break,
+                        };
+                        let new_path = format!("sessions/{}", grant.id);
+                        path = Some(new_path.clone());
+                        if !matches!(child.try_wait(), Ok(None)) {
+                            break;
+                        }
+                        // The native viewer binds its credentials once at startup.
+                        drop(input);
+                        if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
+                            let _ = child.kill().await;
+                        }
+                        let Ok(next) = panel.spawn("viewer", &launch).await else {
+                            let _ = panel.api(&user, Method::DELETE, &new_path).send().await;
+                            return;
+                        };
+                        (child, input) = next;
+                        let Ok(mut encoded) = serde_json::to_vec(&Ok::<_, String>(grant)) else { break };
+                        encoded.push(b'\n');
+                        if input.write_all(&encoded).await.is_err() {
+                            break;
+                        }
+                        interrupted = false;
                     }
                 }
             }
