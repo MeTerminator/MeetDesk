@@ -94,7 +94,7 @@ const RECONNECT_GRACE: Duration = Duration::from_secs(300);
 pub fn hold_portal(owner: String) {
     let Ok(mut state) = RDP_SESSION_INFO.try_lock() else { return };
     let Some(info) = state.as_mut() else { return };
-    if *GNOME_PORTAL || info.streams.len() < 2 || info.watch.changed
+    if info.streams.len() < 2 || info.watch.changed
         || info.outputs.is_empty() || info.watch.known != info.watch.candidate
     {
         return;
@@ -135,8 +135,15 @@ pub fn resume_portal(owner: &str) {
     let Some(info) = state.as_mut() else { return };
     let Some((previous, until)) = info.reconnect.take() else { return };
     if previous != owner || std::time::Instant::now() >= until || info.watch.changed
-        || !base::platform::linux::get_wayland_displays()
-            .is_ok_and(|ds| output_names(&ds) == info.watch.known)
+        || !base::platform::linux::get_wayland_displays().is_ok_and(|ds| {
+            output_names(&ds) == info.watch.known
+                && (!*GNOME_PORTAL || same_mutter_layout(&info.streams, &info.outputs, &ds))
+        })
+        // Mutter retires nodes when a monitor moves or changes size. Even
+        // with unchanged rectangles the user may have ended sharing locally.
+        // Check the existing session, never open a new one without consent.
+        || (*GNOME_PORTAL && get_portal(&info.conn)
+            .open_pipe_wire_remote(info.session.clone(), HashMap::new()).is_err())
     {
         *state = None;
         clear_wayland_displays_cache();
@@ -378,6 +385,14 @@ fn bind_outputs(streams: &[PwStreamInfo], outputs: &[WaylandDisplayInfo]) -> Opt
         names.push(output.name.clone());
     }
     Some(names)
+}
+
+fn same_mutter_layout(
+    streams: &[PwStreamInfo],
+    approved: &[String],
+    displays: &[WaylandDisplayInfo],
+) -> bool {
+    !approved.is_empty() && bind_outputs(streams, displays).as_deref() == Some(approved)
 }
 
 fn remap_outputs(
@@ -631,7 +646,15 @@ fn portal_layout_preserves_granted_nodes_across_reorder_scale_and_removal() {
     let first = output("DP-1", 0, 1280);
     let second = output("DP-2", 1280, 1024);
     assert!(bind_outputs(&streams, &[first.clone(), first.clone(), second.clone()]).is_none());
-    let names = bind_outputs(&streams, &[second, first]).unwrap();
+    let names = bind_outputs(&streams, &[second.clone(), first.clone()]).unwrap();
+    assert!(same_mutter_layout(&streams, &names, &[first.clone(), second.clone()]));
+    for changed in [
+        output("DP-2", -1024, 1024),
+        output("DP-2", 1280, 640),
+        output("DP-3", 1280, 1024),
+    ] {
+        assert!(!same_mutter_layout(&streams, &names, &[first.clone(), changed]));
+    }
     let moved = remap_outputs(
         &streams,
         &names,
