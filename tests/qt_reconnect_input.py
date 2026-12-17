@@ -117,6 +117,8 @@ def check(executable, display, during):
             click(5)
             send(frame)
             time.sleep(0.35)
+            # Scroll without moving the local pointer after switching screens.
+            click(5)
             click(1)
         finally:
             try:
@@ -147,10 +149,13 @@ def check(executable, display, during):
     initial = [(3, False)] if during else [("VK_CONTROL", True), (3, True)]
     assert before == [(9, False), (10, False), *initial], before
     chord = [("VK_CONTROL", True), (3, True), ("VK_CONTROL", False)]
-    assert after == [(3, False), *chord, *chord, (9, False), (10, False)], after
+    assert after == [(3, False), *chord, *chord, (3, False), (9, False), (10, False)], after
     presses = [e for e in events if e["action"] == "mouse" and e["mask"] == 9]
     assert presses[1]["x"] == presses[0]["x"] + 1280, presses
     assert presses[1]["y"] == presses[0]["y"], presses
+    wheel = max(i for i, e in enumerate(events) if e["action"] == "mouse" and e["mask"] == 3)
+    move = next(e for e in reversed(events[:wheel]) if e["action"] == "mouse" and e["mask"] == 0)
+    assert (move["x"], move["y"]) == (presses[1]["x"], presses[1]["y"]), (move, presses[1])
     print("Reconnect and monitor switch passed with Ctrl pressed", "during outage" if during else "before outage")
 
 

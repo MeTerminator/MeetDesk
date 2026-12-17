@@ -258,6 +258,7 @@ public:
 #endif
     pressed.clear();
     heldKeys.clear();
+    pointerKnown = false;
     wheelRemainder = {};
     pending.clear();
     localKeys.clear();
@@ -284,10 +285,14 @@ public:
   {
     const QRect next(number(geometry, "x"), number(geometry, "y"),
                      number(geometry, "width"), number(geometry, "height"));
-    if (remote != next) wheelRemainder = {};
-    remote = next;
     const auto scale = geometry["scale"].toDouble(1.0);
-    remoteScale = scale > 0.0 ? scale : 1.0;
+    const auto nextScale = scale > 0.0 ? scale : 1.0;
+    if (remote != next || remoteScale != nextScale) {
+      pointerKnown = false;
+      wheelRemainder = {};
+    }
+    remote = next;
+    remoteScale = nextScale;
   }
   enum class Sizing { Fit, Actual, Stretch };
   Sizing sizing = Sizing::Fit;
@@ -426,16 +431,26 @@ protected:
 
   void wheelEvent(QWheelEvent* event) override
   {
-    if (viewOnly || layoutPending || staleChord(event->modifiers()) ||
+    if (viewOnly || layoutPending || frame.isNull() || remote.isEmpty() || staleChord(event->modifiers()) ||
         !QRectF(area()).contains(event->position())) {
       wheelRemainder = {};
       return;
     }
     const auto pixel = event->pixelDelta();
     const auto mods = event->modifiers();
+    // Wheel packets carry deltas, not a target position. A monitor switch
+    // or viewport change can leave a stationary pointer on the old output.
+    const auto scroll = [&](int mask, QPoint delta) {
+      const auto point = remotePoint(event->position());
+      if (!pointerKnown || point != last) {
+        last = point;
+        sendMouse(0, last, mods);
+      }
+      sendMouse(mask, delta, mods);
+    };
     if (!pixel.isNull()) {
       wheelRemainder = {};
-      sendMouse(4, pixel, mods);
+      scroll(4, pixel);
       return;
     }
     // Qt reports eighths of a degree. The remote wheel expects whole
@@ -447,7 +462,7 @@ protected:
     const QPoint steps(delta.x() / 120, delta.y() / 120);
     wheelRemainder = event->phase() == Qt::ScrollEnd ? QPoint()
         : QPoint(delta.x() % 120, delta.y() % 120);
-    if (!steps.isNull()) sendMouse(3, steps, mods);
+    if (!steps.isNull()) scroll(3, steps);
   }
 
 private:
@@ -603,6 +618,7 @@ private:
 #endif
   QSet<int> buttons;
   QPoint last;
+  bool pointerKnown = false;
 
 public:
   QRectF area() const
@@ -783,6 +799,7 @@ private:
 
   void sendMouse(int mask, QPoint point, Qt::KeyboardModifiers mods)
   {
+    if (!mask) pointerKnown = true;
     if (mask || !buttons.isEmpty()) {
       flushModifiers();
     } else {

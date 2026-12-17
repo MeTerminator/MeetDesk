@@ -439,7 +439,7 @@ static void checkHeldInput(Screen* screen, QJsonObject& last)
   }
 }
 
-static void checkWheel(Screen* screen, QJsonObject& last)
+static void checkWheel(Screen* screen, QJsonObject& last, const int& moves)
 {
   const auto wheel = [&](QPoint angle, QPoint pixel = {}, Qt::KeyboardModifiers mods = {},
                          Qt::ScrollPhase phase = Qt::NoScrollPhase) {
@@ -448,14 +448,19 @@ static void checkWheel(Screen* screen, QJsonObject& last)
     QWheelEvent event(point, screen->mapToGlobal(point), pixel, angle, Qt::NoButton, mods, phase, false);
     QApplication::sendEvent(screen, &event);
   };
+  screen->resetInput();
+  const int initialMoves = moves;
   for (int i = 0; i < 3; ++i) {
     wheel({0, 30});
     assert(last.isEmpty());
+    assert(moves == initialMoves);
   }
   wheel({0, 30});
   assert(last["mask"] == 3 && last["y"] == 1);
+  assert(moves == initialMoves + 1);
   wheel({-60, 180});
   assert(last["x"] == 0 && last["y"] == 1);
+  assert(moves == initialMoves + 1);
   wheel({-60, 60});
   assert(last["x"] == -1 && last["y"] == 1);
   wheel({0, -90});
@@ -476,6 +481,21 @@ static void checkWheel(Screen* screen, QJsonObject& last)
   assert(last["mask"] == 4 && last["x"] == 4 && last["y"] == -17);
   wheel({0, 90});
   assert(last.isEmpty());
+  // A scale-only change invalidates both the pointer and the partial step.
+  const auto rect = screen->remote;
+  const auto scale = screen->remoteScale;
+  QJsonObject geometry{{"x", rect.x()}, {"y", rect.y()}, {"width", rect.width()},
+                       {"height", rect.height()}, {"scale", scale + 0.25}};
+  screen->setRemoteGeometry(geometry);
+  const int beforePixel = moves;
+  wheel({0, 30});
+  assert(last.isEmpty() && moves == beforePixel);
+  wheel({}, {0, 12});
+  assert(last["mask"] == 4 && moves == beforePixel + 1);
+  wheel({}, {0, 12});
+  assert(last["mask"] == 4 && moves == beforePixel + 1);
+  geometry["scale"] = scale;
+  screen->setRemoteGeometry(geometry);
   screen->resetInput();
 }
 
@@ -489,7 +509,11 @@ int main(int argc, char** argv)
 #endif
   checkReconnectLayout(app);
   QJsonObject last;
-  auto* screen = new Screen(false, [&](QJsonObject event) { last = event; });
+  int moves = 0;
+  auto* screen = new Screen(false, [&](QJsonObject event) {
+    if (event["action"] == "mouse" && event["mask"] == 0) ++moves;
+    last = event;
+  });
   ActualSizeViewport viewport(screen);
   screen->viewport = &viewport;
   viewport.resize(640, 360);
@@ -509,7 +533,7 @@ int main(int argc, char** argv)
   };
   mode(Screen::Sizing::Actual);
   checkHeldInput(screen, last);
-  checkWheel(screen, last);
+  checkWheel(screen, last, moves);
   const auto bars = viewport.findChildren<QScrollBar*>();
   assert(bars.size() == 2);
   for (auto* bar : bars) {
