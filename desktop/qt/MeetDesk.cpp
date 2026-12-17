@@ -130,11 +130,6 @@ QString platformName(const QString &platform)
     return names.value(platform, platform);
 }
 
-QString status(const QJsonObject &device)
-{
-    return flag(device, "online") ? QStringLiteral("在线") : QStringLiteral("离线");
-}
-
 class DeviceDirectory final : public QTreeWidget {
 protected:
     void drawRow(QPainter *painter, const QStyleOptionViewItem &option,
@@ -501,6 +496,12 @@ public:
         powerToastTimer.setSingleShot(true);
         connect(&powerToastTimer, &QTimer::timeout, powerToast, &QWidget::hide);
         connect(&poll, &QTimer::timeout, this, [this] { refreshPresence(); });
+        // A login reply can precede the host's first signaling heartbeat.
+        // Bound this state by elapsed time, not by the number of UI replies.
+        firstHeartbeat.setSingleShot(true);
+        firstHeartbeat.setTimerType(Qt::PreciseTimer);
+        firstHeartbeat.setInterval(10000);
+        connect(&firstHeartbeat, &QTimer::timeout, this, [this] { render(); });
         autoLoginTimer.setSingleShot(true);
         connect(&autoLoginTimer, &QTimer::timeout, this, [this] { startLogin(true); });
         wallpaperTimer.setInterval(60000);
@@ -532,7 +533,7 @@ public:
         observeMeetDeskMacWake(this, [this] {
             if (!account().isEmpty()) {
                 wakePending = true;
-                fastRefreshes = 10;
+                firstHeartbeat.start();
                 poll.start(1000);
             } else if (autoLoginTimer.isActive()) {
                 autoLoginTimer.start(1000);
@@ -628,6 +629,15 @@ private:
     QJsonObject account() const { return state.value("account").toObject(); }
     QJsonArray devices() const { return state.value("devices").toArray(); }
 
+    QString status(const QJsonObject &entry) const
+    {
+        if (flag(state, "devicesStale")) return QStringLiteral("状态未知");
+        if (flag(entry, "online")) return QStringLiteral("在线");
+        if (firstHeartbeat.isActive() && value(entry, "id") == value(account(), "deviceId"))
+            return QStringLiteral("连接中");
+        return QStringLiteral("离线");
+    }
+
     QJsonObject device(const QString &id) const
     {
         for (const auto entry : devices()) {
@@ -712,20 +722,23 @@ private:
             if (previousAccount != account()) {
                 wallpaperTimer.stop();
                 if (!account().isEmpty()) {
-                    fastRefreshes = 10;
+                    firstHeartbeat.start();
                     checkLocalWallpaper();
                     wallpaperTimer.start();
                 }
             }
             if (account().isEmpty()) {
                 poll.stop();
+                firstHeartbeat.stop();
                 wakePending = false;
             } else {
                 // Catch the host's first confirmed signaling heartbeat without
                 // waiting for the regular device-list refresh.
-                if (!flag(device(value(account(), "deviceId")), "online") && fastRefreshes > 0) {
-                    --fastRefreshes;
-                    if (poll.interval() != 1000 || !poll.isActive()) poll.start(1000);
+                if (flag(device(value(account(), "deviceId")), "online"))
+                    firstHeartbeat.stop();
+                if (firstHeartbeat.isActive()) {
+                    if (previousAccount != account()) poll.start(250);
+                    else if (poll.interval() != 1000 || !poll.isActive()) poll.start(1000);
                 } else if (poll.interval() != 8000 || !poll.isActive()) {
                     poll.start(8000);
                 }
@@ -792,6 +805,7 @@ private:
         state = {};
         busy = false;
         poll.stop();
+        firstHeartbeat.stop();
         cancelAutoLogin();
         errorText = details;
         render();
@@ -898,7 +912,7 @@ private:
         const auto user = account();
         if (user.isEmpty() || busy || closing || resolvingNetwork || QApplication::activeModalWidget()) return;
         if (wakePending || flag(state, "devicesStale")
-            || (fastRefreshes == 0 && !flag(device(value(user, "deviceId")), "online"))) {
+            || (!firstHeartbeat.isActive() && !flag(device(value(user, "deviceId")), "online"))) {
             requestWithRoute(value(user, "server"), {{"action", "reconnect"}, {"wake", wakePending}});
         } else {
             request({{"action", "refresh"}});
@@ -1380,10 +1394,16 @@ private:
         const auto local = value(signedIn, "deviceId");
         if (!selected.isEmpty() && (device(selected).isEmpty() || selected == local))
             selected.clear();
-        if (devices() != renderedDevices || local != renderedLocal) {
+        // The same offline snapshot can mean startup, stale data or a confirmed outage.
+        const bool waiting = firstHeartbeat.isActive();
+        const bool stale = flag(state, "devicesStale");
+        if (devices() != renderedDevices || local != renderedLocal
+            || waiting != renderedWaiting || stale != renderedStale) {
             rebuildDevices(local);
             renderedDevices = devices();
             renderedLocal = local;
+            renderedWaiting = waiting;
+            renderedStale = stale;
         }
         for (auto *button : directoryDetails) button->setEnabled(!busy);
 
@@ -1491,6 +1511,8 @@ private:
             const bool dark = palette().color(QPalette::Base).lightness() < 128;
             if (flag(object, "online"))
                 row->setForeground(2, QColor(dark ? "#79d6bc" : "#176957"));
+            else if (id == local && firstHeartbeat.isActive() && !flag(state, "devicesStale"))
+                row->setForeground(2, QColor(dark ? "#91caff" : "#185ca5"));
             if (id == previous)
                 previousRow = row;
             if (id != local) {
@@ -1738,10 +1760,16 @@ private:
         share->setEnabled(shared || flag(local, "online"));
         security->addWidget(share);
         if (!share->isEnabled()) {
-            auto *reason = new QLabel(local.isEmpty()
-                ? "尚未获取本机设备信息，请刷新设备列表后重试。"
-                : "本机当前离线，恢复在线后即可开启访问。");
-            reason->setProperty("type", "error");
+            auto *reason = new QLabel;
+            if (flag(state, "devicesStale"))
+                reason->setText("暂时无法确认本机状态，正在重新连接。");
+            else if (local.isEmpty())
+                reason->setText("尚未获取本机设备信息，请刷新设备列表后重试。");
+            else if (firstHeartbeat.isActive())
+                reason->setText("本机正在连接，连接成功后即可开启访问。");
+            else
+                reason->setText("本机当前离线，恢复在线后即可开启访问。");
+            if (!firstHeartbeat.isActive()) reason->setProperty("type", "error");
             reason->setWordWrap(true);
             security->addWidget(reason);
         }
@@ -1916,7 +1944,7 @@ private:
     bool autoLogin = false;
     bool wakePending = false;
     bool waking = false;
-    int fastRefreshes = 0;
+    QTimer firstHeartbeat;
     int autoLoginDelay = 2000;
     QString pendingAction;
     QString powerTarget, powerTitle;
@@ -1935,6 +1963,8 @@ private:
     QJsonObject state;
     QJsonArray renderedDevices;
     QString renderedLocal;
+    bool renderedWaiting = false;
+    bool renderedStale = false;
     QString selected;
     QString errorText;
     bool busy = false;

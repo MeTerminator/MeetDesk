@@ -13,6 +13,11 @@ if(APPLE AND NOT CMAKE_OSX_DEPLOYMENT_TARGET)
 endif()
 qt_standard_project_setup()
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Avoid copy relocations against protected Qt symbols on newer distributions.
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-fPIC>)
+endif()
+
 set(session_sources QuickAppIcons.cpp QuickAppDialog.cpp Style.cpp SessionWindow.cpp FileWindow.cpp
     TunnelWindow.cpp TerminalWindow.cpp TerminalScreen.cpp)
 qt_add_executable(meetdesk WIN32 MACOSX_BUNDLE MeetDesk.cpp RemoteWindow.cpp ${session_sources})
@@ -126,6 +131,23 @@ if(MSVC)
 endif()
 
 if(NOT APPLE)
+    # The test runs itself as a scripted core in a private output directory.
+    add_executable(dashboard_presence EXCLUDE_FROM_ALL ../../tests/dashboard_presence.cpp
+        RemoteWindow.cpp Wallpaper.cpp ${session_sources})
+    set_target_properties(dashboard_presence PROPERTIES OUTPUT_NAME meetdesk-core
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/presence-test")
+    qt_add_resources(dashboard_presence "presence_icons" PREFIX "/session" BASE "session-icons"
+        FILES session-icons/linux_offline_20.svg session-icons/linux_online_20.svg session-icons/all_device_20.svg)
+    target_compile_features(dashboard_presence PRIVATE cxx_std_17)
+    target_compile_options(dashboard_presence PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/utf-8>)
+    target_link_libraries(dashboard_presence PRIVATE Qt6::Concurrent Qt6::Network Qt6::Widgets Qt6::Svg meetdesk_vterm)
+    if(WIN32)
+        target_link_libraries(dashboard_presence PRIVATE shell32 shlwapi ole32 user32 dwmapi advapi32)
+    endif()
+    add_custom_target(check-dashboard-presence
+        COMMAND ${CMAKE_COMMAND} -E env QT_QPA_PLATFORM=offscreen $<TARGET_FILE:dashboard_presence> --check
+        DEPENDS dashboard_presence VERBATIM)
+
     # actual_size.cpp includes RemoteWindow.cpp to exercise the private Screen widget.
     add_executable(actual_size EXCLUDE_FROM_ALL ../../tests/actual_size.cpp ${session_sources})
     target_compile_features(actual_size PRIVATE cxx_std_17)
