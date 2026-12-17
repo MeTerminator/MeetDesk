@@ -76,7 +76,10 @@ else
             touch "$(dirname "$0")/viewer-activated"
         elif [ "${command#app:}" != "$command" ]; then
             printf '%s' "${command#app:}" > "$(dirname "$0")/launched-app"
+        elif [ "$command" = grantPending ] || [ "$command" = grantResumed ]; then
+            printf '%s\n' "$command" >> "$(dirname "$0")/grant-events"
         elif [ "${command#grant:}" != "$command" ]; then
+            echo updated >> "$(dirname "$0")/grant-events"
             printf '%s' "${command#grant:}" > "$(dirname "$0")/updated-grant"
         fi
     done
@@ -425,6 +428,8 @@ cat >/dev/null
                     continue;
                 }
                 assert_eq!(updated.unwrap()["id"], grants[0]["id"]);
+                assert_eq!(std::fs::read_to_string(folder.path().join("grant-events"))?,
+                           "grantPending\nupdated\n");
                 assert_eq!(std::fs::read_to_string(&pids)?, original);
                 return Ok::<_, anyhow::Error>(());
             }
