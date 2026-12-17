@@ -376,6 +376,39 @@ impl LatencyControl {
     }
 }
 
+#[derive(Default)]
+struct StreamRecovery {
+    attempts: u8,
+    retry_at: Option<Instant>,
+    streaming_since: Option<Instant>,
+}
+
+impl StreamRecovery {
+    fn failed(&mut self, now: Instant) {
+        self.streaming_since = None;
+        if self.attempts < 3 && self.retry_at.is_none() {
+            self.retry_at = Some(now + Duration::from_secs(1 << self.attempts));
+            self.attempts += 1;
+        }
+    }
+
+    fn observe(&mut self, streaming: bool, now: Instant) {
+        if !streaming {
+            self.streaming_since = None;
+            return;
+        }
+        // A few frames from a flapping stream must not fund endless restarts.
+        self.retry_at = None;
+        if now.duration_since(*self.streaming_since.get_or_insert(now)) >= Duration::from_secs(30) {
+            self.attempts = 0;
+        }
+    }
+
+    fn due(&mut self, now: Instant) -> bool {
+        self.retry_at.take_if(|at| *at <= now).is_some()
+    }
+}
+
 pub(crate) struct Round {
     pub(crate) diagnostics: crate::meetdesk_debug::Endpoint,
     latency: LatencyControl,
@@ -388,8 +421,7 @@ pub(crate) struct Round {
     supported: bool,
     live_display: bool,
     pending_switch: bool,
-    retries: u8,
-    retry_at: Option<Instant>,
+    recovery: StreamRecovery,
     secure_desktop: bool,
     profile: VideoProfile,
 }
@@ -416,8 +448,7 @@ impl Round {
             supported: false,
             live_display: false,
             pending_switch: false,
-            retries: 0,
-            retry_at: None,
+            recovery: StreamRecovery::default(),
             secure_desktop: false,
             latency: LatencyControl::default(),
             profile: LatencyControl::default().apply(profile),
@@ -435,13 +466,6 @@ impl Round {
         }
         self.supported = supported;
         self.live_display = live_display;
-    }
-
-    fn schedule_retry(&mut self) {
-        if self.retries < 3 {
-            self.retry_at = Some(Instant::now() + Duration::from_secs(1 << self.retries));
-            self.retries += 1;
-        }
     }
 
     pub(crate) fn pending_display_message(&mut self) -> Option<Message> {
@@ -503,12 +527,13 @@ impl Round {
         if self.awaiting_offer && self.offer_deadline.is_some_and(|at| Instant::now() >= at) {
             self.awaiting_offer = false;
             self.offer_deadline = None;
-            self.schedule_retry();
+            self.recovery.failed(Instant::now());
             self.unavailable("host-unavailable");
         }
-        if self.retry_at.is_some_and(|at| at <= Instant::now()) {
-            self.retry_at = None;
-            if !self.secure_desktop && STATE.lock().is_ok_and(|state| !state.prefer_rustdesk) {
+        if self.recovery.due(Instant::now()) {
+            if !self.secure_desktop && STATE.lock().is_ok_and(|state| {
+                state.round == Some(self.id) && !state.prefer_rustdesk && state.stream.is_none()
+            }) {
                 return self.display.and_then(|display| self.start_display(display));
             }
         }
@@ -589,7 +614,8 @@ impl Round {
         if state.round != Some(self.id) {
             return None;
         }
-        self.retry_at = None;
+        self.recovery.retry_at = None;
+        self.recovery.streaming_since = None;
         self.display = Some(display);
         if self.secure_desktop {
             return None;
@@ -666,7 +692,7 @@ impl Round {
                 && !offer.certificate.is_empty()
                 && offer.certificate.len() <= 4096
         }) else {
-            self.schedule_retry();
+            self.recovery.failed(Instant::now());
             self.unavailable("host-unavailable");
             return;
         };
@@ -684,7 +710,7 @@ impl Round {
             Ok(relay) => relay,
             Err(error) => {
                 hbb_common::log::warn!("Could not bind Moonlight tunnel ports: {error}");
-                self.schedule_retry();
+                self.recovery.failed(Instant::now());
                 self.unavailable("relay-ports-busy");
                 return;
             }
@@ -732,13 +758,17 @@ impl Round {
             return 0;
         }
         if state.stream.as_mut().is_some_and(Stream::ended) {
-            state.failed = !state.stream.as_ref().is_some_and(Stream::ready);
+            // try_wait can see process exit before the reader publishes ENDED.
+            // Explicit switches already removed the child via stop_stream().
+            state.failed = true;
             state.stop_stream();
-            if state.failed && !state.prefer_rustdesk {
-                self.schedule_retry();
+            if !state.prefer_rustdesk {
+                self.recovery.failed(Instant::now());
             }
         }
-        if state.stream.as_ref().is_some_and(Stream::ready) {
+        let streaming = state.stream.as_ref().is_some_and(Stream::ready);
+        self.recovery.observe(streaming, Instant::now());
+        if streaming {
             self.request_id
         } else {
             0
@@ -860,6 +890,39 @@ pub(crate) fn shutdown() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stream_retry_budget_recovers_only_after_stable_video() {
+        let mut recovery = StreamRecovery::default();
+        let mut now = Instant::now();
+        for seconds in [1, 2, 4] {
+            recovery.failed(now);
+            recovery.failed(now); // duplicate failure cannot consume another attempt
+            now += Duration::from_secs(seconds);
+            assert!(!recovery.due(now - Duration::from_millis(1)));
+            assert!(recovery.due(now));
+            assert!(!recovery.due(now));
+            recovery.observe(true, now);
+            now += Duration::from_secs(29);
+            recovery.observe(true, now);
+        }
+        recovery.failed(now);
+        assert!(!recovery.due(now + Duration::from_secs(60)));
+        recovery.observe(true, now);
+        now += Duration::from_secs(30);
+        recovery.observe(true, now);
+        recovery.failed(now);
+        assert!(recovery.due(now + Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn manually_recovered_stream_cancels_a_pending_retry() {
+        let mut recovery = StreamRecovery::default();
+        let now = Instant::now();
+        recovery.failed(now);
+        recovery.observe(true, now + Duration::from_millis(500));
+        assert!(!recovery.due(now + Duration::from_secs(1)));
+    }
 
     #[test]
     fn stalled_statistics_expire_until_the_next_report() {
