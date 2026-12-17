@@ -246,8 +246,13 @@ public:
   bool macPeer = false;
   bool layoutPending = false;
 
-  void resetInput()
+  void resetInput(Qt::KeyboardModifiers snapshot = {})
   {
+    // Qt keeps reporting physical modifiers on subsequent key, button and
+    // wheel events, even after we have forgotten the original presses.
+    staleModifiers |= heldModifiers | (snapshot & (Qt::ControlModifier | Qt::ShiftModifier |
+                                                   Qt::AltModifier | Qt::MetaModifier));
+    heldModifiers = {};
 #ifdef Q_OS_WIN
     pressedScans.clear();
 #endif
@@ -414,7 +419,8 @@ protected:
 
   void wheelEvent(QWheelEvent* event) override
   {
-    if (viewOnly || layoutPending || !QRectF(area()).contains(event->position())) {
+    if (viewOnly || layoutPending || staleChord(event->modifiers()) ||
+        !QRectF(area()).contains(event->position())) {
       wheelRemainder = {};
       return;
     }
@@ -493,6 +499,15 @@ private:
   std::vector<PendingModifier> pending;
   QSet<quint32> localKeys;
   QSet<quint32> heldKeys;
+  Qt::KeyboardModifiers heldModifiers;
+  Qt::KeyboardModifiers staleModifiers;
+
+  bool staleChord(Qt::KeyboardModifiers flags)
+  {
+    // A release can go to another window while focus is elsewhere.
+    staleModifiers &= flags;
+    return staleModifiers != Qt::NoModifier;
+  }
 
   void reloadKeyboard()
   {
@@ -599,6 +614,19 @@ private:
     if (viewOnly || frame.isNull())
       return;
     const auto id = identity(event);
+    // An old repeat must not change the modifier snapshot or start a new
+    // press. Track text-only keys too, since they have no entry in pressed.
+    if (event->isAutoRepeat() && !heldKeys.contains(id)) return;
+    const auto modifier = modifierForKey(event->key());
+    if (modifier != Qt::NoModifier && !event->isAutoRepeat()) {
+      staleModifiers.setFlag(modifier, false);
+      heldModifiers.setFlag(modifier, down);
+    }
+    // Suppress the whole chord. Backspace alone would still edit the document.
+    if (down && staleChord(event->modifiers())) {
+      if (modifier != Qt::NoModifier) staleModifiers |= modifier;
+      return;
+    }
     if (down && !event->isAutoRepeat()) localKeys.remove(id);
     if (down && isLocalChord(event)) reserveLocal(event);
     if (localKeys.contains(id)) {
@@ -606,16 +634,10 @@ private:
       event->ignore();
       return;
     }
-    // The OS can keep repeating a held key across reconnects or focus changes.
-    // Track text-only presses too, since they have no entry in pressed.
-    if (event->isAutoRepeat()) {
-      if (!heldKeys.contains(id)) return;
-    } else if (down) {
-      heldKeys.insert(id);
-    } else {
-      heldKeys.remove(id);
+    if (!event->isAutoRepeat()) {
+      if (down) heldKeys.insert(id);
+      else heldKeys.remove(id);
     }
-    const auto modifier = modifierForKey(event->key());
     if (modifier != Qt::NoModifier) {
       auto it = std::find_if(pending.begin(), pending.end(), [id](const auto &item) {
         return identity(item.event.get()) == id;
@@ -734,6 +756,7 @@ private:
     }
     const bool releasing = action == 2 && buttons.contains(button);
     if (action == 2 && !releasing) return;
+    if (!releasing && staleChord(event->modifiers())) return;
     if (!QRectF(canvas).contains(point) && !releasing)
       return;
     if (action == 1) stopOnNextContact = false;
@@ -1001,7 +1024,7 @@ protected:
     status->hide();
     const bool firstFrame = !receivedFrame;
     if (firstFrame) {
-      screen->resetInput();
+      screen->resetInput(screen->frame.isNull() ? Qt::NoModifier : QGuiApplication::keyboardModifiers());
       receivedFrame = true;
       // A handshake alone may be followed immediately by another outage.
       retryDelay = 1;

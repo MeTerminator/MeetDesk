@@ -247,6 +247,63 @@ static void checkHeldInput(Screen* screen, QJsonObject& last)
   assert(last["mask"].toInt() == 9);
   left(false);
   assert(last["mask"].toInt() == 10);
+
+  const auto ctrl = [&](bool down) {
+    QKeyEvent event(down ? QEvent::KeyPress : QEvent::KeyRelease, Qt::Key_Control,
+                    down ? Qt::NoModifier : Qt::ControlModifier);
+    QApplication::sendEvent(screen, &event);
+  };
+  const auto chord = [&](bool down) {
+    last = {};
+    QKeyEvent event(down ? QEvent::KeyPress : QEvent::KeyRelease,
+                    Qt::Key_Backspace, Qt::ControlModifier);
+    QApplication::sendEvent(screen, &event);
+  };
+  ctrl(true);
+  screen->resetInput();
+  // On some keyboards a repeated modifier press omits its own flag.
+  QKeyEvent repeatedCtrl(QEvent::KeyPress, Qt::Key_Control, Qt::ControlModifier, {}, true);
+  QApplication::sendEvent(screen, &repeatedCtrl);
+  chord(true);
+  assert(last.isEmpty());
+  chord(false);
+  assert(last.isEmpty());
+  const QPointF center = screen->area().center();
+  QWheelEvent zoom(center, screen->mapToGlobal(center), {}, {0, 120},
+                   Qt::NoButton, Qt::ControlModifier, Qt::NoScrollPhase, false);
+  QApplication::sendEvent(screen, &zoom);
+  assert(last.isEmpty());
+  for (const bool down : {true, false}) {
+    QMouseEvent click(down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease,
+                      center, screen->mapToGlobal(center), Qt::LeftButton,
+                      down ? Qt::LeftButton : Qt::NoButton, Qt::ControlModifier);
+    QApplication::sendEvent(screen, &click);
+    assert(last.isEmpty());
+  }
+  ctrl(false);
+  assert(last.isEmpty());
+  ctrl(true);
+  chord(true);
+  assert(last["down"].toBool() && last["key"] == "VK_BACK");
+  chord(false);
+  ctrl(false);
+
+  for (const auto flag : {Qt::ControlModifier, Qt::AltModifier, Qt::ShiftModifier, Qt::MetaModifier}) {
+    // The press may have gone to another widget before the new frame.
+    screen->resetInput(flag);
+    last = {};
+    QWheelEvent scroll(center, screen->mapToGlobal(center), {0, 17}, {},
+                       Qt::NoButton, flag, Qt::ScrollUpdate, false);
+    QApplication::sendEvent(screen, &scroll);
+    assert(last.isEmpty());
+    // If another window got the release, the next unmodified click works.
+    left(true);
+    assert(last["mask"] == 9);
+    left(false);
+    assert(last["mask"] == 10);
+    QApplication::sendEvent(screen, &scroll);
+    assert(last["mask"] == 4);
+  }
 }
 
 static void checkWheel(Screen* screen, QJsonObject& last)
