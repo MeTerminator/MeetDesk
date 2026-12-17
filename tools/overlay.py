@@ -813,7 +813,7 @@ replace(
                             let id = upgrade_handler.get_id();
                             loop {
                                 if let Ok(Ok(path)) = hbb_common::timeout(30000,
-                                    Box::pin(Client::meetdesk_direct(viewer, &id, key, token, conn_type, upgrade_handler.clone()))
+                                    Box::pin(Client::meetdesk_direct(&viewer, &id, key, token, conn_type, upgrade_handler.clone()))
                                 ).await {
                                     if crate::meetdesk_session::can_upgrade_display() {
                                         if let Ok(Some(upgrade)) = hbb_common::timeout(10000,
@@ -1216,7 +1216,7 @@ replace(
                 interface.msgbox("meetdesk-connection-stage", "优化连接路径", "正在尝试直连", "");
                 let direct_wait = if viewer.profile.network.enable_webrtc { 5000 } else { 1000 };
                 if let Ok(Ok(result)) = timeout(direct_wait, Box::pin(Self::meetdesk_direct(
-                    viewer, peer, key, token, conn_type, interface.clone(),
+                    &viewer, peer, key, token, conn_type, interface.clone(),
                 ))).await {
                     log::info!("MeetDesk selected {}", result.0.4);
                     return Ok(result);
@@ -1535,9 +1535,20 @@ write(remote_css, (source / remote_css).read_text(encoding="utf-8") + """
 replace(
     client,
     "    lc.write().unwrap().hash = hash.clone();",
-    """    let password_preset = crate::meetdesk_session::viewer()
+    """    let current_viewer = crate::meetdesk_session::viewer();
+    let password_preset = current_viewer.as_ref()
         .map_or(password_preset, |viewer| viewer.grant.secret.as_str());
     lc.write().unwrap().hash = hash.clone();""",
+)
+replace(
+    client,
+    "    // last password\n    let mut password = lc.read().unwrap().password.clone();",
+    """    // A saved challenge response may belong to a previous MeetDesk grant.
+    let mut password = if current_viewer.is_some() {
+        Vec::new()
+    } else {
+        lc.read().unwrap().password.clone()
+    };""",
 )
 replace(
     "src/ui_session_interface.rs",

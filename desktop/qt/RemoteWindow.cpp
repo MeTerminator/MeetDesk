@@ -903,12 +903,37 @@ protected:
   void receive(const QJsonObject& event) override
   {
     const auto type = text(event, "event");
-    if (type == "peer") {
+    if (type == "grantPending") {
+      // The data path may still be healthy. Pause retries, not live video.
+      grantPending = true;
+      reconnectTimer.stop();
+      if (established && !ready) showGrantWait();
+      return;
+    }
+    if (type == "grantUpdated" || type == "grantResumed") {
+      grantPending = false;
+      if (type == "grantResumed" && (!established || ready)) return;
+      ready = false;
+      established = true;
+      reconnectTimer.stop();
+      retryDelay = 1;
+      status->setText("授权已更新，正在重新连接…");
+      status->show();
+      send({{"action", "retry"}});
+      return;
+    } else if (type == "peer") {
       established = true;
       reconnectTimer.stop();
       retryDelay = 1;
     } else if (type == "message" && text(event, "kind") == "error") {
       const auto detail = text(event, "text");
+      if (grantPending && established &&
+          (isTransportFailure(detail) || detail == "MeetDesk session authorization expired" ||
+           detail == "MeetDesk account authorization is required")) {
+        ready = false;
+        showGrantWait();
+        return;
+      }
       // The native manual retry flag excludes offline and failed relay dials.
       // Only recover known transport failures, never arbitrary peer close reasons.
       if (established && text(event, "title") == "Connection Error" &&
@@ -941,6 +966,7 @@ protected:
       for (auto* choice : displayChoices->actions())
         delete choice;
       const auto items = event["items"].toArray();
+      displayItems = items;
       displayDpi.clear();
       displayLimits.clear();
       for (const auto value : items) {
@@ -1078,6 +1104,7 @@ protected:
       refreshStats();
     } else if (type == "peer") {
       remotePlatform = text(event, "platform");
+      restoreDisplay();
       screen->setPeerPlatform(remotePlatform);
       applyRemoteCursor();
       remoteVersion = text(event, "version");
@@ -1389,6 +1416,12 @@ private:
   }
 
   QTimer reconnectTimer;
+  bool grantPending = false;
+  void showGrantWait()
+  {
+    status->setText("连接已中断，正在等待会话授权…");
+    status->show();
+  }
   bool established = false;
   int retryDelay = 1;
   const bool viewOnly;
@@ -1932,8 +1965,33 @@ private:
   }
 #endif
 
+  QJsonArray displayItems;
+  QJsonObject preferredDisplay;
+
+  void restoreDisplay()
+  {
+    if (preferredDisplay.isEmpty()) return;
+    const auto device = text(preferredDisplay, "device");
+    int match = -1;
+    for (int i = 0; i < displayItems.size(); ++i) {
+      const auto item = displayItems.at(i).toObject();
+      if (!device.isEmpty() && text(item, "device") == device) {
+        match = i;
+        break;
+      }
+      // PipeWire node identifiers can change when the portal reopens.
+      if ((device.isEmpty() || device.startsWith("portal-")) &&
+          item["x"] == preferredDisplay["x"] && item["y"] == preferredDisplay["y"] &&
+          item["width"] == preferredDisplay["width"] && item["height"] == preferredDisplay["height"])
+        match = i;
+    }
+    if (match >= 0 && match != currentDisplay) selectDisplay(match);
+  }
+
   void selectDisplay(int index)
   {
+    if (index < 0 || index >= displayItems.size()) return;
+    preferredDisplay = displayItems.at(index).toObject();
     send({ { "action", "display" }, { "index", index } });
   }
 

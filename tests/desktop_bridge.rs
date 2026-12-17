@@ -68,11 +68,16 @@ else
         printf '%s\n' "$grant" > "$(dirname "$0")/power-$operation"
         exit 0
     fi
+    case "$config" in
+        *'"tool":"control"'*) echo "$$" >> "$(dirname "$0")/control-pids" ;;
+    esac
     while IFS= read -r command; do
         if [ "$command" = activate ]; then
             touch "$(dirname "$0")/viewer-activated"
         elif [ "${command#app:}" != "$command" ]; then
             printf '%s' "${command#app:}" > "$(dirname "$0")/launched-app"
+        elif [ "${command#grant:}" != "$command" ]; then
+            printf '%s' "${command#grant:}" > "$(dirname "$0")/updated-grant"
         fi
     done
 fi
@@ -388,6 +393,9 @@ cat >/dev/null
 
     // Simulate the controller going offline. Keep the host online while the
     // broker expires its grants, then restore controller presence.
+    let pids = folder.path().join("control-pids");
+    let original = std::fs::read_to_string(&pids)?;
+    assert_eq!(original.lines().count(), 1);
     let old = pulse["grants"].as_array().unwrap().iter()
         .find(|g| g["mode"] == "control").unwrap()["id"].as_str().unwrap();
     *stall_renewal.lock().unwrap() = format!("/v1/sessions/{old}");
@@ -410,6 +418,14 @@ cat >/dev/null
                 assert_eq!(grants.len(), 1);
                 assert_eq!(grants[0]["mode"], "control");
                 assert_ne!(grants[0]["id"], old);
+                let updated = std::fs::read(folder.path().join("updated-grant")).ok()
+                    .and_then(|data| serde_json::from_slice::<Value>(&data).ok());
+                if updated.is_none() {
+                    sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+                assert_eq!(updated.unwrap()["id"], grants[0]["id"]);
+                assert_eq!(std::fs::read_to_string(&pids)?, original);
                 return Ok::<_, anyhow::Error>(());
             }
             sleep(Duration::from_millis(250)).await;

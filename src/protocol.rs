@@ -188,7 +188,7 @@ pub struct ConnectionRoute {
     pub prefix: Option<u8>,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct NativeProfile {
     pub id: String,
     pub network: Network,
@@ -204,7 +204,7 @@ pub struct NativeHost {
     pub token: String,
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub struct NativeViewer {
     pub profile: NativeProfile,
     pub grant: Grant,

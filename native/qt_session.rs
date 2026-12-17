@@ -113,6 +113,10 @@ pub(crate) fn activate(app: Option<&str>) {
     VIDEO.wait().event(json!({"event":"activate", "app":app}));
 }
 
+pub(crate) fn grant_event(event: &str) {
+    VIDEO.wait().event(json!({"event":event}));
+}
+
 pub(crate) fn start_menu_reply(reply: &str) {
     if let Some(output) = VIDEO.get() {
         let result = serde_json::from_str::<Value>(reply).unwrap_or(Value::Null);

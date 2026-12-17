@@ -493,7 +493,7 @@ impl Panel {
         use tokio::io::AsyncWriteExt;
 
         let target_peer = target.get(..23).context("无效的设备编号")?;
-        let mut launch = NativeViewerLaunch {
+        let launch = NativeViewerLaunch {
             power,
             start_menu,
             profile: self.profile(&user.welcome, &user.route),
@@ -554,8 +554,6 @@ impl Panel {
         let panel = self.clone();
         let desktop = mode.supports_desktop_video()
             && !launch.start_menu.as_deref().is_some_and(|s| s.starts_with("list:"));
-        // A reconnect must never repeat a remote app launch.
-        launch.start_menu = None;
         tokio::spawn(async move {
             let mut timer = tokio::time::interval(Duration::from_secs(2));
             timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
@@ -577,10 +575,16 @@ impl Panel {
                     Some(current) = async { timer.tick().await; path.as_deref() }, if path.is_some() => {
                         match panel.api(&user, Method::GET, current).send().await {
                             Ok(r) if r.status().is_success() => {
+                                if interrupted && input.write_all(b"grantResumed\n").await.is_err() {
+                                    break;
+                                }
                                 interrupted = false;
                                 continue;
                             }
                             Err(_) if desktop => {
+                                if !interrupted && input.write_all(b"grantPending\n").await.is_err() {
+                                    break;
+                                }
                                 interrupted = true;
                                 continue;
                             }
@@ -597,24 +601,11 @@ impl Panel {
                             Ok(None) => continue,
                             Err(_) => break,
                         };
-                        let new_path = format!("sessions/{}", grant.id);
-                        path = Some(new_path.clone());
-                        if !matches!(child.try_wait(), Ok(None)) {
-                            break;
-                        }
-                        // The native viewer binds its credentials once at startup.
-                        drop(input);
-                        if tokio::time::timeout(Duration::from_secs(2), child.wait()).await.is_err() {
-                            let _ = child.kill().await;
-                        }
-                        let Ok(next) = panel.spawn("viewer", &launch).await else {
-                            let _ = panel.api(&user, Method::DELETE, &new_path).send().await;
-                            return;
-                        };
-                        (child, input) = next;
-                        let Ok(mut encoded) = serde_json::to_vec(&Ok::<_, String>(grant)) else { break };
-                        encoded.push(b'\n');
-                        if input.write_all(&encoded).await.is_err() {
+                        path = Some(format!("sessions/{}", grant.id));
+                        // Keep the viewer, its Qt window and the selected video engine.
+                        // Credentials travel only on the original private launch pipe.
+                        let Ok(encoded) = serde_json::to_string(&grant) else { break };
+                        if input.write_all(format!("grant:{encoded}\n").as_bytes()).await.is_err() {
                             break;
                         }
                         interrupted = false;

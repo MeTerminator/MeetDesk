@@ -51,7 +51,7 @@ mod grant_refresh;
 static GRANT_REFRESH: grant_refresh::GrantRefresh = grant_refresh::GrantRefresh::new();
 static GRANTS: RwLock<Option<(Instant, Vec<Grant>)>> = RwLock::new(None);
 static VIEWER_NAME: OnceLock<String> = OnceLock::new();
-static VIEWER: OnceLock<Result<NativeViewer, String>> = OnceLock::new();
+static VIEWER: OnceLock<Result<RwLock<NativeViewer>, String>> = OnceLock::new();
 static VIEWER_READY: tokio::sync::Notify = tokio::sync::Notify::const_new();
 const PRESENCE_TTL: Duration = Duration::from_secs(4);
 
@@ -130,11 +130,12 @@ pub(crate) fn sharing_live() -> bool {
     })
 }
 
-pub(crate) fn viewer() -> Option<&'static NativeViewer> {
-    VIEWER.get()?.as_ref().ok()
+// Snapshot credentials per attempt without holding a lock across network I/O.
+pub(crate) fn viewer() -> Option<NativeViewer> {
+    Some(VIEWER.get()?.as_ref().ok()?.read().ok()?.clone())
 }
 
-pub(crate) async fn wait_for_viewer() -> ResultType<Option<&'static NativeViewer>> {
+pub(crate) async fn wait_for_viewer() -> ResultType<Option<NativeViewer>> {
     if VIEWER_NAME.get().is_none() {
         return Ok(None);
     }
@@ -143,10 +144,8 @@ pub(crate) async fn wait_for_viewer() -> ResultType<Option<&'static NativeViewer
         let mut ready = std::pin::pin!(ready);
         ready.as_mut().enable();
         if let Some(viewer) = VIEWER.get() {
-            return viewer
-                .as_ref()
-                .map(Some)
-                .map_err(|message| anyhow!("{message}"));
+            let state = viewer.as_ref().map_err(|message| anyhow!("{message}"))?;
+            return Ok(Some(state.read().map_err(|_| anyhow!("viewer unavailable"))?.clone()));
         }
         ready.await;
     }
@@ -558,8 +557,8 @@ fn run_viewer(input: ViewerInput) -> ResultType<()> {
 
 fn install_viewer(input: ViewerInput) {
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    let accepts_activation =
-        matches!(&input, ViewerInput::Launch(launch) if launch.tool == Mode::Control && launch.power.is_none());
+    let desktop =
+        matches!(&input, ViewerInput::Launch(launch) if launch.tool.supports_desktop_video() && launch.power.is_none());
     let viewer = match input {
         ViewerInput::Launch(launch) => read_settings::<Result<Grant, String>>()
             .map_err(|error| error.to_string())
@@ -584,15 +583,31 @@ fn install_viewer(input: ViewerInput) {
         }
         Ok(viewer)
     });
-    let _ = VIEWER.set(viewer);
+    let _ = VIEWER.set(viewer.map(RwLock::new));
     VIEWER_READY.notify_waiters();
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
-    if accepts_activation {
+    if desktop {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
-            if line == "activate" {
+            if line == "grantPending" || line == "grantResumed" {
+                crate::meetdesk_qt_session::grant_event(&line);
+            } else if let Some(payload) = line.strip_prefix("grant:") {
+                let Ok(grant) = serde_json::from_str::<Grant>(payload) else { break };
+                let Some(Ok(state)) = VIEWER.get() else { break };
+                let Ok(mut viewer) = state.write() else { break };
+                if grant.controller != viewer.profile.id || grant.target != viewer.grant.target
+                    || grant.mode != viewer.tool || grant.secret.is_empty() || grant.id.is_empty()
+                {
+                    break;
+                }
+                viewer.grant = grant;
+                drop(viewer);
+                crate::meetdesk_qt_session::grant_event("grantUpdated");
+            } else if line == "activate" {
                 crate::meetdesk_qt_session::activate(None);
             } else if let Some(id) = line.strip_prefix("app:") {
-                crate::meetdesk_qt_session::activate(Some(id));
+                if self::viewer().is_some_and(|v| v.tool == Mode::Control) {
+                    crate::meetdesk_qt_session::activate(Some(id));
+                }
             }
         }
         shutdown_after_parent_exit();
