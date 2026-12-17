@@ -150,6 +150,13 @@ Fedora 和 Arch 使用隔离的用户空间，KWin 使用嵌套桌面。Wayland 
 
 **Windows 控制 Arch KDE Wayland 验收**　在 KWin 6.8.4 虚拟机上用 Windows 文件窗口传输同一组样本，核对原件、Arch 副本和下载副本的路径与 SHA-256。远控时把主屏调到 125%，接入 KWin 虚拟副屏并取消授权，确认主屏仍能点击。重新接入并在本机允许后，Windows 可切换到副屏。副屏从 100% 改到 150%、200% 后，GTK 窗口分别收到左下四分点 (213, 400) 和右上四分点 (480, 100)。移除当前副屏后，原连接回到主屏并能继续操作。以上均为虚拟输出测试，未覆盖实体显示线插拔。
 
+**Windows 控制端输入、剪贴板、声音与重连验收**　在 Ubuntu 26.04 和 Fedora 45 的 Xorg 虚拟输出、Arch Linux 虚拟机的 KWin 6.8.4 Wayland 上，用 Windows Qt 远控窗口完成以下检查。
+
+1. 点击 GTK 3 输入框，依次按 `A`、`Shift+B`、`7`、`Shift+1`，美式键盘布局下应得到 `aB7!`。再按 `Ctrl+Shift+K`，确认应用收到大写 K 且 Ctrl 和 Shift 同时有效。
+2. 双向复制两段不同的文本，逐字核对中文、希腊字母、数字和标点。在 KDE 上用前台应用的 `Ctrl+V`、`Ctrl+A`、`Ctrl+C` 复核，复制前先改变 Windows 剪贴板，避免把旧内容误判为回传成功。
+3. 在被控端执行 `python3 tests/linux_audio.py play 880`，用 Windows WASAPI 输出回环检测 880 Hz 测试音。三套环境均在 Moonlight 模式下通过，Ubuntu 另测了 RustDesk 模式。
+4. 停止隔离测试环境的中继，约两秒后恢复。Windows 提示连接断开后，在原窗口点「重试」，确认重新建立中继连接并能输入 `z`。这里验证的是手动重试，未测试无人值守自动重连。
+
 **显示器与缩放**　运行 `QT_SCALE_FACTOR=1.5 python3 tests/linux_display.py /opt/meetdesk/meetdesk`。脚本在独立 Xvfb 里向 Qt 窗口提供模拟的 Linux 画面和几何信息，切换 100%、125%、200% 三种远端缩放，检查正负偏移和点击坐标。可把本地缩放改为 1、1.25、2 复测。这项测试只检查控制端映射，实际采集和输入还需要连接被控端验证。
 
 在实际 Wayland 桌面上安装 `python3-dbus`、`python3-gi`、`gstreamer1.0-tools` 和上述 PipeWire 插件，运行 `python3 tests/linux_portal_live.py /opt/meetdesk/streaming/sunshine/bin/sunshine`。在系统对话框选择一个显示器并确认共享。脚本使用 RemoteDesktop 门户创建会话，先通过 GStreamer 读取一帧，再检查 Sunshine 能否在同次授权下启动 PipeWire 采集并选定 H.264 编码器。最后关闭会话并检查系统拒绝新连接。脚本不发送输入，不保存画面，也不需要登录 MeetDesk。
