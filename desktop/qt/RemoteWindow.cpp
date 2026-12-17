@@ -243,6 +243,19 @@ public:
   bool macPeer = false;
   bool layoutPending = false;
 
+  void resetInput()
+  {
+#ifdef Q_OS_WIN
+    pressedScans.clear();
+#endif
+    pressed.clear();
+    pending.clear();
+    localKeys.clear();
+    stopOnNextContact = false;
+    trackpadDown = false;
+    buttons.clear();
+  }
+
   void setPeerPlatform(const QString& platform)
   {
     androidPeer = platform.compare("Android", Qt::CaseInsensitive) == 0;
@@ -363,18 +376,14 @@ protected:
 #ifdef Q_OS_WIN
     for (const auto scan : pressedScans)
       sendPhysicalKey(scan, false);
-    pressedScans.clear();
 #endif
     for (const auto& key : pressed)
       send({ { "action", "key" }, { "key", key }, { "down", false }, { "mods", QJsonObject() } });
-    pressed.clear();
     pending.clear();
-    localKeys.clear();
-    stopOnNextContact = false;
     finishTrackpadDrag();
     for (int button : buttons)
       sendMouse((button << 3) | 2, last, {});
-    buttons.clear();
+    resetInput();
     QWidget::focusOutEvent(event);
   }
 
@@ -679,6 +688,7 @@ private:
         break;
     }
     const bool releasing = action == 2 && buttons.contains(button);
+    if (action == 2 && !releasing) return;
     if (!QRectF(canvas).contains(point) && !releasing)
       return;
     if (action == 1) stopOnNextContact = false;
@@ -721,8 +731,13 @@ public:
     , viewOnly(viewOnly)
   {
     setWindowTitle((viewOnly ? "观看模式 · " : "远程桌面 · ") + device);
-    reconnectTimer.setSingleShot(true);
+    reconnectTimer.setTimerType(Qt::PreciseTimer);
     connect(&reconnectTimer, &QTimer::timeout, this, [this] {
+      if (--secondsToRetry > 0) {
+        showRetryCountdown();
+        return;
+      }
+      reconnectTimer.stop();
       status->setText("连接已中断，正在重新连接…");
       send({{"action", "retry"}});
     });
@@ -844,7 +859,9 @@ public:
     layout->addWidget(buildQtHeader(controls));
 #endif
     layout->addWidget(status);
-    screen = new Screen(viewOnly, [this](QJsonObject action) { send(action); });
+    screen = new Screen(viewOnly, [this](QJsonObject action) {
+      if (ready) send(action);
+    });
     if (!viewOnly) {
       auto* disableIme = more->addAction("远控窗口禁用输入法");
       disableIme->setCheckable(true);
@@ -860,6 +877,13 @@ public:
     sessionToast->setAttribute(Qt::WA_TransparentForMouseEvents);
     sessionToast->setObjectName("sessionToast");
     sessionToast->hide();
+    // A missed lease renewal need not mean the video path is down. Avoid
+    // moving the live image (and the pointer target) while the broker retries.
+    renewalNotice = new QLabel("会话授权暂时无法续期，正在重试…", screen);
+    renewalNotice->setAttribute(Qt::WA_TransparentForMouseEvents);
+    renewalNotice->setObjectName("sessionToast");
+    renewalNotice->move(12, 8);
+    renewalNotice->hide();
     toastTimer = new QTimer(this);
     toastTimer->setSingleShot(true);
     connect(toastTimer, &QTimer::timeout, sessionToast, &QWidget::hide);
@@ -888,7 +912,8 @@ protected:
   {
     if (!clock.isValid())
       clock.start();
-    if (!reconnectTimer.isActive()) status->hide();
+    // A buffered frame can arrive in the same inbox batch as a disconnect.
+    if (ready) status->hide();
     const bool resized = screen->frame.size() != image.size();
     screen->frame.swap(image);
     if (initialSizePending && !screen->frame.isNull()) {
@@ -907,25 +932,31 @@ protected:
       // The data path may still be healthy. Pause retries, not live video.
       grantPending = true;
       reconnectTimer.stop();
-      if (established && !ready) showGrantWait();
+      if (established) showGrantWait();
       return;
     }
     if (type == "grantUpdated" || type == "grantResumed") {
       grantPending = false;
+      renewalNotice->hide();
+      if (sessionEnded) return;
       if (type == "grantResumed" && (!established || ready)) return;
       ready = false;
       established = true;
       reconnectTimer.stop();
       retryDelay = 1;
-      status->setText("授权已更新，正在重新连接…");
+      status->setText(type == "grantUpdated" ? "授权已更新，正在重新连接…" : "网络已恢复，正在重新连接…");
       status->show();
       send({{"action", "retry"}});
       return;
     } else if (type == "peer") {
+      // Do not carry a drag or a deferred modifier into a different connection.
+      if (!ready) screen->resetInput();
+      sessionEnded = false;
       established = true;
       reconnectTimer.stop();
       retryDelay = 1;
-    } else if (type == "message" && text(event, "kind") == "error") {
+    } else if (type == "message" && text(event, "kind") == "error" &&
+               (text(event, "title") == "Connection Error" || text(event, "title") == "Login Error")) {
       const auto detail = text(event, "text");
       if (grantPending && established &&
           (isTransportFailure(detail) || detail == "MeetDesk session authorization expired" ||
@@ -940,17 +971,21 @@ protected:
           isTransportFailure(detail)) {
         ready = false;
         if (!reconnectTimer.isActive()) {
-          status->setText(QString("连接已中断，%1 秒后自动重连…").arg(retryDelay));
-          status->show();
-          reconnectTimer.start(retryDelay * 1000);
+          secondsToRetry = retryDelay;
+          showRetryCountdown();
+          reconnectTimer.start(1000);
           retryDelay = qMin(15, retryDelay * 2);
         }
         return;
       }
       reconnectTimer.stop();
       established = false;
+      sessionEnded = true;
+      ready = false;
+      renewalNotice->hide();
     }
     SessionWindow::receive(event);
+    if (type == "peer" && grantPending) showGrantWait();
     if (type == "geometry") {
       screen->setRemoteGeometry(event);
       refreshResolution();
@@ -1416,13 +1451,26 @@ private:
   }
 
   QTimer reconnectTimer;
+  int secondsToRetry = 0;
+  void showRetryCountdown()
+  {
+    status->setText(QString("连接已中断，%1 秒后自动重连…").arg(secondsToRetry));
+    status->show();
+  }
   bool grantPending = false;
+  QLabel* renewalNotice;
   void showGrantWait()
   {
+    renewalNotice->setVisible(ready);
+    if (ready) {
+      renewalNotice->adjustSize();
+      return;
+    }
     status->setText("连接已中断，正在等待会话授权…");
     status->show();
   }
   bool established = false;
+  bool sessionEnded = false;
   int retryDelay = 1;
   const bool viewOnly;
   Screen* screen = nullptr;
