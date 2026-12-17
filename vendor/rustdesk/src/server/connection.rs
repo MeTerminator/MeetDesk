@@ -1074,8 +1074,15 @@ impl Connection {
                                 last_recv_time = Instant::now();
                                 conn.session_last_recv_time.as_mut().map(|t| *t.lock().unwrap() = Instant::now());
                                 if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
+                                    #[cfg(target_os = "linux")]
+                                    let logging_in = !conn.authorized;
                                     if !conn.on_message(msg_in).await {
                                         break;
+                                    }
+                                    #[cfg(target_os = "linux")]
+                                    if logging_in && conn.authorized && conn.meetdesk_grant.is_some() {
+                                        // Local portal selection can outlast the receive timer.
+                                        last_recv_time = Instant::now();
                                     }
                                     if conn.port_forward_socket.is_some() && conn.authorized {
                                         log::info!("Port forward, last_test_delay is none: {}", conn.last_test_delay.is_none());
@@ -2278,7 +2285,30 @@ impl Connection {
 
             try_activate_screen();
 
-            let displays = super::display_service::update_get_sync_displays_on_login().await;
+            let displays = super::display_service::update_get_sync_displays_on_login();
+            #[cfg(target_os = "linux")]
+            let displays = if self.meetdesk_grant.is_some() && !scrap::is_x11() {
+                // Login waits for the local user's portal response. The normal
+                // delay timer cannot run here, so keep the relay alive without
+                // restarting the selection or extending its own deadline.
+                tokio::pin!(displays);
+                loop {
+                    tokio::select! {
+                        result = &mut displays => break result,
+                        _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => {
+                            let mut ping = Message::new();
+                            ping.set_test_delay(TestDelay::default());
+                            if self.stream.send(&ping).await.is_err() {
+                                return false;
+                            }
+                        }
+                    }
+                }
+            } else {
+                displays.await
+            };
+            #[cfg(not(target_os = "linux"))]
+            let displays = displays.await;
             #[cfg(windows)]
             let displays = if displays.as_ref().is_ok_and(|(items, _)| items.is_empty())
                 && self.meetdesk_grant.as_ref().is_some_and(|grant| grant.mode == crate::meetdesk_protocol::Mode::Control)
