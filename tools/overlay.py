@@ -271,17 +271,23 @@ replace(
     "                _ = second_timer.tick() => {",
     '''                _ = second_timer.tick() => {
                     if conn.meetdesk_grant.as_ref().is_some_and(|grant| !crate::meetdesk_session::grant_live(&grant.id)) {
-                        #[cfg(target_os = "linux")]
-                        conn.hold_portal_for_reconnect();
-                        conn.send_close_reason_no_retry("MeetDesk session authorization expired").await;
-                        conn.on_close("MeetDesk session authorization expired", true).await;
+                        conn.end_expired_grant().await;
                         break;
                     }''',
 )
 replace(
     connection,
     "    fn peer_keyboard_enabled(&self) -> bool {",
-    '''    #[cfg(windows)]
+    '''    // Stream messages can notice expiry before the one-second timer.
+    async fn end_expired_grant(&mut self) {
+        #[cfg(target_os = "linux")]
+        self.hold_portal_for_reconnect();
+        const REASON: &str = "MeetDesk session authorization expired";
+        self.send_close_reason_no_retry(REASON).await;
+        self.on_close(REASON, true).await;
+    }
+
+    #[cfg(windows)]
     fn meetdesk_touch_allowed(&self) -> bool {
         self.is_remote() && self.stream.is_secured() && self.peer_keyboard_enabled()
             && self.meetdesk_grant.as_ref().is_some_and(|grant|
@@ -694,17 +700,24 @@ replace(
     connection,
     "                Some((instant, value)) = rx_video.recv() => {",
     """                Some(result) = start_menu.join_next(), if !start_menu.is_empty() => {
-                    if !conn.meetdesk_grant.as_ref().is_some_and(|g| crate::meetdesk_session::grant_live(&g.id)) { break; }
+                    if !conn.meetdesk_grant.as_ref().is_some_and(|g| crate::meetdesk_session::grant_live(&g.id)) {
+                        conn.end_expired_grant().await;
+                        break;
+                    }
                     if let Ok(reply) = result {
                         let mut misc = Misc::new();
                         misc.set_meetdesk_start_menu_reply(reply);
                         let mut message = Message::new();
                         message.set_misc(misc);
-                        if conn.stream.send(&message).await.is_err() { break; }
+                        if let Err(err) = conn.stream.send(&message).await {
+                            conn.on_transport_loss(&err.to_string(), false).await;
+                            break;
+                        }
                     }
                 }
                 Some(started) = stream_start.join_next(), if !stream_start.is_empty() => {
                     if !conn.meetdesk_grant.as_ref().is_some_and(|grant| crate::meetdesk_session::grant_live(&grant.id)) {
+                        conn.end_expired_grant().await;
                         break;
                     }
                     let Ok((id, started)) = started else { continue };
@@ -724,17 +737,18 @@ replace(
                     let mut msg = Message::new();
                     msg.set_misc(misc);
                     if let Err(err) = conn.stream.send(&msg).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_transport_loss(&err.to_string(), false).await;
                         break;
                     }
                 },
                 Some(msg) = moonlight_rx.recv(), if stream_host.is_some() => {
                     if !conn.meetdesk_grant.as_ref().is_some_and(|grant| crate::meetdesk_session::grant_live(&grant.id)) {
+                        conn.end_expired_grant().await;
                         break;
                     }
                     let Some(msg) = msg.into_live_message() else { continue };
                     if let Err(err) = conn.stream.send(&msg).await {
-                        conn.on_close(&err.to_string(), false).await;
+                        conn.on_transport_loss(&err.to_string(), false).await;
                         break;
                     }
                 },
