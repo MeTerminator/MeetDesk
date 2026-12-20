@@ -32,6 +32,29 @@ final class StreamRelay implements AutoCloseable {
     private final AtomicInteger serial;
     private volatile boolean closed;
 
+    private interface Bind {
+        void run() throws IOException;
+    }
+
+    // A warm switch reuses the offer's fixed ports. Linux can keep a closed
+    // socket bound until its blocked accept/receive returns. Keep UDP exclusive.
+    private static void bindLoopback(Bind bind) throws IOException {
+        for (int attempt = 0; ; attempt++) {
+            try {
+                bind.run();
+                return;
+            } catch (BindException busy) {
+                if (attempt == 3) throw busy;
+                try {
+                    Thread.sleep(5);
+                } catch (InterruptedException cancelled) {
+                    Thread.currentThread().interrupt();
+                    throw busy;
+                }
+            }
+        }
+    }
+
     StreamRelay(Wire wire, int round, int port, AtomicInteger serial,
             Consumer<Message> enqueueReset) throws IOException {
         this.enqueueReset = enqueueReset;
@@ -46,12 +69,13 @@ final class StreamRelay implements AutoCloseable {
                 listeners.put(offset, server);
                 // A previous RTSP connection on this offer may still be in TIME_WAIT.
                 server.setReuseAddress(true);
-                server.bind(new InetSocketAddress(loopback, port + offset), 8);
+                bindLoopback(() -> server.bind(new InetSocketAddress(loopback, port + offset), 8));
                 workers.execute(() -> accept(server, offset));
             }
             for (int offset : new int[] {9, 10, 11}) {
-                DatagramSocket socket = new DatagramSocket(port + offset, loopback);
+                DatagramSocket socket = new DatagramSocket((SocketAddress) null);
                 udp.put(offset, socket);
+                bindLoopback(() -> socket.bind(new InetSocketAddress(loopback, port + offset)));
                 if (offset == 9 && android.os.Build.VERSION.SDK_INT >= 29) {
                     try {
                         videoSocket = android.os.ParcelFileDescriptor.fromDatagramSocket(socket);
