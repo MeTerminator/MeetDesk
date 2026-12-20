@@ -1,0 +1,115 @@
+name: macOS arm64 desktop and Headless
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_NET_RETRY: "5"
+  CARGO_PROFILE_RELEASE_LTO: "off"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_STRIP: none
+  MACOS_CODESIGN_IDENTITY: "-"
+  VCPKG_ROOT: ${{ github.workspace }}/.build/vcpkg-mac
+  VCPKG_INSTALLED_ROOT: ${{ github.workspace }}/.build/vcpkg-mac/installed
+
+jobs:
+  client:
+    runs-on: xcode-27
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Qt and native engine dependencies
+        run: |
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          rustc -Vv
+          brew install qtbase qtsvg pkgconf aom libvmaf libvpx opus libsodium openssl@3
+          echo "QT_DIR=$(brew --prefix qtbase);$(brew --prefix qtsvg)" >> "$GITHUB_ENV"
+          echo "$(brew --prefix qtbase)/bin" >> "$GITHUB_PATH"
+          echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
+
+      - name: Assemble the arm64-osx static codec prefix
+        run: |
+          # RustDesk expects static archives and headers together in one triplet.
+          prefix="$VCPKG_INSTALLED_ROOT/arm64-osx"
+          mkdir -p "$prefix/lib" "$prefix/include" .build/libyuv
+          curl -fsSL --retry 3 --retry-all-errors -o .build/libyuv.tar.gz \
+            https://codeload.github.com/lemenkov/libyuv/tar.gz/0ec9f68d82634f6f3414aaaf780e03f9edf002b3
+          echo '71732fc1e48a20537fb6b5d2549d39f7af24a688fda52037e15e8317931301c4  .build/libyuv.tar.gz' | shasum -a 256 -c -
+          tar -xzf .build/libyuv.tar.gz --strip-components 1 -C .build/libyuv
+          cmake -S .build/libyuv -B .build/libyuv-build -DCMAKE_BUILD_TYPE=Release -DLIBYUV_DISABLE_JPEG=ON
+          cmake --build .build/libyuv-build --target yuv --parallel
+          cp .build/libyuv-build/libyuv.a "$prefix/lib/"
+          cp -R .build/libyuv/include/. "$prefix/include/"
+          for lib in aom opus vpx; do
+            formula="$lib"
+            if [[ "$lib" == vpx ]]; then formula=libvpx; fi
+            base=$(brew --prefix "$formula")
+            ln -s "$base/include/$lib" "$prefix/include/$lib"
+            ln -s "$base/lib/lib$lib.a" "$prefix/lib/lib$lib.a"
+            test -s "$prefix/lib/lib$lib.a"
+          done
+
+      - name: Build and package Headless with its own inline-only native engine
+        run: bash tools/build-headless-macos.sh
+
+      - name: Build the desktop engine and Qt client
+        run: |
+          staged=$(tools/build-meetdesk.sh client prepare)
+          # Reuse compiled dependencies after packaging the distinct Headless binary.
+          target="$PWD/.build/headless-macos/native"
+          (cd "$staged" && cargo rustc --locked --release --features inline,unix-file-copy-paste \
+            --bin meetdesk-native --target-dir "$target" -- -L "native=$(brew --prefix libvmaf)/lib" -l vmaf)
+          echo "MEETDESK_NATIVE_BIN=$target/release/meetdesk-native" >> "$GITHUB_ENV"
+          bash tools/build-desktop-macos.sh
+
+      - name: Prepare Moonlight and Sunshine
+        run: |
+          # Reuse only the two helpers when their sources and recipe match v0.4.11.
+          if [[ "$(git rev-parse HEAD:vendor/moonlight-qt)" != 37c276282386c5645a89671ccf8dd0f1c47f771b ||
+                "$(git rev-parse HEAD:vendor/sunshine)" != 7f55054bd0db8beee79797e5ff0ddb18f09658e4 ||
+                "$(git rev-parse HEAD:tools/build-streaming.sh)" != fc8acb52545a6e56087db07ef12376927f4234cd ]]; then
+            brew install qtdeclarative miniupnpc
+            bash tools/build-streaming.sh all
+            exit 0
+          fi
+          image="$RUNNER_TEMP/streaming.dmg"
+          curl -fsSL --retry 3 --retry-all-errors -o "$image" \
+            https://github.com/MeTerminator/MeetDesk/releases/download/v0.4.11/MeetDesk-0.4.11-macos-arm64.dmg
+          echo "39b5c44798359aa73bed4574a727aa75c52f48c877f8c91d6476dfcf81881039  $image" | shasum -a 256 -c -
+          mount=$(mktemp -d "$RUNNER_TEMP/streaming.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$image"
+          trap 'hdiutil detach "$mount"' EXIT
+          mkdir -p bin/streaming
+          for helper in Moonlight Sunshine; do
+            ditto "$mount/MeetDesk.app/Contents/Helpers/$helper.app" "bin/streaming/$helper.app"
+          done
+
+      - name: Sign, package and verify distribution files
+        run: |
+          bash tools/package-macos.sh
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          hdiutil verify "dist/MeetDesk-$version-macos-arm64.dmg"
+          tar -tzf "dist/MeetDesk-Headless-$version-macos-arm64.tar.gz" \
+            macos-headless/meetdesk-headless macos-headless/meetdesk-native \
+            macos-headless/service.sh macos-headless/com.meetdesk.headless.plist
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: client-macos-arm64
+          path: |
+            dist/MeetDesk-*-macos-arm64.dmg
+            dist/MeetDesk-Headless-*-macos-arm64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
