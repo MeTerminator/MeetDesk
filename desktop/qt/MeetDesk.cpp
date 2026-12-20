@@ -63,6 +63,7 @@
 #include <QStyleHints>
 #include <QStyledItemDelegate>
 #include <QMap>
+#include <QMenu>
 #include <QMessageBox>
 #include <QProcess>
 #include <QProgressBar>

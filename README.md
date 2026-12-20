@@ -15,7 +15,7 @@ MeetDesk 是面向个人设备的自托管远程桌面。电脑、安卓和 iOS 
 
 ## 快速开始
 
-1. 按[服务端部署说明](#服务端部署)准备 MeetDesk 账号服务和 RustDesk 信令、中继服务，从 [v0.2.0 发布页](https://github.com/MeTerminator/MeetDesk/releases/tag/v0.2.0) 下载 macOS arm64 或 Windows x64 客户端。其他平台见[构建说明](#构建)。
+1. 按[服务端部署说明](#服务端部署)准备 MeetDesk 账号服务和 RustDesk 信令、中继服务，从 [最新发布页](https://github.com/MeTerminator/MeetDesk/releases/latest) 下载对应平台的客户端。如需自行编译，见[构建说明](#构建)。
 2. 在控制端和被控端打开 MeetDesk，填写同一个账号服务 HTTPS 地址并登录同一账号。macOS 打开 `MeetDesk.app`，Windows 运行 `MeetDesk.exe`，Linux 运行 `meetdesk`。使用私有 CA 时，可通过客户端参数 `--ca /path/to/ca.pem` 指定 CA 证书。
 3. 在被控电脑的「设置」中开启「允许同账号设备访问本机」，并保持客户端运行。macOS 首次开启时按提示授予录屏和辅助功能权限。
 4. 在控制端打开设备卡片，选择「进入桌面」「观看模式」「文件传输」「端口映射」或「终端」。账号服务持续核验会话。关闭访问或移除设备会撤销授权。
@@ -47,7 +47,7 @@ RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在
 
 - **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。`bin/desktop/MeetDesk.app` 是打包用的中间产物。执行 `MEETDESK_NATIVE_BIN=/path/to/meetdesk-native bash tools/package-macos.sh`，将同架构的原生引擎和 `bin/streaming/` 下的串流组件打入 `dist/MeetDesk.app` 和 DMG。完成后启动 `dist/MeetDesk.app`。最低 macOS 版本取决于构建时使用的 Qt。
 - **Windows**：安装同架构且包含 SVG 模块的 Qt 6.5 或更新版本、CMake、Visual Studio C++ 工具链及 Rust MSVC 工具链。在 Visual Studio Developer PowerShell 中执行 `powershell -File tools/build-desktop-windows.ps1 -QtDir C:/Qt/6.x.x/msvc2022_64`，把路径替换为实际的 Qt 安装目录。脚本将 Qt 应用、Rust 核心及 Qt 运行库部署到 `bin/desktop/`。
-- **Linux**：使用 Qt 6（含 SVG）、CMake、Rust 和原生引擎开发库。在 Debian 13 运行 `bash tools/build-desktop-linux.sh`，然后运行 `bin/linux/meetdesk`。执行 `bash tools/package-linux.sh` 可生成当前架构的 Debian 包；用 `sudo apt install ./dist/MeetDesk-0.4.0-$(dpkg --print-architecture).deb` 安装。在已登录的图形会话中启动 MeetDesk。
+- **Linux**：使用 Qt 6（含 SVG）、CMake、Rust 和原生引擎开发库。在 Debian 13 运行 `bash tools/build-desktop-linux.sh`，然后运行 `bin/linux/meetdesk`。执行 `bash tools/package-linux.sh` 可生成当前架构的 Debian 包；用 `sudo apt install ./dist/MeetDesk-0.5.0-$(dpkg --print-architecture).deb` 安装。在已登录的图形会话中启动 MeetDesk。
 
 <details>
 <summary>Debian 13 原生构建依赖</summary>
@@ -170,7 +170,7 @@ sudo bash service.sh uninstall
 ```sh
 bash tools/build-desktop-linux.sh headless
 bash tools/package-linux.sh headless
-sudo apt install --no-install-recommends ./dist/MeetDesk-Headless-0.4.11-$(dpkg --print-architecture).deb
+sudo apt install --no-install-recommends ./dist/MeetDesk-Headless-0.5.0-$(dpkg --print-architecture).deb
 ```
 
 在普通用户的 SSH 或本地终端执行以下命令。`enable-linger` 让用户服务在开机时启动，退出 SSH 后继续运行。
@@ -229,25 +229,23 @@ adb install -r build/outputs/apk/debug/MeetDesk-debug.apk
 
 ### 1. 下载并解压完整服务端
 
-在 [v0.2.0 发布页](https://github.com/MeTerminator/MeetDesk/releases/tag/v0.2.0) 选择文件名含 `Server` 的包。以下命令用于首次部署。请在持久、可写的目录操作，后面的命令都从解压出的服务端目录运行。
+在 [v0.5.0 发布页](https://github.com/MeTerminator/MeetDesk/releases/tag/v0.5.0) 下载 Linux amd64 的 `MeetDesk-Server` 压缩包。升级时请先备份配置、设备数据、数据库和密钥，保留原来的工作目录。以下命令用于首次部署。请在持久、可写的目录操作，后面的命令都从解压出的服务端目录运行。
 
 **Linux amd64**
 
 ```sh
 umask 077
-curl -fLO https://github.com/MeTerminator/MeetDesk/releases/download/v0.2.0/MeetDesk-Server-0.2.0-linux-amd64.tar.gz
-tar -xzf MeetDesk-Server-0.2.0-linux-amd64.tar.gz
-cd MeetDesk-Server-0.2.0-linux-amd64
+curl -fLO https://github.com/MeTerminator/MeetDesk/releases/download/v0.5.0/MeetDesk-Server-0.5.0-linux-amd64.tar.gz
+tar -xzf MeetDesk-Server-0.5.0-linux-amd64.tar.gz
+cd MeetDesk-Server-0.5.0-linux-amd64
 cp meetdesk-server.example.json meetdesk-server.json
 ```
 
-**Windows amd64（PowerShell）**
+**Windows amd64（自行构建）**
+
+本版仅发布 Linux amd64 服务端。要在 Windows 上运行，可按[构建说明](#构建)编译三个服务程序，把它们与 `meetdesk-server.example.json` 放入同一目录，然后在该目录中复制配置模板。
 
 ```powershell
-$package = "MeetDesk-Server-0.2.0-windows-amd64.zip"
-Invoke-WebRequest "https://github.com/MeTerminator/MeetDesk/releases/download/v0.2.0/$package" -OutFile $package
-Expand-Archive -Path $package -DestinationPath .
-Set-Location .\MeetDesk-Server-0.2.0-windows-amd64
 Copy-Item meetdesk-server.example.json meetdesk-server.json
 ```
 
@@ -344,7 +342,7 @@ MeetDeskDevices 服务以 LocalSystem 运行。用户登录时，服务在该用
 发布时先通过现有 Windows 打包流程生成客户端 ZIP，再在安装了 msitools（含 `wixl`）及 Python 包 `pefile` 的构建机上运行以下命令。版本号应与客户端发布版本一致，升级发布时递增。
 
 ```sh
-python3 tools/package-windows-installer.py dist/MeetDesk-Portable-windows.zip --version 0.4.0
+python3 tools/package-windows-installer.py dist/MeetDesk-Portable-windows.zip --version 0.5.0
 ```
 
 ## Windows 便携版
