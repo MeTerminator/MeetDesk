@@ -30,7 +30,7 @@ jobs:
       SODIUM_USE_PKG_CONFIG: "1"
       ZSTD_SYS_USE_PKG_CONFIG: "1"
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -75,7 +75,7 @@ jobs:
           done
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: client-linux-amd64
           path: |
@@ -83,13 +83,14 @@ jobs:
             dist/MeetDesk-Headless-${{ env.VERSION }}-amd64.deb
           if-no-files-found: error
           compression-level: 0
+          retention-days: 7
 
   server:
     name: Account, signaling and relay servers (Linux amd64)
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
           sparse-checkout: |
@@ -130,9 +131,10 @@ jobs:
           tar -tzf "dist/$name.tar.gz"
           echo "SERVER_ARCHIVE=dist/$name.tar.gz" >> "$GITHUB_ENV"
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: server-linux-amd64
           path: ${{ env.SERVER_ARCHIVE }}
           if-no-files-found: error
           compression-level: 0
+          retention-days: 7

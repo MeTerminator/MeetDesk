@@ -25,7 +25,8 @@ jobs:
             android/gradle/wrapper/gradle-wrapper.properties
       - name: Prepare SDK and NDK
         run: |
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+          manager=$(find "$ANDROID_HOME/cmdline-tools" -path '*/bin/sdkmanager' -type f -print -quit)
+          "$manager" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
       - name: Test and build the unsigned release APK
         working-directory: android
         run: ./gradlew --no-daemon --max-workers=3 -Dorg.gradle.jvmargs=-Xmx4g testReleaseUnitTest assembleRelease
