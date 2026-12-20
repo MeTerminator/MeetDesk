@@ -51,7 +51,10 @@ enum Panel {
 impl Panel {
     fn poll(&mut self) -> Result<(), String> {
         match self {
-            Self::Wayland(portal) => portal.poll(),
+            Self::Wayland(portal) => {
+                portal.poll()?;
+                portal.poll_layout()
+            }
             Self::LogicalX11(output) => output.check(),
         }
     }
@@ -231,6 +234,7 @@ fn run(
                 std::thread::sleep(Duration::from_millis(15));
                 portal.poll()?;
             }
+            portal.bind_layout((width, height))?;
             format!("MeetDesk-Wayland-{}", portal.node())
         }
         Panel::LogicalX11(monitor) => {
@@ -512,6 +516,12 @@ mod tests {
         assert!(first.key && first.data[3..6] == [0x9d, 0x01, 0x2a]);
         assert_eq!((first.width, first.height), (screen.width, screen.height));
         if matches!(backend, Backend::Wayland) {
+            if linux_display::display_direction_request(None).unwrap() == Some(true) {
+                use linux_display::Direction::*;
+                for direction in [Left, Above, Right, Below] {
+                    linux_display::display_direction_request(Some(direction)).unwrap();
+                }
+            }
             for mask in [0, 9, 0, 10] {
                 commands
                     .send(Command::Pointer(MouseEvent {
@@ -527,7 +537,7 @@ mod tests {
             use linux_display::Direction::*;
             let mut last = first.pts;
             for direction in [Left, Above, Right, Below] {
-                linux_display::set_x11_direction(direction).unwrap();
+                linux_display::display_direction_request(Some(direction)).unwrap();
                 // The channel can contain up to two queued frames from the
                 // previous encoder, followed by the new layout's keyframe.
                 let mut found_key = false;

@@ -1,5 +1,6 @@
 //! A libei sender for a portal virtual stream with a mapping ID but no size.
 //! No input is sent until a resumed absolute device owns the matching region.
+use super::linux_display::wayland_layout::Rect;
 use dbus::arg::OwnedFd;
 use hbb_common::libloading::Library;
 use std::{
@@ -124,6 +125,29 @@ impl Input {
 
     pub(super) fn ready(&self) -> bool {
         self.target.is_some()
+    }
+
+    pub(super) fn dragging(&self) -> bool {
+        self.target.as_ref().is_some_and(|t| t.down)
+    }
+
+    pub(super) fn region(&self) -> Option<Rect> {
+        let target = self.target.as_ref()?;
+        let api = &self.api;
+        // The device reference and its matched region are owned by this
+        // worker until poll() processes DEVICE_PAUSED or DEVICE_REMOVED.
+        unsafe {
+            let r = (api.ei_device_get_region)(target.device, target.region);
+            if r.is_null() {
+                return None;
+            }
+            Some(Rect {
+                x: (api.ei_region_get_x)(r).try_into().ok()?,
+                y: (api.ei_region_get_y)(r).try_into().ok()?,
+                width: (api.ei_region_get_width)(r).try_into().ok()?,
+                height: (api.ei_region_get_height)(r).try_into().ok()?,
+            })
+        }
     }
 
     pub(super) fn poll(&mut self) -> Result<(), String> {

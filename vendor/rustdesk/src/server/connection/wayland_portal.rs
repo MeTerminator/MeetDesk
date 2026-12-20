@@ -1,6 +1,9 @@
 //! Private, single-output portal session for one wireless display grant.
 //! Never reuse desktop capture, its restore token or its input device.
-use super::wayland_ei::Input;
+use super::{
+    linux_display::{wayland_layout::Layout, Direction, Output},
+    wayland_ei::Input,
+};
 use dbus::{
     arg::{AppendAll, Iter, OwnedFd, PropMap, Variant},
     blocking::{stdintf::org_freedesktop_dbus::Properties, Connection, Proxy},
@@ -77,13 +80,13 @@ fn stream(reply: &Message) -> Result<Stream, String> {
         }
         None => None,
     };
-    let mapping = match (logical, props.get_mut("mapping_id")) {
-        (None, Some(id)) => Some(
+    let mapping = match props.get_mut("mapping_id") {
+        Some(id) => Some(
             id.0.get::<String>()
                 .filter(|s| !s.is_empty())
                 .ok_or(INVALID)?,
         ),
-        _ => None,
+        None => None,
     };
     Ok(Stream {
         node: *node,
@@ -246,6 +249,8 @@ impl Drop for Session {
 pub(super) struct Portal {
     // Release the EI device before closing the associated portal session.
     input: Option<Input>,
+    layout: Option<Layout>,
+    output: Option<Output>,
     session: Session,
     fd: Arc<OwnedFd>,
     stream: Stream,
@@ -293,31 +298,34 @@ impl Portal {
             (session.path.clone(), sources(cursor & EMBEDDED != 0)),
             &remaining,
         )?;
+        let layout = Layout::snapshot();
         let reply = session.request(
             REMOTE,
             "Start",
             (session.path.clone(), "", options("start")),
             &remaining,
         )?;
-        let mut stream = stream(&reply)?;
+        let stream = stream(&reply)?;
         let (fd,): (OwnedFd,) = session
             .proxy(remaining()?.min(CALL_TIMEOUT))
             .method_call(CAST, "OpenPipeWireRemote", (&session.path, PropMap::new()))
             .map_err(|_| "无法打开虚拟显示器视频流")?;
         // GNOME virtual outputs can provide a mapping ID before they have a
         // size. ConnectToEIS is exclusive: never issue Notify* on this path.
-        let input = if let Some(mapping) = stream.mapping.take() {
+        let input = if let (None, Some(mapping)) = (stream.logical, &stream.mapping) {
             let (ei_fd,): (OwnedFd,) = session
                 .proxy(remaining()?.min(CALL_TIMEOUT))
                 .method_call(REMOTE, "ConnectToEIS", (&session.path, PropMap::new()))
                 .map_err(|_| "无法连接副屏输入服务")?;
-            Some(Input::open(ei_fd, mapping)?)
+            Some(Input::open(ei_fd, mapping.clone())?)
         } else {
             None
         };
         remaining()?;
         let mut portal = Self {
             input,
+            layout,
+            output: None,
             session,
             fd: Arc::new(fd),
             stream,
@@ -333,6 +341,66 @@ impl Portal {
 
     pub(super) fn node(&self) -> u32 {
         self.stream.node
+    }
+
+    pub(super) fn bind_layout(&mut self, pixels: (i32, i32)) -> Result<(), String> {
+        if let Some(layout) = &mut self.layout {
+            let region = self.input.as_ref().and_then(Input::region);
+            if let Err(reason) = layout.bind(
+                pixels,
+                self.stream.logical,
+                self.stream.mapping.as_deref(),
+                region,
+            ) {
+                // A portal may create a usable stream without exposing enough
+                // information to move it. Preserve that session and fail closed
+                // on any later requests to change its placement.
+                hbb_common::log::warn!("Wayland display layout unavailable: {reason}");
+                self.layout = None;
+            }
+        }
+        let (output, direction) = Output::claim_wayland(self.layout.is_some())?;
+        self.output = Some(output);
+        if let (Some(_), Some(direction)) = (&self.layout, direction) {
+            self.move_to(direction)?;
+        }
+        Ok(())
+    }
+
+    fn move_to(&mut self, direction: Direction) -> Result<(), String> {
+        if self.down || self.input.as_ref().is_some_and(Input::dragging) {
+            return Err("请先结束副屏上的拖动再调整方向".into());
+        }
+        let region = self.input.as_ref().and_then(Input::region);
+        let layout = self
+            .layout
+            .as_mut()
+            .ok_or("无法确认副屏位置，请使用系统显示设置")?;
+        if let Some(expected) = layout.move_to(direction, region)? {
+            let deadline = Instant::now() + Duration::from_millis(600);
+            // No pointer events leave this worker while Mutter replaces the
+            // absolute device. The new region must still own our mapping ID.
+            loop {
+                self.poll()?;
+                if self.input.as_ref().and_then(Input::region) == Some(expected) {
+                    break;
+                }
+                if Instant::now() >= deadline {
+                    return Err("副屏触控区域尚未更新".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn poll_layout(&mut self) -> Result<(), String> {
+        if let Some(output) = &self.output {
+            if let Some(request) = output.take_layout_request()? {
+                let _ = request.reply.send(self.move_to(request.direction));
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn poll(&mut self) -> Result<(), String> {
@@ -493,12 +561,12 @@ mod tests {
     }
 
     #[test]
-    fn only_unsized_mapped_streams_use_eis() {
+    fn retains_mapping_for_layout_even_when_the_stream_has_a_size() {
         for size in [Some((1920, 1080)), None] {
             let mut entry = source(VIRTUAL, size);
             entry.insert("mapping_id".into(), Variant(Box::new("panel".to_owned())));
             let result = stream(&response(POINTER, vec![(7, entry)])).unwrap();
-            assert_eq!(result.mapping.as_deref(), size.is_none().then_some("panel"));
+            assert_eq!(result.mapping.as_deref(), Some("panel"));
         }
         let mut entry = source(VIRTUAL, None);
         entry.insert("mapping_id".into(), Variant(Box::new(String::new())));

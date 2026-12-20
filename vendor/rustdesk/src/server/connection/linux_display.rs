@@ -1,5 +1,7 @@
 // Prefer a driver-backed virtual connector. When there isn't one, extend the
 // root window with a temporary RandR monitor without assigning any outputs.
+#[path = "wayland_layout/mod.rs"]
+pub(super) mod wayland_layout;
 #[path = "x11_panel.rs"]
 mod x11_panel;
 
@@ -66,6 +68,10 @@ pub(super) struct LayoutRequest {
 enum Active {
     Connector(Plan),
     Logical(Box<x11_panel::Panel>, Option<LayoutRequest>),
+    Wayland {
+        movable: bool,
+        pending: Option<LayoutRequest>,
+    },
 }
 
 static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
@@ -74,7 +80,23 @@ static ACTIVE: Mutex<Option<Active>> = Mutex::new(None);
 // worker owns live changes, including stopping the old crop before moving.
 static INITIAL_DIRECTION: Mutex<Option<Direction>> = Mutex::new(None);
 
-pub(crate) fn set_x11_direction(direction: Direction) -> Result<(), String> {
+pub(crate) fn display_direction_request(
+    direction: Option<Direction>,
+) -> Result<Option<bool>, String> {
+    // Keep X11's original unit acknowledgement. Only a Wayland-aware
+    // engine advertises that it accepts the post-negotiation status query.
+    if let Some(direction) = direction {
+        set_display_direction(direction)?;
+        return Ok(is_wayland().then_some(true));
+    }
+    let active = ACTIVE.lock().map_err(|_| "无法访问副屏布局")?;
+    Ok(Some(matches!(
+        active.as_ref(),
+        Some(Active::Wayland { movable: true, .. })
+    )))
+}
+
+fn set_display_direction(direction: Direction) -> Result<(), String> {
     let (reply, result) = mpsc::channel();
     {
         let mut active = ACTIVE.lock().map_err(|_| "无法访问副屏布局")?;
@@ -83,7 +105,15 @@ pub(crate) fn set_x11_direction(direction: Direction) -> Result<(), String> {
                 *INITIAL_DIRECTION.lock().map_err(|_| "无法保存副屏布局")? = Some(direction);
                 return Ok(());
             }
-            Some(Active::Connector(_)) => return Err("请在系统显示设置中调整此显示器".into()),
+            Some(Active::Connector(_) | Active::Wayland { movable: false, .. }) => {
+                return Err("请在系统显示设置中调整此显示器".into())
+            }
+            Some(Active::Wayland { pending, .. }) => {
+                if pending.is_some() {
+                    return Err("正在调整副屏位置".into());
+                }
+                *pending = Some(LayoutRequest { direction, reply });
+            }
             Some(Active::Logical(panel, pending)) => {
                 if pending.is_some() {
                     return Err("正在调整副屏位置".into());
@@ -100,7 +130,9 @@ pub(crate) fn set_x11_direction(direction: Direction) -> Result<(), String> {
         Ok(status) => status,
         Err(_) => {
             if let Ok(mut active) = ACTIVE.lock() {
-                if let Some(Active::Logical(_, pending)) = active.as_mut() {
+                if let Some(Active::Logical(_, pending) | Active::Wayland { pending, .. }) =
+                    active.as_mut()
+                {
                     pending.take();
                 }
             }
@@ -110,6 +142,11 @@ pub(crate) fn set_x11_direction(direction: Direction) -> Result<(), String> {
 }
 
 pub fn preferred_direction(preference: Option<Direction>) -> Option<Direction> {
+    if is_wayland() {
+        available().ok()?;
+        wayland_layout::Layout::snapshot()?;
+        return Some(preference.unwrap_or(Direction::Right));
+    }
     if !use_logical_monitor() {
         return None;
     }
@@ -242,6 +279,22 @@ pub fn available() -> Result<(), String> {
 pub struct Output(String);
 
 impl Output {
+    pub(super) fn claim_wayland(movable: bool) -> Result<(Self, Option<Direction>), String> {
+        let mut active = ACTIVE.lock().map_err(|_| "无法访问副屏布局")?;
+        if active.is_some() {
+            return Err("本机正在使用无线副屏".into());
+        }
+        let direction = INITIAL_DIRECTION
+            .lock()
+            .map_err(|_| "无法读取副屏布局")?
+            .take();
+        *active = Some(Active::Wayland {
+            movable,
+            pending: None,
+        });
+        Ok((Self("MeetDesk-Wayland".into()), direction))
+    }
+
     pub fn create() -> Result<Self, String> {
         let mut active = ACTIVE.lock().map_err(|_| "无法配置虚拟输出")?;
         if active.is_some() {
@@ -306,8 +359,10 @@ impl Output {
     pub(super) fn take_layout_request(&self) -> Result<Option<LayoutRequest>, String> {
         let mut active = ACTIVE.lock().map_err(|_| "无法访问副屏布局")?;
         match active.as_mut() {
-            Some(Active::Logical(_, pending)) => Ok(pending.take()),
-            _ => Err("X11 副屏已关闭".into()),
+            Some(Active::Logical(_, pending) | Active::Wayland { pending, .. }) => {
+                Ok(pending.take())
+            }
+            _ => Err("副屏已关闭".into()),
         }
     }
 

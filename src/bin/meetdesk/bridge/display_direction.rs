@@ -1,4 +1,4 @@
-//! X11 logical monitor preferences stay on the computer hosting the display.
+//! Linux wireless display preferences stay on the computer hosting the display.
 use std::{
     os::{fd::OwnedFd, unix::net::UnixStream as Socket},
     path::Path,
@@ -48,7 +48,7 @@ impl HostInput {
         }
     }
 
-    async fn apply(&mut self, direction: Direction) -> Result<()> {
+    async fn layout(&mut self, direction: Option<Direction>) -> Result<bool> {
         self.sequence += 1;
         let result = tokio::time::timeout(Duration::from_secs(4), async {
             let mut line = serde_json::to_vec(&(self.sequence, direction))?;
@@ -56,7 +56,8 @@ impl HostInput {
             self.replies.get_mut().write_all(&line).await?;
             // A late reply after a timeout cannot acknowledge the next choice.
             while let Some(line) = self.replies.next_line().await? {
-                let (id, result): (u64, Result<(), String>) = serde_json::from_str(&line)?;
+                let (id, result): (u64, Result<Option<bool>, String>) =
+                    serde_json::from_str(&line)?;
                 if id == self.sequence {
                     return Ok::<_, anyhow::Error>(result);
                 }
@@ -66,31 +67,33 @@ impl HostInput {
         .await
         .context("等待本机引擎调整副屏方向超时")?
         .context("无法与本机引擎确认副屏方向")?;
-        result.map_err(anyhow::Error::msg)
+        result
+            .map(|supported| supported.unwrap_or(false))
+            .map_err(anyhow::Error::msg)
     }
 }
 
 fn preferred(path: &Path) -> Option<Direction> {
-    if linux_display::is_wayland() {
-        return None;
-    }
     let saved = std::fs::read(path)
         .ok()
         .and_then(|data| serde_json::from_slice(&data).ok());
+    if linux_display::is_wayland() {
+        return linux_display::preferred_direction(saved);
+    }
     saved
         .and_then(|dir| linux_display::preferred_direction(Some(dir)))
         .or_else(|| linux_display::preferred_direction(None))
 }
 
 impl Panel {
-    async fn apply_direction(&self, direction: Direction) -> Result<()> {
+    async fn display_layout(&self, direction: Option<Direction>) -> Result<bool> {
         let mut active = self.host.lock().await;
         let host = active.as_mut().context("请先登录")?;
         ensure!(!host.account.locked(), "客户端已锁定，请先解锁");
         host.input
             .as_mut()
             .context("本机引擎正在重连")?
-            .apply(direction)
+            .layout(direction)
             .await
     }
 }
@@ -112,6 +115,20 @@ impl State {
     pub(super) async fn refresh_display_direction(&mut self, panel: &Panel) {
         if self.account.is_none() {
             self.clear_display_direction();
+        } else if !self.devices_stale
+            && self.display_phase() == Some("connected")
+            && self.display_direction.is_some()
+            && linux_display::is_wayland()
+        {
+            // The actual virtual output and input mapping only exist after
+            // consent. Hide the picker if the engine could not bind them.
+            if self.direction_checked.is_none() {
+                if panel.display_layout(None).await.unwrap_or(false) {
+                    self.direction_checked = Some(Instant::now());
+                } else {
+                    self.clear_display_direction();
+                }
+            }
         } else if self.devices_stale || self.display_phase().is_some() {
             // A driver output that was idle at invitation time is now occupied.
             // Never reinterpret that as a reason to switch to a logical screen.
@@ -137,8 +154,14 @@ impl State {
         })
         .await?
         .map_err(anyhow::Error::msg)?;
-        if let Some(direction) = direction {
-            panel.apply_direction(direction).await?;
+        if direction.is_some()
+            && !panel.display_layout(direction).await?
+            && linux_display::is_wayland()
+        {
+            // Older engines only understand X11. A null status request
+            // would close their parent pipe and interrupt the session.
+            self.clear_display_direction();
+            return Ok(());
         }
         self.display_direction = direction;
         self.direction_checked = None;
@@ -167,7 +190,7 @@ impl State {
             tempfile::NamedTempFile::new_in(path.parent().context("副屏设置目录不可用")?)
                 .context("无法写入副屏方向设置")?;
         if phase.is_some() {
-            panel.apply_direction(direction).await?;
+            panel.display_layout(Some(direction)).await?;
             // On a disk error the UI must still describe the running monitor.
             self.display_direction = Some(direction);
         }
@@ -223,16 +246,23 @@ mod tests {
             printf '%s\n' '[1,{"Ok":null}]' >&0
             IFS= read -r second && [ "$second" = '[2,"above"]' ] || exit 3
             printf '%s\n' '[1,{"Ok":null}]' '[2,{"Err":"busy"}]' >&0
-            if IFS= read -r extra; then exit 4; fi
+            IFS= read -r status && [ "$status" = '[3,null]' ] || exit 4
+            printf '%s\n' '[3,{"Ok":true}]' >&0
+            if IFS= read -r extra; then exit 5; fi
         "#,
             )
             .kill_on_drop(true);
         let (mut child, mut input) = HostInput::spawn(command, &json!({"test":true})).await?;
-        input.apply(Direction::Left).await?;
+        assert!(!input.layout(Some(Direction::Left)).await?);
         assert_eq!(
-            input.apply(Direction::Above).await.unwrap_err().to_string(),
+            input
+                .layout(Some(Direction::Above))
+                .await
+                .unwrap_err()
+                .to_string(),
             "busy"
         );
+        assert!(input.layout(None).await?);
         drop(input);
         assert!(tokio::time::timeout(Duration::from_secs(2), child.wait())
             .await??

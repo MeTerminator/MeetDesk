@@ -632,9 +632,9 @@ fn exit_with_parent() {
                     // Keep reading the same buffered stdin as read_settings().
                     for line in io::stdin().lock().lines().map_while(Result::ok) {
                         let Ok((id, direction)) =
-                            serde_json::from_str::<(u64, crate::server::Direction)>(&line)
+                            serde_json::from_str::<(u64, Option<crate::server::Direction>)>(&line)
                         else { break };
-                        let result = crate::server::set_x11_direction(direction);
+                        let result = crate::server::display_direction_request(direction);
                         if serde_json::to_writer(&mut reply, &(id, result)).is_err()
                             || reply.write_all(b"\n").is_err()
                         {

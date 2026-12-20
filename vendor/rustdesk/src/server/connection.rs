@@ -86,7 +86,7 @@ mod wayland_portal;
 #[cfg(target_os = "linux")]
 mod wayland_wireless;
 #[cfg(target_os = "linux")]
-pub(crate) use linux_display::{shutdown_wireless_output, set_x11_direction, Direction};
+pub(crate) use linux_display::{display_direction_request, shutdown_wireless_output, Direction};
 #[cfg(any(windows, target_os = "macos"))]
 mod display_lease;
 
