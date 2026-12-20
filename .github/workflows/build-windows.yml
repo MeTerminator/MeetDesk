@@ -1,0 +1,183 @@
+name: Build Windows amd64
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_NET_RETRY: "5"
+  PYTHONUTF8: "1"
+
+jobs:
+  desktop:
+    name: Windows x64 desktop, service and installer actions
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          cache: true
+      - name: Build and deploy the Qt frontend and Rust client
+        run: ./tools/build-desktop-windows.ps1 -QtDir $env:QT_ROOT_DIR
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-desktop-staging
+          path: bin/desktop/
+          if-no-files-found: error
+          retention-days: 2
+
+  native:
+    name: Windows x64 native engine and Headless
+    runs-on: windows-2022
+    timeout-minutes: 120
+    env:
+      LIBCLANG_PATH: C:\Program Files\LLVM\bin
+      CARGO_PROFILE_RELEASE_LTO: "false"
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+      CARGO_PROFILE_RELEASE_STRIP: symbols
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+        with:
+          arch: x64
+      - name: Select the vendored RustDesk vcpkg baseline
+        id: ports
+        run: |
+          $manifest = Get-Content -Raw vendor/rustdesk/vcpkg.json | ConvertFrom-Json
+          $baseline = $manifest.'vcpkg-configuration'.'default-registry'.baseline
+          if ($baseline -notmatch '^[a-f0-9]{40}$') { throw 'Invalid vcpkg baseline' }
+          "baseline=$baseline" >> $env:GITHUB_OUTPUT
+          "VCPKG_ROOT=$env:GITHUB_WORKSPACE\vc" >> $env:GITHUB_ENV
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5
+        id: codecs
+        with:
+          path: vc/installed
+          key: windows-2022-static-codecs-v1-${{ hashFiles('vendor/rustdesk/vcpkg.json', 'vendor/rustdesk/res/vcpkg/**') }}
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        if: steps.codecs.outputs.cache-hit != 'true'
+        with:
+          repository: microsoft/vcpkg
+          ref: ${{ steps.ports.outputs.baseline }}
+          path: vc
+          persist-credentials: false
+      - name: Install the static libraries for the inline engine
+        if: steps.codecs.outputs.cache-hit != 'true'
+        run: |
+          & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
+          if ($LASTEXITCODE) { throw 'vcpkg bootstrap failed' }
+          & "$env:VCPKG_ROOT\vcpkg.exe" install --classic --triplet=x64-windows-static --host-triplet=x64-windows-static --overlay-ports="$env:GITHUB_WORKSPACE\vendor\rustdesk\res\vcpkg" aom libjpeg-turbo libvpx libyuv opus
+      - name: Build both executables with the static CRT and smoke-test the CLI
+        run: |
+          ./tools/build-headless-windows.ps1
+          ./bin/windows-headless/meetdesk-headless.exe --help
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: windows-headless-staging
+          path: dist/MeetDesk-Headless-windows.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 2
+
+  package:
+    name: Verify shared components and build the MSI
+    needs: [desktop, native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windows-desktop-staging
+          path: bin/desktop
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: windows-headless-staging
+          path: dist
+      - name: Prepare the Windows packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends msitools wixl python3-pefile
+          /usr/bin/python3 tests/windows_installer.py
+          version=$(/usr/bin/python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml","rb"))["package"]["version"])')
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Reuse the unchanged streaming engines from the verified v0.4.11 MSI
+        run: |
+          # Never silently ship an old binary after its sources or recipe change.
+          git diff --exit-code --stat 3b096dd6ec776fa627a1ec81d8bc62c76039b0c8 HEAD -- \
+            vendor/sunshine vendor/moonlight-qt vendor/virtual-display-driver \
+            tools/build-streaming.sh tools/build-moonlight-nvdec.sh
+          curl --fail --location --retry 4 --retry-all-errors -o previous.msi \
+            https://github.com/MeTerminator/MeetDesk/releases/download/v0.4.11/MeetDesk-0.4.11-windows-x64.msi
+          echo 'ef7df2803346eaca5fb98f6b0c8212a73ca859c66a0bf82e7f126d9739b6439b  previous.msi' | sha256sum -c -
+          mkdir previous
+          msiextract -C previous previous.msi > /dev/null
+          cp -a previous/MeetDesk/streaming bin/
+          mv bin/streaming/moonlight/{meetdesk-moonlight,Moonlight}.exe
+          mv bin/streaming/sunshine/{meetdesk-sunshine,sunshine}.exe
+      - name: Validate the Headless bundle and share its native engine with the MSI
+        run: |
+          /usr/bin/python3 - <<'PY'
+          from pathlib import Path
+          from zipfile import ZipFile
+          import pefile
+
+          with ZipFile('dist/MeetDesk-Headless-windows.zip') as bundle:
+              files = {f.filename.replace('\\', '/'): f for f in bundle.infolist() if not f.is_dir()}
+              expected = {'MeetDesk-Headless/' + name for name in (
+                  'meetdesk-native.exe', 'meetdesk-headless.exe', 'Manage-MeetDeskHeadless.ps1',
+                  'README.md', 'LICENSE', 'THIRD_PARTY_NOTICES.md', 'RustDesk-LICENCE.txt')}
+              if files.keys() != expected or bundle.testzip() is not None:
+                  raise SystemExit('Invalid Headless bundle')
+              for name in ('meetdesk-native.exe', 'meetdesk-headless.exe'):
+                  data = bundle.read(files['MeetDesk-Headless/' + name])
+                  with pefile.PE(data=data, fast_load=True) as pe:
+                      if pe.FILE_HEADER.Machine != 0x8664:
+                          raise SystemExit('Wrong architecture: ' + name)
+                  if name == 'meetdesk-native.exe':
+                      Path('bin', name).write_bytes(data)
+          PY
+          mv dist/MeetDesk-Headless-windows.zip "dist/MeetDesk-Headless-$VERSION-windows-x64.zip"
+      - name: Build and verify the Windows Installer distribution
+        run: |
+          /usr/bin/python3 tools/package-windows.py --output portable.zip
+          /usr/bin/python3 tools/package-windows-installer.py portable.zip --version "$VERSION"
+          msi="dist/MeetDesk-$VERSION-windows-x64.msi"
+          msiinfo export "$msi" Property | tr -d '\r' | grep -Fx $'ProductVersion\t'"$VERSION"
+          mkdir installed
+          msiextract -C installed "$msi" > /dev/null
+          for dir in streaming display-driver; do
+            diff -qr "previous/MeetDesk/$dir" "installed/MeetDesk/$dir"
+          done
+          cmp bin/meetdesk-native.exe installed/MeetDesk/meetdesk-rustdesk.exe
+          for exe in MeetDesk meetdesk-core meetdesk-devices; do
+            cmp "bin/desktop/$exe.exe" "installed/MeetDesk/$exe.exe"
+          done
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: client-windows-amd64
+          path: |
+            dist/MeetDesk-*-windows-x64.msi
+            dist/MeetDesk-Headless-*-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 0
