@@ -50,6 +50,9 @@ struct LANSubnet {
   private var tcp: NWConnection?
   private var ws: URLSessionWebSocketTask?
   private var tx = [UInt8](), rx = [UInt8]()
+  // The verified, long-lived host signing key, never the per-session box key.
+  private(set) var hostSigningKey: Data?
+  var encrypted: Bool { stopReason == nil && tx.count == 32 && rx.count == 32 }
   private var sent: UInt64 = 0, received: UInt64 = 0
   private var stopReason: Error?
   private var rendezvous: Wire?
@@ -358,7 +361,8 @@ struct LANSubnet {
           case .identity(let wire, let peer):
             pending -= 1
             // Serialize key exchange. Losing candidates receive no client data.
-            if let peer, (try? await wire.exchange(peer)) != nil, !Task.isCancelled, stopReason == nil {
+            if let peer, (try? await wire.exchange(peer, signingKey: key)) != nil,
+              !Task.isCancelled, stopReason == nil {
               winner = wire
               return wire
             }
@@ -375,10 +379,10 @@ struct LANSubnet {
 
   func handshake(_ target: String, _ key: Data) async throws {
     let peer = try Self.identity(target, key, await message().signedID.id)
-    try await exchange(peer)
+    try await exchange(peer, signingKey: key)
   }
 
-  private func exchange(_ peer: Hbb_IdPk) async throws {
+  private func exchange(_ peer: Hbb_IdPk, signingKey: Data) async throws {
     var pk = [UInt8](repeating: 0, count: 32)
     var box = [UInt8](repeating: 0, count: 48)
     var up = pk
@@ -396,6 +400,7 @@ struct LANSubnet {
       })
     tx = up
     rx = down
+    hostSigningKey = signingKey
   }
   func relay(_ peer: String, _ network: NetworkConfig, _ type: Hbb_ConnType, _ http: URLSession)
     async throws

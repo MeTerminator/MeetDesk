@@ -48,24 +48,34 @@ start_peer(){
 start_peer
 cd "$root/ios"
 export TEST_RUNNER_MEETDESK_TUNNEL_IDLE="${MEETDESK_TUNNEL_IDLE:-0}"
-xcodebuild -scheme MeetDesk -derivedDataPath ../.build/ios/dd -destination "platform=iOS Simulator,id=${1:?Pass an iOS simulator UDID}" test
+xcodebuild -scheme MeetDesk -derivedDataPath ../.build/ios/dd -destination "platform=iOS Simulator,id=${1:?Pass an iOS simulator UDID}" -skip-testing:MeetDeskTests/Integration/testWirelessDisplay test
 
 # Optional controller-only UI test on an isolated simulator with the ephemeral fixture trust root.
 ui=${MEETDESK_UI_TESTS:-0}
-if [[ "$ui" == windows ]]; then
+if [[ "$ui" == windows || "$ui" == wireless ]]; then
  stop_peer
- start_peer --windows
+ start_peer "--$ui"
  cd "$root/ios"
 fi
-if [[ "$ui" == 1 || "$ui" == windows ]]; then
+if [[ "$ui" == 1 || "$ui" == windows || "$ui" == wireless ]]; then
  (
    device=$(xcrun simctl create MDParityUITests "${MEETDESK_UI_DEVICE:-com.apple.CoreSimulator.SimDeviceType.iPhone-18-Pro}" "${MEETDESK_UI_RUNTIME:-com.apple.CoreSimulator.SimRuntime.iOS-27-2}")
    trap 'xcrun simctl shutdown "$device" || true; xcrun simctl delete "$device"' EXIT
    xcrun simctl boot "$device"
    xcrun simctl bootstatus "$device"
    xcrun simctl keychain "$device" add-root-cert "$root/.build/ios/ca.pem"
-   xcodebuild -scheme MeetDeskNavigation -derivedDataPath ../.build/ios/dd -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO test
+   if [[ "$ui" == wireless ]]; then
+     export TEST_RUNNER_MEETDESK_WIRELESS=1
+     selection=-only-testing:NavigationTests/Navigation/testWirelessDisplay
+   else
+     selection=-skip-testing:NavigationTests/Navigation/testWirelessDisplay
+   fi
+   xcodebuild -scheme MeetDeskNavigation -derivedDataPath ../.build/ios/dd -destination "platform=iOS Simulator,id=$device" -parallel-testing-enabled NO "$selection" test
  )
+ if [[ "$ui" == wireless ]]; then
+   grep -q '^WIRELESS declined' "$root/.build/ios/host.log"
+   grep -q '^WIRELESS touch' "$root/.build/ios/host.log"
+ fi
  if [[ "$ui" == windows ]]; then
    # The simulated peer must receive exactly one launch, for Beta Viewer.
    [[ "$(grep '^LAUNCH ' "$root/.build/ios/host.log")" == "$(printf 'LAUNCH %064x' 2)" ]]
@@ -85,3 +95,12 @@ if [[ "$ui" == 1 || "$ui" == windows ]]; then
    ' "$root/.build/ios/host.log"
  fi
 fi
+
+# A fresh broker isolates invitations from the ordinary session tests.
+stop_peer
+start_peer --wireless
+cd "$root/ios"
+TEST_RUNNER_MEETDESK_WIRELESS=1 xcodebuild -scheme MeetDesk -derivedDataPath ../.build/ios/dd \
+ -destination "platform=iOS Simulator,id=$1" -parallel-testing-enabled NO \
+ -only-testing:MeetDeskTests/Integration/testWirelessDisplay test
+grep -q '^WIRELESS verified touch, layout and disconnect' "$root/.build/ios/host.log"

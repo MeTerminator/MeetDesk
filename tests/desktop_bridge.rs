@@ -447,3 +447,178 @@ cat >/dev/null
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn desktop_lock_hides_cached_data_and_closes_only_outgoing_sessions() -> Result<()> {
+    let folder = tempfile::tempdir()?;
+    let path = folder.path();
+    let engine = path.join("engine");
+    std::fs::write(
+        &engine,
+        r#"#!/bin/sh
+IFS= read -r settings
+if [ "$1" = host ]; then
+    printf '%s\n' "$settings" > "$(dirname "$0")/host"
+else
+    IFS= read -r grant
+    touch "$(dirname "$0")/viewer"
+fi
+cat >/dev/null
+touch "$(dirname "$0")/$1-stopped"
+"#,
+    )?;
+    std::fs::set_permissions(&engine, std::fs::Permissions::from_mode(0o700))?;
+    let network = serde_json::from_value(json!({
+        "rendezvous": "127.0.0.1:21116", "relay": "127.0.0.1:21117",
+        "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    }))?;
+    let broker = Broker::new(
+        HashMap::from([("owner".into(), "test-password".into())]),
+        network,
+        path.join("devices.json"),
+    )?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let base = format!("http://{}", listener.local_addr()?);
+    let offline = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let service_offline = offline.clone();
+    let router = Arc::new(broker).routes().layer(axum::middleware::from_fn(
+        move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let down = service_offline.load(std::sync::atomic::Ordering::Relaxed);
+            async move {
+                use axum::response::IntoResponse;
+                if down {
+                    StatusCode::SERVICE_UNAVAILABLE.into_response()
+                } else {
+                    next.run(req).await
+                }
+            }
+        },
+    ));
+    let task = tokio::spawn(async move { axum::serve(listener, router).await });
+    let client = Client::new();
+    let remote: Value = client
+        .post(format!("{base}/v1/login"))
+        .json(&json!({
+            "username":"owner","password":"test-password","installKey":"e".repeat(64),
+            "name":"other-machine","platform":"windows","arch":"x86_64"
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = remote["deviceId"].as_str().unwrap();
+    let shortcuts = path.join("desktop-shortcuts.json");
+    std::fs::write(&shortcuts, json!({id:["files"]}).to_string())?;
+    let start = || {
+        Command::new(env!("CARGO_BIN_EXE_meetdesk"))
+            .arg("--data-dir")
+            .arg(path)
+            .arg("--engine")
+            .arg(&engine)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()
+    };
+    let mut core = start()?;
+    let mut input = core.stdin.take().unwrap();
+    let mut output = BufReader::new(core.stdout.take().unwrap()).lines();
+    let login =
+        json!({"action":"login","server":base,"username":"owner","password":"test-password"});
+    let initial = exchange(&mut input, &mut output, login.clone()).await?;
+    assert_eq!(initial["clientLock"]["configured"], false);
+    let token = next_host_token(&path.join("host"), "").await?;
+    for bearer in [&token, remote["token"].as_str().unwrap()] {
+        client
+            .post(format!("{base}/v1/pulse"))
+            .bearer_auth(bearer)
+            .json(&json!({"signaling_online":true}))
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    let refresh = json!({"action":"refresh"});
+    exchange(&mut input, &mut output, refresh.clone()).await?;
+    let open = json!({"action":"launch","device":id,"mode":"control"});
+    let res = exchange(&mut input, &mut output, open.clone()).await?;
+    assert!(res["notice"].is_null());
+    let password = "fixture-lock-秘密";
+    let lock = json!({"action":"lockClient","password":password});
+    let res = exchange(&mut input, &mut output, lock).await?;
+    assert!(res["notice"].is_null());
+    assert_eq!(res["clientLock"]["locked"], true);
+    assert!(!res.to_string().contains(password));
+    assert!(!std::fs::read_to_string(path.join("client-lock.json"))?.contains(password));
+    timeout(Duration::from_secs(2), async {
+        while !path.join("viewer-stopped").exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    assert!(path.join("viewer").exists() && !path.join("host-stopped").exists());
+    for command in [
+        open,
+        json!({"action":"logout"}),
+        json!({"action":"saveShortcuts","device":id,"modes":[]}),
+        json!({"action":"setLockPassword","password":"replacement"}),
+        json!({"action":"unlockClient","password":"wrong"}),
+    ] {
+        let state = exchange(&mut input, &mut output, command).await?;
+        assert_eq!(state["clientLock"]["locked"], true);
+        assert_eq!(state["shortcuts"], json!({}));
+        assert_eq!(state["devices"], json!([]));
+        assert!(state["notice"].is_string());
+        assert!(!state.to_string().contains(id));
+    }
+    let unlock = json!({"action":"unlockClient","password":password});
+    offline.store(true, std::sync::atomic::Ordering::Relaxed);
+    let res = exchange(&mut input, &mut output, unlock.clone()).await?;
+    assert_eq!(res["clientLock"]["locked"], true);
+    assert_eq!(res["devicesStale"], true);
+    offline.store(false, std::sync::atomic::Ordering::Relaxed);
+    drop(input);
+    assert!(timeout(Duration::from_secs(6), core.wait())
+        .await??
+        .success());
+    let mut core = start()?;
+    let mut input = core.stdin.take().unwrap();
+    let mut output = BufReader::new(core.stdout.take().unwrap()).lines();
+    let restored = exchange(&mut input, &mut output, refresh).await?;
+    assert_eq!(restored["clientLock"]["locked"], true);
+    assert_eq!(restored["clientLock"]["canAutoLogin"], false);
+    assert_eq!(restored["savedLogin"]["username"], "owner");
+    assert_eq!(restored["shortcuts"], json!({}));
+    let other =
+        json!({"action":"login","username":"different","server":base,"password":"test-password"});
+    let res = exchange(&mut input, &mut output, other).await?;
+    assert_eq!(res["clientLock"]["locked"], true);
+    assert!(res["notice"].as_str().unwrap().contains("原账号"));
+    let res = exchange(&mut input, &mut output, login).await?;
+    assert_eq!(res["clientLock"]["locked"], true);
+    assert_eq!(res["devices"], json!([]));
+    let res = exchange(&mut input, &mut output, unlock).await?;
+    assert_eq!(res["clientLock"]["locked"], false);
+    assert_eq!(res["shortcuts"][id], json!(["files"]));
+    assert_eq!(res["devices"].as_array().unwrap().len(), 2);
+    assert!(!path.join("client-lock.json").exists());
+    let change =
+        json!({"action":"setLockPassword","password":"new-secret","currentPassword":password});
+    let res = exchange(&mut input, &mut output, change).await?;
+    assert!(res["notice"].is_null());
+    let res = exchange(&mut input, &mut output, json!({"action":"lockClient"})).await?;
+    assert_eq!(res["clientLock"]["locked"], true);
+    let res = exchange(
+        &mut input,
+        &mut output,
+        json!({"action":"unlockClient","password":"new-secret"}),
+    )
+    .await?;
+    assert_eq!(res["clientLock"]["locked"], false);
+    drop(input);
+    assert!(timeout(Duration::from_secs(6), core.wait())
+        .await??
+        .success());
+    task.abort();
+    Ok(())
+}

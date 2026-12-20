@@ -7,7 +7,17 @@ final class Navigation: XCTestCase {
   @MainActor func testTerminalKeyboard() throws {
     try runFlow(terminalKeyboard: true)
   }
-  @MainActor private func runFlow(terminalKeyboard: Bool) throws {
+  @MainActor func testClientLock() throws {
+    try runFlow(terminalKeyboard: false, clientLock: true)
+  }
+  @MainActor func testWirelessDisplay() throws {
+    guard ProcessInfo.processInfo.environment["MEETDESK_WIRELESS"] == "1" else {
+      throw XCTSkip("需要单独的无线副屏测试对端")
+    }
+    try runFlow(terminalKeyboard: false, wireless: true)
+  }
+  @MainActor private func runFlow(terminalKeyboard: Bool, clientLock: Bool = false,
+    wireless: Bool = false) throws {
     #if targetEnvironment(simulator)
       guard ProcessInfo.processInfo.environment["SIMULATOR_DEVICE_NAME"] == "MDParityUITests" else {
         throw XCTSkip("仅在装有本地测试 CA 的临时 MDParityUITests 模拟器运行")
@@ -96,12 +106,83 @@ final class Navigation: XCTestCase {
         }
         XCTAssertFalse(dismiss.exists)
       }
+      if wireless {
+        XCTAssertTrue(app.staticTexts["无线副屏邀请"].waitForExistence(timeout: 12))
+        XCTAssertTrue(app.staticTexts["Fixture Wireless"].exists)
+        snap("wireless-invite")
+        tap("拒绝")
+        XCTAssertTrue(app.buttons["拒绝"].waitForNonExistence(timeout: 3))
+        tap("接受并连接", 12)
+        XCTAssertTrue(app.buttons["断开"].waitForExistence(timeout: 12))
+        XCTAssertFalse(app.buttons["操作"].exists)
+        XCTAssertFalse(app.buttons["键盘"].exists)
+        snap("wireless-screen")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        tap("断开")
+        XCTAssertTrue(search.waitForExistence(timeout: 6))
+        return
+      }
       let canSearch = XCTNSPredicateExpectation(
         predicate: NSPredicate { _, _ in search.isHittable }, object: search)
       XCTAssertEqual(XCTWaiter.wait(for: [canSearch], timeout: 6), .completed)
+      if clientLock {
+        func enter(_ title: String, _ value: String) {
+          let field = app.secureTextFields[title]
+          XCTAssertTrue(field.waitForExistence(timeout: 6))
+          field.tap()
+          field.typeText(value)
+        }
+        func checkLocked() {
+          XCTAssertTrue(app.buttons["立即解锁"].waitForExistence(timeout: 10))
+          XCTAssertTrue(app.staticTexts["客户端已锁定"].exists)
+          XCTAssertFalse(search.exists)
+          XCTAssertFalse(app.buttons["我的"].exists)
+          XCTAssertFalse(app.buttons["退出登录"].exists)
+          XCTAssertFalse(app.buttons["登录"].exists)
+          XCTAssertFalse(app.staticTexts["fixture"].exists)
+          XCTAssertFalse(app.staticTexts["https://127.0.0.1:43781"].exists)
+        }
+        tap("我的")
+        tap("锁定客户端")
+        enter("新锁定密码", "fixture-only-1")
+        enter("确认新锁定密码", "fixture-only-1\n")
+        checkLocked()
+        snap("client-locked")
+        tap("立即解锁")
+        tap("取消")
+        checkLocked()
+        app.terminate()
+        app.launch()
+        checkLocked()
+        tap("立即解锁")
+        enter("原账号密码", "fixture-test")
+        enter("客户端锁定密码", "fixture-only-1\n")
+        XCTAssertTrue(search.waitForExistence(timeout: 12))
+        tap("我的")
+        tap("锁定客户端")
+        XCTAssertFalse(app.secureTextFields["新锁定密码"].exists)
+        tap("确认锁定")
+        checkLocked()
+        tap("立即解锁")
+        enter("客户端锁定密码", "fixture-only-1\n")
+        XCTAssertTrue(search.waitForExistence(timeout: 12))
+        tap("我的")
+        tap("退出登录")
+        XCTAssertTrue(app.buttons["登录"].waitForExistence(timeout: 6))
+        return
+      }
       if terminalKeyboard {
         tap("Fixture", 14)
+        let locked = app.staticTexts["Fixture Windows"].exists
         tap("终端")
+        if locked {
+          let password = app.secureTextFields["Windows 登录密码"]
+          XCTAssertTrue(password.waitForExistence(timeout: 12))
+          XCTAssertFalse(app.buttons["验证并进入终端"].isEnabled)
+          password.tap()
+          password.typeText("fixture-local-only\n")
+          tap("验证并进入终端")
+        }
         let keyboard = app.keyboards.firstMatch
         let connected = app.buttons["保留会话并断开"]
         XCTAssertTrue(connected.waitForExistence(timeout: 15))
@@ -251,13 +332,17 @@ final class Navigation: XCTestCase {
         password.typeText("fixture-local-only\n")
         tap("保存并启用")
         let change = app.secureTextFields["输入新的 Windows 密码"]
-        XCTAssertTrue(change.waitForExistence(timeout: 5))
-        XCTAssertFalse(app.buttons["保存并启用"].isEnabled)
-        tap("返回")
-        tap("自动解锁")
-        XCTAssertTrue(change.waitForExistence(timeout: 5))
-        snap("unlock-configured")
-        tap("关闭并清除")
+        if change.waitForExistence(timeout: 3) {
+          XCTAssertFalse(app.buttons["保存并启用"].isEnabled)
+          tap("返回")
+          tap("自动解锁")
+          XCTAssertTrue(change.waitForExistence(timeout: 5))
+          XCTAssertTrue(app.buttons["验证并解锁这台电脑"].exists)
+          snap("unlock-configured")
+          tap("关闭并清除")
+        } else {
+          XCTAssertTrue(app.staticTexts["请先为本机设置锁屏密码，再保存电脑的系统密码"].exists)
+        }
         XCTAssertTrue(password.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["关闭并清除"].exists)
         tap("返回")

@@ -35,8 +35,10 @@ struct Card: View {
       + (duplicate ? " · ID " + d.id.suffix(6) : "")
   }
   var platform: String {
-    ["ios": "iOS", "mac os": "macOS", "macos": "macOS", "android": "Android", "windows": "Windows", "linux": "Linux"][
-      d.platform.lowercased()] ?? d.platform
+    let names = ["ios": "iOS", "mac os": "macOS", "macos": "macOS", "android": "Android",
+                 "windows": "Windows", "linux": "Linux", "linux-headless": "Linux Headless",
+                 "macos-headless": "macOS Headless", "windows-headless": "Windows Headless"]
+    return names[d.platform.lowercased()] ?? d.platform
   }
   var body: some View {
     HStack(spacing: 0) {
@@ -105,6 +107,7 @@ struct DeviceDetails: View {
   @State private var sendingPower = false
   @State private var sentNotice = ""
   @Environment(\.dismiss) var dismiss
+  var headless: Bool { d.platform.hasSuffix("-headless") }
   var scope: String { account.base.absoluteString + "|" + user + "|" + d.id }
   func open(_ t: Tool) {
     guard command == nil else { return }
@@ -149,24 +152,27 @@ struct DeviceDetails: View {
               ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
               : AnyLayout(VStackLayout(spacing: 14))
             layout {
-              Button {
-                start(.control, nil)
-              } label: {
-                Cover(a: account, d: d, detail: true).overlay {
-                  LinearGradient(
-                    colors: [
-                      .clear, Color(hex: 0x102030).opacity(0.06),
-                      Color(hex: 0x0c1828).opacity(0.74),
-                    ], startPoint: .top, endPoint: .bottom)
-                }.overlay(alignment: .bottomLeading) {
-                  Text("进入桌面").font(.system(size: 15, weight: .bold)).foregroundStyle(
-                    Color(hex: 0x15283d)
-                  ).frame(minWidth: 132, minHeight: 44).tile(24).padding(16)
-                }.frame(width: metrics.cover.width, height: metrics.cover.height)
-                  .clipShape(RoundedRectangle(cornerRadius: 18))
-              }.accessibilityLabel("进入桌面")
+              if !headless {
+                Button {
+                  start(.control, nil)
+                } label: {
+                  Cover(a: account, d: d, detail: true).overlay {
+                    LinearGradient(
+                      colors: [
+                        .clear, Color(hex: 0x102030).opacity(0.06),
+                        Color(hex: 0x0c1828).opacity(0.74),
+                      ], startPoint: .top, endPoint: .bottom)
+                  }.overlay(alignment: .bottomLeading) {
+                    Text("进入桌面").font(.system(size: 15, weight: .bold)).foregroundStyle(
+                      Color(hex: 0x15283d)
+                    ).frame(minWidth: 132, minHeight: 44).tile(24).padding(16)
+                  }.frame(width: metrics.cover.width, height: metrics.cover.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                }.accessibilityLabel("进入桌面")
+              }
               VStack(spacing: 14) {
-                let labels = order.prefix(3).map(\.title) + ["更多"]
+                let tools = headless ? order.filter { [.files, .terminal, .tunnel].contains($0) } : order
+                let labels = tools.prefix(3).map(\.title) + (headless ? [] : ["更多"])
                 let longest =
                   labels.map {
                     ($0 as NSString).size(withAttributes: [
@@ -179,8 +185,8 @@ struct DeviceDetails: View {
                     repeating: GridItem(.flexible(minimum: 0), spacing: 0), count: count),
                   spacing: 0
                 ) {
-                  ForEach(order.prefix(3)) { t in shortcut(t.title, t.asset) { open(t) } }
-                  shortcut("更多", "device_tool_more") { more = true }
+                  ForEach(tools.prefix(3)) { t in shortcut(t.title, t.asset) { open(t) } }
+                  if !headless { shortcut("更多", "device_tool_more") { more = true } }
                 }.tile(12)
                 if d.platform.lowercased() == "windows" {
                   Launchers(a: account, d: d, scope: scope) { start(.control, $0) }

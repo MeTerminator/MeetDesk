@@ -62,6 +62,9 @@ replace(
 
 replace("Cargo.toml", 'crate-type = ["cdylib", "staticlib", "rlib"]', 'crate-type = ["rlib"]')
 write("src/meetdesk_qt_session.rs", (root / "native/qt_session.rs").read_text(encoding="utf-8"))
+write("src/host_password.rs", (root / "native/host_password.rs").read_text(encoding="utf-8"))
+for name in ("terminal_identity.rs", "terminal_auth.rs", "host_unlock.rs"):
+    write("src/server/connection/" + name, (root / "native" / name).read_text(encoding="utf-8"))
 write("src/meetdesk_start_menu.ps1", (root / "native/windows/start_menu.ps1").read_text(encoding="utf-8"))
 write("src/grant_refresh.rs", (root / "native/grant_refresh.rs").read_text(encoding="utf-8"))
 write("src/helper_health.rs", (root / "native/windows/helper_health.rs").read_text(encoding="utf-8"))
@@ -139,7 +142,7 @@ replace(
     '    #[cfg(target_os = "macos")]\n    {\n        use std::process::Command;',
     '    if crate::meetdesk_session::active() && !stream.is_secured() {\n'
     '        bail!("MeetDesk requires an encrypted peer connection");\n    }\n\n'
-    '    #[cfg(target_os = "macos")]\n    {\n        use std::process::Command;',
+    '    #[cfg(target_os = "macos")]\n    if !crate::meetdesk_session::headless() {\n        use std::process::Command;',
 )
 replace(
     "src/rendezvous_mediator.rs",
@@ -215,12 +218,34 @@ replace(
                 // Set x.2""",
 )
 connection = "src/server/connection.rs"
+replace(connection, "mod trusted_devices;", """mod trusted_devices;
+#[cfg(any(windows, target_os = "macos"))]
+mod host_unlock;
+#[cfg(any(windows, target_os = "macos"))]
+mod terminal_auth;""")
+replace(connection, "    terminal: bool,", """    terminal: bool,
+    #[cfg(any(windows, target_os = "macos"))]
+    meetdesk_pending: Option<terminal_auth::Pending>,""")
+replace(connection, "            terminal: false,", """            terminal: false,
+            #[cfg(any(windows, target_os = "macos"))]
+            meetdesk_pending: None,""")
+replace(connection, "        if self.require_2fa.is_some() && !self.is_recent_session(true) && !self.from_switch {",
+        """        #[cfg(any(windows, target_os = "macos"))]
+        if self.meetdesk_pending.is_some() {
+            return false;
+        }
+        if self.require_2fa.is_some() && !self.is_recent_session(true) && !self.from_switch {""")
 replace(connection, "    disable_keyboard: bool,", "    meetdesk_grant: Option<crate::meetdesk_protocol::Grant>,\n    disable_keyboard: bool,")
 replace(connection, "            disable_keyboard: false,", "            meetdesk_grant: None,\n            disable_keyboard: false,")
 replace(
     connection,
     "                _ = second_timer.tick() => {",
     '''                _ = second_timer.tick() => {
+                    #[cfg(any(windows, target_os = "macos"))]
+                    if conn.meetdesk_pending.as_ref().is_some_and(terminal_auth::Pending::expired) {
+                        conn.send_login_error("系统身份验证超时，请重新连接").await;
+                        break;
+                    }
                     if conn.meetdesk_grant.as_ref().is_some_and(|grant| !crate::meetdesk_session::grant_live(&grant.id)) {
                         conn.send_close_reason_no_retry("MeetDesk session authorization expired").await;
                         conn.on_close("MeetDesk session authorization expired", true).await;
@@ -230,7 +255,16 @@ replace(
 replace(
     connection,
     "    fn peer_keyboard_enabled(&self) -> bool {",
-    '''    #[cfg(windows)]
+    '''    #[cfg(any(windows, target_os = "macos"))]
+    fn meetdesk_unlock_allowed(&self) -> bool {
+        self.authorized && self.is_remote() && self.peer_keyboard_enabled()
+            && !crate::meetdesk_session::headless() && self.stream.is_secured()
+            && self.meetdesk_grant.as_ref().is_some_and(|g|
+                g.mode == crate::meetdesk_protocol::Mode::Control
+                    && crate::meetdesk_session::grant_live(&g.id))
+    }
+
+    #[cfg(windows)]
     fn meetdesk_touch_allowed(&self) -> bool {
         self.is_remote() && self.stream.is_secured() && self.peer_keyboard_enabled()
             && self.meetdesk_grant.as_ref().is_some_and(|grant|
@@ -253,6 +287,10 @@ replace(
     connection,
     "        // After handling CloseReason messages, proceed to process other message types",
     '''        if crate::meetdesk_session::active() {
+            #[cfg(any(windows, target_os = "macos"))]
+            if self.meetdesk_pending.is_some() && !matches!(msg.union.as_ref(), Some(message::Union::TestDelay(_))) {
+                return self.verify_locked_terminal(msg).await;
+            }
             if matches!(msg.union.as_ref(), Some(message::Union::SwitchSidesResponse(_))) ||
                 matches!(msg.union.as_ref(), Some(message::Union::Misc(misc)) if matches!(misc.union.as_ref(), Some(misc::Union::SwitchSidesRequest(_)))) {
                 return false;
@@ -298,7 +336,18 @@ replace(
                     self.send_login_error("MeetDesk account authorization is required").await;
                     return false;
                 };
-                if grant.mode == Mode::View {
+                // MeetDesk never accepts a requested OS identity or an admin shell.
+                if !lr.os_login.username.is_empty() || !lr.os_login.password.is_empty() {
+                    self.send_login_error("Unsupported OS login request").await;
+                    return false;
+                }
+                if crate::meetdesk_session::headless() {
+                    // Headless sessions always run as the service user.
+                    if !mode.supports_headless() || grant.mode != mode {
+                        self.send_login_error("Unsupported headless login").await;
+                        return false;
+                    }
+                } else if grant.mode == Mode::View || grant.wireless_display {
                     self.options_in_login = self.options_in_login.take().map(|options| OptionMessage {
                         supported_decoding: options.supported_decoding,
                         image_quality: options.image_quality,
@@ -307,13 +356,19 @@ replace(
                         ..Default::default()
                     });
                     self.lr.os_login = Default::default();
-                    self.keyboard = false;
+                    self.keyboard = grant.wireless_display;
+                    if grant.wireless_display {
+                        self.audio = false;
+                        self.recording = false;
+                    }
                     self.clipboard = false;
                     self.file = false;
                     self.restart = false;
                     self.block_input = false;
                     self.privacy_mode = false;
-                    self.send_permission(Permission::Keyboard, false).await;
+                    if !grant.wireless_display {
+                        self.send_permission(Permission::Keyboard, false).await;
+                    }
                     self.send_permission(Permission::Clipboard, false).await;
                     self.send_permission(Permission::File, false).await;
                 } else {
@@ -336,6 +391,10 @@ replace(
     "            if (password::approve_mode() == ApproveMode::Click",
     '''            if self.meetdesk_grant.is_some() {
                 self.require_2fa = None;
+                #[cfg(any(windows, target_os = "macos"))]
+                if let Some(keep_alive) = self.challenge_locked_terminal().await {
+                    return keep_alive;
+                }
                 if !self.send_logon_response_and_keep_alive().await {
                     return false;
                 }
@@ -409,7 +468,7 @@ replace(
     '        #[cfg(not(target_os = "android"))]\n        {\n            pi.hostname',
     '''        self.meetdesk_stream_supported = self.is_remote() && self.stream.is_secured()
             && self.meetdesk_grant.as_ref().is_some_and(|grant| {
-                grant.mode.supports_desktop_video()
+                !grant.wireless_display && grant.mode.supports_desktop_video()
                     && crate::meetdesk_session::grant_live(&grant.id)
             })
             && crate::meetdesk_streaming_paths::sunshine().is_some();
@@ -420,6 +479,10 @@ replace(
         pi.meetdesk_start_menu_supported = cfg!(windows) && self.peer_keyboard_enabled()
             && self.stream.is_secured() && self.meetdesk_grant.as_ref().is_some_and(|grant|
                 grant.mode == crate::meetdesk_protocol::Mode::Control);
+        #[cfg(any(windows, target_os = "macos"))]
+        if self.meetdesk_unlock_allowed() {
+            pi.meetdesk_logon_screen = crate::platform::is_logon_screen();
+        }
         pi.meetdesk_wake_supported = self.is_remote() && self.stream.is_secured()
             && self.meetdesk_grant.as_ref().is_some_and(|grant| grant.mode == crate::meetdesk_protocol::Mode::Control);
         pi.meetdesk_embedded_stream = self.meetdesk_stream_supported;
@@ -470,7 +533,9 @@ replace(
     connection,
     "                    #[cfg(windows)]\n                    conn.portable_check();",
     """                    #[cfg(windows)]
-                    conn.portable_check();
+                    if !crate::meetdesk_session::headless() {
+                        conn.portable_check();
+                    }
                     #[cfg(windows)]
                     // The embedded Sunshine child inherits this host's process token.
                     // A LocalSystem DXGI capturer can follow desktop switches itself.
@@ -502,7 +567,10 @@ replace(
 replace(
     connection,
     "                                    if !conn.on_message(msg_in).await {",
-    """                                    if let Some(message::Union::Misc(misc)) = msg_in.union.as_ref() {
+    """                                    if conn.is_wireless_display() && !conn.accepts_display_message(&msg_in) {
+                                        continue;
+                                    }
+                                    if let Some(message::Union::Misc(misc)) = msg_in.union.as_ref() {
                                         let stream_authorized = || conn.authorized
                                             && conn.meetdesk_stream_supported
                                             && conn.meetdesk_grant.as_ref().is_some_and(|grant| {
@@ -794,7 +862,12 @@ replace(
 replace(
     io_loop,
     "                        _ = status_timer.tick() => {",
-    '''                        path = &mut background_direct, if self.is_connected => {
+    '''                        password = self.meetdesk_password.next() => {
+                            if !self.meetdesk_password.send(password, &mut peer, self.is_connected).await {
+                                break;
+                            }
+                        }
+                        path = &mut background_direct, if self.is_connected => {
                             log::info!("MeetDesk promoting relay to {}", path.path.0.4);
                             self.meetdesk_upgrade = Some(path);
                             self.send_close_reason(&mut peer, "").await;
@@ -862,6 +935,10 @@ replace(
                 return true;
             }
             if let Some(message::Union::Misc(misc)) = msg_in.union.as_ref() {
+                if let Some(misc::Union::MeetdeskTerminalChallenge(platform)) = misc.union.as_ref() {
+                    return !self.is_connected && self.handler.is_terminal() && peer.is_secured()
+                        && self.meetdesk_password.challenge(platform);
+                }
                 if let Some(misc::Union::MeetdeskSessionDebug(packet)) = misc.union.as_ref() {
                     if let Some(round) = kernel_round.as_mut() { round.diagnostics.receive(packet); }
                     return true;
@@ -1864,3 +1941,157 @@ replace("src/platform/linux.rs", "pub fn is_prelogin() -> bool {", """pub fn is_
         && ["DISPLAY", "WAYLAND_DISPLAY"].iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())) {
         return false;
     }""")
+
+# The headless host and file manager run as the service user, without a seat.
+replace("src/common.rs", "pub fn global_init() -> bool {\n    init_sodium();",
+        """pub fn global_init() -> bool {
+    init_sodium();
+    if crate::meetdesk_session::headless() {
+        return true;
+    }""")
+replace(connection, "        #[allow(unused_mut)]\n        let mut username = crate::platform::get_active_username();",
+        """        let headless = crate::meetdesk_session::headless();
+        #[allow(unused_mut)]
+        let mut username = if headless { crate::username() } else { crate::platform::get_active_username() };""")
+replace(connection, "        if self.file_transfer.is_some() {\n            if crate::platform::is_prelogin() {",
+        "        if self.file_transfer.is_some() {\n            if !headless && crate::platform::is_prelogin() {")
+replace(connection, "        if !crate::platform::is_prelogin() {\n            break;",
+        "        if crate::meetdesk_session::headless() || !crate::platform::is_prelogin() {\n            break;")
+# Windows ConPTY can use the current user directly. Do not look up an
+# interactive session or open another user's token for the headless role.
+replace(connection, "                && lr.os_login.username.trim().is_empty()\n                && crate::platform::is_prelogin()",
+        """                && lr.os_login.username.trim().is_empty()
+                && !crate::meetdesk_session::headless()
+                && crate::platform::is_prelogin()""")
+replace(connection, "        if crate::platform::is_prelogin() {\n            self.terminal_user_token = None;",
+        """        if crate::meetdesk_session::headless() {
+            self.terminal_user_token = Some(TerminalUserToken::SelfUser);
+            return None;
+        }
+        if crate::platform::is_prelogin() {
+            self.terminal_user_token = None;""")
+replace(connection, "        if !self.terminal {\n            self.handle_windows_specific_session",
+        "        if !headless && !self.terminal {\n            self.handle_windows_specific_session")
+# Skip discovery of physical/virtual displays, privacy drivers and the
+# clipboard. These probes can contact WindowServer or the Windows console.
+replace(connection, '        #[cfg(any(windows, target_os = "macos"))]\n        if crate::meetdesk_session::active() {\n            let supported = unsafe { meetdesk_display_supported() };',
+        '''        if !headless {
+        #[cfg(any(windows, target_os = "macos"))]
+        if crate::meetdesk_session::active() {
+            let supported = unsafe { meetdesk_display_supported() };''')
+replace(connection, '            platform_additions.insert("support_view_camera".into(), json!(true));\n        }',
+        '            platform_additions.insert("support_view_camera".into(), json!(true));\n        }\n        }')
+replace(connection, "        if crate::platform::is_root() || (crate::meetdesk_session::active() && crate::portable_service::client::running()) {",
+        "        if !headless && (crate::platform::is_root() || (crate::meetdesk_session::active() && crate::portable_service::client::running())) {")
+replace(connection, "            privacy_mode: privacy_mode::is_privacy_mode_supported(),",
+        "            privacy_mode: !headless && privacy_mode::is_privacy_mode_supported(),")
+replace("src/ui_cm_interface.rs", "        let enabled = crate::Connection::is_permission_enabled_locally(OPTION_ENABLE_FILE_TRANSFER);",
+        """        let enabled = !crate::meetdesk_session::headless()
+            && crate::Connection::is_permission_enabled_locally(OPTION_ENABLE_FILE_TRANSFER);""")
+replace("src/ui_cm_interface.rs", "        if self.conn_id > 0 && is_authorized {",
+        "        if !crate::meetdesk_session::headless() && self.conn_id > 0 && is_authorized {")
+replace("src/ui_cm_interface.rs", "            crate::clipboard::try_empty_clipboard_files(ClipboardSide::Host, id);",
+        """            if !crate::meetdesk_session::headless() {
+                crate::clipboard::try_empty_clipboard_files(ClipboardSide::Host, id);
+            }""")
+replace(connection, "        if let Some(video_privacy_conn_id) = privacy_mode::get_privacy_mode_conn_id() {",
+        """        if let Some(video_privacy_conn_id) = (!crate::meetdesk_session::headless())
+            .then(privacy_mode::get_privacy_mode_conn_id).flatten() {""")
+replace(connection, "        try_empty_clipboard_files(ClipboardSide::Host, self.inner.id());",
+        """        if !crate::meetdesk_session::headless() {
+            try_empty_clipboard_files(ClipboardSide::Host, self.inner.id());
+        }""")
+replace("src/server.rs", "    server.add_service(Box::new(audio_service::new()));",
+        """    if crate::meetdesk_session::headless() {
+        // Terminals are per-connection. Files and tunnels need no global services.
+        return Arc::new(RwLock::new(server));
+    }
+    server.add_service(Box::new(audio_service::new()));""")
+replace("src/rendezvous_mediator.rs", "        scrap::codec::test_av1();",
+        """        if !crate::meetdesk_session::headless() {
+            scrap::codec::test_av1();
+        }""")
+replace(connection, '        let args = vec!["--cm"];\n        let run_done;\n        if crate::platform::is_root() {',
+        '''        let headless = crate::meetdesk_session::headless();
+        let args = vec![if headless { "--headless-cm" } else { "--cm" }];
+        let run_done;
+        if !headless && crate::platform::is_root() {''')
+replace(connection, "        std::thread::spawn(move || Self::handle_input(_rx_input, tx_cloned));",
+        """        if !crate::meetdesk_session::headless() {
+            std::thread::spawn(move || Self::handle_input(_rx_input, tx_cloned));
+        }""")
+replace(connection, "        fn check_wake_lock() {",
+        """        fn check_wake_lock() {
+            if crate::meetdesk_session::headless() {
+                return;
+            }""")
+replace(connection, "            if remote_count == 0 {",
+        "            if remote_count == 0 && !crate::meetdesk_session::headless() {")
+
+# Build scripts run on the build machine. Select the Windows backend by
+# target so the Windows host can also be type-checked from macOS or Linux.
+replace("libs/scrap/build.rs", "    } else if cfg!(windows) {",
+        '    } else if target_os == "windows" {\n        // Use the Cargo target for DXGI.')
+
+# Saved system passwords are bound to one authenticated transport round.
+# A retry or relay-to-direct handover always drops the old channel.
+replace(client, "                lr.set_terminal(terminal);",
+        """                terminal.meetdesk_verify = crate::meetdesk_session::active();
+                lr.set_terminal(terminal);""")
+replace(io_loop, "    is_connected: bool,", """    is_connected: bool,
+    meetdesk_password: crate::meetdesk_qt_session::host_password::Channel,""")
+replace(io_loop, "            is_connected: false,", """            is_connected: false,
+            meetdesk_password: Default::default(),""")
+replace(io_loop, "                let is_secured = peer.is_secured();",
+        """                let is_secured = peer.is_secured();
+                if is_secured {
+                    self.meetdesk_password.bind(pk.as_deref());
+                }""")
+replace(io_loop, "                        self.set_peer_info(&pi);",
+        """                        if peer.is_secured() && !self.meetdesk_password.connected(&pi) {
+                            return false;
+                        }
+                        self.set_peer_info(&pi);""")
+replace(connection, """                            Ok(bytes) => {
+                                last_recv_time = Instant::now();""",
+        """                            Ok(mut bytes) => {
+                                last_recv_time = Instant::now();""")
+replace(connection, "                                if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {",
+        """                                if let Ok(msg_in) = Message::parse_from_bytes(&bytes) {
+                                    if msg_in.has_os_login() || msg_in.misc().has_meetdesk_terminal_password() {
+                                        zeroize::Zeroize::zeroize(&mut bytes[..]);
+                                    }""")
+replace(connection, """                    if self.peer_keyboard_enabled() {
+                        self.type_auto_login_password(login.password).await;""",
+        """                    if self.meetdesk_unlock_allowed() && login.username.is_empty()
+                        && (1..=1024).contains(&login.password.len())
+                        && !login.password.chars().any(char::is_control) {
+                        self.type_auto_login_password(login.password).await;""")
+replace(connection, "        let at_logon_screen = tokio::task::spawn_blocking(crate::platform::is_logon_screen)",
+        """        let created = Instant::now();
+        let password = zeroize::Zeroizing::new(password);
+        let at_logon_screen = tokio::task::spawn_blocking(crate::platform::is_logon_screen)""")
+replace(connection, "        if !at_logon_screen {", "        if !at_logon_screen || !self.meetdesk_unlock_allowed() {")
+replace(connection, "enum MessageInput {", """enum MessageInput {
+    #[cfg(any(windows, target_os = "macos"))]
+    MeetdeskUnlock(host_unlock::Unlock),""")
+replace(connection, "                    MessageInput::Key((mut msg, press)) => {",
+        """                    #[cfg(any(windows, target_os = "macos"))]
+                    MessageInput::MeetdeskUnlock(request) => {
+                        request.dispatch(tx.clone(), block_input_mode);
+                    }
+                    MessageInput::Key((mut msg, press)) => {""")
+replace(connection, """        let mut key_event = KeyEvent::new();
+        key_event.mode = KeyboardMode::Legacy.into();
+        key_event.press = true;
+        key_event.set_seq(password);
+        self.input_key(key_event.clone(), false);
+        key_event.set_control_key(ControlKey::Return);
+        CLICK_TIME.store(get_time(), Ordering::SeqCst);
+        MOUSE_MOVE_TIME.store(get_time(), Ordering::SeqCst);
+        self.input_key(key_event, true);""",
+        """        if let Some(grant) = self.meetdesk_grant.as_ref() {
+            self.tx_input.send(MessageInput::MeetdeskUnlock(host_unlock::Unlock {
+                password, grant: grant.id.clone(), created,
+            })).ok();
+        }""")

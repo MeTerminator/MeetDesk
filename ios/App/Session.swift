@@ -164,6 +164,8 @@ private struct DesktopInputWrites {
 
 @Observable @MainActor final class Session: Identifiable {
   let account: Account, device: Device, mode: Mode
+  let wireless: WirelessDisplay?
+  @ObservationIgnored var cancelWirelessTouch: (() -> Void)?
   var wire = Wire()
   var status = "正在申请会话授权"
   var route = ""
@@ -175,6 +177,7 @@ private struct DesktopInputWrites {
   var inputAllowed = true {
     didSet {
       if oldValue && !inputAllowed {
+        cancelPasswordRequest()
         interruptQueuedLaunch()
         inputWrites.invalidate(revoked: true)
         cancelText()
@@ -223,7 +226,7 @@ private struct DesktopInputWrites {
   }
 
   func sendText(_ text: String) {
-    guard acceptsInput, ready, !text.isEmpty else { return }
+    guard wireless == nil, acceptsInput, ready, !text.isEmpty else { return }
     guard peer.platform.lowercased() == "windows", text.utf8.contains(10) || text.utf8.contains(13)
     else {
       post(
@@ -292,6 +295,7 @@ private struct DesktopInputWrites {
   }
   func selectDisplay(_ target: Int) {
     guard ready, !closed, mode.desktop, peer.displays.indices.contains(target) else { return }
+    if let wireless, wireless.panel.confirmed || wireless.panel.target != target { return }
     if let pendingDisplay {
       if target != pendingDisplay { displayNotice = "正在切换到显示屏 \(pendingDisplay+1)" }
       return
@@ -304,6 +308,7 @@ private struct DesktopInputWrites {
     switchTimeout = Task { [weak self] in
       do { try await Task.sleep(for: .seconds(5)) } catch { return }
       guard let self, self.pendingDisplay == target else { return }
+      if self.wireless != nil { self.finish("切换到扩展屏超时"); return }
       self.clearDisplayRequest()
       self.displayNotice = "尚未收到切屏确认，可重新选择显示屏"
     }
@@ -351,7 +356,7 @@ private struct DesktopInputWrites {
   var autoLock = false
   var blocked = false
   @ObservationIgnored var clipSync = ClipboardSync()
-  private var foreground = true
+  private(set) var foreground = true
   func setForeground(_ active: Bool) {
     guard !closed, foreground != active else { return }
     if !active { suspendDesktopInput() }
@@ -373,18 +378,19 @@ private struct DesktopInputWrites {
     return (value as? Bool) == true || (value as? String)?.lowercased() == "true"
   }
   var canUnlock: Bool {
-    mode == .control && peer.platform.lowercased() == "windows" && peerAtLeast([1, 5, 1])
+    wireless == nil && mode == .control && !commandOnly && peerAtLeast([1, 5, 1])
+      && HostPassword.system(peer.platform) != nil
+      && HostPassword.system(peer.platform) == HostPassword.system(device.platform)
   }
   var canCaptureMouse: Bool {
     ready && acceptsInput && ["windows", "mac os", "macos"].contains(peer.platform.lowercased())
       && peerAtLeast([1, 4, 5])
   }
-  var unlockKey: String {
-    "windows."
-      + Files.digest(
-        [account.base.absoluteString, account.welcome?.deviceId ?? "", device.id].joined(
-          separator: "|"))
-  }
+  var terminalVerification = TerminalVerification()
+  @ObservationIgnored var passwordTask: Task<Void, Never>?
+  var verifyingPassword = false
+  var passwordNotice = ""
+  private(set) var hostPassword: HostPassword?
   var hostControls = HostControls()
   func toggleHostMute() {
     guard ready, !closed, mode == .control, let muted = hostControls.muted else { return }
@@ -417,6 +423,7 @@ private struct DesktopInputWrites {
       surface?.refresh.stop()
       suspendDesktopInput()
     }
+    if value { cancelPasswordRequest() }
     covered = value
     resumeDesktopInputIfAvailable()
     if ready {
@@ -477,6 +484,7 @@ private struct DesktopInputWrites {
   private(set) var inPip = false
   private var mayControl: Bool {
     !displayMissing && mode == .control && !commandOnly && inputAllowed && !inPip && !closed
+      && (wireless == nil || (wireless?.connected == true && wireless?.panel.accepts(index) == true && image != nil))
   }
   // Negotiate native gamepad support before playback, but never send input
   // to a replacement monitor until a picture has actually arrived.
@@ -484,19 +492,20 @@ private struct DesktopInputWrites {
   var controlEnabled: Bool { mayControl && displayState == .available }
   var acceptsInput: Bool { controlEnabled && foreground && !covered }
   func canSendDesktopPower(shutdown: Bool) -> Bool {
-    ready && !closed && acceptsInput && !peer.platform.isEmpty
+    wireless == nil && ready && !closed && acceptsInput && !peer.platform.isEmpty
       && peer.platform.lowercased() != "android" && (!shutdown || peer.meetdeskShutdownSupported)
   }
   var allowsDesktopShortcuts: Bool {
-    ready && mode.desktop && !commandOnly && foreground && !covered && !inPip && !closed
+    wireless == nil && ready && mode.desktop && !commandOnly && foreground && !covered && !inPip && !closed
   }
   var canConfigureClipboard: Bool {
-    ready && mode == .control && !commandOnly && !inPip && !closed && foreground && !covered
+    wireless == nil && ready && mode == .control && !commandOnly && !inPip && !closed && foreground && !covered
   }
 
   private func suspendDesktopInput() {
     // Local capture and watch gestures also need cleanup in a view-only session.
     guard mode.desktop else { return }
+    cancelWirelessTouch?()
     cancelText()
     surface?.releaseAll()
     mapping.release()
@@ -507,7 +516,7 @@ private struct DesktopInputWrites {
 
   private func resumeDesktopInputIfAvailable() {
     if clipboard { clipSync.reset(active: canSyncClipboard) }
-    if ready && acceptsInput { refreshControllers() }
+    if wireless == nil && ready && acceptsInput { refreshControllers() }
   }
 
   func setPictureMode(_ active: Bool) {
@@ -516,6 +525,7 @@ private struct DesktopInputWrites {
       surface?.refresh.stop()
       suspendDesktopInput()
     }
+    if active { cancelPasswordRequest() }
     inPip = active
     resumeDesktopInputIfAvailable()
   }
@@ -571,15 +581,27 @@ private struct DesktopInputWrites {
   private var ticket: SessionGrants.Ticket?
   private var started = false
   let forceRelay: Bool
-  init(_ account: Account, _ device: Device, _ mode: Mode, _ forceRelay: Bool) {
+  init(_ account: Account, _ device: Device, _ mode: Mode, _ forceRelay: Bool,
+    wireless: WirelessDisplay? = nil) {
     self.account = account
     self.device = device
     self.mode = mode
     self.forceRelay = forceRelay
+    self.wireless = wireless
+    if wireless != nil {
+      index = -1
+      muted = true
+      preferStream = false
+      pointerMode = .screen
+    }
   }
   // Copy presentation settings only. A reconnect must never repeat a launch command.
   func replacement(mode newMode: Mode? = nil, toggleRelay: Bool = false) -> Session {
     let next = Session(account, device, newMode ?? mode, toggleRelay ? !forceRelay : forceRelay)
+    guard wireless == nil else {
+      next.finish("请在电脑上重新发出副屏邀请")
+      return next
+    }
     next.menu.pinned = menu.pinned
     if mode.desktop && next.mode.desktop { next.retryPosition = viewingPosition }
     next.hdr = hdr
@@ -596,6 +618,7 @@ private struct DesktopInputWrites {
   }
   func finish(_ reason: String? = nil) {
     guard !closed else { return }
+    account.unregister(self)
     cancelAppRequest()
     clipboard = false
     clipSync.reset(active: false)
@@ -607,6 +630,9 @@ private struct DesktopInputWrites {
     mapping.release()
     cancelText()
     closed = true
+    if wireless != nil { image = nil; cursor = nil; cursorShape = nil }
+    cancelPasswordRequest()
+    terminalVerification = TerminalVerification()
     ready = false
     failure = reason
     if let parent = mappingParent, !parent.closed {
@@ -634,7 +660,7 @@ private struct DesktopInputWrites {
     ticket = nil
     path = nil
   }
-  private static func validate(_ grant: Grant, target: String, controller: String) throws {
+  static func validate(_ grant: Grant, target: String, controller: String) throws {
     guard grant.target == "m" + target.prefix(23),
       grant.controller == "m" + controller.prefix(23), !grant.id.isEmpty,
       grant.id.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "-" || $0 == "_" })
@@ -644,6 +670,12 @@ private struct DesktopInputWrites {
   func run(group: Bool = false, shared: Grant? = nil) async {
     guard !started, !closed else { return }
     started = true
+    defer { wireless?.release(account) }
+    account.register(self, wireless: wireless != nil) { [weak self] in
+      guard let self else { return }
+      self.finish(self.account.blocked ? "客户端已锁定" : "请先关闭当前连接")
+    }
+    guard !closed else { return }
     if mode.desktop { pictureTiming.begin(at: ProcessInfo.processInfo.systemUptime) }
     // The device sheet has one deadline, including authorization and login.
     if deviceCommand == .catalog { startAppTimeout() }
@@ -653,7 +685,11 @@ private struct DesktopInputWrites {
       try check()
       let grant: Grant
       defer { releaseGrant() }
-      if let shared, mode == .tunnel {
+      if let wireless {
+        guard shared == nil, !group else { throw Failure("无线副屏授权无效") }
+        status = "正在接受副屏邀请"
+        grant = try await wireless.accept(self)
+      } else if let shared, mode == .tunnel {
         try Self.validate(shared, target: device.id, controller: welcome.deviceId)
         grant = shared
       } else {
@@ -675,6 +711,7 @@ private struct DesktopInputWrites {
         grant = try await request.result.value
       }
       try check()
+      guard (grant.wirelessDisplay == true) == (wireless != nil) else { throw Failure("会话授权类型无效") }
       let active = "sessions/" + grant.id
       if shared == nil {
         path = active
@@ -727,6 +764,12 @@ private struct DesktopInputWrites {
       status = "正在验证主机"
       guard case .hash(let hash) = try await wire.message().union else { throw Failure("登录质询无效") }
       try check()
+      if (mode == .control || mode == .terminal) && !commandOnly, wireless == nil, wire.encrypted,
+        let signingKey = wire.hostSigningKey, let transportKey = Data(base64Encoded: network.key) {
+        hostPassword = HostPassword(server: account.base, ca: account.caFingerprint,
+          controller: welcome.deviceId, target: device.id, platform: device.platform,
+          transportKey: transportKey, hostSigningKey: signingKey)
+      }
       let first = SHA256.hash(data: Data((grant.secret + hash.salt).utf8))
       let password = Data(SHA256.hash(data: Data(first) + Data(hash.challenge.utf8)))
       var login = Hbb_LoginRequest()
@@ -744,7 +787,11 @@ private struct DesktopInputWrites {
           $0.dir = files.initial
           $0.showHidden = files.hidden
         }
-      case .terminal: login.terminal = .with { $0.meetdeskResume = true }
+      case .terminal:
+        login.terminal = .with {
+          $0.meetdeskResume = true
+          $0.meetdeskVerify = hostPassword != nil && terminalVerification.offer(platform: device.platform)
+        }
       case .tunnel: login.portForward = tunnel.destination
       default: break
       }
@@ -824,8 +871,8 @@ private struct DesktopInputWrites {
         return
       }
       $0 = videoOptions()
-      $0.disableClipboard = mode == .control && clipboard && inputAllowed ? .no : .yes
-      $0.disableAudio = muted || !mode.desktop ? .yes : .no
+      $0.disableClipboard = wireless == nil && mode == .control && clipboard && inputAllowed ? .no : .yes
+      $0.disableAudio = wireless != nil || muted || !mode.desktop ? .yes : .no
       $0.showRemoteCursor = .yes
       $0.supportedDecoding = .with {
         $0.abilityVp8 = 1
@@ -953,6 +1000,11 @@ private struct DesktopInputWrites {
     _ msg: Hbb_Message, voiceRequest: Int64? = nil, relayID: UUID? = nil, videoUpdate: UUID? = nil
   ) {
     guard ready, !closed else { return }
+    if let wireless, !wireless.allows(msg, session: self) { return }
+    // Host passwords have a dedicated, foreground-only route. They must never
+    // wait behind unrelated messages in the general desktop write queue.
+    if case .osLogin = msg.union { return }
+    if case .meetdeskTerminalPassword = msg.misc.union { return }
     if let deviceCommand {
       guard case .misc(let misc) = msg.union else { return }
       switch (deviceCommand, misc.union) {
@@ -1173,19 +1225,34 @@ private struct DesktopInputWrites {
     if case .closeReason(let reason) = msg.misc.union {
       throw Failure(reason.isEmpty ? "远端已断开" : reason)
     }
+    if case .meetdeskTerminalChallenge(let platform) = msg.misc.union {
+      try beginTerminalVerification(platform)
+      return
+    }
     if !ready {
       guard case .loginResponse(let reply) = msg.union else { return }
+      guard !terminalVerification.waiting else { throw Failure("终端验证尚未完成") }
       guard case .peerInfo(let info) = reply.union else {
         throw Failure(reply.error.isEmpty ? "主机拒绝连接" : reply.error)
       }
       watchdog?.cancel()
       let sent = loginOptions ?? options()
       loginOptions = nil
+      if mode == .terminal {
+        try completeTerminalVerification(platform: info.platform)
+      }
       peer = info
       hostControls = HostControls(info.platformAdditions)
-      index = Int(info.currentDisplay)
+      index = wireless == nil ? Int(info.currentDisplay) : -1
       ready = true
       status = "已连接"
+      if let wireless {
+        guard mode == .control, !commandOnly else { throw Failure("无线副屏会话无效") }
+        try wireless.panel.begin(info, platform: device.platform, controls: hostControls)
+        status = "正在创建扩展屏"
+        post(.with { $0.misc.toggleVirtualDisplay = .with { $0.display = 0; $0.on = true } })
+        return
+      }
       if commandOnly {
         if deviceCommand == .catalog { requestApps() }
         return
@@ -1197,18 +1264,7 @@ private struct DesktopInputWrites {
         try validateDesktopSize(screen.width, screen.height)
         if mode == .control {
           mapping.start(self)
-          if canUnlock {
-            do {
-              if let data = try Vault.get(unlockKey) {
-                guard let secret = String(data: data, encoding: .utf8), !secret.isEmpty else {
-                  throw Failure("解锁密码无效")
-                }
-                post(.with { $0.osLogin.password = secret })
-              }
-            } catch {
-              hostControls.notice = "无法读取解锁密码，请在安全设置中重新保存"
-            }
-          }
+          if canUnlock { offerDesktopUnlock() }
           if let id = launchID, info.platform.lowercased() == "windows" {
             launchID = nil
             if id == "#task" {
@@ -1238,6 +1294,7 @@ private struct DesktopInputWrites {
       }
       return
     }
+    if let wireless, try handleWireless(msg, wireless) { return }
     if case .misc(let misc) = msg.union, case .meetdeskStartMenuReply(let json) = misc.union {
       guard menu.state.pending else { return }
       menu.receive(json)
@@ -1303,6 +1360,11 @@ private struct DesktopInputWrites {
           codec, stream: false, bytes: bytes, inputs: inputs, start: start,
           now: ProcessInfo.processInfo.systemUptime, delivered: decoded != nil)
         if let next = decoded {
+          if let wireless {
+            try await wireless.firstPicture(self, width: next.width, height: next.height)
+            guard !closed, decoder === desktopDecoder else { return }
+            status = "无线副屏已连接"
+          }
           stalledFrames = 0
           if !decoderNotice.isEmpty { decoderNotice = "" }
           display(next)
@@ -1432,5 +1494,68 @@ private struct DesktopInputWrites {
       default: break
       }
     }
+  }
+
+  // During setup, neither the initially selected desktop nor a transient
+  // primary-screen switch is eligible for decoding, rendering or input.
+  private func handleWireless(_ message: Hbb_Message, _ receiver: WirelessDisplay) throws -> Bool {
+    switch message.union {
+    case .messageBox(let box):
+      switch box.msgtype {
+      case "meetdesk-display-updated":
+        _ = hostControls.receive(box.msgtype, title: box.title, text: box.text)
+        try receiver.panel.acknowledge(hostControls.owned)
+      case "meetdesk-virtual-display-error", "meetdesk-displays-removed":
+        throw Failure(box.text.isEmpty ? "无法创建或保持扩展屏" : box.text)
+      default: return true
+      }
+    case .peerInfo(let info):
+      guard !info.meetdeskLogonScreen else { throw Failure("电脑已锁屏") }
+      peer.displays = info.displays
+    case .misc(let misc):
+      switch misc.union {
+      case .switchDisplay(let ack):
+        guard try receiver.panel.confirm(ack), let panel = receiver.panel.screen else {
+          updateWirelessOrigin(receiver)
+          return true
+        }
+        guard pendingDisplay == Int(ack.display) else { throw Failure("扩展屏切换请求已失效") }
+        clearDisplayRequest()
+        index = Int(ack.display)
+        screen = panel
+        peer.displays[index] = panel
+        screen.cursorEmbedded = ack.cursorEmbedded
+        displayState = .awaitingPicture
+        status = "正在等待扩展屏画面"
+        resetDesktopDecoder()
+        configureVideo()
+        post(.with { $0.misc.refreshVideo = true })
+      case .meetdeskSecureDesktop(true): throw Failure("电脑已进入安全桌面")
+      case .permissionInfo(let permission) where permission.permission == .keyboard && !permission.enabled:
+        throw Failure("电脑已关闭触控输入")
+      case .supportedEncoding: return false
+      default: break
+      }
+      return true
+    case .videoFrame(let frame): return !receiver.panel.accepts(Int(frame.display))
+    case .cursorData, .cursorID, .cursorPosition: return !receiver.connected
+    default: return true
+    }
+    if let target = try receiver.panel.update(peer.displays) {
+      status = "正在切换到扩展屏"
+      selectDisplay(target)
+    } else { updateWirelessOrigin(receiver) }
+    return true
+  }
+
+  private func updateWirelessOrigin(_ receiver: WirelessDisplay) {
+    guard receiver.panel.accepts(index), let updated = receiver.panel.screen,
+      updated.x != screen.x || updated.y != screen.y else { return }
+    screen.x = updated.x
+    screen.y = updated.y
+    peer.displays[index] = updated
+    cursor = nil
+    inputWrites.invalidate(revoked: false)
+    cancelWirelessTouch?()
   }
 }

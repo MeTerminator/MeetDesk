@@ -46,6 +46,16 @@ pub struct Welcome {
     pub token: String,
     pub device_id: String,
     pub transport: Network,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_lock: Option<ClientLock>,
+}
+
+/// The only lock information returned to the device itself. Older brokers
+/// omit it, which is distinct from an unlocked device without a password.
+#[derive(Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ClientLock {
+    pub configured: bool,
+    pub locked: bool,
 }
 
 #[derive(Clone, Deserialize, Serialize)]
@@ -61,6 +71,30 @@ pub struct Device {
     pub online: bool,
     #[serde(default)]
     pub sharing: bool,
+    /// Ephemeral, scoped to the desktop requesting the directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wireless_display: Option<DisplayStatus>,
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+pub struct DisplayStatus {
+    pub ready: bool,
+    pub id: String,
+    pub state: String,
+}
+
+#[derive(Deserialize, Serialize)]
+pub struct DisplayInvitation {
+    pub id: String,
+    pub device: String,
+    pub name: String,
+    pub platform: String,
+}
+
+impl Device {
+    pub fn is_headless(&self) -> bool {
+        self.platform.ends_with("-headless")
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Deserialize, Serialize)]
@@ -74,6 +108,10 @@ pub enum Mode {
 }
 
 impl Mode {
+    pub fn supports_headless(self) -> bool {
+        matches!(self, Self::Files | Self::Terminal | Self::Tunnel)
+    }
+
     pub fn supports_desktop_video(self) -> bool {
         matches!(self, Self::Control | Self::View)
     }
@@ -92,6 +130,12 @@ pub struct Grant {
     pub target: String,
     pub secret: String,
     pub mode: Mode,
+    #[serde(
+        default,
+        rename = "wirelessDisplay",
+        skip_serializing_if = "std::ops::Not::not"
+    )]
+    pub wireless_display: bool,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -105,6 +149,18 @@ pub struct Pulse {
 pub struct Presence {
     pub sharing: bool,
     pub grants: Vec<Grant>,
+    #[serde(
+        default,
+        rename = "clientLock",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub client_lock: Option<ClientLock>,
+    #[serde(
+        default,
+        rename = "wirelessDisplay",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub wireless_display: Option<DisplayInvitation>,
     #[serde(default)]
     pub direct_requests: Vec<(String, DirectRequest)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

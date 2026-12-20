@@ -81,6 +81,12 @@ pub(crate) fn send_wake_packet(bytes: &[u8]) -> bool {
     sent
 }
 
+static HEADLESS: OnceLock<()> = OnceLock::new();
+
+pub(crate) fn headless() -> bool {
+    HEADLESS.get().is_some()
+}
+
 pub(crate) fn active() -> bool {
     ROLE.get().is_some()
 }
@@ -165,7 +171,7 @@ pub(crate) async fn authorize(
         .resolve(|| {
             find_grant(|grant| {
                 let scope_matches = mode == grant.mode
-                    || (grant.mode == Mode::Control
+                    || (!grant.wireless_display && grant.mode == Mode::Control
                         && matches!(mode, Mode::Files | Mode::Tunnel | Mode::Terminal))
                     || (grant.mode == Mode::View && mode == Mode::Control);
                 scope_matches && controller == grant.controller && password_matches(&grant.secret)
@@ -268,14 +274,18 @@ fn configure(profile: &NativeProfile, viewer: bool, _account_server: Option<&str
             OPTION_ENABLE_KEYBOARD,
             OPTION_ENABLE_CLIPBOARD,
             OPTION_ENABLE_AUDIO,
-            OPTION_ENABLE_FILE_TRANSFER,
-            OPTION_ENABLE_TUNNEL,
             OPTION_ENABLE_REMOTE_RESTART,
             OPTION_ENABLE_RECORD_SESSION,
             OPTION_ENABLE_BLOCK_INPUT,
             OPTION_ENABLE_PRIVACY_MODE,
         ] {
+            Config::set_option(key.into(), flag(!headless()));
+        }
+        for key in [OPTION_ENABLE_FILE_TRANSFER, OPTION_ENABLE_TUNNEL] {
             Config::set_option(key.into(), "Y".into());
+        }
+        if headless() {
+            Config::set_option(OPTION_ENABLE_TERMINAL.into(), "Y".into());
         }
     }
     Config::set_option("custom-rendezvous-server".into(), signaling.clone());
@@ -343,13 +353,31 @@ enum ViewerInput {
 }
 
 pub fn run() -> ResultType<()> {
+    let role = std::env::args().nth(1);
+    #[cfg(target_os = "linux")]
+    if role.as_deref() == Some("host") && std::env::var_os("DISPLAY").is_some() {
+        // ximagesrc and the desktop input service can use Xlib concurrently.
+        // Initialize Xlib's locks before starting threads or opening displays.
+        unsafe { hbb_common::x11::xlib::XInitThreads() };
+    }
+    // The file manager runs in its own process. Neither process may reach
+    // AppKit or an interactive Windows desktop during initialization.
+    if matches!(role.as_deref(), Some("headless" | "--headless-cm")) {
+        let _ = HEADLESS.set(());
+        #[cfg(windows)]
+        if crate::platform::is_root() {
+            bail!("Headless hosting must run as a user, outside LocalSystem");
+        }
+        #[cfg(unix)]
+        std::env::set_var("TERM", "xterm-256color");
+    }
     #[cfg(windows)]
-    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--virtual-audio-status") {
+    if role.as_deref() == Some("--virtual-audio-status") {
         println!("{}", vb_cable::status(&cpal::default_host()));
         return Ok(());
     }
     #[cfg(target_os = "macos")]
-    {
+    if !headless() {
         use cocoa::{
             appkit::{
                 NSApplication, NSApplicationActivationPolicy::NSApplicationActivationPolicyAccessory,
@@ -365,22 +393,24 @@ pub fn run() -> ResultType<()> {
         }
     }
     #[cfg(windows)]
-    unsafe {
-        winapi::um::shellscalingapi::SetProcessDpiAwareness(
-            winapi::um::shellscalingapi::PROCESS_PER_MONITOR_DPI_AWARE,
-        );
+    if !headless() {
+        unsafe {
+            winapi::um::shellscalingapi::SetProcessDpiAwareness(
+                winapi::um::shellscalingapi::PROCESS_PER_MONITOR_DPI_AWARE,
+            );
+        }
     }
     let _ = hbb_common::env_logger::Builder::from_env(
         hbb_common::env_logger::Env::default().default_filter_or("warn"),
     )
     .try_init();
-    match std::env::args().nth(1).as_deref() {
-        Some("host") => {
+    match role.as_deref() {
+        Some("host" | "headless") => {
             let settings: NativeHost = read_settings()?;
             configure(&settings.profile, false, Some(&settings.server))?;
             std::env::set_var("MEETDESK_CM_ID", &settings.profile.id);
             #[cfg(windows)]
-            if crate::platform::is_elevated(None).unwrap_or(false) && !crate::platform::is_root() {
+            if !headless() && crate::platform::is_elevated(None).unwrap_or(false) && !crate::platform::is_root() {
                 let profile = settings.profile.id.clone();
                 std::thread::Builder::new()
                     .name("MeetDesk desktop helper health".into())
@@ -401,7 +431,7 @@ pub fn run() -> ResultType<()> {
                     })
             };
             #[cfg(target_os = "macos")]
-            let result = run_with_main_queue(run_host, true);
+            let result = if headless() { run_host() } else { run_with_main_queue(run_host, true) };
             #[cfg(not(target_os = "macos"))]
             let result = run_host();
             stop_helpers();
@@ -416,13 +446,15 @@ pub fn run() -> ResultType<()> {
         Some("--terminal-helper") => crate::server::terminal_helper::run_terminal_helper(
             &std::env::args().skip(2).collect::<Vec<_>>(),
         ),
-        Some("--cm") => {
+        Some("--cm" | "--headless-cm") => {
             set_identity(
                 &std::env::var("MEETDESK_CM_ID").context("missing connection manager profile")?,
                 false,
             )?;
             #[cfg(target_os = "linux")]
-            std::thread::spawn(crate::ipc::start_pa);
+            if !headless() {
+                std::thread::spawn(crate::ipc::start_pa);
+            }
             let cm = crate::ui_cm_interface::ConnectionManager {
                 ui_handler: HeadlessCmHandler,
             };
@@ -588,6 +620,33 @@ impl crate::ui_cm_interface::InvokeUiCM for HeadlessCmHandler {
 }
 
 fn exit_with_parent() {
+    #[cfg(target_os = "linux")]
+    if !headless() {
+        use std::os::{fd::AsFd, unix::fs::FileTypeExt};
+        // Only the desktop core supplies a duplex socket. Plain stdin pipes
+        // (including older launchers) still use the EOF watcher below.
+        if let Ok(fd) = io::stdin().as_fd().try_clone_to_owned() {
+            let mut reply = std::fs::File::from(fd);
+            if reply.metadata().is_ok_and(|m| m.file_type().is_socket()) {
+                std::thread::spawn(move || {
+                    // Keep reading the same buffered stdin as read_settings().
+                    for line in io::stdin().lock().lines().map_while(Result::ok) {
+                        let Ok((id, direction)) =
+                            serde_json::from_str::<(u64, crate::server::Direction)>(&line)
+                        else { break };
+                        let result = crate::server::set_x11_direction(direction);
+                        if serde_json::to_writer(&mut reply, &(id, result)).is_err()
+                            || reply.write_all(b"\n").is_err()
+                        {
+                            break;
+                        }
+                    }
+                    shutdown_after_parent_exit();
+                });
+                return;
+            }
+        }
+    }
     std::thread::spawn(quit_on_parent_exit);
 }
 
@@ -613,6 +672,8 @@ pub(crate) fn can_use_moonlight() -> bool {
 }
 
 fn stop_helpers() {
+    #[cfg(target_os = "linux")]
+    crate::server::shutdown_wireless_output();
     if let Ok(mut children) = crate::CHILD_PROCESS.lock() {
         for mut child in children.drain(..) {
             let _ = child.kill();
@@ -699,13 +760,14 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
     let mut earliest = tokio::time::Instant::now();
     loop {
         GRANT_REFRESH.next_pulse(&mut timer, &mut earliest).await;
+        let signaling_online = Config::get_id() == settings.profile.id
+            && Config::get_key_confirmed()
+            && config::get_online_state() > 0;
         let result = client
             .post(format!("{}/v1/pulse", settings.server))
             .bearer_auth(&settings.token)
             .json(&Pulse {
-                signaling_online: Config::get_id() == settings.profile.id
-                    && Config::get_key_confirmed()
-                    && config::get_online_state() > 0,
+                signaling_online,
                 direct: (!settings.profile.network.force_relay)
                     .then(|| paths.offer(settings.profile.network.enable_ipv6))
                     .flatten(),
@@ -719,12 +781,21 @@ async fn presence(settings: NativeHost) -> ResultType<()> {
             }
             _ => None,
         };
+        // The broker only accepts sharing after an online pulse. A later
+        // heartbeat must confirm it before we accept any session grants.
+        if headless() && signaling_online && available.as_ref().is_some_and(|p| !p.sharing) {
+            client.put(format!("{}/v1/sharing", settings.server))
+                .bearer_auth(&settings.token)
+                .json(&serde_json::json!({"enabled": true}))
+                .send().await?.error_for_status()?;
+        }
         if let Ok(mut state) = GRANTS.write() {
             *state = available.as_ref().filter(|p| p.sharing).map(|presence| {
                 let grants = presence
                     .grants
                     .iter()
-                    .filter(|grant| grant.target == settings.profile.id)
+                    .filter(|grant| grant.target == settings.profile.id
+                        && (!headless() || grant.mode.supports_headless()))
                     .cloned()
                     .collect();
                 (Instant::now(), grants)

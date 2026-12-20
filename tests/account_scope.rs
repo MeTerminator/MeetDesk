@@ -55,13 +55,13 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
     let base = format!("http://{}/v1", listen.local_addr()?);
     let server = tokio::spawn(async move { axum::serve(listen, router).await });
     let client = Client::new();
-    let register = |user: &'static str, install: u8| {
+    let register = |user: &'static str, install: u8, platform: &str| {
         let request = client.post(format!("{base}/login")).json(&Login {
             username: user.into(),
             password: format!("{}-password", if user == "me" { "owner" } else { user }),
             install_key: format!("{install:064x}"),
             name: format!("{user}-{install}"),
-            platform: "macos".into(),
+            platform: platform.into(),
             arch: "aarch64".into(),
         });
         async move {
@@ -73,9 +73,9 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
                 .await
         }
     };
-    let a = register("me", 1).await?;
-    let b = register("me", 2).await?;
-    let foreign = register("other", 2).await?;
+    let a = register("me", 1, "macos").await?;
+    let b = register("me", 2, "macos").await?;
+    let foreign = register("other", 2, "macos").await?;
     assert_ne!(b.device_id, foreign.device_id);
     for device in [&a, &b, &foreign] {
         let presence: Presence = client
@@ -421,6 +421,46 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
         .send()
         .await?;
     assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    // A headless Windows device, like the Unix hosts, explicitly opts into
+    // sharing. Desktop grants must never be issued to any of them.
+    for (id, platform) in [
+        (3, "linux-headless"),
+        (4, "macos-headless"),
+        (5, "windows-headless"),
+    ] {
+        let host = register("me", id, platform).await?;
+        assert!(!get_grants(&host.token).await?.sharing);
+        client
+            .put(format!("{base}/sharing"))
+            .bearer_auth(&host.token)
+            .json(&json!({"enabled": true}))
+            .send()
+            .await?
+            .error_for_status()?;
+        for mode in [
+            Mode::View,
+            Mode::Control,
+            Mode::Files,
+            Mode::Terminal,
+            Mode::Tunnel,
+        ] {
+            let reply = client
+                .post(format!("{base}/sessions"))
+                .bearer_auth(&a.token)
+                .json(&Start {
+                    target: host.device_id.clone(),
+                    mode,
+                })
+                .send()
+                .await?;
+            if matches!(mode, Mode::View | Mode::Control) {
+                assert_eq!(reply.status(), StatusCode::CONFLICT);
+            } else {
+                assert!(reply.error_for_status()?.json::<Grant>().await?.mode == mode);
+            }
+        }
+        assert_eq!(get_grants(&host.token).await?.grants.len(), 3);
+    }
     Broker::new(users, network, db)?;
     server.abort();
     Ok(())

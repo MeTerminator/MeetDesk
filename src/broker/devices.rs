@@ -28,6 +28,7 @@ pub(super) async fn list(
             .map(|d| {
                 let mut view = d.device.clone();
                 view.online = is_online(d);
+                view.wireless_display = state.display_status(&user.device, d);
                 view
             })
             .collect(),
@@ -102,6 +103,9 @@ pub(super) async fn rename(
         .get_mut(&id)
         .filter(|d| d.owner == user.owner)
         .ok_or(NOT_FOUND)?;
+    if device.lock_status().locked {
+        return Err((StatusCode::CONFLICT, "请先在该客户端解锁"));
+    }
     let old = std::mem::replace(&mut device.device.name, input.name.trim().to_owned());
     if b.persist(&state).is_err() {
         if let Some(device) = state.devices.get_mut(&id) {
@@ -125,6 +129,13 @@ pub(super) async fn remove(
         .is_none_or(|item| item.owner != user.owner || id == user.device)
     {
         return Err(NOT_FOUND);
+    }
+    if state
+        .devices
+        .get(&id)
+        .is_some_and(|d| d.lock_status().locked)
+    {
+        return Err((StatusCode::CONFLICT, "请先在该客户端解锁"));
     }
     let device = state.devices.remove(&id).ok_or(NOT_FOUND)?;
     if b.persist(&state).is_err() {
@@ -168,20 +179,39 @@ pub(super) async fn sharing(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+pub(super) struct Heartbeat {
+    #[serde(flatten)]
+    input: Pulse,
+    #[serde(default)]
+    wireless_display: bool,
+}
+
 pub(super) async fn pulse(
     State(b): State<Arc<Broker>>,
     headers: HeaderMap,
-    Json(input): Json<Pulse>,
+    Json(Heartbeat {
+        input,
+        wireless_display,
+    }): Json<Heartbeat>,
 ) -> Result<Json<Presence>, ApiError> {
     let mut state = b.registry()?;
-    let user = state.member(&headers)?;
+    let user = state.authenticated(&headers)?;
     if let Some(member) = token(&headers).and_then(|token| state.members.get_mut(token)) {
         member.expires = Instant::now() + TOKEN_FOR;
     }
     let device = state.devices.get_mut(&user.device).ok_or(NOT_FOUND)?;
     device.last_seen = Some(Instant::now());
     device.signaling_online = input.signaling_online;
-    if device.device.platform == "windows" {
+    let client_lock = device.lock_status();
+    if !input.signaling_online || client_lock.locked {
+        device.display_ready = None;
+    } else if wireless_display && device.is_mobile() {
+        device.display_ready = Some(Instant::now());
+    }
+    if let Some(lock) = device.client_lock.as_ref().filter(|l| l.locked) {
+        device.device.sharing = device.signaling_online && lock.sharing;
+    } else if device.device.platform == "windows" {
         device.device.sharing = device.signaling_online && device.windows_sharing.unwrap_or(true);
     }
     let sharing = device.device.sharing && device.signaling_online;
@@ -196,6 +226,7 @@ pub(super) async fn pulse(
                 && offer.mapped.is_none_or(public_candidate)
         })
         .filter(|_| sharing && !b.network.force_relay);
+    state.expire_displays(Instant::now());
     let grants = state
         .leases
         .values()
@@ -220,6 +251,10 @@ pub(super) async fn pulse(
         .collect();
     Ok(Json(Presence {
         sharing,
+        wireless_display: wireless_display
+            .then(|| state.pending_display(&user.device))
+            .flatten(),
+        client_lock: Some(client_lock),
         grants,
         direct_requests,
         ice_offers,

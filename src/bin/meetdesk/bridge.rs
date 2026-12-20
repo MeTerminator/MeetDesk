@@ -3,11 +3,22 @@
 use std::{collections::BTreeMap, fs, path::Path, sync::Arc};
 
 use anyhow::{bail, Result};
-use meetdesk::protocol::{ConnectionRoute, Device, Mode};
+use meetdesk::protocol::{ClientLock, ConnectionRoute, Device, Mode};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
-use super::{Action, LoginIdentity, Panel};
+use super::{client_lock::Operation, Action, LoginIdentity, Panel};
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../../vendor/rustdesk/src/server/connection/linux_display.rs"]
+mod linux_display;
+
+#[cfg(target_os = "linux")]
+#[path = "bridge/display_direction.rs"]
+mod display_direction;
+#[cfg(target_os = "linux")]
+pub(super) use display_direction::HostInput;
 
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
@@ -34,6 +45,22 @@ enum Request {
         remember: bool,
     },
     Logout,
+    InviteDisplay { device: String },
+    StopDisplay { id: String },
+    #[cfg(target_os = "linux")]
+    SetDisplayDirection { direction: linux_display::Direction },
+    LockClient {
+        #[serde(default)]
+        password: String,
+    },
+    UnlockClient {
+        password: String,
+    },
+    SetLockPassword {
+        password: String,
+        #[serde(default, rename = "currentPassword")]
+        current_password: String,
+    },
     SetSharing {
         enabled: bool,
     },
@@ -74,12 +101,27 @@ struct Account {
     relay: String,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LockInfo {
+    #[serde(flatten)]
+    status: ClientLock,
+    can_auto_login: bool,
+}
+
 #[derive(Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct State {
     account: Option<Account>,
+    client_lock: Option<LockInfo>,
     saved_login: Option<LoginIdentity>,
     devices: Vec<Device>,
+    #[cfg(target_os = "linux")]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    display_direction: Option<linux_display::Direction>,
+    #[cfg(target_os = "linux")]
+    #[serde(skip)]
+    direction_checked: Option<std::time::Instant>,
     shortcuts: BTreeMap<String, Vec<Mode>>,
     notice: Option<String>,
     connection_notice: Option<String>,
@@ -89,28 +131,40 @@ struct State {
     close_window: bool,
 }
 
+fn shortcuts(path: &Path) -> BTreeMap<String, Vec<Mode>> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .unwrap_or_default()
+}
+
 pub(super) async fn run(panel: &Arc<Panel>, data: &Path) -> Result<()> {
     let path = data.join("desktop-shortcuts.json");
     let mut state = State {
-        shortcuts: fs::read(&path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default(),
+        shortcuts: shortcuts(&path),
         #[cfg(windows)]
         can_elevate: !super::elevation::is_elevated(),
         ..State::default()
     };
+    if panel.marker()?.is_some() {
+        state.update(panel, &path, Request::Refresh).await;
+    }
     let mut input = BufReader::new(tokio::io::stdin()).lines();
     let mut output = tokio::io::stdout();
     while let Some(line) = input.next_line().await? {
-        let response = match serde_json::from_str(&line) {
+        let line = zeroize::Zeroizing::new(line);
+        let request = serde_json::from_str(&line);
+        drop(line);
+        let response = match request {
             Ok(Request::Shutdown) => break,
             Ok(request @ Request::Power { .. }) => {
                 let error = state.perform(panel, request).await.err().map(|e| e.to_string());
                 serde_json::to_vec(&serde_json::json!({"powerError":error}))?
             }
             Ok(Request::Wallpaper { device, data }) => {
-                let result = wallpaper(panel, &device, data).await.unwrap_or_default();
+                let result = if state.locked() { String::new() } else {
+                    wallpaper(panel, &device, data).await.unwrap_or_default()
+                };
                 serde_json::to_vec(&serde_json::json!({"wallpaperDevice":device,"data":result}))?
             }
             request => {
@@ -168,8 +222,34 @@ async fn wallpaper(panel: &Panel, device: &str, data: Option<String>) -> Result<
 }
 
 impl State {
+    async fn wireless_display(&self, panel: &Panel, request: serde_json::Value) -> Result<()> {
+        let account = panel.account().await.ok_or_else(|| anyhow::anyhow!("请先登录"))?;
+        anyhow::ensure!(!account.locked(), "客户端已锁定，请先解锁");
+        let response = panel.api(&account, reqwest::Method::POST, "wireless-display")
+            .json(&request).send().await?;
+        super::checked(response).await?;
+        Ok(())
+    }
+
+    fn locked(&self) -> bool {
+        self.client_lock.as_ref().is_some_and(|info| info.status.locked)
+    }
+
     async fn update(&mut self, panel: &Arc<Panel>, path: &Path, request: Request) {
+        let was_locked = self.locked();
+        if was_locked && !(matches!(request, Request::Refresh | Request::Reconnect { .. }
+            | Request::UnlockClient { .. })
+            || (self.account.is_none() && matches!(request, Request::Login { .. }))) {
+            self.notice = Some("客户端已锁定，请先解锁".into());
+            return;
+        }
         match request {
+            #[cfg(target_os = "linux")]
+            Request::SetDisplayDirection { direction } => {
+                self.notice = self.set_display_direction(panel, direction).await.err()
+                    .map(|error| error.to_string());
+                return;
+            }
             Request::SaveShortcuts { device, modes } => {
                 self.notice = self
                     .save_shortcuts(path, device, modes)
@@ -219,15 +299,48 @@ impl State {
             self.notice = Some("服务器拒绝了登录凭据，请检查账号和密码后重新登录。".into());
         }
 
+        self.client_lock = snapshot.account.as_ref().and_then(|a| a.welcome.client_lock)
+            .map(|status| LockInfo { status, can_auto_login: false });
+        if snapshot.account.is_none() {
+            match panel.marker() {
+                Ok(None) => (),
+                result => {
+                    let identity = result.ok().flatten().map(|m| m.identity);
+                    self.client_lock = Some(LockInfo {
+                        status: ClientLock { locked: true, configured: true },
+                        can_auto_login: identity.is_some() && self.saved_login == identity && !snapshot.expired,
+                    });
+                    self.saved_login = identity;
+                }
+            }
+        }
+        let locked = self.locked();
         let account = snapshot.account.map(|user| Account {
             username: user.username,
             server: user.server,
             device_id: user.welcome.device_id,
-            rendezvous: user.welcome.transport.rendezvous,
-            relay: user.welcome.transport.relay,
+            rendezvous: if locked { String::new() } else { user.welcome.transport.rendezvous },
+            relay: if locked { String::new() } else { user.welcome.transport.relay },
         });
         self.connection_notice = None;
         self.devices_stale = snapshot.devices.is_err();
+        if locked {
+            #[cfg(target_os = "linux")]
+            self.clear_display_direction();
+            self.devices.clear();
+            self.shortcuts.clear();
+            self.can_elevate = false;
+            self.account = account;
+            if self.devices_stale {
+                self.connection_notice = Some("无法确认锁定状态，正在重新连接账号服务".into());
+            }
+            return;
+        }
+        if was_locked {
+            self.shortcuts = shortcuts(path);
+            #[cfg(windows)]
+            { self.can_elevate = !super::elevation::is_elevated(); }
+        }
         match snapshot.devices {
             Ok(devices) => self.devices = devices,
             Err(error) => {
@@ -244,11 +357,30 @@ impl State {
             }
         }
         self.account = account;
+        #[cfg(target_os = "linux")]
+        self.refresh_display_direction(panel).await;
     }
 
-    async fn perform(&self, panel: &Arc<Panel>, request: Request) -> Result<()> {
+    async fn perform(&mut self, panel: &Arc<Panel>, request: Request) -> Result<()> {
         let action = match request {
             Request::Refresh => Action::Refresh,
+            Request::InviteDisplay { device } => {
+                let status = self.device(&device)?.wireless_display.as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("请先升级 MeetDesk 账号服务和移动客户端"))?;
+                anyhow::ensure!(status.ready, "请在手机或平板上打开 MeetDesk 并保持在前台");
+                #[cfg(target_os = "linux")]
+                self.prepare_display(panel).await?;
+                return self.wireless_display(panel, serde_json::json!({"action":"invite","device":device})).await;
+            }
+            Request::StopDisplay { id } => {
+                return self.wireless_display(panel, serde_json::json!({"action":"stop","id":id})).await;
+            }
+            Request::LockClient { password } =>
+                return panel.change_lock(Operation::Lock, password, String::new()).await,
+            Request::UnlockClient { password } =>
+                return panel.change_lock(Operation::Unlock, password, String::new()).await,
+            Request::SetLockPassword { password, current_password } =>
+                return panel.change_lock(Operation::SetPassword, password, current_password).await,
             Request::Login {
                 server,
                 username,
@@ -282,6 +414,7 @@ impl State {
                 Action::Remove(device)
             }
             Request::Power { device, operation } => {
+                anyhow::ensure!(!self.locked(), "客户端已锁定，请先解锁");
                 let target = self.device(&device)?;
                 let account = panel.account().await.ok_or_else(|| anyhow::anyhow!("请先登录"))?;
                 if account.welcome.device_id == device || !target.online || !target.sharing {

@@ -92,13 +92,16 @@ public class InteroperabilityTest {
     }
 
     @Test
-    public void windowsUnlockRequiresAHostWithGuardedLogin() {
+    public void unlockRequiresAHostWithGuardedLogin() {
         PeerInfo.Builder host = PeerInfo.newBuilder().setPlatform("Windows");
-        assertFalse(DesktopSession.guardedWindowsLogin(host.setVersion("1.5.0").build()));
-        assertFalse(DesktopSession.guardedWindowsLogin(host.setVersion("unknown").build()));
-        assertTrue(DesktopSession.guardedWindowsLogin(host.setVersion("1.5.1").build()));
-        assertTrue(DesktopSession.guardedWindowsLogin(host.setVersion("1.10.0").build()));
-        assertFalse(DesktopSession.guardedWindowsLogin(host.setPlatform("Android").build()));
+        assertFalse(DesktopSession.guardedLogin(host.setVersion("1.5.0").build()));
+        assertFalse(DesktopSession.guardedLogin(host.setVersion("unknown").build()));
+        assertTrue(DesktopSession.guardedLogin(host.setVersion("1.5.1").build()));
+        assertTrue(DesktopSession.guardedLogin(host.setVersion("1.10.0").build()));
+        assertTrue(DesktopSession.guardedLogin(host.setPlatform("Mac OS").build()));
+        assertTrue(DesktopSession.guardedLogin(host.setPlatform("macOS").build()));
+        assertFalse(DesktopSession.guardedLogin(host.setPlatform("Linux").build()));
+        assertFalse(DesktopSession.guardedLogin(host.setPlatform("Android").build()));
     }
 
     @Test

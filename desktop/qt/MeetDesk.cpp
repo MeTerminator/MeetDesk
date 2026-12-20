@@ -4,8 +4,10 @@
 #include "KeyboardPage.h"
 #include <QComboBox>
 #include "ControlMenuIcons.h"
+#include "ClientLock.h"
 #include "ElidedLabel.h"
 #include "Wallpaper.h"
+#include "WirelessDisplay.h"
 #include "QuickAppManager.h"
 #include <QEnterEvent>
 
@@ -56,6 +58,7 @@
 #include <QVariantAnimation>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QPointer>
 #include <QStyle>
 #include <QStyleHints>
 #include <QStyledItemDelegate>
@@ -77,6 +80,7 @@
 #include <cstdio>
 #include <QTreeWidget>
 #include <QToolButton>
+#include <QToolTip>
 #include <array>
 #include <utility>
 
@@ -112,8 +116,14 @@ bool flag(const QJsonObject &object, const char *key)
     return object.value(QLatin1String(key)).toBool();
 }
 
-int platformGroup(const QString &platform)
+QString platformOS(const QString &platform)
 {
+    return platform.endsWith("-headless") ? platform.chopped(9) : platform;
+}
+
+int platformGroup(const QString &id)
+{
+    const auto platform = platformOS(id);
     if (platform == "windows" || platform == "macos" || platform == "darwin" || platform == "linux")
         return 0;
     if (platform == "android" || platform == "ios")
@@ -127,7 +137,8 @@ QString platformName(const QString &platform)
 {
     const QMap<QString, QString> names{{"windows", "Windows"}, {"macos", "macOS"}, {"darwin", "macOS"},
                                       {"linux", "Linux"}, {"android", "Android"}, {"ios", "iOS"}, {"tvos", "tvOS"}};
-    return names.value(platform, platform);
+    const auto os = platformOS(platform);
+    return names.value(os, os) + (os == platform ? QString() : QStringLiteral(" Headless"));
 }
 
 QString status(const QJsonObject &device)
@@ -465,8 +476,19 @@ public:
         setCentralWidget(pages);
         buildLogin();
         buildWorkspace();
+        lockPage = new ClientLock::Page;
+        pages->addWidget(lockPage);
+        auto *loading = plainLabel("正在连接 MeetDesk…");
+        loading->setAlignment(Qt::AlignCenter);
+        pages->addWidget(loading);
+        connect(lockPage->unlock, &QPushButton::clicked, this, [this] {
+            if (!locked()) return;
+            cancelAutoLogin();
+            askLockPassword(this, account().isEmpty() ? ClientLock::Mode::Login : ClientLock::Mode::Unlock);
+        });
         connect(qApp->styleHints(), &QStyleHints::colorSchemeChanged, this, [this] {
             applyMeetDeskStyle();
+            if (locked()) return;
             updateShortcutIcon();
             rebuildDevices(value(account(), "deviceId"));
             for (auto *button : directoryDetails) button->setEnabled(!busy);
@@ -505,7 +527,7 @@ public:
         connect(&wallpaperTimer, &QTimer::timeout, this, [this] { checkLocalWallpaper(); });
         connect(&wallpaperJob, &QFutureWatcher<QByteArray>::finished, this, [this] {
             const auto jpeg = wallpaperJob.result();
-            if (closing || jpeg.isEmpty() || wallpaperAccount != account()) return;
+            if (closing || locked() || jpeg.isEmpty() || wallpaperAccount != account()) return;
             const auto id = value(account(), "deviceId");
             if (wallpaperHash(jpeg) != value(device(id), "wallpaperVersion"))
                 wallpaperRequest(id, jpeg.toBase64());
@@ -519,12 +541,15 @@ public:
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         auto *menu = new QMenu(this);
         menu->addAction("打开 MeetDesk", this, &DesktopWindow::showDesktop);
+        menu->addAction(lockAction);
         auto *quit = menu->addAction("退出 MeetDesk", this, &DesktopWindow::quitDesktop);
+        quitActions.append(quit);
 #ifdef Q_OS_MACOS
         // Keep a native Quit action available even when the Dock window is hidden.
         auto *appMenu = menuBar()->addMenu("MeetDesk");
         auto *macQuit = appMenu->addAction("退出 MeetDesk", this, &DesktopWindow::quitDesktop);
         macQuit->setMenuRole(QAction::QuitRole);
+        quitActions.append(macQuit);
         QTimer::singleShot(0, this, [this] {
             installMeetDeskMacReopenHandler([this] { showDesktop(); });
         });
@@ -553,8 +578,8 @@ public:
         });
         tray->show();
         qApp->setQuitOnLastWindowClosed(false);
-        qApp->installEventFilter(this);
 #endif
+        qApp->installEventFilter(this);
         core.start(QCoreApplication::applicationDirPath() + program, arguments);
         render();
     }
@@ -575,27 +600,30 @@ public:
 
     void quitDesktop()
     {
+        if (quitBlocked()) return;
         quitRequested = true;
         close();
     }
 
 protected:
-#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
     bool eventFilter(QObject *object, QEvent *event) override
     {
         if (object == qApp && event->type() == QEvent::Quit) {
+            if (quitBlocked()) return true;
+#if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
             quitRequested = true;
             if (core.state() != QProcess::NotRunning) {
                 quitDesktop();
                 return true;
             }
+#endif
         }
         return QMainWindow::eventFilter(object, event);
     }
-#endif
 
     void closeEvent(QCloseEvent *event) override
     {
+        wirelessDisplay->hide();
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         if (!quitRequested && !qApp->isSavingSession()
 #ifdef Q_OS_WIN
@@ -607,6 +635,10 @@ protected:
             return;
         }
 #endif
+        if (quitBlocked()) {
+            event->ignore();
+            return;
+        }
         if (core.state() == QProcess::NotRunning) {
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
             QTimer::singleShot(0, qApp, &QCoreApplication::quit);
@@ -633,6 +665,57 @@ protected:
 private:
     QJsonObject account() const { return state.value("account").toObject(); }
     QJsonArray devices() const { return state.value("devices").toArray(); }
+    QJsonObject clientLock() const { return state.value("clientLock").toObject(); }
+    bool locked() const { return flag(clientLock(), "locked"); }
+    bool quitBlocked() const
+    {
+        // Closing the application preserves the lock. Only wait for an in-flight
+        // lock request to persist its marker before allowing a normal quit.
+        return pendingAction == "lockClient" && core.state() == QProcess::Running && !qApp->isSavingSession();
+    }
+
+    void dismissPanels()
+    {
+        QToolTip::hideText();
+        powerToastTimer.stop();
+        powerToast->hide();
+        for (auto *menu : findChildren<QMenu *>()) menu->hide();
+        // Dialogs can have their own modal children and nested event loops.
+        QList<QPointer<QDialog>> dialogs;
+        for (auto *dialog : findChildren<QDialog *>()) dialogs.prepend(dialog);
+        for (auto &dialog : dialogs)
+            if (dialog && dialog->isVisible()) dialog->reject();
+    }
+
+    void askLockPassword(QWidget *parent, ClientLock::Mode mode)
+    {
+        if (lockPrompt || clientLock().isEmpty() || closing) return;
+        lockPrompt = new ClientLock::Prompt(parent, mode);
+        lockPrompt->submit = [this, mode](const QString &secret, const QString &old) {
+            if (mode == ClientLock::Mode::Login) {
+                startLockedLogin(secret);
+                return;
+            }
+            QJsonObject command{{"action", mode == ClientLock::Mode::Unlock ? "unlockClient" :
+                                           mode == ClientLock::Mode::Lock ? "lockClient" : "setLockPassword"},
+                                {"password", secret}};
+            if (mode == ClientLock::Mode::Change) command.insert("currentPassword", old);
+            request(command);
+        };
+        connect(lockPrompt, &QDialog::finished, this, [this] { lockPrompt.clear(); });
+        lockPrompt->setBusy(busy || resolvingNetwork);
+        lockPrompt->show();
+    }
+
+    void startLockedLogin(const QString &secret)
+    {
+        if (!locked() || !account().isEmpty()) return;
+        const auto saved = state.value("savedLogin").toObject();
+        const auto address = value(saved, "server");
+        requestWithRoute(address, {{"action", "login"}, {"server", address},
+            {"username", value(saved, "username")}, {"password", secret},
+            {"remember", flag(clientLock(), "canAutoLogin")}}, secret.isEmpty());
+    }
 
     QJsonObject device(const QString &id) const
     {
@@ -646,6 +729,7 @@ private:
 
     void showPowerToast(const QString &message)
     {
+        if (locked()) return;
         powerToast->setText(message);
         powerToast->setMaximumWidth(qMax(180, width() - 48));
         powerToast->adjustSize();
@@ -659,17 +743,22 @@ private:
     {
         if (busy || closing || core.state() != QProcess::Running)
             return;
+        const auto action = value(command, "action");
+        if (locked() && action != "refresh" && action != "reconnect" && action != "unlockClient"
+            && !(action == "login" && account().isEmpty()))
+            return;
         busy = true;
-        pendingAction = value(command, "action");
+        pendingAction = action;
         waking = flag(command, "wake");
         errorText.clear();
-        const auto message = QJsonDocument(command).toJson(QJsonDocument::Compact) + '\n';
+        auto message = QJsonDocument(command).toJson(QJsonDocument::Compact) + '\n';
         if (core.write(message) != message.size()) {
             busy = false;
             pendingAction.clear();
             waking = false;
             errorText = "无法向 MeetDesk 核心发送请求。";
         }
+        if (command.contains("password")) message.fill(0);
         render();
     }
 
@@ -679,6 +768,7 @@ private:
             const auto response = QJsonDocument::fromJson(core.readLine());
             if (!response.isObject()) {
                 busy = false;
+                pendingAction.clear();
                 errorText = "无法读取 MeetDesk 核心响应。";
                 render();
                 continue;
@@ -696,6 +786,7 @@ private:
             }
             if (reply.contains("wallpaperDevice")) {
                 // Wallpaper transfers have their own replies and do not complete a UI action.
+                if (locked()) continue;
                 const auto data = QByteArray::fromBase64(value(reply, "data").toLatin1());
                 if (!selected.isEmpty() && value(reply, "wallpaperDevice") == selected && !data.isEmpty()
                     && wallpaperHash(data) == value(device(selected), "wallpaperVersion")) {
@@ -714,10 +805,33 @@ private:
             if (banner->missingWallpaper()) coverVersion.clear();
             const bool showSavedLogin = !loginIdentityLoaded || !account().isEmpty();
             const auto previousAccount = account();
+            const bool wasLocked = locked();
+            if (wasLocked && !reply.value("clientLock").toObject().value("locked").isBool()) {
+                errorText = "未能确认锁定状态，请稍后重试。";
+                render();
+                continue;
+            }
             state = reply;
-            if (previousAccount != account()) {
+            const auto notice = value(state, "notice");
+            if (completed == "inviteDisplay" || completed == "stopDisplay" || completed == "setDisplayDirection")
+                wirelessDisplay->showError(notice);
+            const bool manualLogin = wasLocked && completed == "login" && !autoLogin && lockPrompt;
+            if (lockPrompt && (manualLogin || completed == "unlockClient" || completed == "lockClient"
+                               || completed == "setLockPassword")) {
+                if (notice.isEmpty()) lockPrompt->accept();
+                else lockPrompt->showError(notice);
+            }
+            if (locked() != wasLocked || previousAccount != account()) {
                 wallpaperTimer.stop();
-                if (!account().isEmpty()) {
+                if (locked()) {
+                    dismissPanels();
+                    password->clear();
+                    banner->setWallpaper({});
+                    coverVersion.clear();
+                    renderedLocal.clear();
+                    fastRefreshes = 0;
+                } else if (!account().isEmpty()) {
+                    if (wasLocked) updateShortcutIcon();
                     fastRefreshes = 10;
                     checkLocalWallpaper();
                     wallpaperTimer.start();
@@ -738,7 +852,7 @@ private:
                 if (waking && flag(state, "devicesStale")) wakePending = true;
             }
             waking = false;
-            if (showSavedLogin && account().isEmpty()) {
+            if (!locked() && showSavedLogin && account().isEmpty()) {
                 loginIdentityLoaded = true;
                 const auto saved = state.value("savedLogin").toObject();
                 rememberLogin->setChecked(!saved.isEmpty());
@@ -747,30 +861,36 @@ private:
                     username->setText(value(saved, "username"));
                 }
             }
-            if (flag(state, "closeWindow")) {
+            if (!locked() && flag(state, "closeWindow")) {
                 quitDesktop();
                 return;
             }
-            render();
             QSettings sessionPrefs(QSettings::IniFormat, QSettings::UserScope, "MeetDesk", "session");
-            if (!previousAccount.isEmpty() && account().isEmpty())
+            if (!locked() && !previousAccount.isEmpty() && account().isEmpty())
                 sessionPrefs.setValue("signedOut", true);
             else if (completed == "login" && !account().isEmpty())
                 sessionPrefs.remove("signedOut");
-            if (startupLogin) {
-                startupLogin = false;
-                if (rememberLogin->isChecked() && account().isEmpty() && !sessionPrefs.value("signedOut").toBool()) {
-                    autoLogin = true;
-                    startLogin(true);
-                }
+            const bool first = std::exchange(startupLogin, false);
+            if (account().isEmpty() &&
+                (locked() ? (first || !previousAccount.isEmpty()) && flag(clientLock(), "canAutoLogin")
+                          : first && rememberLogin->isChecked() && !sessionPrefs.value("signedOut").toBool())) {
+                autoLogin = true;
+                updateLogin();
+                startLogin(true);
             } else if (completed == "login" && autoLogin) {
-                if (account().isEmpty() && flag(state, "loginRetryable")) {
+                if (account().isEmpty() && flag(state, "loginRetryable")
+                    && (!locked() || flag(clientLock(), "canAutoLogin"))) {
                     autoLoginTimer.start(autoLoginDelay);
                     autoLoginDelay = qMin(autoLoginDelay * 2, 30000);
                 } else {
                     autoLogin = false;
                 }
             }
+            render();
+            if (wirelessDisplay->awaitingConnection() && poll.interval() != 1500)
+                poll.start(1500);
+            if (manualLogin && locked() && !account().isEmpty())
+                askLockPassword(this, ClientLock::Mode::Unlock);
         }
     }
 
@@ -781,6 +901,7 @@ private:
 
     void wallpaperRequest(const QString &id, const QByteArray &upload = {})
     {
+        if (locked()) return;
         QJsonObject message{{"action", "wallpaper"}, {"device", id}};
         if (!upload.isEmpty()) message.insert("data", QString::fromLatin1(upload));
         core.write(QJsonDocument(message).toJson(QJsonDocument::Compact) + '\n');
@@ -788,14 +909,17 @@ private:
 
     void checkLocalWallpaper()
     {
-        if (closing || account().isEmpty() || wallpaperJob.isRunning()) return;
+        if (closing || locked() || account().isEmpty() || wallpaperJob.isRunning()) return;
         wallpaperAccount = account();
         wallpaperJob.setFuture(QtConcurrent::run(desktopWallpaperPreview));
     }
 
     void disconnected(const QString &details)
     {
-        state = {};
+        if (!locked()) state = {};
+        startupLogin = false;
+        pendingAction.clear();
+        dismissPanels();
         busy = false;
         poll.stop();
         cancelAutoLogin();
@@ -891,6 +1015,10 @@ private:
             autoLoginTimer.start(1000);
             return;
         }
+        if (locked()) {
+            if (automatic && autoLogin && flag(clientLock(), "canAutoLogin")) startLockedLogin({});
+            return;
+        }
         if (closing || busy || resolvingNetwork || !login->isEnabled()) return;
         const auto address = server->text().trimmed();
         requestWithRoute(address, {{"action", "login"}, {"server", address},
@@ -902,9 +1030,10 @@ private:
     void refreshPresence()
     {
         const auto user = account();
-        if (user.isEmpty() || busy || closing || resolvingNetwork || QApplication::activeModalWidget()) return;
+        if (user.isEmpty() || busy || closing || resolvingNetwork
+            || (!locked() && QApplication::activeModalWidget())) return;
         if (wakePending || flag(state, "devicesStale")
-            || (fastRefreshes == 0 && !flag(device(value(user, "deviceId")), "online"))) {
+            || (!locked() && fastRefreshes == 0 && !flag(device(value(user, "deviceId")), "online"))) {
             requestWithRoute(value(user, "server"), {{"action", "reconnect"}, {"wake", wakePending}});
         } else {
             request({{"action", "refresh"}});
@@ -917,6 +1046,7 @@ private:
         const auto previousAccount = account();
         resolvingNetwork = true;
         updateLogin();
+        if (locked() || wirelessDisplay->isVisible()) render();
         auto *lookup = new QFutureWatcher<QJsonObject>(this);
         connect(lookup, &QFutureWatcher<QJsonObject>::finished, this,
             [this, lookup, command, previousAccount, automatic]() mutable {
@@ -931,6 +1061,8 @@ private:
                         autoLoginDelay = qMin(autoLoginDelay * 2, 30000);
                     }
                     errorText = value(route, "error");
+                    if (locked() && lockPrompt && value(command, "action") == "login")
+                        lockPrompt->showError("无法连接服务器，请检查网络后重试。");
                     render();
                     return;
                 }
@@ -972,6 +1104,11 @@ private:
         bar->addWidget(progress);
         refresh = new QPushButton("刷新");
         settings = new QPushButton("设置");
+        wirelessDisplay = new WirelessDisplay(this);
+        wirelessDisplay->submit = [this](const QJsonObject &command) {
+            if (!locked() && !account().isEmpty()) request(command);
+        };
+        bar->addWidget(wirelessDisplay->button);
         bar->addWidget(refresh);
         bar->addWidget(settings);
         auto *menuButton = new QToolButton;
@@ -1016,6 +1153,21 @@ private:
         navigation->setTextElideMode(Qt::ElideRight);
         navigation->setAccessibleName("设备导航");
         railLayout->addWidget(navigation, 1);
+        lockAction = new QAction(bundledControlIcon("lock.shield"), "锁定客户端", this);
+        lockAction->setShortcut(QKeySequence("Ctrl+Shift+L"));
+        addAction(lockAction);
+        auto *lockButton = new QToolButton;
+        lockButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        lockButton->setDefaultAction(lockAction);
+        lockButton->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        railLayout->addWidget(lockButton);
+        connect(lockAction, &QAction::triggered, this, [this] {
+            if (locked() || busy || account().isEmpty() || clientLock().isEmpty()) return;
+            showDesktop();
+            dismissPanels();
+            if (flag(clientLock(), "configured")) request({{"action", "lockClient"}});
+            else askLockPassword(this, ClientLock::Mode::Lock);
+        });
 
         split->addWidget(rail);
 
@@ -1195,6 +1347,7 @@ private:
         });
         connect(detail, &QPushButton::clicked, this, [this] { detailsDialog(selected); });
         auto openPicker = [this] {
+            if (locked()) return;
             const auto target = selected;
             QuickApps::pick(this, displayedAppKey, [this, target](const QString &query) {
                 request({{"action", "startMenu"}, {"device", target}, {"app", query}});
@@ -1204,6 +1357,7 @@ private:
         connect(addShortcut, &QToolButton::clicked, this, openPicker);
         connect(emptyShortcut, &QToolButton::clicked, this, openPicker);
         connect(editShortcuts, &QPushButton::clicked, this, [this] {
+            if (locked()) return;
             QuickApps::manage(this, displayedAppKey);
             render();
         });
@@ -1223,6 +1377,7 @@ private:
 
     void moreToolsDialog()
     {
+        if (locked()) return;
         const QString target = selected;
         QDialog dialog(this);
         dialog.setObjectName("toolPicker");
@@ -1309,6 +1464,7 @@ private:
         button->setToolTip(QString::fromUtf8(mode.description));
         button->setAccessibleDescription(button->toolTip());
         connect(button, &QPushButton::clicked, this, [this, mode] {
+            if (locked()) return;
             const QLatin1String id(mode.id);
             if (id == "restart" || id == "shutdown") {
                 const auto target = selected;
@@ -1358,6 +1514,46 @@ private:
     {
         const auto signedIn = account();
         const bool authenticated = !signedIn.isEmpty();
+        const bool idle = !busy && !resolvingNetwork && core.state() == QProcess::Running;
+        const bool locking = pendingAction == "lockClient";
+        const bool restricted = locked() || locking || startupLogin;
+        const bool displayAllowed = authenticated && !restricted;
+        wirelessDisplay->updateDevices(displayAllowed ? devices() : QJsonArray(),
+            displayAllowed ? value(signedIn, "deviceId") : QString(), !idle, flag(state, "devicesStale"),
+            displayAllowed ? value(state, "displayDirection") : QString());
+        if (lockPrompt) lockPrompt->setBusy(!idle);
+        for (auto *action : quitActions) action->setEnabled(!quitBlocked());
+        lockAction->setVisible(authenticated && !restricted);
+        lockAction->setEnabled(idle && authenticated && !restricted && !clientLock().isEmpty());
+        lockAction->setToolTip(clientLock().isEmpty() ? QStringLiteral("请升级服务器以使用客户端锁定")
+            : "锁定客户端 (" + lockAction->shortcut().toString(QKeySequence::NativeText) + ")");
+        pages->widget(0)->setEnabled(!locked());
+        pages->widget(1)->setEnabled(!restricted);
+        if (restricted) {
+            logout->setEnabled(false);
+            elevate->setEnabled(false);
+            pages->setCurrentIndex(locked() || locking ? 2 : 3);
+            if (locked() || locking) {
+                const auto identity = authenticated ? signedIn : state.value("savedLogin").toObject();
+                QString message;
+                if (core.state() == QProcess::NotRunning)
+                    message = "核心已退出，请重新打开 MeetDesk。";
+                else if (locking)
+                    message = "正在向账号服务确认锁定…";
+                else if (autoLogin && (busy || resolvingNetwork))
+                    message = "正在登录原账号…";
+                else if (!errorText.isEmpty() || flag(state, "devicesStale") || flag(state, "loginRetryable"))
+                    message = "连接异常，请检查网络后重试。";
+                else if (!authenticated)
+                    message = "请使用原账号密码登录后解锁。";
+                lockPage->updateState(value(identity, "username"), authenticated, idle, message);
+            }
+            return;
+        }
+        if (autoLogin && !authenticated && (resolvingNetwork || pendingAction == "login")
+            && pages->currentIndex() == 3) {
+            return;
+        }
         pages->setCurrentIndex(authenticated ? 1 : 0);
         const auto connectionNotice = value(state, "connectionNotice");
         const auto notice = !errorText.isEmpty() ? errorText
@@ -1417,7 +1613,8 @@ private:
         deviceStatus->setAccessibleName(presence);
         deviceStatus->setToolTip(platformName(value(current, "platform")) + " · " + presence);
         sharingNotice->setVisible(online && !ready);
-        const bool windows = value(current, "platform") == "windows";
+        const auto platform = value(current, "platform");
+        const bool windows = platform == "windows";
         const QString appKey = "m" + value(account(), "deviceId").left(23) + "_m" + selected.left(23);
         const auto pinned = QuickApps::load(appKey);
         if (appKey != displayedAppKey || pinned != displayedApps) {
@@ -1452,7 +1649,10 @@ private:
         addShortcut->setVisible(!pinned.isEmpty());
         editShortcuts->setVisible(!pinned.isEmpty());
         for (size_t index = 0; index < modes.size(); ++index) {
-            const bool supported = index < sessionModeCount || platformGroup(value(current, "platform")) == 0;
+            const auto mode = QLatin1String(modes[index].id);
+            const bool supported = platform.endsWith("-headless")
+                ? (mode == "files" || mode == "terminal" || mode == "tunnel")
+                : index < sessionModeCount || platformGroup(platform) == 0;
             toolButtons[index]->setEnabled(ready && !busy && supported);
 
         }
@@ -1488,7 +1688,7 @@ private:
             row->setData(0, Qt::UserRole, id);
             static const QMap<QString, QString> deviceIcons{{"windows","win"},{"macos","ios_mac"},{"darwin","ios_mac"},
                                                            {"linux","linux"},{"android","an_phone"},{"ios","ios_phone"}};
-            const auto family = deviceIcons.value(platform);
+            const auto family = deviceIcons.value(platformOS(platform));
             const auto icon = family.isEmpty() ? QIcon() : QIcon(QString(":/session/%1_%2_20.svg")
                 .arg(family, flag(object, "online") ? "online" : "offline"));
             row->setIcon(0, icon);
@@ -1573,6 +1773,7 @@ private:
 
     void settingsDialog(bool beforeLogin = false)
     {
+        if (locked()) return;
         const auto user = account();
         const auto local = device(value(user, "deviceId"));
         QDialog dialog(this);
@@ -1766,6 +1967,20 @@ private:
         });
 #endif
 
+        if (!beforeLogin && !user.isEmpty()) {
+            const bool configured = flag(clientLock(), "configured");
+            auto *edit = new QPushButton(configured ? "修改锁定密码…" : "设置锁定密码…");
+            edit->setEnabled(!clientLock().isEmpty());
+            security->addSpacing(12);
+            security->addWidget(edit, 0, Qt::AlignLeft);
+            security->addWidget(plainLabel(clientLock().isEmpty()
+                ? "请升级服务器以使用客户端锁定。"
+                : "锁定后无法查看设备或更改设置，已开启的同账号访问不受影响。"));
+            connect(edit, &QPushButton::clicked, &dialog, [this, &dialog, edit] {
+                askLockPassword(&dialog, flag(clientLock(), "configured") ? ClientLock::Mode::Change : ClientLock::Mode::Set);
+                if (lockPrompt) connect(lockPrompt, &QDialog::accepted, edit, [edit] { edit->setText("修改锁定密码…"); });
+            });
+        }
         security->addStretch();
         auto *buttons = new QDialogButtonBox(QDialogButtonBox::Save | QDialogButtonBox::Cancel);
         auto *save = buttons->button(QDialogButtonBox::Save);
@@ -1797,6 +2012,7 @@ private:
         connect(audio, &QComboBox::currentIndexChanged, &dialog, updateSave);
 #endif
         connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+            if (locked()) return;
 #ifdef Q_OS_WIN
             const auto audioMode = audio->currentData().toByteArray();
             if (!audioMode.isEmpty() && audioMode != savedAudio && !checkAudio()) {
@@ -1868,7 +2084,7 @@ private:
     void detailsDialog(QString id)
     {
         const auto current = device(id);
-        if (busy || current.isEmpty())
+        if (busy || locked() || current.isEmpty())
             return;
         QDialog dialog(this);
         dialog.setWindowTitle("设备详情");
@@ -1949,6 +2165,10 @@ private:
     bool loginIdentityLoaded = false;
 
     QStackedWidget *pages;
+    ClientLock::Page *lockPage;
+    QPointer<ClientLock::Prompt> lockPrompt;
+    QAction *lockAction;
+    QList<QAction *> quitActions;
     QLineEdit *server;
     QLineEdit *username;
     QLineEdit *password;
@@ -1959,6 +2179,7 @@ private:
     QProgressBar *progress;
     QAction *elevate;
     QPushButton *refresh;
+    WirelessDisplay *wirelessDisplay;
     QPushButton *settings;
     QAction *logout;
     QLabel *workspaceNotice;

@@ -95,6 +95,7 @@ message LoginRequest {
 message Terminal {
   string service_id = 1;  // Service ID for reconnecting to existing session
   bool meetdesk_resume = 50001;  // Resume the authenticated controller device's terminal group.
+  bool meetdesk_verify = 50002;  // Can answer a locked desktop's terminal challenge.
 }
 
 message Auth2FA {
@@ -149,6 +150,7 @@ message PeerInfo {
   bool meetdesk_start_menu_supported = 50007;
   bool meetdesk_wake_supported = 50008;
   bool meetdesk_touch_supported = 50009;
+  bool meetdesk_logon_screen = 50010;  // Control only. Recheck on the host before applying OSLogin.
 }
 
 message WindowsSession {  
@@ -952,6 +954,9 @@ message Misc {
     string meetdesk_start_menu_reply = 50014;
     bytes meetdesk_wake_mac = 50015;
     bool meetdesk_wake_sent = 50016;
+    // One exchange during terminal login, before the PTY exists. Never shell input.
+    string meetdesk_terminal_challenge = 50017; // Windows or macOS
+    bytes meetdesk_terminal_password = 50018; // UTF-8, empty cancels
   }
 }
 

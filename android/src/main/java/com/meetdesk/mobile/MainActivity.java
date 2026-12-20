@@ -25,6 +25,13 @@ public final class MainActivity extends Activity {
     private final Handler main = new Handler(Looper.getMainLooper());
     private Account account;
     private DesktopSession session, toolSession, terminalSession;
+    private HostPasswordDialog hostPassword;
+    private WirelessDisplayView receiver;
+    private WirelessDisplay.Invitation pendingDisplay;
+    private AlertDialog displayInvite;
+    private long invitationGeneration;
+    private final Runnable expireInvitation = this::dismissInvitation;
+    private boolean resumed;
     private final java.util.Map<String, Dialog> tunnelDialogs = new java.util.HashMap<>();
     private Dialog terminalDialog, retainedTerminal;
     private TextView retainedTerminalStatus;
@@ -120,6 +127,11 @@ public final class MainActivity extends Activity {
     private Runnable leaveDisconnectedFiles;
     private SharedPreferences prefs;
     private EncryptedPassword savedLogin;
+    private ClientLockStore lockStore;
+    private ClientLockScreen lockScreen;
+    private AlertDialog lockPrompt;
+    private boolean locking, updatingLock;
+    private Account pendingUnlock;
     private LinearLayout page, list;
     private TextView note;
     private Button sharing;
@@ -150,6 +162,15 @@ public final class MainActivity extends Activity {
         String ca = prefs.getString("ca", null);
         if (ca != null) privateCa = Base64.getDecoder().decode(ca);
         getWindow().setStatusBarColor(INK);
+        savedLogin = new EncryptedPassword(this, "account-login", "MeetDesk.AccountLogin");
+        lockStore = new ClientLockStore(this, prefs);
+        if (lockStore.required()) {
+            lockScreen = new ClientLockScreen(this, lockStore, io, unlocked -> {
+                pendingUnlock = unlocked;
+                resumeUnlocked();
+            });
+            return;
+        }
         if (state != null && state.getString("download") != null) {
             pendingDownload =
                     new File(getCacheDir(), new File(state.getString("download")).getName());
@@ -157,8 +178,17 @@ public final class MainActivity extends Activity {
             pendingFileName = state.getString("fileName");
             pickingFile = true;
         }
-        savedLogin = new EncryptedPassword(this, "account-login", "MeetDesk.AccountLogin");
         loginPage(true);
+        io.execute(() -> {
+            try {
+                if (!HostPassword.discardLegacy(this)) return;
+                main.post(() -> Toast.makeText(this, "旧版电脑解锁密码已清除，请在安全设置中重新保存",
+                        Toast.LENGTH_LONG).show());
+            } catch (Exception failed) {
+                main.post(() -> Toast.makeText(this, "未能清除旧版电脑解锁密码，请重启应用重试",
+                        Toast.LENGTH_LONG).show());
+            }
+        });
     }
 
     int dp(float n) {
@@ -391,6 +421,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
+        if (blocked()) { out.clear(); return; }
         if (pendingDownload != null) {
             out.putString("download", pendingDownload.getName());
             out.putString("historyKey", pendingHistoryKey);
@@ -466,6 +497,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, android.content.Intent data) {
         super.onActivityResult(request, result, data);
+        if (blocked()) return;
         if (request == 6) {
             pickingFile = false;
             if (toolSession != null) returnFileLocation = null;
@@ -542,6 +574,7 @@ public final class MainActivity extends Activity {
     }
 
     private void loginPage(boolean autoLogin) {
+        if (blocked()) return;
         wallpapers.evictAll();
         pendingWallpapers.clear();
         ScrollView form = new ScrollView(this);
@@ -646,7 +679,7 @@ public final class MainActivity extends Activity {
                                 new Thread(() -> logout(next)).start();
                                 return;
                             }
-                            if (save && !automatic) {
+                            if (save && !automatic && !next.clientLock.state().locked) {
                                 try {
                                     savedLogin.save(new JSONObject().put("server", next.base)
                                             .put("user", user).put("password", entered).toString());
@@ -658,8 +691,7 @@ public final class MainActivity extends Activity {
                             prefs.edit().putString("server", next.base).putString("user", user)
                                     .putString("ca", ca == null ? null : Base64.getEncoder().encodeToString(ca))
                                     .apply();
-                            account = next;
-                            devicesPage();
+                            acceptAccount(next);
                         });
                     } catch (Exception error) {
                         main.post(() -> {
@@ -699,7 +731,143 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean blocked() {
+        return locking || lockScreen != null || (account != null && account.clientLock.state().locked);
+    }
+
+    private void resumeUnlocked() {
+        if (!resumed || pendingUnlock == null) return;
+        Account next = pendingUnlock;
+        pendingUnlock = null;
+        lockScreen = null;
+        getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        getWindow().setStatusBarColor(INK);
+        getWindow().setNavigationBarColor(Color.BLACK);
+        getWindow().getDecorView().setSystemUiVisibility(0);
+        acceptAccount(next);
+    }
+
+    private void acceptAccount(Account current) {
+        account = current;
+        current.clientLock.observe(() -> {
+            lockStore.mark(current, false);
+            main.post(() -> enterLock(current, false, null));
+        });
+        if (current.clientLock.state().locked) enterLock(current, false, null);
+        else devicesPage();
+    }
+
+    private void clientLockAction(boolean lock) {
+        Account owner = account;
+        if (owner == null || blocked() || updatingLock) return;
+        ClientLock.State state = owner.clientLock.state();
+        if (!state.supported) {
+            Toast.makeText(this, ClientLock.UPGRADE, Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (lock && state.configured) {
+            enterLock(owner, true, null);
+            return;
+        }
+        lockPrompt = ClientLockScreen.ask(this, lock ? "设置密码并锁定本机"
+                        : state.configured ? "修改锁定密码" : "设置锁定密码",
+                "请设置 8–128 个字符的独立密码。锁定后需要此密码才能使用本机客户端。",
+                "新的锁定密码", true, state.configured, (password, previous) -> {
+                    if (account != owner || blocked() || updatingLock) {
+                        ClientLockScreen.wipe(password);
+                        ClientLockScreen.wipe(previous);
+                        return;
+                    }
+                    if (lock) {
+                        enterLock(owner, true, password);
+                        return;
+                    }
+                    updatingLock = true;
+                    io.execute(() -> {
+                        String result;
+                        try {
+                            owner.lockRequest("setPassword", password, previous);
+                            result = "本机锁定密码已更新";
+                        } catch (Exception failure) {
+                            result = ClientLockScreen.error(failure);
+                        } finally {
+                            ClientLockScreen.wipe(password);
+                            ClientLockScreen.wipe(previous);
+                        }
+                        String message = result;
+                        main.post(() -> {
+                            updatingLock = false;
+                            if (account != owner || blocked() || isDestroyed() || isFinishing()) return;
+                            Toast.makeText(this, message, Toast.LENGTH_LONG).show();
+                            if (profilePage && session == null && filePage == null) profilePage();
+                        });
+                    });
+                });
+    }
+
+    // Recreate after detaching the old controller UI. This also drops any
+    // nested dialogs and their callbacks, without stopping the incoming host.
+    private void enterLock(Account current, boolean request, char[] password) {
+        if (locking || account != current || isFinishing() || isDestroyed()) {
+            ClientLockScreen.wipe(password);
+            return;
+        }
+        if (!lockStore.mark(current, request) && request) {
+            ClientLockScreen.wipe(password);
+            Toast.makeText(this, "无法保存锁定状态，请检查本机存储", Toast.LENGTH_LONG).show();
+            return;
+        }
+        locking = true;
+        dismissInvitation();
+        if (receiver != null) receiver.disconnect(null);
+        receiver = null;
+        current.clientLock.observe(null);
+        account = null;
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
+        main.removeCallbacks(heartbeat);
+        cancelHostPassword(null);
+        if (lockPrompt != null) lockPrompt.dismiss();
+        if (detailsDialog != null) detailsDialog.dismiss();
+        for (Dialog dialog : desktopDialogs) dialog.dismiss();
+        desktopDialogs.clear();
+        releaseRetainedTerminal();
+        if (terminalDialog != null) terminalDialog.dismiss();
+        terminalDialog = null;
+        closeTunnelDialogs();
+        reconnectDesktop = null;
+        returnFileLocation = null;
+        resumeDesktopAfterFiles = null;
+        pendingShareOwner = null;
+        if (filePage != null) detachFilePage();
+        if (pendingDownload != null) pendingDownload.delete();
+        pendingDownload = null;
+        session = toolSession = terminalSession = null;
+        current.clientLock.update(current.clientLock.generation(), ClientLock.State.LOCKED);
+        page("MeetDesk");
+        note.setText("正在锁定客户端…");
+        wallpapers.evictAll();
+        listedDevices = new JSONArray();
+        io.execute(() -> {
+            lockStore.save(current);
+            try {
+                if (request && current.lockRequest("lock", password, null).locked)
+                    lockStore.mark(current, false);
+            } catch (Exception failure) {
+                String message = ClientLockScreen.error(failure);
+                main.post(() -> Toast.makeText(this, message, Toast.LENGTH_LONG).show());
+                // The request may have reached the server. Only an authenticated
+                // status response may resolve this pending journal entry.
+            } finally {
+                ClientLockScreen.wipe(password);
+                main.post(() -> {
+                    if (!isDestroyed() && !isFinishing()) recreate();
+                });
+            }
+        });
+    }
+
     private void devicesPage() {
+        if (blocked()) return;
         setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED);
         profilePage = false;
         devicesShown = null;
@@ -749,6 +917,14 @@ public final class MainActivity extends Activity {
         LinearLayout.LayoutParams refreshSize = new LinearLayout.LayoutParams(dp(48), dp(48));
         refreshSize.setMarginStart(dp(6));
         filters.addView(refreshButton, refreshSize);
+        ImageButton lock = new ImageButton(this);
+        lock.setImageResource(R.drawable.client_lock);
+        lock.setContentDescription("锁定本机客户端");
+        lock.setTooltipText("锁定本机客户端");
+        lock.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x22275edf), rounded(Color.WHITE, 24), null));
+        lock.setOnClickListener(v -> clientLockAction(true));
+        filters.addView(lock, new LinearLayout.LayoutParams(refreshSize));
         LinearLayout.LayoutParams headerSize = new LinearLayout.LayoutParams(-1, -2);
         headerSize.bottomMargin = dp(8);
         page.addView(row, 0, headerSize);
@@ -893,6 +1069,7 @@ public final class MainActivity extends Activity {
     }
 
     private void profilePage() {
+        if (blocked()) return;
         returnToDevice = null;
         profilePage = true;
         page("我的");
@@ -963,12 +1140,27 @@ public final class MainActivity extends Activity {
         choices.addView(keyboardDivider, new LinearLayout.LayoutParams(rule));
         refreshKeyboardSetting = profileChoice(choices, "键盘外设", this::keyboardPeripheralStatus,
                 this::keyboardPeripheralSettings);
+        TextView protection = label("客户端安全", 16, true);
+        protection.setPaddingRelative(dp(2), dp(22), 0, dp(9));
+        row.addView(protection);
+        Button lock = button("锁定本机客户端", () -> clientLockAction(true));
+        row.addView(lock);
+        Button change = button(account.clientLock.state().configured ? "修改锁定密码" : "设置锁定密码",
+                () -> clientLockAction(false));
+        row.addView(change);
+        TextView description = label(account.clientLock.state().supported
+                ? "只锁定这台设备，已开启的本机共享不受影响。" : ClientLock.UPGRADE, 14, false);
+        description.setTextColor(0xff536273);
+        description.setPadding(dp(12), dp(9), dp(12), dp(4));
+        row.addView(description);
         Button logoutButton = button(
                         "退出登录",
                         () -> {
+                            if (blocked() || updatingLock || account == null) return;
                             stopSharing();
                             closeTunnelDialogs();
                             Account old = account;
+                            old.clientLock.observe(null);
                             account = null;
                             main.removeCallbacks(heartbeat);
                             io.execute(() -> logout(old));
@@ -1037,19 +1229,110 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean canReceiveDisplay() {
+        return foreground && resumed && !isFinishing() && !isDestroyed() && !blocked() && !updatingLock
+                && account != null && !profilePage && !isInPictureInPictureMode() && !pickingFile
+                && ShareService.owner == null && session == null && filePage == null && toolSession == null
+                && terminalDialog == null && terminalSession == null && tunnelDialogs.isEmpty() && detailsDialog == null
+                && pendingShareOwner == null && !getSystemService(KeyguardManager.class).isDeviceLocked()
+                && (hasWindowFocus() || (displayInvite != null && displayInvite.isShowing()));
+    }
+
+    private void dismissInvitation() {
+        invitationGeneration++;
+        main.removeCallbacks(expireInvitation);
+        if (displayInvite != null) displayInvite.dismiss();
+        displayInvite = null;
+        pendingDisplay = null;
+    }
+
+    private void declineDisplay(Account owner, WirelessDisplay.Invitation invite) {
+        io.execute(() -> {
+            try { owner.wirelessDisplay("decline", invite.id); } catch (Exception ignored) {}
+        });
+    }
+
+    private void offerDisplay(Account owner, long generation, WirelessDisplay.Invitation invite) {
+        if (generation != invitationGeneration || account != owner) return;
+        if (invite == null || !canReceiveDisplay() || invite.device.equals(owner.device)) {
+            if (displayInvite != null) dismissInvitation();
+            return;
+        }
+        if (invite.same(pendingDisplay)) return;
+        dismissInvitation();
+        pendingDisplay = invite;
+        Runnable decline = () -> {
+            if (pendingDisplay != invite) return;
+            dismissInvitation();
+            declineDisplay(owner, invite);
+        };
+        displayInvite = new AlertDialog.Builder(this)
+                .setIcon(R.drawable.desktop_device)
+                .setTitle("用本机作无线副屏？")
+                .setMessage(invite.name + " · " + platformLabel(invite.platform)
+                        + "\n设备 ID  " + invite.device.substring(0, 8) + "…" + invite.device.substring(56)
+                        + "\n\n接受后，本机会显示这台同账号电脑的扩展屏。可直接点按和拖动，离开应用即断开。")
+                .setNegativeButton("拒绝", (d, w) -> decline.run())
+                .setOnCancelListener(d -> decline.run())
+                .setPositiveButton("接受并连接", (d, w) -> {
+                    if (pendingDisplay != invite || account != owner || !canReceiveDisplay()) return;
+                    dismissInvitation();
+                    receiveDisplay(owner, invite);
+                }).create();
+        displayInvite.setCanceledOnTouchOutside(false);
+        displayInvite.show();
+        Button accept = displayInvite.getButton(AlertDialog.BUTTON_POSITIVE);
+        accept.setFilterTouchesWhenObscured(true);
+        accept.setTextColor(TEAL);
+        displayInvite.getButton(AlertDialog.BUTTON_NEGATIVE).setTextColor(INK);
+        main.postDelayed(expireInvitation, 45_000);
+    }
+
+    private void receiveDisplay(Account owner, WirelessDisplay.Invitation invite) {
+        main.removeCallbacks(heartbeat);
+        page("无线副屏");
+        page.removeAllViews();
+        page.setOnApplyWindowInsetsListener(null);
+        page.setPadding(0, 0, 0, 0);
+        page.setBackgroundColor(Color.BLACK);
+        if (Build.VERSION.SDK_INT >= 30 && getWindow().getInsetsController() != null) {
+            WindowInsetsController bars = getWindow().getInsetsController();
+            bars.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            bars.hide(WindowInsets.Type.systemBars());
+        }
+        receiver = new WirelessDisplayView(this, owner, invite, (active, reason) -> {
+            if (isFinishing() || isDestroyed() || blocked() || account != owner || session != active) return;
+            if (!receiver.started()) declineDisplay(owner, invite);
+            receiver = null;
+            session = null;
+            devicesPage();
+            if (foreground && reason != null && !reason.isEmpty() && !"会话已结束".equals(reason))
+                Toast.makeText(this, "无线副屏 · " + reason, Toast.LENGTH_LONG).show();
+        });
+        session = receiver.session;
+        session.videoProfile = videoProfile();
+        session.softwareDecode = prefs.getBoolean("softwareDecode", false);
+        page.addView(receiver, new LinearLayout.LayoutParams(-1, -1));
+    }
+
     private void refresh() {
         main.removeCallbacks(heartbeat);
         Account current = account;
-        if (!foreground || loading || current == null || session != null) return;
+        if (!foreground || blocked() || loading || current == null || session != null) return;
+        boolean available = canReceiveDisplay();
+        long generation = invitationGeneration;
         loading = true;
         io.execute(
                 () -> {
                     try {
-                        if (ShareService.owner != current) current.pulse();
+                        if (ShareService.owner != current) {
+                            WirelessDisplay.Invitation invite = current.pulse(false, available);
+                            main.post(() -> offerDisplay(current, generation, invite));
+                        }
                         JSONArray devices = new JSONArray(current.call("GET", "devices", null));
                         main.post(
                                 () -> {
-                                    if (account != current || session != null) return;
+                                    if (blocked() || account != current || session != null) return;
                                     if (profilePage) return;
                                     showDeviceGroups(current, devices);
                                 });
@@ -1057,6 +1340,7 @@ public final class MainActivity extends Activity {
                         main.post(
                                 () -> {
                                     if (account == current && session == null) {
+                                        if (generation == invitationGeneration) dismissInvitation();
                                         returnToDevice = null;
                                         if (retryAvailability != null) retryAvailability.accept(null);
                                         note.setVisibility(View.VISIBLE);
@@ -1258,6 +1542,7 @@ public final class MainActivity extends Activity {
     }
 
     private void toggleSharing() {
+        if (blocked() || account == null) return;
         if (ShareService.owner != null) {
             stopSharing();
             return;
@@ -1270,6 +1555,7 @@ public final class MainActivity extends Activity {
     }
 
     private void showShareOptions() {
+        if (blocked() || account == null) return;
         CheckBox rootBox = new CheckBox(this);
         rootBox.setText("使用 Root 权限共享（绕过系统弹窗与防截屏限制）");
         rootBox.setChecked(shareRoot);
@@ -1391,6 +1677,7 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int request, String[] permissions, int[] result) {
         super.onRequestPermissionsResult(request, permissions, result);
+        if (blocked()) return;
         if (request == 6) {
             DesktopSession pending = microphonePermission;
             microphonePermission = null;
@@ -1551,6 +1838,9 @@ public final class MainActivity extends Activity {
             case "mac os":
             case "macos": return "macOS";
             case "linux": return "Linux";
+            case "linux-headless": return "Linux Headless";
+            case "macos-headless": return "macOS Headless";
+            case "windows-headless": return "Windows Headless";
             case "android": return "Android";
             case "ios": return "iOS";
             default: return platform;
@@ -1619,7 +1909,16 @@ public final class MainActivity extends Activity {
         active.close();
     }
 
+    private JSONObject listedDevice(String id) {
+        for (int i = 0; i < listedDevices.length(); i++) {
+            JSONObject device = listedDevices.optJSONObject(i);
+            if (device != null && id.equals(device.optString("id"))) return device;
+        }
+        return new JSONObject();
+    }
+
     private void deviceActions(JSONObject device) {
+        if (blocked() || account == null) return;
         String id = device.optString("id"), name = device.optString("name"), platform = device.optString("platform");
         returnToDevice = null;
         Dialog sheet = new Dialog(this);
@@ -1675,7 +1974,8 @@ public final class MainActivity extends Activity {
         };
         content.setOrientation(LinearLayout.VERTICAL);
         content.setBaselineAligned(false);
-        content.addView(cover, new LinearLayout.LayoutParams(-1, -2));
+        boolean headless = platform.endsWith("-headless");
+        if (!headless) content.addView(cover, new LinearLayout.LayoutParams(-1, -2));
         content.addView(actions, new LinearLayout.LayoutParams(-1, -2));
         panel.addView(content);
         detailsDialog = sheet;
@@ -1692,7 +1992,7 @@ public final class MainActivity extends Activity {
                     }
                 });
         String deviceKey = account.base + "|" + prefs.getString("user", "") + "|" + id;
-        DeviceTools shortcuts = new DeviceTools(this, deviceKey, action -> {
+        DeviceTools shortcuts = new DeviceTools(this, deviceKey, headless, action -> {
             if (action == DeviceTools.Tool.RESTART || action == DeviceTools.Tool.SHUTDOWN) {
                 devicePower(sheet, id, name, action);
                 return;
@@ -1898,6 +2198,7 @@ public final class MainActivity extends Activity {
     }
 
     private void tool(String id, String name, String mode, FileLocation location) {
+        if (blocked() || account == null) return;
         if (mode.equals("files")) {
             openFilePage(location == null ? new FileLocation(id, name, "") : location);
             return;
@@ -1975,6 +2276,22 @@ public final class MainActivity extends Activity {
                                 main.post(() -> status.setText(text));
                             }
 
+                            public void terminalChallenge(DesktopSession owner) {
+                                main.post(() -> {
+                                    status.setText("等待验证电脑密码");
+                                    showHostPassword(owner, false);
+                                });
+                            }
+
+                            public void terminalAccepted(DesktopSession owner) {
+                                main.post(() -> {
+                                    if (hostPassword != null && hostPassword.session == owner) {
+                                        if (resumed && terminalSession == owner) hostPassword.commit();
+                                        cancelHostPassword(owner);
+                                    }
+                                });
+                            }
+
                             public void display(int w, int h) {}
 
                             public void ended(String reason) {
@@ -1982,6 +2299,7 @@ public final class MainActivity extends Activity {
                                         () -> {
                                             if (terminal) {
                                                 if (terminalDialog != dialog) return;
+                                                cancelHostPassword(terminalSession);
                                                 terminalSession = null;
                                                 if (foreground && !isFinishing() && !isDestroyed()) {
                                                     String cause = reason == null || reason.isEmpty() || "会话已结束".equals(reason)
@@ -2013,6 +2331,7 @@ public final class MainActivity extends Activity {
                             }
                         });
         if (terminal) {
+            active.expectedPlatform = listedDevice(id).optString("platform");
             terminalDialog = dialog;
             terminalDevice = id;
             terminalSession = active;
@@ -2037,6 +2356,7 @@ public final class MainActivity extends Activity {
             active.close();
             if (tunnel) tunnelDialogs.remove(id, dialog);
             if (terminal) {
+                cancelHostPassword(active);
                 ((TerminalTool) controller).destroy();
                 if (terminalDialog == dialog) {
                     if (restoreTerminalTranscript(dialog, "已取消重连")) return;
@@ -2068,6 +2388,7 @@ public final class MainActivity extends Activity {
     }
 
     private void openFilePage(FileLocation location) {
+        if (blocked() || account == null) return;
         if (filePage != null || toolSession != null) return;
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
@@ -2287,6 +2608,7 @@ public final class MainActivity extends Activity {
 
     private void desktop(String id, String name, boolean control, int shortcut, boolean relayOnly, String appId,
             DesktopSession.PlaybackSettings resumePlayback, DesktopViewport.Position retryPosition) {
+        if (blocked() || account == null) return;
         main.removeCallbacks(heartbeat);
         page(name);
         page.removeAllViews();
@@ -2405,16 +2727,10 @@ public final class MainActivity extends Activity {
                                 });
                             }
 
-                            public void windowsSignInReady() {
+                            public void logonScreen(DesktopSession owner) {
                                 main.post(() -> {
-                                    if (!foreground || page != canvas.getParent() || session == null
-                                            || !session.supportsWindowsUnlock()) return;
-                                    try {
-                                        WindowsUnlock unlock = unlockFor(session);
-                                        if (unlock.enabled()) session.requestWindowsUnlock(unlock.read());
-                                    } catch (Exception error) {
-                                        Toast.makeText(MainActivity.this, "无法读取解锁密码，请在安全设置中重新保存", Toast.LENGTH_LONG).show();
-                                    }
+                                    if (page == canvas.getParent() && session == owner && hasWindowFocus())
+                                        showHostPassword(owner, true);
                                 });
                             }
 
@@ -2536,12 +2852,13 @@ public final class MainActivity extends Activity {
                             public void ended(String reason) {
                                 main.post(
                                         () -> {
-                                            if (isDestroyed()
+                                            if (isDestroyed() || blocked()
                                                     || isFinishing()
                                                     || page != canvas.getParent()) return;
                                             DesktopSession.PlaybackSettings playbackSettings = session.playbackSettings();
                                             DesktopViewport.Position position = connecting.getParent() == null
                                                     ? viewport.position(session) : retryPosition;
+                                            cancelHostPassword(session);
                                             session = null;
                                             for (Dialog dialog : desktopDialogs) dialog.dismiss();
                                             desktopDialogs.clear();
@@ -2586,6 +2903,7 @@ public final class MainActivity extends Activity {
             phase.setText("正在取消连接");
             leaveDesktop(active);
         });
+        active.expectedPlatform = listedDevice(id).optString("platform");
         active.forceRelay = relayOnly;
         active.launchShortcut = shortcut;
         active.launchApp = appId;
@@ -3760,43 +4078,37 @@ public final class MainActivity extends Activity {
         if (list.getCheckedItemPosition() >= 0) list.setSelection(list.getCheckedItemPosition());
     }
 
-    private WindowsUnlock unlockFor(DesktopSession active) throws java.security.GeneralSecurityException {
-        return new WindowsUnlock(this, account.base, prefs.getString("user", ""), active.target);
+    private void cancelHostPassword(DesktopSession owner) {
+        if (hostPassword == null || (owner != null && hostPassword.session != owner)) return;
+        hostPassword.cancel();
+        hostPassword = null;
     }
 
-    private void windowsUnlockOptions(DesktopSession active) {
+    private void showHostPassword(DesktopSession owner, boolean automatic) {
+        boolean terminal = "terminal".equals(owner.mode);
+        Account current = account;
+        java.util.function.BooleanSupplier valid = () ->
+                current != null && current == account && resumed && !isFinishing() && !isDestroyed()
+                        && !isInPictureInPictureMode() && (terminal
+                        ? owner == terminalSession && terminalDialog != null && terminalDialog.isShowing()
+                                && owner.waitingForPassword()
+                        : owner == session && filePage == null && !terminalVisible && owner.supportsUnlock());
+        if (!valid.getAsBoolean()) {
+            if (terminal) owner.replyHostPassword(null);
+            return;
+        }
+        cancelHostPassword(null);
         try {
-            WindowsUnlock unlock = unlockFor(active);
-            EditText password = new EditText(this);
-            password.setSingleLine();
-            password.setInputType(android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-            password.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
-            password.setSaveEnabled(false);
-            password.setHint(unlock.enabled() ? "输入新的 Windows 密码" : "Windows 登录密码");
-            AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                    .setTitle("自动解锁")
-                    .setMessage("密码加密保存在本机。连接这台电脑的控制桌面时，Windows 主机会检查登录状态并尝试解锁。")
-                    .setView(password)
-                    .setPositiveButton("保存并启用", null)
-                    .setNegativeButton("取消", null);
-            if (unlock.enabled()) builder.setNeutralButton("关闭并清除", (d, w) -> {
-                try { unlock.forget(); }
-                catch (Exception error) { Toast.makeText(this, "清除解锁密码失败", Toast.LENGTH_LONG).show(); }
-            });
-            AlertDialog dialog = builder.create();
-            dialog.getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            dialog.show();
-            dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
-                if (password.length() == 0) { password.setError("请输入 Windows 登录密码"); return; }
-                try {
-                    unlock.save(password.getText().toString());
-                    password.getText().clear();
-                    dialog.dismiss();
-                    Toast.makeText(this, "已启用，下次连接控制桌面时生效", Toast.LENGTH_SHORT).show();
-                } catch (Exception error) { password.setError("无法加密保存密码"); }
-            });
-            trackDesktopDialog(dialog);
-        } catch (java.security.GeneralSecurityException error) {
+            String user = prefs.getString("user", "");
+            HostPassword password = new HostPassword(this, current, user, owner, privateCa);
+            String name = listedDevice(owner.target).optString("name").replaceAll("[\\p{C}\\p{Zl}\\p{Zp}]", "");
+            if (name.length() > 48) name = name.substring(0, 48) + "…";
+            String target = name + " · " + platformLabel(owner.expectedPlatform)
+                    + "\n设备 ID  " + owner.target + "\n" + user + " · " + current.base;
+            hostPassword = new HostPasswordDialog(this, owner, password, target, valid);
+            hostPassword.show(automatic);
+        } catch (java.security.GeneralSecurityException unavailable) {
+            if (terminal) owner.replyHostPassword(null);
             Toast.makeText(this, "本机无法使用加密存储", Toast.LENGTH_LONG).show();
         }
     }
@@ -3812,7 +4124,7 @@ public final class MainActivity extends Activity {
         String muteAction = mute ? "被控端静音" : "恢复被控端声音";
         if (active.hostMuteAvailable) items.add(muteAction);
         if (active.privacyAvailable) items.add(active.privacy ? "关闭防窥模式" : "开启防窥模式");
-        if (active.supportsWindowsUnlock()) items.add("自动解锁");
+        if (active.supportsUnlock()) items.add("电脑登录密码与解锁");
         options(
                 "安全",
                 items.toArray(new String[0]),
@@ -3836,7 +4148,7 @@ public final class MainActivity extends Activity {
                             active.setBlockedInput(!active.blockedInput);
                             break;
                         default:
-                            if ("自动解锁".equals(items.get(index))) windowsUnlockOptions(active);
+                            if ("电脑登录密码与解锁".equals(items.get(index))) showHostPassword(active, false);
                             else if (muteAction.equals(items.get(index)))
                                 active.setHostMuted(mute);
                             else active.virtualDisplay(-2, !active.privacy);
@@ -3849,6 +4161,7 @@ public final class MainActivity extends Activity {
     public void onPictureInPictureModeChanged(
             boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
+        if (small) cancelHostPassword(null);
         if (session != null && sessionBar != null) {
             stopToolbarTimer();
             if (desktopPointer != null) {
@@ -3876,6 +4189,24 @@ public final class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        resumed = true;
+        resumeUnlocked();
+    }
+
+    @Override
+    protected void onPause() {
+        resumed = false;
+        dismissInvitation();
+        if (receiver != null) receiver.disconnect(null);
+        if (lockPrompt != null) lockPrompt.dismiss();
+        if (lockScreen != null) lockScreen.pause();
+        cancelHostPassword(null);
+        super.onPause();
+    }
+
+    @Override
     protected void onStop() {
         foreground = false;
         ShareService.removeObserver(refreshSharing);
@@ -3894,6 +4225,8 @@ public final class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (blocked()) { moveTaskToBack(true); return; }
+        if (receiver != null) { receiver.disconnect(null); return; }
         if (filePage != null) backFromFiles();
         else if (session != null) leaveDesktop(session);
         else if (account != null && profilePage) devicesPage();
@@ -3902,6 +4235,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        cancelHostPassword(null);
         releaseRetainedTerminal();
         closeTunnelDialogs();
         if (terminalDialog != null) terminalDialog.dismiss();
@@ -3909,9 +4243,12 @@ public final class MainActivity extends Activity {
         if (toolSession != null) toolSession.close();
         if (session != null) session.close();
         Account old = account;
+        if (old != null) old.clientLock.observe(null);
+        if (!blocked() && !lockStore.required()) {
+            stopSharing();
+            if (old != null) io.execute(() -> logout(old));
+        }
         account = null;
-        stopSharing();
-        if (old != null) io.execute(() -> logout(old));
         wallpaperIo.shutdownNow();
         io.shutdown();
         stopClipboard();

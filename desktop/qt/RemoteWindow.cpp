@@ -891,6 +891,10 @@ protected:
   void receive(const QJsonObject& event) override
   {
     SessionWindow::receive(event);
+    if (!viewOnly) {
+      handleHostPassword(event, false);
+      hostPassword->setEnabled(ready && supportsHostPassword());
+    }
     const auto type = text(event, "event");
     if (type == "geometry") {
       screen->setRemoteGeometry(event);
@@ -1345,6 +1349,7 @@ private:
   QAction* blockInput = nullptr;
   QAction* hostMute = nullptr;
   QAction* autoLock = nullptr;
+  QAction* hostPassword = nullptr;
   QMenu* displayMenu;
   QActionGroup* displayChoices;
   QAction* displaySeparator = nullptr;
@@ -1657,6 +1662,9 @@ private:
     autoLock = security->addAction("自动锁屏", this, [this] { toggle("lock-after-session-end"); });
     withSymbol(autoLock, "lock.circle");
     autoLock->setCheckable(true);
+    hostPassword = security->addAction("系统密码与解锁…", this, [this] { showHostPassword(); });
+    withSymbol(hostPassword, "lock.shield");
+    hostPassword->setEnabled(false);
     withSymbol(security->addAction("锁定远程桌面", this, [this] { send({ { "action", "lock" } }); }),
                "lock", QStyle::SP_VistaShield);
     secureAttention = security->addAction("发送 Ctrl+Alt+Del", this, [this] { send({ { "action", "ctrlAltDel" } }); });

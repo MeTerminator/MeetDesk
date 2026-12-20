@@ -34,6 +34,8 @@ const SUPER_SCREEN: u8 = 2;
 const VIRTUAL_ONLY: u8 = 8;
 use crate::meetdesk_session::DISPLAY_PENDING;
 use crate::meetdesk_protocol::PowerOperation;
+#[path = "host_password.rs"]
+pub(crate) mod host_password;
 
 // Each viewer is a separate process. A power viewer never creates a Qt child.
 static POWER: OnceLock<PowerOperation> = OnceLock::new();
@@ -506,6 +508,7 @@ struct Modifiers {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "camelCase")]
 enum Request {
+    HostPassword { id: u32, op: String, #[serde(default)] password: String },
     StartMenu { app: String },
     Mouse {
         mask: i32,
@@ -693,6 +696,9 @@ fn sync_file_clipboard(session: &Session<QtUi>) -> bool {
 
 fn handle(session: &Session<QtUi>, tool: Mode, command: Request) -> bool {
     match command {
+        Request::HostPassword { id, op, password } if matches!(tool, Mode::Control | Mode::Terminal) => {
+            host_password::command(id, &op, password);
+        }
         Request::SoftwareDecode { enabled } if matches!(tool, Mode::Control | Mode::View) => {
             session.set_option("meetdesk-software-decode".into(), if enabled { "Y" } else { "N" }.into());
         }
@@ -1088,8 +1094,10 @@ pub(crate) fn run(
             mapping_state(&session);
         }
     }
-    for line in BufReader::new(commands).lines().map_while(Result::ok) {
-        if let Ok(request) = serde_json::from_str(&line) {
+    for mut line in BufReader::new(commands).lines().map_while(Result::ok) {
+        let request = serde_json::from_str(&line);
+        if line.contains("hostPassword") { zeroize::Zeroize::zeroize(&mut line); }
+        if let Ok(request) = request {
             if !handle(&session, tool, request) {
                 break;
             }

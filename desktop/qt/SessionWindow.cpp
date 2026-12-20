@@ -173,9 +173,10 @@ writeCommands(const std::shared_ptr<Outbox>& outbox)
       line = std::move(outbox->commands.front().line);
       outbox->commands.pop_front();
     }
-    if (std::fwrite(line.constData(), 1, line.size(), stdout) != static_cast<size_t>(line.size()) ||
-        std::fflush(stdout) != 0)
-      return;
+    const bool sent = std::fwrite(line.constData(), 1, line.size(), stdout) == static_cast<size_t>(line.size())
+                      && std::fflush(stdout) == 0;
+    if (line.contains("\"hostPassword\"")) line.fill(0);
+    if (!sent) return;
     if (moving) outbox->writtenMoves.fetch_add(1, std::memory_order_relaxed);
   }
 }

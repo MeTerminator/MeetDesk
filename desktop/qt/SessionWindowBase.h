@@ -4,6 +4,7 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QMainWindow>
+#include <QPointer>
 #include <QTimer>
 #include <QStringList>
 #include <memory>
@@ -36,6 +37,9 @@ protected:
   bool nativeEvent(const QByteArray& type, void* message, qintptr* result) override;
 #endif
   void send(const QJsonObject& command);
+  void handleHostPassword(const QJsonObject& event, bool terminal);
+  void showHostPassword();
+  bool supportsHostPassword() const { return !passwordContext.isEmpty(); }
   void recordInputSample(qint64 elapsedMs);
   void closeEvent(QCloseEvent* event) override;
   void recycleFrame(QImage image);
@@ -43,6 +47,8 @@ protected:
   virtual void receive(const QJsonObject& event);
 
 private:
+  QJsonObject passwordContext;
+  QPointer<QDialog> passwordDialog;
   void launchNextApp();
   QStringList pendingApps;
   bool appCatalogSupported = false;

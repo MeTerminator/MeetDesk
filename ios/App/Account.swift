@@ -15,21 +15,46 @@ struct NetworkConfig: Decodable {
   let rendezvous, relay, key: String
   let forceRelay: Bool?
 }
+struct ClientLockState: Decodable, Equatable {
+  let locked, configured: Bool
+}
+struct WirelessInvitation: Decodable, Identifiable, Equatable {
+  let id, device, name, platform: String
+
+  func valid(controller: String?) -> Bool {
+    !id.isEmpty && id.utf8.count <= 128
+      && id.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0)
+        || (97...122).contains($0) || $0 == 45 || $0 == 95 }
+      && device != controller && device.utf8.count == 64
+      && device.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+      && ["windows", "macos", "linux"].contains(platform) && DeviceLayout.validName(name)
+  }
+
+  var host: Device {
+    Device(id: device, name: name, platform: platform, arch: "", online: true, sharing: true)
+  }
+}
 struct Welcome: Decodable {
   let token, deviceId: String
   let transport: NetworkConfig
+  var clientLock: ClientLockState?
 }
-struct Grant: Decodable { let id, target, controller, secret: String }
+struct Grant: Decodable {
+  let id, target, controller, secret: String
+  var mode: String?
+  var wirelessDisplay: Bool?
+}
 struct Offer: Decodable {
   let lan: [String]
   let key: String
 }
 
 enum Vault {
+  static let service = "com.meetdesk.mobile"
   static func query(_ key: String) -> [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword,
-      kSecAttrService as String: "com.meetdesk.mobile", kSecAttrAccount as String: key,
+      kSecAttrService as String: service, kSecAttrAccount as String: key,
     ]
   }
   static func found(_ status: OSStatus) throws -> Bool {
@@ -150,7 +175,55 @@ final class Account {
   let wallpapers = WallpaperStore()
   @MainActor lazy var grants = SessionGrants()
   @MainActor private lazy var presence = SessionPulse()
+  @MainActor private(set) var blocked = false
+  @MainActor private(set) var clientLock: ClientLockState?
+  @MainActor var lockChanged: ((ClientLockState) -> Void)?
+  @MainActor private var sessions: [ObjectIdentifier: () -> Void] = [:]
+  @MainActor private(set) var invitation: WirelessInvitation?
+  @MainActor var idle: Bool { !blocked && sessions.isEmpty }
+  @MainActor private var wirelessOwner: ObjectIdentifier?
+
+  @MainActor func register(_ owner: AnyObject, wireless: Bool = false, stop: @escaping () -> Void) {
+    guard !blocked, wirelessOwner == nil, !wireless || sessions.isEmpty else { stop(); return }
+    if wireless { wirelessOwner = ObjectIdentifier(owner) }
+    invitation = nil
+    sessions[ObjectIdentifier(owner)] = stop
+  }
+
+  @MainActor func unregister(_ owner: AnyObject) {
+    if wirelessOwner == ObjectIdentifier(owner) { wirelessOwner = nil }
+    sessions.removeValue(forKey: ObjectIdentifier(owner))
+  }
+
+  // Never reopen this object. Old sessions, delayed grants and cached pulses
+  // cannot acquire access when a fresh account is installed after unlocking.
+  @MainActor func seal() {
+    guard !blocked else { return }
+    blocked = true
+    invitation = nil
+    let stop = sessions.values
+    sessions.removeAll()
+    for close in stop { close() }
+  }
+
+  @MainActor func updateLock(_ state: ClientLockState) {
+    guard !blocked else { return }
+    clientLock = state
+    if state.locked { seal() }
+    lockChanged?(state)
+  }
+
+  @MainActor func reopened(_ login: Login, state: ClientLockState) throws -> Account {
+    guard blocked, var welcome, !state.locked else { throw Failure("尚未解锁") }
+    let fresh = try Account(login.server, ca: login.ca)
+    guard base == fresh.base, caFingerprint == fresh.caFingerprint else { throw Failure("账号服务不匹配") }
+    welcome.clientLock = state
+    fresh.welcome = welcome
+    fresh.clientLock = state
+    return fresh
+  }
   let base: URL, http: URLSession
+  let caFingerprint: Data?
   private(set) var welcome: Welcome?
   init(_ address: String, ca: Data?) throws {
     guard let url = URL(string: address.trimmingCharacters(in: .whitespacesAndNewlines)),
@@ -159,6 +232,7 @@ final class Account {
       url.query == nil, url.fragment == nil
     else { throw Failure("请输入 HTTPS 账号服务地址") }
     base = url.appending(path: "v1")
+    caFingerprint = ca.map { Data(SHA256.hash(data: $0)) }
     let config = URLSessionConfiguration.ephemeral
     config.timeoutIntervalForRequest = 6
     config.urlCache = nil
@@ -187,9 +261,10 @@ final class Account {
       name.map { ["name": $0] })
   }
 
-  private func request(_ method: String, _ url: URL, _ path: String, _ body: [String: Any]?)
+  @MainActor private func request(_ method: String, _ url: URL, _ path: String, _ body: [String: Any]?)
     async throws -> Data
   {
+    guard !blocked || path == "client-lock" else { throw Failure("客户端已锁定") }
     var request = URLRequest(url: url)
     request.httpMethod = method
     if let welcome {
@@ -201,12 +276,24 @@ final class Account {
     }
     let (data, response) = try await http.data(for: request)
     let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+    if code == 423 { updateLock(ClientLockState(locked: true, configured: true)) }
+    guard !blocked || path == "client-lock" || code == 423 else { throw Failure("客户端已锁定") }
     return try Self.checkedResponse(data, status: code, method: method, path: path)
   }
   struct ServiceError: LocalizedError {
+    let status: Int
     let errorDescription: String?
     init(_ code: Int, method: String, path: String) {
+      status = code
       switch (code, method, path) {
+      case (423, _, _): errorDescription = "客户端已锁定"
+      case (403, _, "client-lock"): errorDescription = "锁定密码不正确，请重试"
+      case (429, _, "client-lock"): errorDescription = "尝试次数过多，请稍后再试"
+      case (404, _, "client-lock"): errorDescription = "请升级账号服务以使用客户端锁定"
+      case (409, _, "client-lock"): errorDescription = "锁定状态已改变，请重新确认"
+      case (400, _, "client-lock"): errorDescription = "请检查锁定密码的长度和格式"
+      case (404, _, "wireless-display"), (409, _, "wireless-display"):
+        errorDescription = "副屏邀请已失效或已取消"
       case (401, _, _): errorDescription = "账号登录已失效，请重新登录（401）"
       case (409, "POST", "login"): errorDescription = "已达到账号设备上限，请移除不用的设备后重试"
       case (404, "POST", "sessions"): errorDescription = "无法访问此设备，请返回设备列表刷新（404）"
@@ -234,12 +321,32 @@ final class Account {
         "username": user, "password": password, "platform": "ios", "name": model, "arch": "arm64",
         "installKey": install.map { String(format: "%02x", $0) }.joined(),
       ])
-    welcome = try JSONDecoder().decode(Welcome.self, from: data)
-    await MainActor.run { presence = SessionPulse() }
-  }
-  @MainActor func pulse(starting: Bool = false) async throws {
-    try await presence.send(starting: starting) { [self] in
-      _ = try await call("POST", "pulse", ["signaling_online": true])
+    let response = try JSONDecoder().decode(Welcome.self, from: data)
+    await MainActor.run {
+      welcome = response
+      presence = SessionPulse()
+      if let state = response.clientLock { updateLock(state) }
     }
+  }
+  @MainActor func pulse(starting: Bool = false, wirelessDisplay: Bool = false) async throws {
+    guard !blocked else { throw Failure("客户端已锁定") }
+    try await presence.send(starting: starting) { [self] in
+      struct Pulse: Decodable { let clientLock: ClientLockState? }
+      struct Offers: Decodable { let wirelessDisplay: WirelessInvitation? }
+      let advertise = wirelessDisplay && idle && !starting
+      var body = ["signaling_online": true]
+      if advertise { body["wireless_display"] = true }
+      let data = try await call("POST", "pulse", body)
+      if !data.isEmpty, let state = try JSONDecoder().decode(Pulse.self, from: data).clientLock {
+        updateLock(state)
+      }
+      if advertise, idle, let offer = try? JSONDecoder().decode(Offers.self, from: data).wirelessDisplay,
+        offer.valid(controller: welcome?.deviceId) {
+        invitation = offer
+      } else {
+        invitation = nil
+      }
+    }
+    guard !blocked else { throw Failure("客户端已锁定") }
   }
 }

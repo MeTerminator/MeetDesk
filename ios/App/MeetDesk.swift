@@ -3,7 +3,29 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 @main struct MeetDeskApp: App {
-  var body: some Scene { WindowGroup { Home().preferredColorScheme(.light) } }
+  @Environment(\.scenePhase) private var phase
+  @State private var checkedLegacy = false
+  @State private var removedLegacy = false
+  @State private var gate = ClientLockController()
+  var body: some Scene {
+    WindowGroup {
+      ClientRoot(gate: gate).preferredColorScheme(.light)
+        .onChange(of: phase, initial: true) { gate.setActive(phase == .active) }
+        .task(id: phase) {
+          guard phase == .active, gate.ready, !gate.locked, !checkedLegacy else { return }
+          let removed = await Task.detached { try? HostPassword.removeLegacyPasswords() }.value
+          if let removed {
+            checkedLegacy = true
+            removedLegacy = removed > 0
+          }
+        }
+        .alert("系统密码保护已升级", isPresented: $removedLegacy) {
+          Button("知道了", role: .cancel) {}
+        } message: {
+          Text("旧版保存的 Windows 解锁密码已清除。请在控制桌面的「安全 → 自动解锁」中重新保存。")
+        }
+    }
+  }
 }
 extension Color {
   init(hex n: Int) {
@@ -176,6 +198,7 @@ struct Home: View {
   // nil until the first successful response, including while retrying.
   @State var devices: [Device]?
   @State var session: Session?
+  @State private var sceneID = UUID()
   @State private var tunnels = TunnelSessions()
   @State var folded = Set<Bool>()
   @State private var searchFolded = Set<Bool>()
@@ -192,11 +215,52 @@ struct Home: View {
   @Environment(\.scenePhase) var phase
   @State var choice: ProfileSetting?
   var restore = true
+  var gate: ClientLockController?
+  private var canReceiveDisplay: Bool {
+    phase == .active && !busy && gate?.locked == false && gate?.busy == false
+      && account?.idle == true && session == nil && path.isEmpty && !profile
+      && !choosingDevices && choice == nil
+  }
+  private var displayInvitation: WirelessInvitation? {
+    canReceiveDisplay ? gate?.wirelessInbox.offer(in: sceneID) : nil
+  }
+  private func answer(_ invite: WirelessInvitation, accepting: Bool) {
+    guard let account, canReceiveDisplay, gate?.account === account,
+      gate?.wirelessInbox.dismiss(invite, in: sceneID) == true else { return }
+    guard accepting else {
+      Task {
+        _ = try? await account.call("POST", "wireless-display",
+          ["action": "decline", "id": invite.id])
+      }
+      return
+    }
+    let receiver = Session(account, invite.host, .control, relay, wireless: WirelessDisplay(invite))
+    receiver.preferSoftware = software
+    Preset.get(fps).apply(receiver)
+    session = receiver
+  }
   var body: some View {
     NavigationStack(path: $path) {
       Group { if let account { dashboard(account) } else { signIn } }.pageStyle()
         .accessibilityHidden(session != nil)
-    }.task {
+    }
+    .disabled(displayInvitation != nil)
+    .allowsHitTesting(displayInvitation == nil)
+    .accessibilityHidden(displayInvitation != nil)
+    .overlay {
+      if let invite = displayInvitation {
+        WirelessInvitationView(invitation: invite) { answer(invite, accepting: $0) }
+          .onAppear { deviceFocus = nil }
+          .task(id: invite.id) {
+            do { try await Task.sleep(for: .seconds(45)) } catch { return }
+            gate?.wirelessInbox.dismiss(invite, in: sceneID)
+          }
+      }
+    }
+    .onChange(of: canReceiveDisplay) {
+      if !canReceiveDisplay { gate?.wirelessInbox.refresh(nil, in: sceneID) }
+    }
+    .task {
       guard restore, !restored, account == nil else { return }
       restored = true
       let data: Data
@@ -226,6 +290,13 @@ struct Home: View {
     }
     .onChange(of: phase) { _, newPhase in
       if newPhase == .background { tunnels.finishAll("应用已进入后台") }
+    }
+    .onDisappear {
+      gate?.wirelessInbox.refresh(nil, in: sceneID)
+      guard account?.blocked == true else { return }
+      session?.finish("客户端已锁定")
+      tunnels.finishAll("客户端已锁定")
+      cancelCertificate()
     }
     .fullScreenCover(item: $session) { s in
       SessionView(
@@ -380,6 +451,8 @@ struct Home: View {
 
   func connect(usingSaved: Bool = false) async {
     guard !busy, certificateTask == nil, account == nil, !usingSaved || remember else { return }
+    guard gate?.locked != true, gate?.signingIn != true, gate?.account == nil else { return }
+    gate?.signingIn = true
     loginSubmission += 1
     retrySaved = false
     field = nil
@@ -387,6 +460,7 @@ struct Home: View {
     busy = true
     error = ""
     defer {
+      gate?.signingIn = false
       busy = false
       automatic = false
     }
@@ -398,7 +472,7 @@ struct Home: View {
       }
       let next = try Account(attempt.server, ca: attempt.ca)
       try await next.login(attempt.user, attempt.password, UIDevice.current.model)
-      if Task.isCancelled {
+      if Task.isCancelled || gate?.locked == true || gate?.account != nil {
         Task { try? await next.call("POST", "logout") }
         return
       }
@@ -412,6 +486,7 @@ struct Home: View {
       }
       login = attempt.withoutPassword
       account = next
+      gate?.attach(next, login: login)
     } catch {
       guard !Task.isCancelled else { return }
       self.error = error.localizedDescription
@@ -427,13 +502,17 @@ struct Home: View {
   }
   func refresh(_ account: Account, afterEdit: Bool = false) async {
     guard refreshID == nil || afterEdit else { return }
-    guard self.account === account, phase == .active, session == nil else { return }
+    guard self.account === account, !account.blocked, phase == .active, session == nil else { return }
     let id = UUID()
     refreshID = id
     defer { if refreshID == id { refreshID = nil } }
     do {
-      try await account.pulse()
+      let advertise = canReceiveDisplay
+      try await account.pulse(wirelessDisplay: advertise)
       guard !Task.isCancelled, refreshID == id, session == nil else { return }
+      if advertise, canReceiveDisplay, gate?.account === account {
+        gate?.wirelessInbox.refresh(account.invitation, in: sceneID)
+      }
       let list = try JSONDecoder().decode([Device].self, from: await account.call("GET", "devices"))
       guard !Task.isCancelled, self.account === account, refreshID == id, session == nil,
         phase == .active
@@ -456,6 +535,7 @@ struct Home: View {
       if !Task.isCancelled, self.account === account, refreshID == id, session == nil,
         phase == .active
       {
+        gate?.wirelessInbox.refresh(nil, in: sceneID)
         self.error = error.localizedDescription
       }
     }
@@ -527,6 +607,7 @@ struct Home: View {
         DeviceDetails(
           account: a, d: d, user: login.user, refresh: { await refresh(a, afterEdit: true) }
         ) { mode, launch in
+          guard self.account === a, !a.blocked, gate?.locked != true else { return }
           let s = Session(a, d, mode, relay)
           if mode == .tunnel { s.tunnel.remote = "" }
           s.preferStream = sunshine
@@ -789,30 +870,48 @@ struct Home: View {
           Divider().padding(.leading, 16)
           row(.keyboard)
         }.tile()
+        if let gate { ClientLockSettings(gate: gate) }
+        if !error.isEmpty { Text(error).foregroundStyle(.red).font(.footnote).padding(.top, 8) }
         Button {
-          login.password = ""
-          error = ""
-          forgetPassword()
-          retrySaved = false
-          refreshID = nil
-          remember = false
-          profile = false
-          onlyOnline = false
-          tunnels.finishAll()
-          account = nil
-          devices = nil
-          folded.removeAll()
-          searchFolded.removeAll()
-          deviceNotice = ""
-          path.removeAll()
-          query = ""
-          Task { try? await a.call("POST", "logout") }
+          Task { await signOut(a) }
         } label: {
           Text("退出登录").font(.system(size: 15)).foregroundStyle(Color(hex: 0x93514f)).frame(
             maxWidth: .infinity, minHeight: 48)
-        }.padding(.top, 16)
+        }.padding(.top, 16).disabled(busy || gate?.busy == true)
       }
     }
+  }
+  private func signOut(_ a: Account) async {
+    guard account === a, !busy, !a.blocked, gate?.busy != true else { return }
+    busy = true
+    defer { busy = false }
+    do {
+      try await a.call("POST", "logout")
+    } catch {
+      guard !a.blocked else { return }
+      if a.clientLock != nil && (error as? Account.ServiceError)?.status != 401 {
+        self.error = "无法确认客户端锁定状态，请联网后重试"
+        return
+      }
+    }
+    guard self.account === a, !a.blocked, gate?.locked != true else { return }
+    login.password = ""
+    error = ""
+    forgetPassword()
+    retrySaved = false
+    refreshID = nil
+    remember = false
+    profile = false
+    onlyOnline = false
+    tunnels.finishAll()
+    account = nil
+    devices = nil
+    folded.removeAll()
+    searchFolded.removeAll()
+    deviceNotice = ""
+    path.removeAll()
+    query = ""
+    gate?.signOut(a)
   }
   func current(_ setting: ProfileSetting) -> String {
     switch setting {

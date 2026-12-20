@@ -1,0 +1,18 @@
+[Unit]
+Description=MeetDesk Headless (files, terminal and port forwarding)
+ConditionPathExists=%h/.config/meetdesk-headless/login.json
+ConditionUser=!root
+
+[Service]
+Type=simple
+ExecStart=/opt/meetdesk-headless/meetdesk-headless run
+WorkingDirectory=%h
+Restart=on-failure
+RestartSec=15s
+KillMode=mixed
+TimeoutStopSec=12s
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

@@ -3,8 +3,11 @@
 MeetDesk 是面向个人设备的自托管远程桌面。电脑、安卓和 iOS 设备登录同一个自建账号服务后，可从设备列表发起远程控制、观看、文件传输、端口映射和终端会话。
 
 - **设备和权限**　MeetDesk 账号服务管理设备登记、在线状态、同账号访问与会话授权。
+- **[锁定客户端](#锁定客户端)**　每台设备可单独设置锁定密码，锁定后保留已开启的被控能力，禁止使用本机发起连接或查看设备列表。
 - **远程桌面**　RustDesk 建立加密会话，支持直连和中继。进入桌面时可优先使用 Sunshine 与 Moonlight 串流，串流组件不可用时由 RustDesk 接续。观看模式在被控端限制输入。
+- **[Headless 无头模式](#headless-无头模式)**　Windows、macOS 和 Linux 主机可以通过命令行登录，向同账号设备提供文件传输、终端和端口映射。
 - **桌面客户端**　macOS、Windows 和 Linux 使用 Qt Widgets，提供设备分组、远控控制中心、双栏文件传输和远程终端。
+- **[无线副屏](#无线副屏)**　在电脑上邀请同账号的手机或平板，确认后将窗口拖到可触控的扩展桌面。
 - **[iOS 客户端](ios/README.md)**　支持 iPhone 和 iPad 发起远控、观看、文件传输、端口映射与终端会话，不开放本机被控。
 - **安卓客户端**　支持从手机连接桌面，也支持将手机屏幕共享给同账号设备。文件、端口映射和隔离终端可在开启共享时一并授权。
 
@@ -73,7 +76,123 @@ macOS 和 Windows 关闭主窗口后仍可按原有共享权限接受远程连�
 
 macOS 唤醒后会重新检查网络路径和本机在线状态。网络恢复后，客户端会重新连接，并恢复本次登录期间已开启的同账号访问。如果服务器已撤销当前会话，需要重新登录。
 
-macOS 将服务器地址、账号和密码保存在 MeetDesk 数据目录下的 `saved-login.json`，默认路径为 `~/Library/Application Support/MeetDesk/saved-login.json`。密码以明文保存，文件权限仅允许当前用户读写。此前使用钥匙串保存过密码的用户，升级后需要重新输入密码并勾选一次。Windows 和 Linux 使用系统凭据库，Linux 需要运行支持 Secret Service 的凭据库。
+macOS 将服务器地址、账号和密码保存在 MeetDesk 数据目录下的 `saved-login.json`，默认路径为 `~/Library/Application Support/MeetDesk/saved-login.json`。密码以明文保存，文件权限仅允许当前用户读写。此前使用钥匙串保存过密码的用户，升级后需要重新输入密码并勾选一次。Windows 和 Linux 桌面版使用系统凭据库，Linux 桌面版需要运行支持 Secret Service 的凭据库。
+
+### 锁定客户端
+
+先升级 MeetDesk 账号服务，再升级要锁定的客户端。请通过 HTTPS 连接账号服务。每台设备都在本机设置和使用自己的锁定密码，独立于 MeetDesk 账号密码和被控电脑的系统登录密码。
+
+| 客户端 | 锁定入口 | 设置或修改密码 |
+| --- | --- | --- |
+| Windows、macOS、Linux | 主界面左下方「锁定客户端」，也可用 Ctrl+Shift+L，macOS 用 ⌘⇧L | 设置 → 安全 |
+| Android | 首页或「我的」中的锁定入口 | 我的 → 设置锁定密码 / 修改锁定密码 |
+| iPhone、iPad | 我的 → 客户端安全 → 锁定客户端 | 我的 → 客户端安全 |
+
+首次锁定会提示输入两次新密码。密码需为 8–128 个字符，不能全为空白或包含控制字符。修改密码需要原锁定密码。锁定后只显示锁定页和脱敏账号，点击「立即解锁」并联网验证锁定密码即可恢复。重启或重新登录不会解除锁定。若原账号会话失效且无法自动续期，先验证原账号，再解锁。
+
+锁定会断开本机发起的会话并撤销授权。服务端拒绝设备列表、壁纸、设备管理、更改共享设置及发起或续期远控、观看、文件传输、远程终端和端口映射等操作。解锁后需要重新发起连接。其他已授权设备仍可按原共享权限访问本机。锁定不主动打开共享，也不会锁定操作系统。请保持客户端运行和网络在线。Android 仍需系统屏幕共享授权，iOS 本身不支持被控。
+
+账号服务在设备登记文件中保存锁定状态和带随机盐的 Argon2id 密码哈希。验证失败后同一设备每分钟最多尝试 5 次，重新登录不会重置这一限制。客户端不保存锁定密码。断网时无法完成服务端验证，客户端会保留锁定提示，恢复联网后再确认。锁定范围是同一账号下的本次安装，不能阻止拥有系统权限的人清除应用数据或重新安装。请保护并备份服务端设备登记文件。
+
+### 被控电脑的系统登录密码
+
+在控制端为每台 Windows 或 macOS 电脑单独保存系统登录密码。它与上面的 MeetDesk 账号密码分开管理。请只为信任的电脑启用，Windows 请使用账号密码，不能用 PIN。
+
+| 控制端 | 在控制桌面中保存、更新或清除 | 每次使用已保存的密码 |
+| --- | --- | --- |
+| Android | 操作 → 安全 → 电脑登录密码与解锁 | Android 11 及以上可用本机锁屏凭据或强生物识别，Android 9–10 需要强生物识别。需支持硬件强制验证的 Android Keystore |
+| iPhone、iPad | 操作 → 会话设置 → 安全 → 自动解锁 | 使用 Face ID、Touch ID 或本机锁屏密码。密码仅保存在本机钥匙串，移除锁屏密码后需重新保存 |
+| 桌面客户端 | 控制中心 → 安全状态 → 系统密码与解锁 | macOS 使用系统身份验证，支持且已配置的 Windows 11 使用 Windows Hello。其余 Windows 环境和 Linux 需手动确认使用 |
+
+控制端只检查是否已保存。被控电脑报告锁屏或登录界面时，按提示验证后才会解密并通过当前加密连接填入密码。请确认远端选中了正确的用户和密码输入框。取消验证仍可继续远控。兼容解锁协议但未报告锁屏状态的旧主机可在上述菜单中手动发起。Windows 若看不到锁屏，请检查被控端是否已用管理员权限启动。
+
+连接**已登录但锁屏**的电脑终端时，请将两端升级到支持终端验证的版本。60 秒内手动输入当前系统用户的密码，或验证本机身份后使用已保存的密码。手动输入时可勾选在验证通过后保存。被控端通过系统接口校验，屏幕保持锁定，密码不会输入终端或经过剪贴板。尚未登录桌面时请先在被控电脑登录。未锁屏的终端、Headless、观看、文件传输及端口映射均不使用已保存的密码。
+
+密码按账号服务、账号、被控设备及其签名公钥隔离。Android 和桌面端使用 AES-256-GCM 加密，密钥由本机系统凭据库保管，Linux 需要 Secret Service。无法安全保存时可手动输入。升级后手机端会清除旧版免验证的 Windows 解锁密码，请重新保存。
+
+### Headless 无头模式
+
+将 `meetdesk-headless` 和同目录的原生引擎安装到被控主机。账号、信令和中继仍按[服务端部署](#服务端部署)配置。主机不需要显示器、已登录的桌面、Qt、Sunshine 或 Moonlight。共用的原生引擎仍会链接系统图形库，无头模式会跳过桌面初始化和屏幕采集。桌面版和无头版分别登记设备。无头版只接受同账号的**文件传输、交互式终端和 TCP 端口映射**。主机会拒绝远控和观看，升级账号服务后服务端也会拒绝签发这两种授权。
+
+以下示例中的 `owner` 是 MeetDesk 账号，请替换为自己的账号和服务器地址。使用专用的低权限系统用户登录并运行服务。**同账号控制端可以用这个用户的权限读写文件、执行命令和访问主机可达的端口**，也可能访问该用户保存的登录凭据。
+
+- `login SERVER USER [--ca PEM]` 验证并保存账号。按提示输入密码或通过标准输入提供一行密码。远程服务要求 HTTPS，回环地址允许 HTTP。使用私有 CA 时，保留服务用户能读取的证书文件。
+- `run` 在前台运行，信令上线后自动开启共享。按 Ctrl+C 停止。安装开机任务后由系统管理进程，启动失败时会重试。
+- `logout` 删除本地登录凭据，保留同目录的设备标识 `device-key`。修改或清除凭据前先停止服务，再以运行服务的用户操作。
+
+macOS 和 Linux 在 `~/.config/meetdesk-headless/login.json` 中明文保存登录信息，目录权限为 0700，文件权限为 0600。Windows 在 `%LOCALAPPDATA%\MeetDeskHeadless\login.dat` 中保存当前用户的 DPAPI 加密数据。不要把登录目录复制给其他用户或设备。
+
+#### macOS Headless
+
+在安装了 Rust、Xcode 和原生引擎开发库的 Mac 上，从仓库根目录执行 `bash tools/build-headless-macos.sh`。输出位于 `bin/macos-headless/`，可将 `dist/MeetDesk-Headless-*-macos-*.tar.gz` 解压到同架构的 Mac。已有编译好的新版引擎时可通过 `MEETDESK_NATIVE_BIN` 指定路径。
+
+在解压后的 `macos-headless` 目录中，以准备运行服务的普通用户执行以下命令。只有安装和管理系统服务需要 sudo。
+
+```sh
+./meetdesk-headless login https://desk.example.com:8443 owner
+sudo bash ./service.sh install "$(id -un)"
+sudo launchctl print system/com.meetdesk.headless
+```
+
+安装脚本把程序复制到 `/Library/MeetDeskHeadless`，注册系统 LaunchDaemon，指定普通用户运行并立即启动。服务随系统启动，无需登录图形桌面。若开机停在 FileVault 解锁界面，需先解锁系统卷。文件访问仍受 macOS 隐私权限限制。日志位于 `/var/log/meetdesk-headless.log`。
+
+```sh
+cd /Library/MeetDeskHeadless
+sudo bash service.sh stop
+# 暂停后可用 sudo bash service.sh start 恢复。要清除登录并卸载，继续执行
+./meetdesk-headless logout
+sudo bash service.sh uninstall
+```
+
+#### Windows Headless
+
+在装有 Rust MSVC、Python 和原生引擎开发库的 Visual Studio Developer PowerShell 中执行 `.\tools\build-headless-windows.ps1`。可用 `-NativeBin` 指定已编译的新版引擎。将 `dist\MeetDesk-Headless-windows.zip` 解压到固定位置，建议使用普通用户只读的 `C:\Program Files\MeetDesk-Headless`。远程终端需要系统支持 ConPTY。
+
+用准备运行任务的普通 Windows 用户打开 PowerShell，进入安装目录，先登录 MeetDesk。
+
+```powershell
+.\meetdesk-headless.exe login https://desk.example.com:8443 owner
+```
+
+再用管理员 PowerShell 进入同一目录，将 `deskuser` 替换为上一步的 Windows 用户名。按提示输入该 Windows 账户的密码，不能使用 PIN。任务计划程序会保存启动所需的系统凭据，使用该用户的受限权限在开机时运行任务。安装后会立即启动，无需交互式桌面登录。
+
+```powershell
+.\Manage-MeetDeskHeadless.ps1 -Action Install -User .\deskuser
+.\Manage-MeetDeskHeadless.ps1 -Action Status
+```
+
+管理员可用 `-Action Stop` 停止并禁用任务，用 `-Action Start` 重新启用并启动。修改 Windows 密码后请先停止再重新安装任务。用 `-Action Uninstall` 移除任务，再由原普通用户执行 `.\meetdesk-headless.exe logout` 清除登录凭据。
+
+#### Linux Headless
+
+无需 X Server、Wayland 合成器、Xvfb 或桌面钥匙串。共享的 RustDesk 原生引擎仍链接 GTK、X11 等客户端库，Debian 包会声明这些运行库依赖。在 Debian 13 上准备上文的原生构建依赖，可省略 `qt6-base-dev` 和 `qt6-svg-dev`。在仓库根目录构建并安装当前架构的包。
+
+```sh
+bash tools/build-desktop-linux.sh headless
+bash tools/package-linux.sh headless
+sudo apt install --no-install-recommends ./dist/MeetDesk-Headless-0.4.11-$(dpkg --print-architecture).deb
+```
+
+在普通用户的 SSH 或本地终端执行以下命令。`enable-linger` 让用户服务在开机时启动，退出 SSH 后继续运行。
+
+```sh
+meetdesk-headless login https://desk.example.com:8443 owner
+sudo loginctl enable-linger "$(id -un)"
+systemctl --user daemon-reload
+systemctl --user enable --now meetdesk-headless.service
+systemctl --user status meetdesk-headless.service
+```
+
+用 `journalctl --user -u meetdesk-headless.service -f` 查看日志。要关闭自启并清除凭据，执行以下命令。
+
+```sh
+systemctl --user disable --now meetdesk-headless.service
+meetdesk-headless logout
+```
+
+#### Headless 端到端测试
+
+在隔离的测试环境中，将 `hbbs`、`hbbr`、`meetdesk-server`、`meetdesk-native` 和 `meetdesk-headless` 加入 PATH，使用普通用户和 Python 3.11 或更高版本执行 `python3 tests/headless.py`。若主机名解析为回环地址，设置 `MEETDESK_TEST_RELAY_IP` 为本机局域网 IPv4 地址。测试启动临时服务，通过中继校验终端、文件双向传输、端口映射、桌面授权拒绝以及服务重启，不注册开机任务。macOS 上如果有 `sandbox-exec`，测试还会阻止被控进程访问 WindowServer 和剪贴板服务。
 
 ### 安卓构建与使用
 
@@ -245,6 +364,35 @@ python3 tools/package-windows-installer.py dist/MeetDesk-Portable-windows.zip --
 Windows 默认用普通权限启动。登录页和设备主界面的「以管理员身份重启」会发起系统 UAC 确认。确认后旧实例结束会话，新实例接着启动，需要重新登录。取消 UAC 会回到原窗口。防火墙放行与驱动安装属于 Windows 系统配置。
 
 如需在远控中查看 Windows 锁屏和解锁界面，请先在被控端以管理员身份启动 MeetDesk，登录 MeetDesk 并保持客户端运行。
+
+## 无线副屏
+
+先更新账号服务、电脑客户端（含原生会话引擎）和移动客户端。电脑与手机或平板登录同一账号，两端都要解除客户端锁定。电脑需要开启「允许同账号设备访问本机」。移动端无需共享屏幕。
+
+1. 在 Android 手机、平板、iPhone 或 iPad 前台打开 MeetDesk，回到设备列表。
+2. 点击电脑客户端右上角的双屏图标，在「无线副屏 → 可连接设备」选择「连接」。设备在「其他设备」时，请检查移动端版本、网络和前台状态，结束正在使用的远程会话后刷新。
+3. 在移动设备上确认电脑名称并接受邀请。邀请有效期为 45 秒。接收端会等待电脑创建独立扩展屏并确认屏幕身份，再展示画面和启用触控。可把电脑窗口拖入副屏，用单指点按和拖动。
+4. 在「布局方向」中调整副屏位置。X11 自动创建的逻辑屏可以直接在客户端选择左侧、右侧、上方或下方。其他模式会打开系统显示设置。若改变分辨率、旋转屏幕或热拔插导致屏幕重新编号，可能需要重新连接。
+5. 电脑可以取消邀请或断开副屏，移动设备也可以拒绝或断开。每台电脑一次连接一台移动设备。锁定任一客户端、关闭电脑共享或会话授权失效会结束副屏，电脑会移除本次创建的虚拟屏。
+
+| 电脑系统 | 布局方向 | 使用条件 |
+| --- | --- | --- |
+| Windows | [设置 → 系统 → 显示](https://support.microsoft.com/zh-cn/windows/hardware/display-graphics/how-to-use-multiple-monitors-in-windows) | 使用随包的虚拟显示驱动。首次安装可能需要在电脑上以管理员身份重启并确认安装。支持时使用原生单点触控 |
+| macOS | [系统设置 → 显示器 → 排列](https://support.apple.com/guide/mac-help/displays-settings-on-mac-mh40768/mac) | 需要系统支持虚拟显示器，并允许 MeetDesk 录屏和使用辅助功能。触控映射为鼠标操作 |
+| Linux Wayland | 当前桌面的显示设置 | 支持虚拟屏与远程指针的桌面门户可在连接时自动创建扩展屏。触控映射为鼠标操作 |
+| Linux X11 | 自动创建的逻辑屏支持在客户端选择上下左右。驱动虚拟输出使用系统显示设置 | 优先启用空闲的驱动虚拟输出，否则在兼容的 Xorg 桌面上自动创建逻辑屏。触控映射为鼠标操作 |
+
+**Wayland** 无需预建显示器或配置 Xorg。手机接受邀请后，在电脑的系统弹窗中选择虚拟显示器（如需选择），勾选「允许远程交互」并确认共享。MeetDesk 只请求一块新的虚拟屏，按 1920×1080、最高 30 帧/秒协商画面，移动设备需支持 VP8 解码。取消、拒绝、未授权指针或只返回物理屏时，连接会终止。断开或在系统中停止共享时会回收副屏。
+
+需要桌面后端在同一会话中支持 [ScreenCast 的 VIRTUAL 源](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html)和 [RemoteDesktop 的指针输入](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html)。仅支持共享已有屏幕的 Wayland 桌面无法使用该功能。Debian 桌面包已声明 `xdg-desktop-portal`、`libei1`（1.1 或更高版本）、`gstreamer1.0-pipewire`、`gstreamer1.0-plugins-base` 和 `gstreamer1.0-plugins-good` 依赖。系统还应运行 PipeWire 及与桌面匹配的门户后端（如 GNOME 的 `xdg-desktop-portal-gnome` 或 Plasma 的 `xdg-desktop-portal-kde`）。
+
+**X11** 无需提前配置虚拟显示器、修改 Xorg 配置或占用 HDMI、DP 接口。手机接受邀请后，MeetDesk 优先通过 [xrandr](https://manpages.debian.org/trixie/x11-xserver-utils/xrandr.1.en.html) 启用驱动提供的空闲虚拟输出。没有可用输出时，会尝试扩大当前桌面，在右侧创建临时逻辑屏 `MeetDesk-X11`。右侧空间不足时尝试下方。断开时移除临时屏并恢复本次调整的显示范围。
+
+打开「无线副屏 → 布局方向」，可以在邀请前选择位置，也可以在连接中直接切换。方向相对于电脑现有桌面的外沿，多台显示器之间的相对位置保持不变。选择会保存在本机，下次连接时优先使用。切换时请先结束拖动。客户端会短暂停止采集，确认新位置后恢复画面，移动设备无需重新接受邀请。若方向超出显卡支持的桌面尺寸，请选择其他方向。
+
+自动创建需要支持 RandR 1.5、可调整桌面大小和指针平移范围的 Xorg、XTEST 以及至少一个未旋转的活动显示器。副屏画面通过 GStreamer 的 `ximagesrc` 和 VP8 插件单独采集，Debian 桌面包已包含相应依赖。自定义平移、缩放变换或仅在物理输出上绘制的桌面可能不支持此方式。系统显示设置可能不会列出逻辑屏。通过系统设置更改布局，或窗口管理器拒绝移动原屏窗口时，客户端会停止共享，请重新连接。Headless 模式不支持无线副屏。
+
+无线副屏沿用加密的 RustDesk 视频通道。账号服务只在受邀设备确认后签发副屏授权，主机按虚拟屏标识筛选画面和触控。该授权无法切到主屏，也不能用于传输文件、远程终端、端口映射、剪贴板或键盘输入。电脑原有的同账号访问权限保持不变。
 
 ## 虚拟显示器和超级屏
 

@@ -1,6 +1,8 @@
 mod auth;
+mod client_lock;
 mod devices;
 mod sessions;
+mod wireless;
 
 use std::{
     collections::HashMap,
@@ -33,6 +35,7 @@ pub struct Broker {
     network: Network,
     path: PathBuf,
     state: Mutex<Registry>,
+    password_workers: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Default)]
@@ -40,6 +43,7 @@ struct Registry {
     devices: HashMap<String, Registered>,
     members: HashMap<String, Member>,
     leases: HashMap<String, Lease>,
+    displays: HashMap<String, wireless::Invitation>,
     failures: Vec<Instant>,
 }
 
@@ -53,10 +57,16 @@ struct Registered {
     wallpaper: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     windows_sharing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    client_lock: Option<client_lock::Record>,
+    #[serde(skip)]
+    lock_attempts: Vec<Instant>,
     #[serde(skip)]
     last_seen: Option<Instant>,
     #[serde(skip)]
     signaling_online: bool,
+    #[serde(skip)]
+    display_ready: Option<Instant>,
     #[serde(skip)]
     direct: Option<DirectHost>,
 }
@@ -85,6 +95,7 @@ struct IceExchange {
 
 type ApiError = (StatusCode, &'static str);
 const UNAUTHORIZED: ApiError = (StatusCode::UNAUTHORIZED, "请先登录");
+const LOCKED: ApiError = (StatusCode::LOCKED, "客户端已锁定，请先解锁");
 const NOT_FOUND: ApiError = (StatusCode::NOT_FOUND, "设备或会话不存在");
 const STORAGE_ERROR: ApiError = (StatusCode::INTERNAL_SERVER_ERROR, "服务端无法保存设备");
 const CONFLICT: ApiError = (StatusCode::CONFLICT, "设备已离线、未开启访问或已有会话");
@@ -137,6 +148,7 @@ impl Broker {
             accounts,
             network,
             path,
+            password_workers: Arc::new(tokio::sync::Semaphore::new(2)),
             state: Mutex::new(Registry {
                 devices,
                 ..Default::default()
@@ -147,6 +159,10 @@ impl Broker {
     pub fn routes(self: Arc<Self>) -> Router {
         Router::new()
             .route("/v1/login", post(auth::login))
+            .route(
+                "/v1/client-lock",
+                get(client_lock::status).post(client_lock::update),
+            )
             .route("/v1/logout", post(auth::logout))
             .route("/v1/devices", get(devices::list))
             .route(
@@ -155,6 +171,7 @@ impl Broker {
             )
             .route("/v1/sharing", put(devices::sharing))
             .route("/v1/pulse", post(devices::pulse))
+            .route("/v1/wireless-display", post(wireless::update))
             .route("/v1/sessions", post(sessions::start))
             .route(
                 "/v1/sessions/{id}",
@@ -248,15 +265,35 @@ impl Registry {
         }
         self.leases.retain(|_, l| {
             l.expires > now
-                && self.devices.get(&l.from).is_some_and(is_online)
+                && self
+                    .devices
+                    .get(&l.from)
+                    .is_some_and(|d| !d.lock_status().locked && is_online(d))
                 && self
                     .devices
                     .get(&l.to)
                     .is_some_and(|d| is_online(d) && d.device.sharing)
         });
+        self.expire_displays(now);
     }
 
     fn member(&self, headers: &HeaderMap) -> Result<Member, ApiError> {
+        let member = self.authenticated(headers)?;
+        if self
+            .devices
+            .get(&member.device)
+            .ok_or(UNAUTHORIZED)?
+            .lock_status()
+            .locked
+        {
+            return Err(LOCKED);
+        }
+        Ok(member)
+    }
+
+    // Reserved for checking/updating the lock and for inbound host traffic.
+    // Other endpoints use member(), including all new controller APIs.
+    fn authenticated(&self, headers: &HeaderMap) -> Result<Member, ApiError> {
         let token = token(headers).ok_or(UNAUTHORIZED)?;
         self.members.get(token).cloned().ok_or(UNAUTHORIZED)
     }
@@ -267,8 +304,10 @@ impl Registry {
             .retain(|_, l| l.to != device && l.from != device);
         if let Some(item) = self.devices.get_mut(device) {
             item.last_seen = None;
+            item.display_ready = None;
             item.device.sharing = false;
         }
+        self.expire_displays(Instant::now());
     }
 }
 

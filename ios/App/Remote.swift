@@ -94,7 +94,10 @@ struct SessionView: View {
   @Environment(\.dismiss) var dismiss
   @Environment(\.scenePhase) var phase
   var body: some View {
-    if session.mode == .tunnel {
+    if session.wireless != nil {
+      WirelessScreen(session: session, exit: exit)
+        .modifier(DesktopAwake(enabled: !session.closed && phase == .active))
+    } else if session.mode == .tunnel {
       TunnelSetup(
         t: session.tunnel, parent: session,
         hide: { if let hide { hide() } else { dismiss() } },
@@ -412,9 +415,80 @@ extension Session {
   }
 }
 
+private struct TerminalAuthentication: View {
+  let session: Session
+  @Environment(\.scenePhase) private var phase
+  @State private var password = ""
+  @State private var save = false
+  @State private var saved = false
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        Label("验证终端访问", systemImage: "lock.shield").font(.title2.bold())
+        Text(verbatim: session.device.name).font(.headline)
+        Text("这台电脑已锁屏。请验证当前登录用户的系统密码，验证通过后将打开终端，屏幕保持锁定。")
+          .font(.callout).foregroundStyle(Color.muted)
+        if saved {
+          Button {
+            password = ""
+            session.useSavedPassword()
+          } label: {
+            Text(session.verifyingPassword ? "正在验证…" : "验证本机身份并使用已保存的密码").mdButton(true)
+          }.disabled(session.verifyingPassword || !session.canUseHostPassword)
+        }
+        SecureField("\(HostPassword.system(session.device.platform) ?? "") 登录密码", text: $password)
+          .mdField().privacySensitive().submitLabel(.done)
+          .disabled(session.verifyingPassword)
+        Toggle("验证成功后仅在本机保存密码", isOn: $save).font(.callout)
+        if save {
+          Text("下次连接锁屏桌面时也会提示使用此密码，每次使用前须验证面容、指纹或本机锁屏密码。")
+            .font(.footnote).foregroundStyle(Color.muted)
+        }
+        Button {
+          let bytes = Data(password.utf8)
+          password = ""
+          session.replyTerminalPassword(bytes, save: save)
+        } label: {
+          Text("验证并进入终端").mdButton(!saved)
+        }.disabled(!HostPassword.valid(password) || session.verifyingPassword || !session.canUseHostPassword)
+        if !session.passwordNotice.isEmpty {
+          Text(session.passwordNotice).font(.callout).foregroundStyle(Color.muted)
+        }
+        HStack {
+          Button("取消", role: .cancel) {
+            password = ""
+            session.cancelPasswordRequest()
+            session.replyTerminalPassword(Data(), save: false)
+          }
+          Spacer()
+          if saved, let credential = session.hostPassword {
+            Button("清除已保存的密码", role: .destructive) {
+              session.cancelPasswordRequest()
+              password = ""
+              do {
+                try credential.remove()
+                saved = false
+                session.passwordNotice = "已清除系统密码"
+              } catch { session.passwordNotice = error.localizedDescription }
+            }
+          }
+        }.frame(minHeight: 44)
+      }.frame(maxWidth: 460).padding(20).frame(maxWidth: .infinity)
+    }.background(.white).foregroundStyle(Color.ink)
+      .onAppear {
+        do { saved = try session.hostPassword?.contains() == true }
+        catch { session.passwordNotice = "无法访问已保存的密码，请手动输入" }
+      }
+      .onChange(of: phase) { if phase != .active { password = "" } }
+      .onDisappear { password = ""; session.cancelPasswordRequest() }
+  }
+}
+
 // Keep the original WKWebView mounted until the replacement process really opens.
 struct TerminalWindow: View {
   @State var current: Session
+  var visible = true
   var hide: (() -> Void)?
   let exit: () -> Void
   let reconnected: (Session) -> Void
@@ -459,8 +533,11 @@ struct TerminalWindow: View {
           }
         }
         .opacity(session === current ? 1 : 0)
-        .allowsHitTesting(session === current && pending == nil)
-        .accessibilityHidden(session !== current || pending != nil)
+        .allowsHitTesting(session === current && pending == nil && !session.terminalVerification.waiting)
+        .accessibilityHidden(session !== current || pending != nil || session.terminalVerification.waiting)
+        .onChange(of: visible && phase == .active, initial: true) {
+          session.setForeground(visible && phase == .active)
+        }
         .task { await session.run() }
         .onChange(of: session.terminalRetry) {
           guard session === pending else { return }
@@ -477,7 +554,9 @@ struct TerminalWindow: View {
         }
         .onDisappear { session.finish() }
       }
-      if let pending {
+      if visible && (pending ?? current).terminalVerification.waiting {
+        TerminalAuthentication(session: pending ?? current).id((pending ?? current).id)
+      } else if let pending, !pending.terminalVerification.waiting {
         VStack(spacing: 12) {
           ProgressView("正在重新连接终端")
           Button("取消") { cancel("已取消重连") }
@@ -1618,7 +1697,7 @@ struct FloatingTools: View {
         }
         if let terminal = tools.terminal {
           TerminalWindow(
-            current: terminal, hide: flow.showDesktop,
+            current: terminal, visible: tools.visible == .terminal, hide: flow.showDesktop,
             exit: {
               if standalone {
                 close()

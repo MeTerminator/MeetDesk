@@ -1,8 +1,10 @@
 import CryptoKit
 import GameController
 import ImageIO
+import LocalAuthentication
 import Network
 import Observation
+import Security
 import UIKit
 import UniformTypeIdentifiers
 import XCTest
@@ -19,6 +21,200 @@ private extension Video {
 }
 
 final class ClientTests: XCTestCase {
+  func testWirelessInboxBindsSceneAndExpiresOriginalInvite() {
+    let id = String(repeating: "a", count: 64)
+    let invite = WirelessInvitation(id: "A-1", device: id, name: "Work", platform: "macos")
+    XCTAssertTrue(invite.valid(controller: "other"))
+    XCTAssertFalse(invite.valid(controller: id))
+    for invalid in [
+      WirelessInvitation(id: "", device: id, name: "Work", platform: "macos"),
+      WirelessInvitation(id: "A", device: id + "b", name: "Work", platform: "windows"),
+      WirelessInvitation(id: "A", device: id, name: "Work", platform: "ios"),
+      WirelessInvitation(id: "A", device: id, name: "", platform: "linux"),
+    ] { XCTAssertFalse(invalid.valid(controller: "other")) }
+    var inbox = WirelessInbox()
+    let now = ContinuousClock.now, owner = UUID(), other = UUID()
+    inbox.refresh(invite, in: owner, now: now)
+    inbox.refresh(invite, in: other, now: now)
+    XCTAssertEqual(inbox.offer(in: owner), invite)
+    XCTAssertNil(inbox.offer(in: other))
+    XCTAssertFalse(inbox.dismiss(invite, in: other))
+    inbox.refresh(invite, in: owner, now: now + .seconds(44))
+    XCTAssertFalse(inbox.dismiss(invite, in: owner, now: now + .seconds(45)))
+    inbox.refresh(invite, in: owner)
+    XCTAssertNil(inbox.pending)
+    let fresh = WirelessInvitation(id: "A-2", device: id, name: "Work", platform: "macos")
+    inbox.refresh(fresh, in: other)
+    inbox.refresh(nil, in: other)
+    XCTAssertFalse(inbox.dismiss(fresh, in: other))
+    inbox.refresh(fresh, in: owner)
+    XCTAssertTrue(inbox.dismiss(fresh, in: owner))
+    XCTAssertFalse(inbox.dismiss(fresh, in: owner))
+  }
+
+  func testWirelessPanelRejectsPhysicalAndReplacedScreens() throws {
+    let original = Hbb_DisplayInfo.with { $0.name = "primary"; $0.width = 128; $0.height = 96 }
+    var extra = original
+    extra.name = "new"
+    extra.x = 128
+    let info = Hbb_PeerInfo.with { $0.platform = "Mac OS"; $0.displays = [original] }
+    let capabilities = HostControls(#"{"meetdesk_native_displays":true}"#)
+    var panel = WirelessPanel()
+    XCTAssertThrowsError(try panel.begin(info, platform: "macos", controls: HostControls()))
+    XCTAssertThrowsError(try panel.begin(info, platform: "windows", controls: capabilities))
+    try panel.begin(info, platform: "macos", controls: capabilities)
+    XCTAssertNil(try panel.update([original, extra]))
+    XCTAssertFalse(try panel.confirm(Hbb_SwitchDisplay()))
+    for invalid: [String: Int32] in [[:], ["primary": 1], ["new": 0], ["new": 2, "other": 1]] {
+      XCTAssertThrowsError(try panel.acknowledge(invalid))
+    }
+    try panel.acknowledge(["new": 2])
+    XCTAssertThrowsError(try panel.acknowledge(["new": 3]))
+    XCTAssertThrowsError(try panel.update([original, extra, extra]))
+    XCTAssertNil(try panel.update([original]))
+    XCTAssertEqual(try panel.update([original, extra]), 1)
+    XCTAssertFalse(panel.accepts(1))
+    var ack = Hbb_SwitchDisplay.with { $0.display = 1; $0.x = 128; $0.width = 128; $0.height = 96 }
+    XCTAssertTrue(try panel.confirm(ack))
+    XCTAssertTrue(panel.accepts(1))
+    XCTAssertFalse(panel.accepts(0))
+    XCTAssertTrue(panel.contains(x: 128, y: 0))
+    XCTAssertFalse(panel.contains(x: 256, y: 0))
+    XCTAssertThrowsError(try panel.confirm(Hbb_SwitchDisplay()))
+    ack.width += 1
+    XCTAssertThrowsError(try panel.confirm(ack))
+    XCTAssertThrowsError(try panel.update([original]))
+    XCTAssertThrowsError(try panel.update([extra, original]))
+    XCTAssertThrowsError(try panel.update([original, original]))
+    extra.height += 1
+    XCTAssertThrowsError(try panel.update([original, extra]))
+  }
+
+  @MainActor func testWirelessSessionRequiresSwitchAndFrameBeforeInput() async throws {
+    let offer = WirelessInvitation(id: "A", device: String(repeating: "b", count: 64),
+      name: "Host", platform: "linux")
+    let receiver = WirelessDisplay(offer)
+    let account = try Account("https://localhost", ca: nil)
+    let s = Session(account, offer.host, .control, false, wireless: receiver)
+    let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
+    s.writer = gate
+    defer { s.finish(); gate.cancel() }
+    let physical = Hbb_DisplayInfo.with { $0.name = "primary"; $0.width = 128; $0.height = 96 }
+    var extra = physical
+    extra.name = "extra"
+    extra.x = -128
+    try await s.handle(.with {
+      $0.loginResponse.peerInfo = .with {
+        $0.platform = "Linux"
+        $0.platformAdditions = #"{"meetdesk_native_displays":true}"#
+        $0.displays = [physical]
+      }
+    })
+    XCTAssertTrue(receiver.panel.requested)
+    XCTAssertTrue(s.replacement().closed)
+    try await s.handle(.with { $0.peerInfo.displays = [physical, extra] })
+    XCTAssertNil(s.pendingDisplay)
+    try await s.handle(.with {
+      $0.messageBox.msgtype = "meetdesk-display-updated"
+      $0.messageBox.title = #"{"extra":8}"#
+    })
+    XCTAssertEqual(s.pendingDisplay, 1)
+    XCTAssertEqual(s.index, -1)
+    try await s.handle(blueFrame(display: 1))
+    XCTAssertNil(s.image)
+    XCTAssertFalse(s.acceptsInput)
+    try await s.handle(.with {
+      $0.misc.switchDisplay = .with { $0.display = 1; $0.x = -128; $0.width = 128; $0.height = 96 }
+    })
+    XCTAssertEqual(s.index, 1)
+    try await s.handle(blueFrame(display: 0))
+    XCTAssertNil(s.image)
+    XCTAssertFalse(s.acceptsInput)
+    XCTAssertFalse(receiver.allows(.with { $0.mouseEvent.x = -1 }, session: s))
+    XCTAssertFalse(receiver.allows(.with { $0.misc.switchDisplay.display = 0 }, session: s))
+    XCTAssertFalse(receiver.allows(.with { $0.misc.restartRemoteDevice = true }, session: s))
+    XCTAssertFalse(receiver.allows(.with { $0.misc.toggleVirtualDisplay.on = true }, session: s))
+    do {
+      try await s.handle(.with { $0.peerInfo.displays = [physical] })
+      XCTFail("The session must terminate when the owned display disappears")
+    } catch { XCTAssertTrue(error.localizedDescription.contains("移除")) }
+  }
+
+  func testClientLockValidationAndPayloads() throws {
+    let fresh = ClientLockState(locked: false, configured: false)
+    let configured = ClientLockState(locked: false, configured: true)
+    let key = String(repeating: "🌍", count: 8)
+    XCTAssertTrue(ClientLockState.valid(key))
+    XCTAssertTrue(ClientLockState.valid(String(repeating: "🌍", count: 128)))
+    for bad in ["abcdefg", "        ", "password\t", "abc\0defgh", String(repeating: "a", count: 129)] {
+      XCTAssertFalse(ClientLockState.valid(bad))
+    }
+    XCTAssertThrowsError(try fresh.change(lock: true, current: "", password: "1234567é",
+      confirmation: "1234567e\u{301}"))
+    XCTAssertEqual(try fresh.change(lock: true, current: "", password: key, confirmation: key),
+      ["action": "lock", "password": key])
+    XCTAssertEqual(try configured.change(lock: true, current: "old", password: key, confirmation: key),
+      ["action": "lock"])
+    XCTAssertEqual(try fresh.change(lock: false, current: "", password: key, confirmation: key),
+      ["action": "setPassword", "password": key])
+    XCTAssertThrowsError(try configured.change(lock: false, current: "", password: key, confirmation: key))
+    XCTAssertEqual(try configured.change(lock: false, current: "old", password: key, confirmation: key),
+      ["action": "setPassword", "password": key, "currentPassword": "old"])
+    let legacy = Data(#"{"token":"t","deviceId":"id","transport":{"rendezvous":"","relay":"","key":""}}"#.utf8)
+    XCTAssertNil(try JSONDecoder().decode(Welcome.self, from: legacy).clientLock)
+    for (code, text) in [(403, "锁定密码"), (429, "稍后"), (423, "已锁定"), (404, "升级")] {
+      XCTAssertTrue(Account.ServiceError(code, method: "POST", path: "client-lock")
+        .localizedDescription.contains(text))
+    }
+  }
+
+  @MainActor func testClientLockRestoreFailsClosedAndStoresNoPassword() throws {
+    let key = UUID().uuidString
+    defer { try? Vault.save(key, nil) }
+    let gate = ClientLockController(key: key, loginKey: UUID().uuidString)
+    try Vault.save(key, Data([0xff]))
+    gate.restore()
+    XCTAssertFalse(gate.ready)
+    let identity = LockedClient(Login(server: "https://localhost", user: "fixture", password: "secret"),
+      deviceID: "device")
+    XCTAssertEqual(identity.masked, "f••••e")
+    let data = try JSONEncoder().encode(identity)
+    let object = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: String])
+    XCTAssertEqual(Set(object.keys), ["server", "user", "deviceID"])
+    try Vault.save(key, data)
+    gate.restore()
+    XCTAssertTrue(gate.ready && gate.locked)
+    gate.beginUnlock()
+    XCTAssertTrue(gate.requiresLogin)
+    gate.cancelUnlock()
+    gate.setActive(false)
+    XCTAssertTrue(gate.locked)
+    XCTAssertNil(gate.account)
+    XCTAssertTrue(try Vault.contains(key))
+  }
+
+  @MainActor func testClientLockStopsSessionsAndRejectsLateReplies() async throws {
+    let account = try Account("https://localhost", ca: nil)
+    let host = Device(id: "x", name: "test", platform: "windows", arch: "x64", online: true, sharing: true)
+    let sessions = Mode.allCases.map { Session(account, host, $0, false) }
+    for session in sessions { account.register(session) { session.finish("locked") } }
+    account.updateLock(.init(locked: true, configured: true))
+    account.updateLock(.init(locked: false, configured: true))
+    XCTAssertTrue(account.blocked)
+    XCTAssertEqual(account.clientLock?.locked, true)
+    for session in sessions {
+      XCTAssertTrue(session.closed)
+      let next = session.replacement()
+      await next.run()
+      XCTAssertTrue(next.closed)
+      XCTAssertEqual(next.failure, "客户端已锁定")
+    }
+    do {
+      try await account.call("GET", "devices")
+      XCTFail("Locked account may not fetch devices")
+    } catch { XCTAssertEqual(error.localizedDescription, "客户端已锁定") }
+  }
+
   @MainActor func testSessionPulseReusesOnlyFreshSuccessAndAlwaysRenews() async throws {
     let pulse = SessionPulse()
     let start = ContinuousClock.now
@@ -388,6 +584,8 @@ extension ClientTests {
       }
     defer { winner?.close() }
     XCTAssertNotNil(winner)
+    XCTAssertEqual(winner?.hostSigningKey, key.publicKey.rawRepresentation)
+    XCTAssertNil(parent.hostSigningKey)
     XCTAssertEqual(started, ["silent", "wrong", "valid", "alternate"])
     let elapsed = start.duration(to: .now)
     print("Direct fallback after silent and wrong peers", elapsed)
@@ -5726,22 +5924,226 @@ extension ClientTests {
     XCTAssertTrue(values.contains(try Vault.installationKey(key)))
   }
 
-  @MainActor func testUnreadableWindowsPasswordKeepsDesktopAvailable() async throws {
+  func testHostPasswordBoundToBrokerTrustControllerAndMachine() throws {
+    let url = try XCTUnwrap(URL(string: "https://example.invalid/v1"))
+    func item(_ server: URL, _ ca: Data? = nil, _ controller: String = "a", _ target: String = "b",
+      _ system: String = "macOS", transport: Data = Data(repeating: 1, count: 32),
+      signing: Data = Data(repeating: 2, count: 32)) -> HostPassword? {
+      HostPassword(server: server, ca: ca, controller: controller, target: target, platform: system,
+        transportKey: transport, hostSigningKey: signing)
+    }
+    let expected = try XCTUnwrap(item(url))
+    XCTAssertEqual(expected, item(url, nil, "a", "b", "Mac OS"))
+    XCTAssertNotEqual(expected, item(url.appending(path: "different")))
+    XCTAssertNotEqual(expected, item(url, Data([3])))
+    XCTAssertNotEqual(expected, item(url, nil, "other"))
+    XCTAssertNotEqual(expected, item(url, nil, "a", "other"))
+    XCTAssertNotEqual(expected, item(url, nil, "a", "b", "Windows"))
+    XCTAssertNotEqual(expected, item(url, transport: Data(repeating: 5, count: 32)))
+    XCTAssertNotEqual(expected, item(url, signing: Data(repeating: 5, count: 32)))
+    XCTAssertNil(item(url, transport: Data()))
+    XCTAssertNil(item(url, signing: Data()))
+    XCTAssertNotEqual(item(url, nil, "a|b", "c"), item(url, nil, "a", "b|c"))
+    XCTAssertNil(item(url, nil, "", "b"))
+    XCTAssertNil(item(url, nil, "a", ""))
+    XCTAssertNil(item(url, nil, "a", "b", "Linux"))
+  }
+
+  @MainActor func testHostPasswordDenialNeverReachesSecretQuery() async throws {
+    var verified = false
+    var reads = 0
+    func load() -> Data {
+      reads += 1
+      XCTAssertTrue(verified)
+      return Data([7])
+    }
+    do {
+      _ = try await HostPassword.afterAuthentication(verify: { false }, load: load)
+      XCTFail("A refused verification must not return a value")
+    } catch is Failure {}
+    do {
+      _ = try await HostPassword.afterAuthentication(verify: { throw LAError(.userCancel) }, load: load)
+      XCTFail("A cancelled authentication must not return a value")
+    } catch is CancellationError {}
+    XCTAssertEqual(reads, 0)
+    let value = try await HostPassword.afterAuthentication(verify: { verified = true; return true }, load: load)
+    XCTAssertEqual(value, Data([7]))
+    XCTAssertEqual(reads, 1)
+  }
+
+  @MainActor func testHostPasswordRequiresLocalPasscodeAndDoesNotReadAfterCancellation() async throws {
+    let item = try XCTUnwrap(HostPassword(server: XCTUnwrap(URL(string: "https://example.invalid")),
+      ca: nil, controller: UUID().uuidString, target: "test", platform: "Windows",
+      transportKey: Data(repeating: 1, count: 32), hostSigningKey: Data(repeating: 2, count: 32)))
+    defer { try? item.remove() }
+    XCTAssertFalse(try item.contains())
+    if LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) {
+      try item.save("local-only-fixture")
+      XCTAssertTrue(try item.contains())
+      // The simulator returns synthetic Keychain data without enforcing the
+      // hardware ACL. Exercise that independent protection on devices only.
+      #if !targetEnvironment(simulator)
+      let context = LAContext()
+      context.interactionNotAllowed = true
+      let query: [String: Any] = [
+        kSecClass as String: kSecClassGenericPassword,
+        kSecAttrService as String: "com.meetdesk.mobile.host-password.v1",
+        kSecAttrAccount as String: item.key, kSecReturnData as String: true,
+        kSecUseAuthenticationContext as String: context,
+      ]
+      var result: CFTypeRef?
+      let status = SecItemCopyMatching(query as CFDictionary, &result)
+      XCTAssertTrue([errSecInteractionNotAllowed, errSecAuthFailed].contains(status))
+      XCTAssertNil(result)
+      #endif
+    } else {
+      XCTAssertThrowsError(try item.save("local-only-fixture"))
+      XCTAssertFalse(try item.contains())
+    }
+    let read = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      return try await item.read(reason: "Cancelled") { XCTFail("Cancelled authorization") }
+    }
+    do {
+      _ = try await read.value
+      XCTFail("A cancelled request must never access the password")
+    } catch is CancellationError {}
+    try item.remove()
+    XCTAssertFalse(try item.contains())
+  }
+
+  @MainActor func testKeychainCleanupRemovesOnlyExactLegacyWindowsEntries() throws {
+    let service = UUID().uuidString
+    let base = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service]
+      as [String: Any]
+    defer { SecItemDelete(base as CFDictionary) }
+    let old = ["windows." + Files.digest("old-a"), "windows." + Files.digest("old-b")]
+    let keep = ["login", "install", "windows.", old[0] + "a", old[1].uppercased(),
+      "windows." + String(repeating: "X", count: 64), "windowsX" + Files.digest("old-a")]
+    func query(_ name: String) -> [String: Any] {
+      var item = base
+      item[kSecAttrAccount as String] = name
+      return item
+    }
+    for name in old + keep {
+      var item = query(name)
+      item[kSecValueData as String] = Data([0xff])
+      XCTAssertEqual(SecItemAdd(item as CFDictionary, nil), errSecSuccess)
+    }
+    XCTAssertEqual(try HostPassword.removeLegacyPasswords(service: service), old.count)
+    XCTAssertEqual(try HostPassword.removeLegacyPasswords(service: service), 0)
+    for name in old + keep {
+      XCTAssertEqual(SecItemCopyMatching(query(name) as CFDictionary, nil),
+        old.contains(name) ? errSecItemNotFound : errSecSuccess)
+    }
+  }
+
+  func testTerminalVerificationRejectsDuplicateOrForeignChallenge() throws {
+    var first = TerminalVerification(), other = TerminalVerification()
+    XCTAssertFalse(other.offer(platform: "Linux"))
+    XCTAssertThrowsError(try first.challenge("Windows"))
+    XCTAssertTrue(first.offer(platform: "windows"))
+    XCTAssertFalse(first.offer(platform: "macOS"))
+    XCTAssertThrowsError(try first.challenge("macOS"))
+    XCTAssertThrowsError(try first.challenge("windows"))
+    try first.challenge("Windows")
+    XCTAssertTrue(first.waiting)
+    XCTAssertThrowsError(try first.challenge("Windows"))
+    XCTAssertThrowsError(try other.reply(Data("test".utf8), save: true))
+    XCTAssertThrowsError(try first.complete(platform: "Windows"))
+    XCTAssertFalse(first.waiting)
+    XCTAssertThrowsError(try first.reply(Data("test".utf8), save: true))
+    XCTAssertNil(try other.complete(platform: "Linux"))
+  }
+
+  func testTerminalPasswordRequiresSuccessfulLoginAndExplicitSave() throws {
+    let bytes = Data(" 密碼 ".utf8)
+    for save in [true, false] {
+      var check = TerminalVerification()
+      XCTAssertTrue(check.offer(platform: "macOS"))
+      try check.challenge("macOS")
+      let message = try check.reply(bytes, save: save)
+      let decoded = try Hbb_Message(serializedBytes: message.serializedData())
+      guard case .meetdeskTerminalPassword(let value) = decoded.misc.union else {
+        return XCTFail("Response must use the dedicated credential field")
+      }
+      XCTAssertEqual(value, bytes)
+      XCTAssertFalse(check.waiting)
+      XCTAssertThrowsError(try check.reply(bytes, save: true))
+      XCTAssertEqual(try check.complete(platform: "Mac OS"), save ? bytes : nil)
+      XCTAssertNil(try check.complete(platform: "macOS"))
+    }
+    var failed = TerminalVerification()
+    XCTAssertTrue(failed.offer(platform: "windows"))
+    try failed.challenge("Windows")
+    _ = try failed.reply(bytes, save: true)
+    XCTAssertThrowsError(try failed.complete(platform: "macOS"))
+    XCTAssertNil(try failed.complete(platform: "Windows"))
+    XCTAssertTrue(failed.offer(platform: "Windows"))
+    XCTAssertNil(try failed.complete(platform: "Windows"))
+  }
+
+  func testTerminalPasswordLimitsAndExplicitCancellation() throws {
+    var check = TerminalVerification()
+    XCTAssertTrue(check.offer(platform: "Windows"))
+    try check.challenge("Windows")
+    XCTAssertTrue(HostPassword.valid(String(repeating: "é", count: 512)))
+    for invalid in ["\0", "a\n", "\r", "x\ty", String(repeating: "é", count: 513)] {
+      XCTAssertThrowsError(try check.reply(Data(invalid.utf8), save: false))
+    }
+    XCTAssertThrowsError(try check.reply(Data([0xff]), save: false))
+    let message = try check.reply(Data(), save: true)
+    let decoded = try Hbb_Message(serializedBytes: message.serializedData())
+    guard case .meetdeskTerminalPassword(let bytes) = decoded.misc.union else {
+      return XCTFail("Cancellation must explicitly send the empty credential field")
+    }
+    XCTAssertTrue(bytes.isEmpty)
+    XCTAssertThrowsError(try check.complete(platform: "Windows"))
+  }
+
+  @MainActor func testHostPasswordRequiresEncryptedAuthorizedSession() async throws {
+    let device = Device(id: UUID().uuidString, name: "Fixture", platform: "macOS", arch: "arm64",
+      online: true, sharing: true)
+    for mode in Mode.allCases {
+      let s = Session(try Account("https://localhost", ca: nil), device, mode, false)
+      defer { s.finish() }
+      XCTAssertTrue(s.terminalVerification.offer(platform: "macOS"))
+      do {
+        try await s.handle(.with { $0.misc.meetdeskTerminalChallenge = "macOS" })
+        XCTFail("Challenge accepted without authorized terminal transport")
+      } catch is Failure {}
+      XCTAssertFalse(s.terminalVerification.waiting)
+      s.useSavedPassword()
+      XCTAssertFalse(s.verifyingPassword)
+      XCTAssertNil(s.passwordTask)
+      XCTAssertNil(s.hostPassword)
+      s.peer.platform = "Mac OS"
+      s.peer.version = "1.5.1"
+      XCTAssertEqual(s.canUnlock, mode == .control)
+      s.peer.platform = "Windows"
+      XCTAssertFalse(s.canUnlock)
+    }
+  }
+
+  @MainActor func testUnauthenticatedSessionNeverUsesLegacyWindowsPassword() async throws {
     let device = Device(id: UUID().uuidString, name: "Fixture", platform: "windows", arch: "x64",
       online: true, sharing: true)
     let s = Session(try Account("https://localhost", ca: nil), device, .control, false)
     let gate = Task<Void, Never> { try? await Task.sleep(for: .seconds(10)) }
     s.writer = gate
-    defer { s.finish(); gate.cancel(); try? Vault.save(s.unlockKey, nil) }
-    try Vault.save(s.unlockKey, Data([0xff]))
+    let legacyKey = "windows." + Files.digest("https://localhost/v1||" + device.id)
+    defer { s.finish(); gate.cancel(); try? Vault.save(legacyKey, nil) }
+    try Vault.save(legacyKey, Data([0xff]))
     try await s.handle(.with {
       $0.loginResponse.peerInfo.platform = "Windows"
       $0.loginResponse.peerInfo.version = "1.5.1"
+      $0.loginResponse.peerInfo.meetdeskLogonScreen = true
       $0.loginResponse.peerInfo.displays = [.with { $0.width = 128; $0.height = 96 }]
     })
     XCTAssertTrue(s.ready && !s.closed)
-    XCTAssertTrue(s.hostControls.notice.contains("无法读取解锁密码"))
-    XCTAssertTrue(try Vault.contains(s.unlockKey))
+    XCTAssertFalse(s.verifyingPassword)
+    XCTAssertTrue(s.hostControls.notice.isEmpty)
+    XCTAssertTrue(try Vault.contains(legacyKey))
   }
 
   func testSavedLoginMatchesExactBrokerIdentity() throws {

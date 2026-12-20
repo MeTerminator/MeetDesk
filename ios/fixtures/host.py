@@ -12,7 +12,8 @@ from nacl.public import PrivateKey, PublicKey, Box
 from nacl.secret import SecretBox
 from websockets.sync.server import serve as ws_serve
 
-windows = "--windows" in sys.argv
+wireless = "--wireless" in sys.argv
+windows = "--windows" in sys.argv or wireless
 unicode_files = {"/unicode/\u00e9.txt": b"one", "/unicode/e\u0301.txt": b"two"}
 catalog = [
     {"id": f"{index:064x}", "name": name}
@@ -70,7 +71,7 @@ login = call(
     dict(
         username="fixture",
         password="fixture-test",
-        name="Fixture Windows" if windows else "Fixture",
+        name="Fixture Wireless" if wireless else "Fixture Windows" if windows else "Fixture",
         installKey=("ac" if windows else "ab") * 32,
         arch="arm64",
         platform="windows" if windows else "android",
@@ -89,9 +90,20 @@ call("sharing", {"enabled": True}, "PUT")
 
 
 def beat():
+    offered = set()
     while True:
-        time.sleep(2)
+        time.sleep(0.25 if wireless else 2)
         pulse()
+        if wireless:
+            for device in call("devices", None, "GET"):
+                status = device.get("wirelessDisplay", {})
+                if status.get("ready") and (device["id"] not in offered or status.get("state") == "declined"):
+                    if status.get("state") == "declined":
+                        # Allow the UI test to observe dismissal before sending a new invite.
+                        print("WIRELESS declined", flush=True)
+                        time.sleep(2)
+                    call("wireless-display", {"action": "invite", "device": device["id"]})
+                    offered.add(device["id"])
 
 
 threading.Thread(target=beat, daemon=True).start()
@@ -146,6 +158,58 @@ def rendezvous(read, send):
 
 reject_reconnect = set()
 
+def extend_display(req, put, get):
+    assert req.option.disable_audio == m.OptionMessage.Yes
+    assert req.option.disable_clipboard == m.OptionMessage.Yes
+    panel = m.DisplayInfo(name="physical", width=128, height=96)
+    extra = m.DisplayInfo(name="extra", x=128, width=128, height=96)
+    put(m.Message(login_response=m.LoginResponse(peer_info=m.PeerInfo(
+        platform="Windows", version="1.5.3", displays=[panel], meetdesk_touch_supported=True,
+        platform_additions='{"meetdesk_native_displays":true}'))))
+    create = get()
+    assert create.misc.HasField("toggle_virtual_display") and create.misc.toggle_virtual_display.on
+    assert create.misc.toggle_virtual_display.display == 0
+    put(m.Message(message_box=m.MessageBox(
+        msgtype="meetdesk-display-updated", title='{"extra":7}')))
+    put(m.Message(peer_info=m.PeerInfo(displays=[panel, extra])))
+    assert get().misc.switch_display.display == 1
+    assert list(get().misc.capture_displays.set) == [1]
+    # These malformed frames must never reach a decoder.
+    put(m.Message(video_frame=m.VideoFrame(display=1)))
+    put(m.Message(misc=m.Misc(switch_display=m.SwitchDisplay(
+        display=1, x=128, width=128, height=96))))
+    put(m.Message(video_frame=m.VideoFrame(display=0)))
+    frame = m.VideoFrame(display=1)
+    frame.vp8s.frames.add(data=open("test.ivf", "rb").read()[44:], key=True)
+    put(m.Message(video_frame=frame))
+    events = []
+    while True:
+        msg = get()
+        if msg.misc.HasField("option") or msg.misc.refresh_video:
+            continue
+        assert msg.pointer_device_event.HasField("meetdesk_touch")
+        touch = msg.pointer_device_event.meetdesk_touch
+        events.append(touch.phase)
+        assert extra.x <= touch.x < extra.x + 128 and extra.y <= touch.y < extra.y + 96
+        if touch.phase != m.MeetDeskTouch.UP:
+            continue
+        assert events == [m.MeetDeskTouch.DOWN, m.MeetDeskTouch.UP]
+        print("WIRELESS touch", flush=True)
+        events = []
+        if extra.x == 128:
+            extra.x = -128
+            put(m.Message(peer_info=m.PeerInfo(displays=[panel, extra])))
+        elif extra.x == -128:
+            extra.x, extra.y = 0, -96
+            put(m.Message(misc=m.Misc(switch_display=m.SwitchDisplay(
+                display=1, y=-96, width=128, height=96))))
+        else:
+            displays = [d["wirelessDisplay"] for d in call("devices", None, "GET")
+                        if d.get("wirelessDisplay", {}).get("state") == "connected"]
+            assert len(displays) == 1
+            call("wireless-display", {"action": "stop", "id": displays[0]["id"]})
+            print("WIRELESS verified touch, layout and disconnect", flush=True)
+
 def relay(read, send):
     q = r.RendezvousMessage.FromString(read()).request_relay
     assert q.id == target
@@ -196,11 +260,28 @@ def relay(read, send):
     )
     mode = grant["mode"]
     print("LOGIN", mode, flush=True)
+    if wireless:
+        assert mode == "control" and grant["wirelessDisplay"]
+        return extend_display(req, put, get)
+    platform = "Windows" if windows else "Android"
+    # A synthetic macOS terminal can share the ordinary loopback peer. The
+    # Android terminal continues to exercise the no-challenge login path.
+    if mode == "terminal" and req.terminal.meetdesk_verify:
+        platform = "Windows" if windows else "macOS"
+        put(m.Message(misc=m.Misc(meetdesk_terminal_challenge=platform)))
+        probe = m.Message(test_delay=m.TestDelay(last_delay=37))
+        put(probe)
+        assert get() == probe
+        reply = get()
+        assert reply.misc.HasField("meetdesk_terminal_password")
+        if reply.misc.meetdesk_terminal_password != b"fixture-local-only":
+            put(m.Message(login_response=m.LoginResponse(error="验证失败")))
+            return
     put(
         m.Message(
             login_response=m.LoginResponse(
                 peer_info=m.PeerInfo(
-                    platform="Windows" if windows else "Android",
+                    platform=platform,
                     version="1.5.1" if windows else "",
                     meetdesk_start_menu_supported=windows,
                     meetdesk_touch_supported=mode == "control",

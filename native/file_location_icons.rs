@@ -38,7 +38,7 @@ pub(super) struct HostIcons;
 #[cfg(target_os = "macos")]
 impl HostIcons {
     pub(super) fn new() -> Option<Self> {
-        Some(Self)
+        (!crate::meetdesk_session::headless()).then_some(Self)
     }
 
     pub(super) fn icon(&self, path: &Path, computer: bool) -> Option<String> {
@@ -110,6 +110,9 @@ impl HostIcons {
         use std::ptr::null_mut;
         use winapi::um::{combaseapi::CoInitializeEx, objbase::COINIT_APARTMENTTHREADED};
 
+        if crate::meetdesk_session::headless() {
+            return None;
+        }
         (unsafe { CoInitializeEx(null_mut(), COINIT_APARTMENTTHREADED) } >= 0).then(|| Self)
     }
 
@@ -171,6 +174,9 @@ impl HostIcons {
     pub(super) fn new() -> Option<Self> {
         use gtk::{glib::translate::from_glib_full, prelude::IconThemeExt};
 
+        if crate::meetdesk_session::headless() {
+            return None;
+        }
         // A private theme can resolve files without initializing a GTK display in the host process.
         let theme: Option<gtk::IconTheme> =
             unsafe { from_glib_full(gtk::ffi::gtk_icon_theme_new()) };

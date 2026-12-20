@@ -44,7 +44,7 @@ final class DeviceTools extends GridLayout {
     private final List<Tool> order;
     private int shortcutColumns;
 
-    DeviceTools(MainActivity activity, String key, Consumer<Tool> open) {
+    DeviceTools(MainActivity activity, String key, boolean headless, Consumer<Tool> open) {
         super(activity);
         this.activity = activity;
         this.key = key;
@@ -56,6 +56,7 @@ final class DeviceTools extends GridLayout {
         setClipToOutline(true);
         preferences = activity.getSharedPreferences("device-tools", 0);
         order = readOrder(preferences.getString(key, ""));
+        if (headless) order.removeIf(tool -> tool != Tool.FILES && tool != Tool.TERMINAL && tool != Tool.TUNNEL);
         render();
     }
 
@@ -74,7 +75,7 @@ final class DeviceTools extends GridLayout {
         removeAllViews();
         shortcutColumns = 0;
         for (Tool tool : order.subList(0, 3)) shortcut(tool.title, tool.icon, () -> open.accept(tool));
-        shortcut("更多", R.drawable.device_tool_more, this::more);
+        if (order.size() > 3) shortcut("更多", R.drawable.device_tool_more, this::more);
     }
 
     private void shortcut(String title, int icon, Runnable action) {
@@ -101,7 +102,7 @@ final class DeviceTools extends GridLayout {
             int label = (int) Math.ceil(button.getPaint().measureText(button.getText().toString()));
             minimum = Math.max(minimum, label + button.getPaddingLeft() + button.getPaddingRight());
         }
-        int columns = width >= minimum * 4 ? 4 : width >= minimum * 2 ? 2 : 1;
+        int columns = width >= minimum * getChildCount() ? getChildCount() : width >= minimum * 2 ? 2 : 1;
         if (columns != shortcutColumns) {
             shortcutColumns = columns;
             for (int i = 0; i < getChildCount(); i++) {

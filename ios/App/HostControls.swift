@@ -7,7 +7,7 @@ struct HostControls {
   private(set) var extended = false
   private(set) var curtain = false
   private(set) var privacy = false
-  private var owned = [String: Int32]()
+  private(set) var owned = [String: Int32]()
   var notice = ""
   var error = ""
 

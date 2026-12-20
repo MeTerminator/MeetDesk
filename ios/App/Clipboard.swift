@@ -52,7 +52,7 @@ extension UIPasteboard: TextPasteboard {}
 
 extension Session {
   var canSyncClipboard: Bool {
-    clipboard && ready && acceptsInput
+    wireless == nil && clipboard && ready && acceptsInput
   }
 
   func toggleClipboard() {

@@ -19,12 +19,25 @@ final class Account {
     }
 
     static final class ServiceError extends IOException {
+        final int code;
+
         ServiceError(String method, String path, int code) {
             super(description(method, path, code));
+            this.code = code;
         }
 
         private static String description(String method, String path, int code) {
             if (code == 401) return "账号登录已失效，请重新登录（401）";
+            if (code == 423) return "客户端已锁定";
+            if ("client-lock".equals(path)) {
+                if (code == 403) return "锁定密码错误，请重试";
+                if (code == 404 || code == 405) return ClientLock.UPGRADE;
+                if (code == 429) return "尝试次数过多，请稍后再试";
+            }
+            if ("wireless-display".equals(path)) {
+                if (code == 404 || code == 409 || code == 410) return "无线副屏邀请已取消、过期或电脑已离线";
+                if (code == 403) return "无法使用这个无线副屏邀请";
+            }
             if ("POST".equals(method) && "sessions".equals(path)) {
                 if (code == 404) return "无法访问此设备，请返回设备列表刷新（404）";
                 if (code == 409) return "请确认两端在线、主机已开启共享，并关闭已有的同类会话后重试（409）";
@@ -37,6 +50,7 @@ final class Account {
     }
 
     final String base;
+    final ClientLock clientLock = new ClientLock();
     String token = "", device;
     JSONObject transport;
 
@@ -76,6 +90,8 @@ final class Account {
     }
 
     String call(String method, String path, JSONObject body) throws Exception {
+        long started = clientLock.generation();
+        if (!clientLock.allows(started, method, path)) throw new ServiceError(method, path, 423);
         HttpURLConnection connection =
                 (HttpURLConnection) new URL(base + "/v1/" + path).openConnection();
         try {
@@ -89,11 +105,13 @@ final class Account {
             if (body != null) {
                 connection.setDoOutput(true);
                 connection.setRequestProperty("Content-Type", "application/json");
+                byte[] bytes = body.toString().getBytes(StandardCharsets.UTF_8);
                 try (OutputStream out = connection.getOutputStream()) {
-                    out.write(body.toString().getBytes(StandardCharsets.UTF_8));
-                }
+                    out.write(bytes);
+                } finally { java.util.Arrays.fill(bytes, (byte) 0); }
             }
             int code = connection.getResponseCode();
+            if (code == 423) clientLock.update(started, ClientLock.State.LOCKED);
             if (code == 401 && path.equals("login")) throw new InvalidCredentials();
             if (code / 100 != 2) throw new ServiceError(method, path, code);
             try (InputStream in = connection.getInputStream();
@@ -104,7 +122,11 @@ final class Account {
                     if (out.size() + n > 1024 * 1024) throw new IOException("响应过大");
                     out.write(buffer, 0, n);
                 }
-                return out.toString("UTF-8");
+                String data = out.toString("UTF-8");
+                if ("pulse".equals(path) && !data.isEmpty())
+                    readClientLock(started, new JSONObject(data));
+                if (!clientLock.allows(started, method, path)) throw new ServiceError(method, path, 423);
+                return data;
             }
         } finally {
             connection.disconnect();
@@ -128,21 +150,59 @@ final class Account {
         presence = new SessionPulse();
         device = reply.getString("deviceId");
         transport = reply.getJSONObject("transport");
+        readClientLock(clientLock.generation(), reply);
+    }
+
+    private void readClientLock(long started, JSONObject reply) {
+        if (!reply.has("clientLock")) return; // Legacy service.
+        try {
+            clientLock.update(started, ClientLock.State.read(reply.getJSONObject("clientLock")));
+        } catch (JSONException | IOException invalid) {
+            clientLock.update(started, ClientLock.State.LOCKED);
+        }
+    }
+
+    ClientLock.State lockRequest(String action, char[] password, char[] current) throws Exception {
+        long started = clientLock.generation();
+        JSONObject request = null;
+        if (action != null) {
+            request = new JSONObject().put("action", action);
+            if (password != null) request.put("password", new String(password));
+            if (current != null) request.put("currentPassword", new String(current));
+        }
+        String data = call(action == null ? "GET" : "POST", "client-lock", request);
+        ClientLock.State result = ClientLock.State.read(new JSONObject(data));
+        clientLock.update(started, result);
+        return result;
     }
 
     private HostTransport sharingHost;
 
-    synchronized void enableSharing(HostTransport host) throws Exception {
-        if (sharingHost != null && sharingHost != host)
-            call("PUT", "sharing", new JSONObject().put("enabled", false));
-        call("PUT", "sharing", new JSONObject().put("enabled", true));
+    synchronized void enableSharing(HostTransport host, boolean alreadySharing) throws Exception {
+        if (clientLock.state().locked) {
+            if (!alreadySharing) throw new ServiceError("PUT", "sharing", 423);
+        } else {
+            if (sharingHost != null && sharingHost != host)
+                call("PUT", "sharing", new JSONObject().put("enabled", false));
+            call("PUT", "sharing", new JSONObject().put("enabled", true));
+        }
         sharingHost = host;
     }
 
     synchronized void disableSharing(HostTransport host) throws Exception {
         if (sharingHost != host) return;
-        call("PUT", "sharing", new JSONObject().put("enabled", false));
         sharingHost = null;
+        if (!clientLock.state().locked) {
+            try {
+                call("PUT", "sharing", new JSONObject().put("enabled", false));
+                return;
+            } catch (ServiceError failure) {
+                if (failure.code != 423) throw failure;
+            }
+        }
+        // Locked brokers freeze sharing settings. Stopping the projection must
+        // still withdraw the incoming endpoint and its outstanding grants.
+        call("POST", "pulse", new JSONObject().put("signaling_online", false));
     }
 
     // Use a dedicated lock so an in-flight device refresh can also satisfy
@@ -168,7 +228,24 @@ final class Account {
     }
 
     void pulse(boolean starting) throws Exception {
-        presence.send(starting, android.os.SystemClock::elapsedRealtime,
-                () -> call("POST", "pulse", new JSONObject().put("signaling_online", true)));
+        pulse(starting, false);
+    }
+
+    WirelessDisplay.Invitation pulse(boolean starting, boolean available) throws Exception {
+        WirelessDisplay.Invitation[] result = new WirelessDisplay.Invitation[1];
+        presence.send(starting, android.os.SystemClock::elapsedRealtime, () -> {
+            // Only HostTransport may advertise an active share while locked.
+            if (clientLock.state().locked) throw new ServiceError("POST", "pulse", 423);
+            JSONObject request = new JSONObject().put("signaling_online", true);
+            if (available) request.put("wireless_display", true);
+            String data = call("POST", "pulse", request);
+            if (available && !data.isEmpty()) result[0] = WirelessDisplay.Invitation.from(
+                    new JSONObject(data).optJSONObject("wirelessDisplay"));
+        });
+        return result[0];
+    }
+
+    String wirelessDisplay(String action, String id) throws Exception {
+        return call("POST", "wireless-display", new JSONObject().put("action", action).put("id", id));
     }
 }

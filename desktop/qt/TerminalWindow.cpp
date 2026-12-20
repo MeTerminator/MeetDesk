@@ -69,6 +69,7 @@ protected:
   void receive(const QJsonObject& event) override
   {
     SessionWindow::receive(event);
+    handleHostPassword(event, true);
     const auto type = text(event, "event");
     const int id = number(event, "id");
     if (type == "peer") {

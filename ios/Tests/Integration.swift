@@ -7,6 +7,195 @@ import XCTest
 @testable import MeetDesk
 
 final class Integration: XCTestCase {
+  @MainActor func testWirelessDisplay() async throws {
+    guard ProcessInfo.processInfo.environment["MEETDESK_WIRELESS"] == "1" else {
+      throw XCTSkip("需要单独的无线副屏测试对端")
+    }
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    let account = try Account("https://127.0.0.1:43781", ca: Data(contentsOf: path))
+    try await account.login("fixture", "fixture-test", "iPhone")
+    try await account.pulse()
+    XCTAssertNil(account.invitation)
+    for _ in 0..<30 where account.invitation == nil {
+      try await account.pulse(wirelessDisplay: true)
+      try await Task.sleep(for: .milliseconds(150))
+    }
+    let invite = try XCTUnwrap(account.invitation)
+    XCTAssertEqual(invite.name, "Fixture Wireless")
+    let receiver = WirelessDisplay(invite)
+    let s = Session(account, invite.host, .control, false, wireless: receiver)
+    let task = Task { await s.run() }
+    defer { s.finish(); task.cancel() }
+    func wait(_ condition: () -> Bool) async throws {
+      for _ in 0..<200 {
+        if condition() { return }
+        if let reason = s.failure { throw Failure(reason) }
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      throw Failure("无线副屏超时 " + s.status)
+    }
+    try await wait { s.image != nil }
+    XCTAssertTrue(receiver.connected && s.acceptsInput && !s.streaming)
+    XCTAssertNil(s.hostPassword)
+    XCTAssertFalse(s.canUnlock || s.canConfigureClipboard)
+    XCTAssertEqual(s.index, 1)
+    XCTAssertFalse(account.idle)
+    let other = Session(account, invite.host, .files, false)
+    await other.run()
+    XCTAssertTrue(other.closed && !s.closed)
+    s.selectDisplay(0)
+    s.sendText("test")
+    s.post(.with { $0.misc.restartRemoteDevice = true })
+    s.post(.with { $0.misc.toggleVirtualDisplay.on = true })
+    XCTAssertNil(s.pendingDisplay)
+    for origin in [(128, 0), (-128, 0), (0, -96)] {
+      try await wait { Int(s.screen.x) == origin.0 && Int(s.screen.y) == origin.1 }
+      let rect = CGRect(x: 10, y: 50, width: 256, height: 192)
+      s.wirelessTouch(.down, at: .zero, in: rect)
+      for phase in [Hbb_MeetDeskTouch.Phase.down, .up] {
+        s.wirelessTouch(phase, at: CGPoint(x: rect.midX, y: rect.midY), in: rect)
+      }
+    }
+    try await wait { s.closed }
+    XCTAssertNil(s.image)
+    XCTAssertFalse(s.acceptsInput)
+    XCTAssertTrue(account.idle)
+    XCTAssertTrue(s.failure?.contains("404") == true)
+    await task.value
+    try await account.call("POST", "logout")
+  }
+
+  @MainActor func testClientLockRejectsStaleSessionsAndRestoresAfterRelaunch() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let ca = try? Data(contentsOf: path) else { throw XCTSkip("未启动本地测试环境") }
+    let login = Login(server: "https://127.0.0.1:43781", user: "fixture", password: "fixture-test", ca: ca)
+    let key = UUID().uuidString, loginKey = UUID().uuidString
+    defer { try? Vault.save(key, nil); try? Vault.save(loginKey, nil) }
+    let client = try Account(login.server, ca: ca)
+    try await client.login(login.user, login.password, "iPhone")
+    try await client.pulse()
+    let old = "fixture-lock-1", new = "fixture-lock-2"
+    let gate = ClientLockController(key: key, loginKey: loginKey)
+    gate.restore()
+    gate.attach(client, login: login)
+    XCTAssertEqual(gate.state?.locked, false)
+    let hosts = try JSONDecoder().decode([Device].self, from: await client.call("GET", "devices"))
+    let peer = try XCTUnwrap(hosts.first { $0.name.hasPrefix("Fixture") })
+    let session = Session(client, peer, .tunnel, false)
+    let task = Task { await session.run(group: true) }
+    defer { session.finish(); task.cancel() }
+    for _ in 0..<80 where !session.ready { try await Task.sleep(for: .milliseconds(50)) }
+    XCTAssertTrue(session.ready)
+    try await gate.change(lock: true, current: "", password: old, confirmation: old)
+    XCTAssertTrue(gate.locked && session.closed && client.blocked)
+    XCTAssertTrue(try Vault.contains(key))
+    let resumed = ClientLockController(key: key, loginKey: loginKey)
+    resumed.restore()
+    resumed.beginUnlock()
+    XCTAssertTrue(resumed.locked && resumed.requiresLogin)
+    await resumed.unlock(password: "incorrect", accountPassword: login.password)
+    XCTAssertTrue(resumed.locked && resumed.message.contains("锁定密码不正确"))
+    await resumed.unlock(password: old, accountPassword: "")
+    XCTAssertFalse(resumed.locked)
+    XCTAssertFalse(try Vault.contains(key))
+    XCTAssertTrue(client.blocked)
+    let fresh = try XCTUnwrap(resumed.account)
+    try await fresh.pulse()
+    try await resumed.change(lock: false, current: old, password: new, confirmation: new)
+    try await resumed.change(lock: true, current: "", password: "", confirmation: "")
+    XCTAssertTrue(resumed.locked)
+    await resumed.unlock(password: new, accountPassword: "")
+    XCTAssertFalse(resumed.locked)
+    // Simulate a lock that arrives independently of the UI. A 423 from any
+    // ordinary endpoint must close the gate before the caller gets the error.
+    let active = try XCTUnwrap(resumed.account)
+    try await active.call("POST", "client-lock", ["action": "lock"])
+    do {
+      try await active.call("GET", "devices")
+      XCTFail("Broker accepted a locked device")
+    } catch let error as Account.ServiceError { XCTAssertEqual(error.status, 423) }
+    XCTAssertTrue(resumed.locked && active.blocked)
+    try Vault.save(loginKey, JSONEncoder().encode(login))
+    let saved = ClientLockController(key: key, loginKey: loginKey)
+    saved.restore()
+    saved.beginUnlock()
+    XCTAssertFalse(saved.requiresLogin)
+    await saved.unlock(password: new, accountPassword: "")
+    XCTAssertFalse(saved.locked)
+    let heartbeat = try XCTUnwrap(saved.account)
+    try await heartbeat.call("POST", "client-lock", ["action": "lock"])
+    do {
+      try await heartbeat.pulse()
+      XCTFail("A locked heartbeat must stop the session")
+    } catch { XCTAssertEqual(error.localizedDescription, "客户端已锁定") }
+    XCTAssertTrue(saved.locked && heartbeat.blocked)
+    // Simulate an expired bearer. Only authentication of the original identity
+    // followed by the lock password can release this installation.
+    let replacement = try Account(login.server, ca: ca)
+    try await replacement.login(login.user, login.password, "iPhone")
+    XCTAssertTrue(replacement.blocked)
+    await saved.unlock(password: new, accountPassword: "")
+    XCTAssertTrue(saved.locked && saved.requiresLogin)
+    XCTAssertTrue(try Vault.contains(key))
+    await saved.unlock(password: new, accountPassword: login.password)
+    XCTAssertFalse(saved.locked)
+    try await XCTUnwrap(saved.account).call("POST", "logout")
+  }
+
+  @MainActor func testLockedTerminalVerification() async throws {
+    let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
+      path: "../../.build/ios/ca.pem")
+    guard let ca = try? Data(contentsOf: path) else { throw XCTSkip("未启动本地测试环境") }
+    let account = try Account("https://127.0.0.1:43781", ca: ca)
+    try await account.login("fixture", "fixture-test", "iPhone")
+    try await account.pulse()
+    let devices = try JSONDecoder().decode([Device].self, from: await account.call("GET", "devices"))
+    let peer = try XCTUnwrap(devices.first { $0.name.hasPrefix("Fixture") })
+    // For this synthetic terminal the loopback fixture emulates a locked Mac.
+    let host = Device(id: peer.id, name: peer.name, platform: peer.platform == "windows" ? "windows" : "macOS",
+      arch: peer.arch, online: true, sharing: true)
+    var identity: HostPassword?
+    for answer in ["", "incorrect", "fixture-local-only"] {
+      let session = Session(account, host, .terminal, false)
+      let task = Task { await session.run() }
+      defer { session.finish(); task.cancel() }
+      for _ in 0..<160 {
+        if let reason = session.failure { throw Failure(reason) }
+        if session.terminalVerification.waiting && session.delay == 37 { break }
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      XCTAssertTrue(session.terminalVerification.waiting)
+      let credential = try XCTUnwrap(session.hostPassword)
+      if let identity { XCTAssertEqual(identity, credential) }
+      identity = credential
+      XCTAssertEqual(session.delay, 37)
+      XCTAssertFalse(session.ready)
+      XCTAssertNil(session.terminal.owner)
+      XCTAssertFalse(session.verifyingPassword)
+      session.setForeground(false)
+      session.replyTerminalPassword(Data("background".utf8), save: false)
+      XCTAssertTrue(session.terminalVerification.waiting)
+      session.setForeground(true)
+      session.replyTerminalPassword(Data(answer.utf8), save: answer == "incorrect")
+      for _ in 0..<100 where !session.ready && !session.closed {
+        try await Task.sleep(for: .milliseconds(50))
+      }
+      switch answer {
+      case "": XCTAssertEqual(session.failure, "已取消终端验证")
+      case "incorrect": XCTAssertEqual(session.failure, "验证失败")
+      default:
+        XCTAssertTrue(session.ready)
+        XCTAssertTrue(session.terminal.owner === session)
+        XCTAssertFalse(session.canUseHostPassword)
+      }
+      XCTAssertFalse(session.terminalVerification.waiting)
+      XCTAssertFalse(try XCTUnwrap(session.hostPassword).contains())
+    }
+    try await account.call("POST", "logout")
+  }
+
   @MainActor func testInterruptedBatchRetriesOnlyMatchingDownloadVersions() async throws {
     let path = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appending(
       path: "../../.build/ios/ca.pem")

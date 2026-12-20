@@ -1,13 +1,6 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 
-use std::{
-    fs,
-    io::Write,
-    path::{Path, PathBuf},
-    process::{Command, Stdio},
-    sync::Arc,
-    time::Duration,
-};
+use std::{path::PathBuf, process::Stdio, sync::Arc, time::Duration};
 
 #[cfg(any(windows, test))]
 #[path = "meetdesk/elevation.rs"]
@@ -15,14 +8,19 @@ mod elevation;
 
 #[path = "meetdesk/credentials.rs"]
 mod credentials;
+#[path = "meetdesk/client_lock.rs"]
+mod client_lock;
 
 #[path = "../account_http.rs"]
 mod account_http;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{bail, Context, Result};
 use credentials::{Credentials, LoginIdentity, SavedLogin};
-use meetdesk::{protocol::*, random_key};
-use reqwest::{Client, Method, Url};
+#[path = "meetdesk/account.rs"]
+mod account;
+use account::{checked, install_key, read_welcome, url};
+use meetdesk::protocol::*;
+use reqwest::{Client, Method};
 use tokio::{
     process::{Child, ChildStdin},
     sync::Mutex,
@@ -33,6 +31,11 @@ use {std::collections::HashMap, tokio::sync::mpsc};
 
 #[cfg(any(target_os = "macos", target_os = "linux", windows))]
 type ControlWindows = HashMap<(String, String), mpsc::Sender<String>>;
+
+#[cfg(target_os = "linux")]
+use bridge::HostInput;
+#[cfg(not(target_os = "linux"))]
+type HostInput = ChildStdin;
 
 #[derive(Clone)]
 struct SignedIn {
@@ -47,7 +50,7 @@ struct Host {
     login: Login,
     account: SignedIn,
     child: Child,
-    input: Option<ChildStdin>,
+    input: Option<HostInput>,
     restore_sharing: bool,
 }
 
@@ -57,6 +60,10 @@ struct Panel {
     engine: PathBuf,
     ca: Option<String>,
     host: Mutex<Option<Host>>,
+    lock_path: PathBuf,
+    #[cfg(target_os = "linux")]
+    direction_path: PathBuf,
+    viewer_stop: tokio::sync::watch::Sender<()>,
     credentials: Credentials,
     saved_login: Mutex<Option<SavedLogin>>,
     #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -143,10 +150,14 @@ fn main() -> Result<()> {
     let saved_login = credentials.load().ok().flatten();
     let panel = Arc::new(Panel {
         install,
-        hostname: hostname(),
+        hostname: account::hostname(),
         engine,
         ca,
         host: Mutex::new(None),
+        lock_path: data.join("client-lock.json"),
+        #[cfg(target_os = "linux")]
+        direction_path: data.join("display-direction.json"),
+        viewer_stop: tokio::sync::watch::channel(()).0,
         credentials,
         saved_login: Mutex::new(saved_login),
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -172,73 +183,6 @@ fn default_data_dir(#[cfg(windows)] portable: bool) -> Result<PathBuf> {
         .context("找不到本机配置目录")?
         .config_dir()
         .join("MeetDesk"))
-}
-
-fn install_key(dir: &Path) -> Result<String> {
-    fs::create_dir_all(dir)?;
-    let path = dir.join("device-key");
-    match fs::read_to_string(&path) {
-        Ok(value) => Ok(value),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            let id = random_key()?;
-            let mut file = tempfile::NamedTempFile::new_in(dir)?;
-            file.write_all(id.as_bytes())?;
-            file.as_file().sync_all()?;
-            match file.persist_noclobber(&path) {
-                Ok(_) => Ok(id),
-                Err(error) if error.error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    Ok(fs::read_to_string(path)?)
-                }
-                Err(error) => Err(error.into()),
-            }
-        }
-        Err(err) => Err(err.into()),
-    }
-}
-
-fn hostname() -> String {
-    let mut command = Command::new("hostname");
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    command
-        .output()
-        .ok()
-        .filter(|result| result.status.success())
-        .map(|r| {
-            String::from_utf8_lossy(&r.stdout)
-                .trim()
-                .chars()
-                .filter(|c| !c.is_control())
-                .take(64)
-                .collect::<String>()
-        })
-        .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| std::env::consts::OS.to_owned())
-}
-
-fn url(input: &str) -> Result<String> {
-    let input = input.trim();
-    let address = if input.contains("://") {
-        input.to_owned()
-    } else {
-        format!("https://{input}")
-    };
-    let parsed = Url::parse(&address)?;
-    if !matches!(parsed.scheme(), "http" | "https")
-        || parsed.host().is_none()
-        || !parsed.username().is_empty()
-        || parsed.password().is_some()
-        || parsed.query().is_some()
-        || parsed.fragment().is_some()
-        || parsed.path() != "/"
-    {
-        bail!("请输入自托管服务的 HTTP 或 HTTPS 地址");
-    }
-    Ok(parsed.as_str().trim_end_matches('/').into())
 }
 
 impl Panel {
@@ -269,6 +213,11 @@ impl Panel {
         let mut active = self.host.lock().await;
         if active.is_some() {
             bail!("设备已登录");
+        }
+        let marker = self.marker()?;
+        if let Some(marker) = &marker {
+            anyhow::ensure!(marker.identity.server == server && marker.identity.username == username,
+                "客户端已锁定，请使用原账号恢复登录");
         }
         if !self.engine.is_file() {
             bail!("找不到 RustDesk 会话引擎：{}", self.engine.display());
@@ -309,6 +258,8 @@ impl Panel {
             client,
             route,
         };
+        self.sync_marker(&account)?;
+        let locked_login = account.locked() || marker.is_some();
         let (child, input) = self.spawn_host(&account).await?;
         *active = Some(Host {
             login,
@@ -317,6 +268,9 @@ impl Panel {
             input: Some(input),
             restore_sharing: false,
         });
+        if locked_login {
+            return Ok(());
+        }
         if remember {
             let login = SavedLogin {
                 identity: LoginIdentity { server, username },
@@ -346,23 +300,19 @@ impl Panel {
         )
     }
 
-    async fn spawn_host(&self, account: &SignedIn) -> Result<(Child, ChildStdin)> {
-        self.spawn(
-            "host",
-            &NativeHost {
-                profile: self.profile(&account.welcome, &account.route),
-                server: account.server.clone(),
-                token: account.welcome.token.clone(),
-            },
-        ).await
+    async fn spawn_host(&self, account: &SignedIn) -> Result<(Child, HostInput)> {
+        let settings = NativeHost {
+            profile: self.profile(&account.welcome, &account.route),
+            server: account.server.clone(),
+            token: account.welcome.token.clone(),
+        };
+        #[cfg(target_os = "linux")]
+        return HostInput::spawn(self.engine_command("host")?, &settings).await;
+        #[cfg(not(target_os = "linux"))]
+        self.spawn("host", &settings).await
     }
 
-    async fn spawn(
-        &self,
-        role: &str,
-        value: &impl serde::Serialize,
-    ) -> Result<(Child, ChildStdin)> {
-        use tokio::io::AsyncWriteExt;
+    fn engine_command(&self, role: &str) -> Result<tokio::process::Command> {
         let mut command = tokio::process::Command::new(&self.engine);
         #[cfg(windows)]
         {
@@ -386,11 +336,21 @@ impl Panel {
             // start helper processes whose lifetime extends beyond its own.
             command.stdout(Stdio::null()).stderr(Stdio::null());
         }
-        let mut child = command
+        command
             .arg(role)
-            .stdin(Stdio::piped())
             // Viewers close their Moonlight child when this process drops the pipe.
-            .kill_on_drop(role != "viewer")
+            .kill_on_drop(role != "viewer");
+        Ok(command)
+    }
+
+    async fn spawn(
+        &self,
+        role: &str,
+        value: &impl serde::Serialize,
+    ) -> Result<(Child, ChildStdin)> {
+        use tokio::io::AsyncWriteExt;
+        let mut child = self.engine_command(role)?
+            .stdin(Stdio::piped())
             .spawn()?;
         let mut input = child.stdin.take().context("启动通道不可用")?;
         let mut encoded = serde_json::to_vec(value)?;
@@ -406,6 +366,7 @@ impl Panel {
     }
 
     async fn logout(&self) {
+        self.stop_viewers().await;
         if let Some(mut host) = self.host.lock().await.take() {
             drop(host.input);
             let _ = tokio::join!(
@@ -465,6 +426,8 @@ impl Panel {
     ) -> Result<()> {
         use tokio::io::AsyncWriteExt;
 
+        anyhow::ensure!(!user.locked(), "客户端已锁定");
+        let mut stop = self.viewer_stop.subscribe();
         let target_peer = target.get(..23).context("无效的设备编号")?;
         let (mut child, mut input) = self
             .spawn(
@@ -532,6 +495,7 @@ impl Panel {
             let mut timer = tokio::time::interval(Duration::from_secs(2));
             loop {
                 tokio::select! {
+                    _ = stop.changed() => break,
                     _ = child.wait() => break,
                     Some(command) = async {
                         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
@@ -545,7 +509,12 @@ impl Panel {
                         }
                     }
                     Some(path) = async { timer.tick().await; path.as_ref() }, if path.is_some() => {
-                        if !panel.api(&user, Method::GET, path).send().await.is_ok_and(|r| r.status().is_success()) {
+                        let renew = panel.api(&user, Method::GET, path).send();
+                        let renewed = tokio::select! {
+                            _ = stop.changed() => break,
+                            result = renew => result,
+                        };
+                        if !renewed.is_ok_and(|r| r.status().is_success()) {
                             break;
                         }
                     }
@@ -612,37 +581,6 @@ fn recognizes_macos_host_unreachable_inside_connection_error() {
     assert!(!is_host_unreachable(&refused));
 }
 
-async fn read_welcome(response: reqwest::Response) -> Result<Welcome> {
-    let welcome: Welcome = checked(response).await?.json().await?;
-    if welcome.device_id.len() != 64
-        || !welcome
-            .device_id
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit())
-    {
-        bail!("服务器返回无效设备身份");
-    }
-    Ok(welcome)
-}
-
-async fn checked(response: reqwest::Response) -> Result<reqwest::Response> {
-    if response.status().is_success() {
-        return Ok(response);
-    }
-    let status = response.status();
-    let detail = response
-        .text()
-        .await
-        .unwrap_or_default()
-        .chars()
-        .take(180)
-        .collect::<String>();
-    if detail.is_empty() {
-        bail!("服务器请求失败 {status}");
-    }
-    Err(anyhow!(detail))
-}
-
 struct Snapshot {
     account: Option<SignedIn>,
     saved_login: Option<LoginIdentity>,
@@ -705,7 +643,7 @@ impl Panel {
         }
         let mut credentials_rejected = false;
         let devices = async {
-            let mut response = self.api(&account, Method::GET, "devices").send().await?;
+            let mut response = self.fetch_directory(&account).await?;
             if response.status() == reqwest::StatusCode::UNAUTHORIZED {
                 let login = send_login(&account.client, &account.server, &host.login, &account.route).await?;
                 credentials_rejected = login.status() == reqwest::StatusCode::UNAUTHORIZED;
@@ -713,21 +651,45 @@ impl Panel {
                 if welcome.device_id != account.welcome.device_id {
                     bail!("服务器返回的设备身份已改变");
                 }
+                let was_locked = account.locked();
                 account.welcome = welcome;
+                self.sync_marker(&account)?;
+                if !was_locked && account.locked() {
+                    self.stop_viewers().await;
+                }
                 // Keep the renewed token even if the follow-up device request fails.
                 host.account = account.clone();
                 drop(host.input.take());
-                response = self.api(&account, Method::GET, "devices").send().await?;
+                response = self.fetch_directory(&account).await?;
             }
-            let mut devices = checked(response).await?.json::<Vec<Device>>().await?;
+            let mut devices = if response.status() == reqwest::StatusCode::LOCKED {
+                account.welcome.client_lock = Some(ClientLock { locked: true, configured: true });
+                host.account.welcome.client_lock = account.welcome.client_lock;
+                self.stop_viewers().await;
+                self.sync_marker(&account)?;
+                Vec::new()
+            } else if account.locked() {
+                let status = checked(response).await?.json::<ClientLock>().await?;
+                account.welcome.client_lock = Some(status);
+                self.sync_marker(&account)?;
+                if status.locked {
+                    Vec::new()
+                } else {
+                    checked(self.fetch_directory(&account).await?).await?.json::<Vec<Device>>().await?
+                }
+            } else {
+                checked(response).await?.json::<Vec<Device>>().await?
+            };
             devices.retain(|d| d.id.len() == 64 && d.id.bytes().all(|b| b.is_ascii_hexdigit()));
             devices
                 .sort_by_cached_key(|d| (d.id != account.welcome.device_id, d.name.to_lowercase()));
-            if let Some(local) = devices.iter_mut().find(|d| d.id == account.welcome.device_id) {
+            let local = devices.iter_mut().find(|d| d.id == account.welcome.device_id);
+            if local.is_some() || account.locked() {
                 let restart = host.input.is_none()
                     || account.route != host.account.route
                     || !matches!(host.child.try_wait(), Ok(None))
-                    || (reconnect.as_ref().is_some_and(|(_, wake)| *wake) && !local.online);
+                    || (reconnect.as_ref().is_some_and(|(_, wake)| *wake)
+                        && !local.as_ref().is_some_and(|d| d.online));
                 if restart {
                     // Close the pipe first so the old engine can shut down its helpers.
                     drop(host.input.take());
@@ -738,7 +700,7 @@ impl Panel {
                     host.child = child;
                     host.input = Some(input);
                 }
-                if local.online && !local.sharing && host.restore_sharing {
+                if let Some(local) = local.filter(|d| d.online && !d.sharing && host.restore_sharing) {
                     let response = self
                         .api(&account, Method::PUT, "sharing")
                         .json(&serde_json::json!({ "enabled": true }))
@@ -752,6 +714,7 @@ impl Panel {
         }
         .await;
         if credentials_rejected {
+            self.stop_viewers().await;
             active.take();
             return Snapshot {
                 account: None,

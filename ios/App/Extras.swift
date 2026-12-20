@@ -251,6 +251,7 @@ extension Session {
   }
   func display(_ picture: CGImage) {
     guard !closed, !displayMissing else { return }
+    if let wireless, !wireless.connected || !wireless.panel.accepts(index) { return }
     if image == nil { restoreViewingPosition() }
     if let surface, !inPip, !closed {
       surface.refresh.submit(in: surface.window, fps: Int(displayFPS))
@@ -395,6 +396,7 @@ extension Session {
   }
 
   func requestStream() {
+    guard wireless == nil else { return }
     portRetries = 0
     requestStreamOffer()
   }
@@ -576,6 +578,7 @@ struct DesktopOptions: View {
   @State var selected = ""
   @State var password = ""
   @State private var unlockSaved = false
+  @Environment(\.scenePhase) private var phase
   @State var notice = ""
   @State var rate = ""
   var rateTitle: String { s.streaming ? "目标视频码率" : "参考视频码率" }
@@ -770,31 +773,47 @@ struct DesktopOptions: View {
       }
     case "安全": security
     case "自动解锁":
-      Text("密码加密保存在本机。连接这台电脑的控制桌面时，Windows 主机会检查登录状态并尝试解锁。")
-        .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
-        .onAppear {
-          do { unlockSaved = try Vault.contains(s.unlockKey) }
-          catch { notice = error.localizedDescription }
-        }
-      SecureField(unlockSaved ? "输入新的 Windows 密码" : "Windows 登录密码", text: $password)
-        .mdField().privacySensitive().submitLabel(.done)
-        .onDisappear { password = "" }
-      row("保存并启用") {
-        do {
-          try Vault.save(s.unlockKey, Data(password.utf8))
-          password = ""
-          unlockSaved = true
-          notice = "已启用，下次连接控制桌面时生效"
-        } catch { notice = error.localizedDescription }
-      }.disabled(password.isEmpty)
-      if unlockSaved {
-        row("关闭并清除") {
-          do {
-            try Vault.save(s.unlockKey, nil)
+      if s.canUnlock, let credential = s.hostPassword, let os = HostPassword.system(s.peer.platform) {
+        Text(verbatim: s.device.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+        Text("只在这台电脑登录或锁屏时尝试解锁。密码仅保存在本机钥匙串，每次使用前须验证面容、指纹或本机锁屏密码。")
+          .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
+          .padding(.vertical, 6)
+          .onAppear {
+            do { unlockSaved = try credential.contains() }
+            catch { notice = error.localizedDescription }
+          }
+        if unlockSaved {
+          row(s.verifyingPassword ? "正在验证…" : "验证并解锁这台电脑") {
             password = ""
-            unlockSaved = false
-            notice = "已关闭自动解锁"
-          } catch { notice = "清除解锁密码失败" }
+            notice = ""
+            s.useSavedPassword()
+          }.disabled(!s.canUseHostPassword || s.verifyingPassword)
+        }
+        SecureField(unlockSaved ? "输入新的 \(os) 密码" : "\(os) 登录密码", text: $password)
+          .mdField().privacySensitive().submitLabel(.done)
+          .onDisappear { password = ""; s.cancelPasswordRequest() }
+          .onChange(of: phase) { if phase != .active { password = "" } }
+        row("保存并启用") {
+          defer { password = "" }
+          do {
+            try credential.save(password)
+            unlockSaved = true
+            notice = "已保存。下次连接时，若主机报告锁屏，将请求本机验证。"
+          } catch {
+            unlockSaved = (try? credential.contains()) == true
+            notice = error.localizedDescription
+          }
+        }.disabled(!HostPassword.valid(password) || s.verifyingPassword || !s.canUseHostPassword)
+        if unlockSaved {
+          row("关闭并清除") {
+            s.cancelPasswordRequest()
+            password = ""
+            do {
+              try credential.remove()
+              unlockSaved = false
+              notice = "已清除系统密码"
+            } catch { notice = error.localizedDescription }
+          }
         }
       }
     case "外设":
@@ -879,7 +898,7 @@ struct DesktopOptions: View {
         close()
       }
     }
-    if s.canUnlock { row("自动解锁") { selected = "自动解锁" } }
+    if s.canUnlock && s.hostPassword != nil { row("自动解锁") { selected = "自动解锁" } }
   }
   func peripheralAction(_ title: String, _ action: @escaping () -> Void) -> some View {
     Button(action: action) {

@@ -54,7 +54,9 @@ final class DesktopSession implements AutoCloseable {
         default void kernelChanged() {}
         default void gamepadsReady() {}
         default void hostMuteResult(String message) {}
-        default void windowsSignInReady() {}
+        default void logonScreen(DesktopSession session) {}
+        default void terminalChallenge(DesktopSession session) {}
+        default void terminalAccepted(DesktopSession session) {}
 
         default void fps(int rate) {}
     }
@@ -74,12 +76,17 @@ final class DesktopSession implements AutoCloseable {
     final String mode;
     final boolean control;
     private final Account account;
+    private WirelessDisplay wireless;
+    private boolean wirelessContact;
+    private float contactX, contactY;
+    private final long accessGeneration;
     final String target;
     private final Listener ui;
     private final AtomicReference<String> endReason = new AtomicReference<>();
 
     private boolean isClosed() {
-        return endReason.get() != null;
+        return endReason.get() != null || account.clientLock.state().locked
+                || account.clientLock.generation() != accessGeneration;
     }
     private final ScheduledExecutorService lease = Executors.newSingleThreadScheduledExecutor();
     private final ExecutorService inputs = Executors.newSingleThreadExecutor();
@@ -87,6 +94,8 @@ final class DesktopSession implements AutoCloseable {
     private volatile Wire wire;
     private volatile LanDial pendingDial;
     private volatile boolean ready;
+    String expectedPlatform = "";
+    private volatile HostVerification verification;
     volatile boolean hostInputEnabled = true;
     private volatile boolean hostPermission = true;
     private volatile int inputGeneration;
@@ -411,11 +420,24 @@ final class DesktopSession implements AutoCloseable {
 
     DesktopSession(Account account, String target, String mode, Tool tool, Listener ui) {
         this.account = account;
+        accessGeneration = account.clientLock.generation();
         this.target = target;
         this.mode = mode;
         this.control = mode.equals("control");
         this.tool = tool;
         this.ui = ui;
+    }
+
+    DesktopSession(Account account, WirelessDisplay.Invitation invite, Listener ui) {
+        this(account, invite.device, "control", null, ui);
+        wireless = new WirelessDisplay(invite);
+        expectedPlatform = invite.platform;
+        currentDisplay = -1;
+        hostInputEnabled = false;
+        muted = true;
+        // RustDesk identifies the source of every video frame. A fallback
+        // stream without that check could show a physical monitor.
+        useSunshine = false;
     }
 
     static final class PlaybackSettings {
@@ -451,15 +473,13 @@ final class DesktopSession implements AutoCloseable {
         videoSurface = surface;
         String path = null;
         try {
-            if (isClosed()) return;
+            if (!account.clientLock.attach(accessGeneration, this) || isClosed()) return;
             if (ShareService.owner != account) account.pulse(true);
             if (isClosed()) return;
-            JSONObject grant =
-                    new JSONObject(
-                            account.call(
-                                    "POST",
-                                    "sessions",
-                                    new JSONObject().put("target", target).put("mode", mode)));
+            JSONObject grant = wireless == null
+                    ? new JSONObject(account.call("POST", "sessions",
+                            new JSONObject().put("target", target).put("mode", mode)))
+                    : wireless.accept(account);
             path = "sessions/" + grant.getString("id");
             final String active = path;
             if (isClosed()) return;
@@ -493,13 +513,16 @@ final class DesktopSession implements AutoCloseable {
             if (cause instanceof java.net.SocketTimeoutException) reason = "连接超时";
             else if (cause instanceof java.io.EOFException) reason = "远端已关闭连接";
             else if (cause instanceof java.net.SocketException) reason = "与主机的网络连接已中断";
+            else if (wireless != null && cause instanceof JSONException) reason = "无线副屏响应格式无效";
             else reason = cause.getMessage() == null ? "连接失败" : cause.getMessage();
             closeWithReason(reason, decodeError != null ? "decoder" : ready ? "receive" : "connect", cause);
         } finally {
             close();
+            account.clientLock.detach(this);
             if (tool != null) tool.close();
             releaseDecoder();
             audio.close();
+            if (wireless != null) wireless.failed(account);
             if (path != null) {
                 try {
                     account.call("DELETE", path, null);
@@ -657,6 +680,7 @@ final class DesktopSession implements AutoCloseable {
                         () -> {
                             String reason = "映射已移除";
                             try {
+                                if (isClosed() || !account.clientLock.attach(accessGeneration, child) || child.isClosed()) return;
                                 child.connect(path, grant.getString("target"));
                                 child.login(grant, destination);
                                 while (!child.isClosed())
@@ -665,6 +689,7 @@ final class DesktopSession implements AutoCloseable {
                                 if (!child.isClosed()) reason = e.getMessage();
                             } finally {
                                 child.close();
+                                account.clientLock.detach(child);
                                 handler.close();
                                 listener.ended("会话已结束".equals(child.endReason.get()) ? reason : child.endReason.get());
                             }
@@ -788,6 +813,8 @@ final class DesktopSession implements AutoCloseable {
                         .setCustomImageQuality(videoProfile.quality << 8)
                         .setSupportedDecoding(decoding)
                         .build();
+        verification = new HostVerification(mode, expectedPlatform, target,
+                grant.getString("target"), wire.encrypted());
         LoginRequest.Builder login =
                 LoginRequest.newBuilder()
                         .setOption(options)
@@ -802,7 +829,8 @@ final class DesktopSession implements AutoCloseable {
                 login.setFileTransfer(FileTransfer.getDefaultInstance());
                 break;
             case "terminal":
-                login.setTerminal(Terminal.newBuilder().setMeetdeskResume(true));
+                login.setTerminal(Terminal.newBuilder().setMeetdeskResume(true)
+                        .setMeetdeskVerify(verification.terminal()));
                 break;
             case "tunnel":
                 login.setPortForward(destination);
@@ -814,7 +842,7 @@ final class DesktopSession implements AutoCloseable {
     private synchronized void display(int left, int top, int w, int h) throws IOException {
         if (w < 1 || h < 1 || w > 16384 || h > 16384) throw new IOException("不支持的屏幕尺寸");
         boolean sizeChanged = w != width || h != height;
-        if (softwareDecode && sizeChanged) {
+        if (wireless == null && softwareDecode && sizeChanged) {
             SupportedDecoding next = decoderAbilities(true, w, h);
             if (!next.equals(decoding)) {
                 decoding = next;
@@ -825,20 +853,41 @@ final class DesktopSession implements AutoCloseable {
         y = top;
         width = w;
         height = h;
-        if (ready && sizeChanged && rustDeskBudgetKbps() > 0) configureVideo();
+        if (wireless == null && ready && sizeChanged && rustDeskBudgetKbps() > 0) configureVideo();
         ui.display(w, h);
         if (cursor != null) cursor.display(w, h, !embeddedCursor || streaming);
     }
 
     private void handle(Message msg, Surface surface) throws Exception {
+        if (wireless != null && !msg.hasLoginResponse() && !msg.hasTestDelay()) {
+            if (!ready) return;
+            if (msg.hasVideoFrame()) {
+                if (!wireless.acceptsFrame(msg.getVideoFrame().getDisplay())) return;
+            } else if (!wireless.connected()
+                    || !(msg.hasCursorData() || msg.hasCursorPosition() || msg.hasCursorId())) {
+                handleWireless(msg);
+                return;
+            }
+        }
         if (msg.hasLoginResponse()) {
             LoginResponse login = msg.getLoginResponse();
             if (!login.hasPeerInfo()) throw new IOException(login.getError());
-            wire.hostTimeout(); // Idle tools stay connected until the account lease ends.
             PeerInfo info = login.getPeerInfo();
+            if (!verification.acceptLogin(info.getPlatform())) throw new IOException("主机登录验证响应与当前会话不符");
+            wire.hostTimeout(); // Idle tools stay connected until the account lease ends.
+            if (wireless != null) {
+                updatePeer(info);
+                wireless.begin(info, wire.encrypted(), virtualScreens, WirelessDisplay.owned(ownedDisplays));
+                ready = true;
+                ui.status("正在创建扩展屏…");
+                wire.send(Message.newBuilder().setMisc(Misc.newBuilder().setToggleVirtualDisplay(
+                        ToggleVirtualDisplay.newBuilder().setDisplay(0).setOn(true))).build());
+                return;
+            }
             if (tool != null) {
                 ready = true;
                 tool.connected(wire, info);
+                if (verification.terminal()) ui.terminalAccepted(this);
                 return;
             }
             if (info.getCurrentDisplay() < 0 || info.getCurrentDisplay() >= info.getDisplaysCount())
@@ -854,7 +903,7 @@ final class DesktopSession implements AutoCloseable {
             if (rustDeskBudgetKbps() > 0) configureVideo();
             if (softwareDecode) configure(OptionMessage.newBuilder().setSupportedDecoding(decoding));
             updateDisplayFps(previousFps);
-            if (supportsWindowsUnlock()) ui.windowsSignInReady();
+            if (info.getMeetdeskLogonScreen() && supportsUnlock()) ui.logonScreen(this);
             if (control && info.getPlatform().equalsIgnoreCase("windows")) {
                 if (launchApp != null) {
                     if (info.getMeetdeskStartMenuSupported()) startMenuRequest(launchApp);
@@ -910,6 +959,17 @@ final class DesktopSession implements AutoCloseable {
                 }
         } else if (msg.hasMisc()) {
             Misc misc = msg.getMisc();
+            if (misc.hasMeetdeskTerminalChallenge()) {
+                String platform = misc.getMeetdeskTerminalChallenge();
+                if (ready || !(tool instanceof TerminalTool) || !verification.challenge(platform))
+                    throw new IOException("主机终端验证请求与当前会话不匹配");
+                wire.setReadTimeout(60_000);
+                lease.schedule(() -> {
+                    if (!ready && !isClosed()) closeWithReason("终端验证超时", "verify", null);
+                }, 60, TimeUnit.SECONDS);
+                ui.terminalChallenge(this);
+                return;
+            }
             if (misc.hasPermissionInfo() && "Android".equalsIgnoreCase(peerInfo.getPlatform())) {
                 PermissionInfo permission = misc.getPermissionInfo();
                 if (permission.getPermission() == PermissionInfo.Permission.Keyboard
@@ -1062,6 +1122,88 @@ final class DesktopSession implements AutoCloseable {
         }
     }
 
+    private void handleWireless(Message msg) throws Exception {
+        int select = -1;
+        if (msg.hasPeerInfo()) {
+            peerInfo = withDisplayList(peerInfo, msg.getPeerInfo());
+            displayCount = peerInfo.getDisplaysCount();
+            select = wireless.layout(peerInfo);
+        } else if (msg.hasMessageBox()) {
+            MessageBox box = msg.getMessageBox();
+            switch (box.getMsgtype()) {
+                case "meetdesk-display-updated":
+                    select = wireless.created(WirelessDisplay.owned(new JSONObject(box.getTitle())));
+                    break;
+                case "meetdesk-virtual-display-error":
+                    throw new IOException(box.getText().isEmpty() ? "电脑无法创建扩展屏" : box.getText());
+                case "meetdesk-displays-removed":
+                    throw new IOException("电脑已移除扩展屏");
+            }
+        } else if (msg.hasMisc()) {
+            Misc misc = msg.getMisc();
+            if (misc.hasCloseReason()) throw new IOException("电脑已断开无线副屏");
+            if (misc.getMeetdeskSecureDesktop()) throw new IOException("电脑已进入安全桌面");
+            if (misc.hasPermissionInfo()
+                    && misc.getPermissionInfo().getPermission() == PermissionInfo.Permission.Keyboard
+                    && !misc.getPermissionInfo().getEnabled()) throw new IOException("电脑未允许副屏触控");
+            if (misc.hasSwitchDisplay() && wireless.confirm(misc.getSwitchDisplay())) {
+                SwitchDisplay selected = misc.getSwitchDisplay();
+                currentDisplay = selected.getDisplay();
+                embeddedCursor = selected.getCursorEmbedded();
+                display(selected.getX(), selected.getY(), selected.getWidth(), selected.getHeight());
+                ui.status("正在等待副屏画面…");
+            }
+        }
+        if (select >= 0 && !isClosed()) {
+            ui.status("正在切换到新建的扩展屏…");
+            requestDisplay(select);
+        } else if (wireless.acceptsFrame(currentDisplay)) {
+            moveWirelessDisplay(wireless.panel());
+        }
+    }
+
+    private synchronized void moveWirelessDisplay(DisplayInfo panel) {
+        if (x == panel.getX() && y == panel.getY()) return;
+        inputGeneration++;
+        x = panel.getX();
+        y = panel.getY();
+        // Coordinates on the former desktop rectangle no longer belong to us.
+        wirelessTouch(MeetDeskTouch.Phase.CANCEL, contactX, contactY);
+        if (cursor != null) cursor.resetPosition();
+    }
+
+    synchronized void wirelessTouch(MeetDeskTouch.Phase phase, float u, float v) {
+        if (wireless == null || !wireless.connected() || !hostInputEnabled || isClosed()) return;
+        boolean down = phase == MeetDeskTouch.Phase.DOWN;
+        if (!down && !wirelessContact) return;
+        wirelessContact = down || phase == MeetDeskTouch.Phase.MOVE;
+        contactX = u;
+        contactY = v;
+        if (supportsScreenTouch()) desktopTouch(phase, u, v);
+        else if (wirelessContact) {
+            pointer(0, u, v);
+            if (down) pointer(9, u, v);
+        } else pointer(10, u, v);
+    }
+
+    private void confirmWireless() {
+        try {
+            lease.execute(() -> {
+                if (isClosed()) return;
+                try {
+                    wireless.firstFrame(account);
+                    if (isClosed() || !wireless.connected()) return;
+                    hostInputEnabled = true;
+                    ui.firstFrame();
+                } catch (Exception failure) {
+                    closeWithReason("无线副屏邀请已失效", "wireless", failure);
+                }
+            });
+        } catch (RejectedExecutionException closed) {
+            // Session teardown already canceled the pending acceptance.
+        }
+    }
+
     private boolean decode(
             String mime,
             ByteBuffer payload,
@@ -1125,7 +1267,10 @@ final class DesktopSession implements AutoCloseable {
                     (codec, presentationUs, time) -> {
                         if (codec != decoder || isClosed()) return;
                         if (recovery.obscured()) displayRendered(codec);
-                        if (rendered.incrementAndGet() == 1) ui.firstFrame();
+                        if (rendered.incrementAndGet() == 1) {
+                            if (wireless == null) ui.firstFrame();
+                            else confirmWireless();
+                        }
                     }, main);
             decoder.start();
             if (source == null) fallbackMime = mime;
@@ -1732,8 +1877,10 @@ final class DesktopSession implements AutoCloseable {
                         .build());
     }
 
-    static boolean guardedWindowsLogin(PeerInfo info) {
-        if (!"windows".equalsIgnoreCase(info.getPlatform())) return false;
+    static boolean guardedLogin(PeerInfo info) {
+        String platform = info.getPlatform();
+        if (!"windows".equalsIgnoreCase(platform) && !"mac os".equalsIgnoreCase(platform)
+                && !"macos".equalsIgnoreCase(platform)) return false;
         return versionAtLeast(info.getVersion(), 1, 5, 1);
     }
 
@@ -1747,13 +1894,52 @@ final class DesktopSession implements AutoCloseable {
         } catch (NumberFormatException invalid) { return false; }
     }
 
-    boolean supportsWindowsUnlock() {
-        return ready && control && !isClosed() && guardedWindowsLogin(peerInfo);
+    byte[] hostKey() { return wire.hostKey(); }
+
+    boolean supportsUnlock() {
+        return wireless == null && ready && control && tool == null && hostPermission && hostInputEnabled && !isClosed()
+                && guardedLogin(peerInfo) && verification.desktop(peerInfo.getPlatform());
     }
 
-    void requestWindowsUnlock(String password) {
-        if (supportsWindowsUnlock() && password != null && !password.isEmpty())
-            send(Message.newBuilder().setOsLogin(OSLogin.newBuilder().setPassword(password)).build());
+    boolean waitingForPassword() {
+        return !isClosed() && !ready && verification != null && verification.waiting();
+    }
+
+    // Terminal verification precedes ready. Keep reading lease and test-delay
+    // messages on the reader thread while the user authenticates.
+    void replyHostPassword(HostPassword.Access access) {
+        boolean terminal = "terminal".equals(mode);
+        if (terminal ? !waitingForPassword() || !verification.queue() : access == null || !supportsUnlock()) {
+            if (access != null) access.cancel();
+            return;
+        }
+        try {
+            inputs.execute(() -> {
+                boolean sent = false;
+                try {
+                    // A fast LoginResponse can race the writer returning from flush.
+                    synchronized (verification) {
+                        sent = wire.sendHostPassword(this, terminal, access, () -> terminal
+                                ? !isClosed() && !ready && verification.queued() : supportsUnlock());
+                        if (terminal && sent && access != null) verification.sent();
+                    }
+                } catch (java.security.GeneralSecurityException | RuntimeException invalid) {
+                    // Do not propagate provider diagnostics or any secret data.
+                } catch (IOException failed) {
+                    closeWithReason("无法向主机发送数据", "send", failed);
+                    return;
+                } finally {
+                    if (access != null) access.cancel();
+                }
+                if (terminal && (access == null || !sent)) {
+                    closeWithReason(access == null ? "已取消终端验证" : "验证失效，请重新连接", "verify", null);
+                } else if (!terminal) {
+                    ui.status(sent ? "已请求主机检查锁屏并解锁" : "无法解锁，请在安全设置中重试或重新保存密码");
+                }
+            });
+        } catch (RejectedExecutionException closed) {
+            if (access != null) access.cancel();
+        }
     }
 
     synchronized void setVoice(boolean start) {
@@ -2321,7 +2507,7 @@ final class DesktopSession implements AutoCloseable {
     }
 
     synchronized void selectDisplay(int index) {
-        if (index < 0 || index >= peerInfo.getDisplaysCount()) return;
+        if (wireless != null || index < 0 || index >= peerInfo.getDisplaysCount()) return;
         int request = ++displayRequest;
         String name = peerInfo.getDisplays(index).getName();
         transmit(() -> {
@@ -2330,11 +2516,16 @@ final class DesktopSession implements AutoCloseable {
                     || !current.getDisplays(index).getName().equals(name)) return;
             // Keep both messages together. A late recovery request must not
             // redirect capture after a host-initiated switch has won the race.
-            wire.send(Message.newBuilder().setMisc(Misc.newBuilder()
-                    .setSwitchDisplay(SwitchDisplay.newBuilder().setDisplay(index))).build());
-            wire.send(Message.newBuilder().setMisc(Misc.newBuilder()
-                    .setCaptureDisplays(CaptureDisplays.newBuilder().addSet(index))).build());
+            requestDisplay(index);
         });
+    }
+
+    private void requestDisplay(int index) throws IOException {
+        wire.send(Message.newBuilder().setMisc(Misc.newBuilder()
+                .setSwitchDisplay(SwitchDisplay.newBuilder().setDisplay(index))).build());
+        if (wireless != null) return; // This grant is strictly single-monitor.
+        wire.send(Message.newBuilder().setMisc(Misc.newBuilder()
+                .setCaptureDisplays(CaptureDisplays.newBuilder().addSet(index))).build());
     }
 
     long startMenuRequest(String request) {
@@ -2437,6 +2628,8 @@ final class DesktopSession implements AutoCloseable {
 
     private void send(Message msg) {
         if (!control) return;
+        if (wireless != null && (!wireless.connected() || !hostInputEnabled || isClosed()
+                || !WirelessDisplay.pointerOnly(msg))) return;
         boolean shutdown = msg.hasMisc() && msg.getMisc().getMeetdeskShutdown();
         boolean power = shutdown || (msg.hasMisc() && msg.getMisc().getRestartRemoteDevice());
         if (power && !supportsDesktopPower(peerInfo, shutdown)) return;
@@ -2448,6 +2641,7 @@ final class DesktopSession implements AutoCloseable {
         boolean release = isInputRelease(msg);
         if (!hostInputEnabled && !release) return;
         transmit(msg, generation, () -> {
+            if (wireless != null && isClosed()) return;
             if (power && !supportsDesktopPower(peerInfo, shutdown)) return;
             if (hostPermission && (release || (generation == inputGeneration && hostInputEnabled)))
                 wire.send(msg);

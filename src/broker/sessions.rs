@@ -9,7 +9,8 @@ use axum::{
 use base64::Engine;
 
 use super::{
-    is_online, key, ApiError, Broker, IceExchange, Lease, CONFLICT, GRANT_FOR, ICE_FOR, NOT_FOUND,
+    is_online, key, ApiError, Broker, IceExchange, Lease, Member, Registry, CONFLICT, GRANT_FOR,
+    ICE_FOR, NOT_FOUND,
 };
 use crate::protocol::{
     global_ipv6_candidate, peer_id, public_candidate, DirectHost, DirectRequest, Grant, IceAnswer,
@@ -23,12 +24,22 @@ pub(super) async fn start(
 ) -> Result<Json<Grant>, ApiError> {
     let mut state = b.registry()?;
     let user = state.member(&headers)?;
+    create(&mut state, user, input, false).map(Json)
+}
+
+pub(super) fn create(
+    state: &mut Registry,
+    user: Member,
+    input: Start,
+    wireless_display: bool,
+) -> Result<Grant, ApiError> {
     let target = state
         .devices
         .get(&input.target)
         .filter(|d| d.owner == user.owner && user.device != input.target)
         .ok_or(NOT_FOUND)?;
-    if !target.device.sharing
+    if (target.device.is_headless() && !input.mode.supports_headless())
+        || !target.device.sharing
         || !is_online(target)
         || !state.devices.get(&user.device).is_some_and(is_online)
         || state
@@ -44,6 +55,7 @@ pub(super) async fn start(
         target: peer_id(&input.target),
         secret: key()?,
         mode: input.mode,
+        wireless_display,
     };
     state.leases.insert(
         grant.id.clone(),
@@ -56,7 +68,7 @@ pub(super) async fn start(
             ice: None,
         },
     );
-    Ok(Json(grant))
+    Ok(grant)
 }
 
 pub(super) async fn direct(
@@ -169,7 +181,7 @@ pub(super) async fn publish_ice_answer(
 ) -> Result<StatusCode, ApiError> {
     use base64::engine::general_purpose::STANDARD;
     let mut state = b.registry()?;
-    let user = state.member(&headers)?;
+    let user = state.authenticated(&headers)?;
     let ice = state
         .leases
         .get_mut(&id)

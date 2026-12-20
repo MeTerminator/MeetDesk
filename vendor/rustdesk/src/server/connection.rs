@@ -76,6 +76,17 @@ use crate::virtual_display_manager;
 pub type Sender = mpsc::UnboundedSender<(Instant, Arc<Message>)>;
 
 mod trusted_devices;
+mod wireless_display;
+#[cfg(target_os = "linux")]
+mod linux_display;
+#[cfg(target_os = "linux")]
+mod wayland_ei;
+#[cfg(target_os = "linux")]
+mod wayland_portal;
+#[cfg(target_os = "linux")]
+mod wayland_wireless;
+#[cfg(target_os = "linux")]
+pub(crate) use linux_display::{shutdown_wireless_output, set_x11_direction, Direction};
 #[cfg(any(windows, target_os = "macos"))]
 mod display_lease;
 
@@ -359,6 +370,12 @@ impl TerminalUserToken {
     }
 }
 pub struct Connection {
+    wireless_monitor: Option<String>,
+    wireless_selected: bool,
+    #[cfg(target_os = "linux")]
+    wireless_output: Option<linux_display::Output>,
+    #[cfg(target_os = "linux")]
+    private_panel: Option<wayland_wireless::Session>,
     #[cfg(any(windows, target_os = "macos"))]
     display_lease: Option<Arc<display_lease::DisplayLease>>,
     layout_published: Option<Instant>,
@@ -640,6 +657,12 @@ impl Connection {
             disable_keyboard: false,
             #[cfg(any(windows, target_os = "macos"))]
             display_lease: None,
+            wireless_monitor: None,
+            wireless_selected: false,
+            #[cfg(target_os = "linux")]
+            wireless_output: None,
+            #[cfg(target_os = "linux")]
+            private_panel: None,
             #[cfg(not(any(target_os = "android", target_os = "ios")))]
             show_my_cursor: false,
             tx_input,
@@ -762,6 +785,10 @@ impl Connection {
         }
 
         loop {
+            #[cfg(target_os = "linux")]
+            let panel_event = wayland_wireless::next_event(&mut conn.private_panel);
+            #[cfg(not(target_os = "linux"))]
+            let panel_event = std::future::pending::<()>();
             tokio::select! {
                 // biased; // video has higher priority // causing test_delay_timer failed while transferring big file
 
@@ -1117,8 +1144,21 @@ impl Connection {
                         break;
                     }
                 }
+                _event = panel_event => {
+                    #[cfg(target_os = "linux")]
+                    if !conn.forward_panel_event(_event).await { break; }
+                }
                 Some((instant, value)) = rx_video.recv() => {
+                    if conn.has_private_panel() { continue; }
                     if obsolete_layout(conn.layout_published, instant, &value) { continue; }
+                    if conn.is_wireless_display() {
+                        if let Some(message::Union::VideoFrame(frame)) = &value.union {
+                            if !conn.wireless_frame(frame.display as usize, instant) {
+                                video_service::notify_video_frame_fetched(frame.display as usize, id, Some(instant.into()));
+                                continue;
+                            }
+                        }
+                    }
                     if !conn.video_ack_required {
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
@@ -1130,7 +1170,13 @@ impl Connection {
                     }
                 },
                 Some((instant, value)) = rx.recv() => {
+                    if conn.has_private_panel() && matches!(&value.union,
+                        Some(message::Union::PeerInfo(_) | message::Union::VideoFrame(_))) { continue; }
                     if obsolete_layout(conn.layout_published, instant, &value) { continue; }
+                    if conn.is_wireless_display() && matches!(&value.union,
+                        Some(message::Union::AudioFrame(_) | message::Union::Clipboard(_) | message::Union::MultiClipboards(_))) {
+                        continue;
+                    }
                     let latency = instant.elapsed().as_millis() as i64;
                     #[allow(unused_mut)]
                     let mut msg = value;
@@ -1279,6 +1325,8 @@ impl Connection {
             }
         }
 
+        #[cfg(target_os = "linux")]
+        drop(conn.private_panel.take());
         #[cfg(feature = "unix-file-copy-paste")]
         {
             conn.try_empty_file_clipboard();
@@ -2079,8 +2127,16 @@ impl Connection {
         }
         #[cfg(target_os = "linux")]
         {
-            if crate::platform::current_is_wayland() {
+            let wayland = crate::platform::current_is_wayland()
+                || (self.is_wireless_display() && linux_display::is_wayland());
+            if wayland {
                 platform_additions.insert("is_wayland".into(), json!(true));
+            }
+            if self.is_wireless_display() {
+                self.private_panel = wayland_wireless::Session::for_host(wayland).await;
+                platform_additions.insert("meetdesk_native_displays".into(), true.into());
+                platform_additions.insert("meetdesk_virtual_only".into(), false.into());
+                platform_additions.insert("meetdesk_owned_displays".into(), json!({}));
             }
         }
         #[cfg(target_os = "windows")]
@@ -2216,7 +2272,9 @@ impl Connection {
         if !self.terminal {
             self.handle_windows_specific_session(&mut pi, &mut wait_session_id_confirm);
         }
-        if self.file_transfer.is_some() || self.terminal {
+        // Private panels own their capture and input. Never enumerate or
+        // subscribe to the physical desktop while waiting for the panel.
+        if self.file_transfer.is_some() || self.terminal || self.has_private_panel() {
             res.set_peer_info(pi);
         } else if self.view_camera {
             let supported_encoding = scrap::codec::Encoder::supported_encoding();
@@ -2256,7 +2314,7 @@ impl Connection {
             #[cfg(windows)]
             let displays = if displays.as_ref().is_ok_and(|(items, _)| items.is_empty())
                 && self.meetdesk_grant.as_ref().is_some_and(|grant| grant.mode == crate::meetdesk_protocol::Mode::Control)
-                && unsafe { meetdesk_display_supported() }
+                && !self.is_wireless_display() && unsafe { meetdesk_display_supported() }
             {
                 let owner = self.display_lease.as_ref().map_or(self.inner.id(), |lease| lease.owner);
                 if tokio::task::spawn_blocking(move || unsafe { meetdesk_display_change(owner, false, true) })
@@ -2327,7 +2385,9 @@ impl Connection {
         let mut msg_out = Message::new();
         msg_out.set_login_response(res);
         self.send(msg_out).await;
-        self.update_scoped_login_options().await;
+        if !self.has_private_panel() {
+            self.update_scoped_login_options().await;
+        }
         if let Some((dir, show_hidden)) = self.file_transfer.clone() {
             self.keyboard = false;
             let is_existing_dir = !dir.is_empty() && std::path::Path::new(&dir).is_dir();
@@ -2928,11 +2988,13 @@ impl Connection {
                 let Terminal {
                     service_id,
                     meetdesk_resume,
+                    meetdesk_verify,
                     special_fields: _,
                 } = t;
                 push(b"terminal");
                 push(service_id.as_bytes());
                 push(&[*meetdesk_resume as u8]);
+                push(&[*meetdesk_verify as u8]);
             }
             Some(login_request::Union::PortForward(pf)) => {
                 let PortForward {
@@ -3037,6 +3099,12 @@ impl Connection {
             }
             if let Some(message) = self.authorized_scope_violation(&msg) {
                 return self.handle_authorized_scope_violation(message).await;
+            }
+            // Never dispatch virtual-screen input or display requests to the
+            // ordinary desktop services, even while the panel is starting.
+            #[cfg(target_os = "linux")]
+            if self.has_private_panel() && !matches!(&msg.union, Some(message::Union::TestDelay(_))) {
+                return self.handle_panel_message(msg).await;
             }
         }
         // After handling CloseReason messages, proceed to process other message types
@@ -4074,6 +4142,10 @@ impl Connection {
                             }
                         }
                     }
+                    #[cfg(target_os = "linux")]
+                    Some(misc::Union::ToggleVirtualDisplay(_)) if self.is_wireless_display() => {
+                        self.create_wireless_output().await;
+                    }
                     #[cfg(any(windows, target_os = "macos"))]
                     Some(misc::Union::ToggleVirtualDisplay(t)) if crate::meetdesk_session::active() => {
                         if self.authorized && self.stream.is_secured() && self.meetdesk_grant.as_ref().is_some_and(|g|
@@ -4119,6 +4191,13 @@ impl Connection {
                                 (ok, String::new())
                             }).await.unwrap_or_default();
                             let owned = owned_displays(owner);
+                            if self.is_wireless_display() && ok {
+                                if owned.len() != 1 {
+                                    self.send_close_reason_no_retry("无法确认无线副屏，会话已结束").await;
+                                    return false;
+                                }
+                                self.wireless_monitor = owned.keys().next().cloned();
+                            }
                             if ok {
                                 if let Some(lease) = &self.display_lease {
                                     use std::sync::atomic::Ordering::Release;
@@ -4170,7 +4249,7 @@ impl Connection {
                                     } else { saved.take() }
                                 })
                             } else { previous };
-                            let publish_layout = virtual_only || cfg!(target_os = "macos");
+                            let publish_layout = virtual_only || cfg!(target_os = "macos") || self.is_wireless_display();
                             let layout_reply = if ok && publish_layout { Some(reply) } else {
                                 self.send(reply).await;
                                 None
@@ -4937,7 +5016,12 @@ impl Connection {
 
     async fn handle_switch_display(&mut self, s: SwitchDisplay) {
         let display_idx = s.display as usize;
-        if self.display_idx != display_idx {
+        // Hot-plug can reuse the previously selected numeric slot. The receiver
+        // still needs an explicit acknowledgement before it can display a frame.
+        if self.display_idx != display_idx || self.is_wireless_display() {
+            if self.is_wireless_display() && self.wireless_screen(display_idx).is_none() {
+                return;
+            }
             if let Some(server) = self.server.upgrade() {
                 if !self.switch_display_to(display_idx, server.clone()) {
                     return;
@@ -4964,6 +5048,10 @@ impl Connection {
                 video_service::make_display_changed_msg(self.display_idx, None, self.video_source())
             {
                 self.send(msg_out).await;
+                if self.is_wireless_display() && self.display_idx == display_idx {
+                    self.wireless_selected = true;
+                    self.refresh_video_display(Some(display_idx));
+                }
             }
         }
     }
@@ -5010,7 +5098,7 @@ impl Connection {
         // Unnecessary capturers will be removed then.
         // A MeetDesk Mac viewer watches one monitor. Host-initiated switches
         // have no following CaptureDisplays request to remove the old service.
-        if (cfg!(target_os = "macos") && self.meetdesk_grant.is_some() && display_idx != self.display_idx)
+        if ((cfg!(target_os = "macos") || self.is_wireless_display()) && self.meetdesk_grant.is_some() && display_idx != self.display_idx)
             || !crate::common::is_support_multi_ui_session(&self.lr.version) {
             lock.subscribe(&old_service_name, self.inner.clone(), false);
         }

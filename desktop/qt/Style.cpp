@@ -63,6 +63,41 @@ applyMeetDeskStyle()
         QLabel#sessionToast { color: %5; background: %2; border: 1px solid %4; border-radius: 8px; padding: 7px 16px; }
         QLabel[type="error"] { color: %9; }
         QWidget#workspaceBody, QWidget#devicePage { background: %2; }
+        QToolButton#wirelessDisplay, QDialog#displayPopup QToolButton, QPushButton#displayLayout {
+            background: transparent; border: 1px solid transparent; padding: 0; min-height: 0;
+        }
+        QToolButton#wirelessDisplay:hover, QToolButton#wirelessDisplay:pressed,
+        QDialog#displayPopup QToolButton:hover:enabled, QPushButton#displayLayout:hover { background: %7; }
+        QToolButton#wirelessDisplay:focus, QDialog#displayPopup QToolButton:focus,
+        QPushButton#displayLayout:focus { border-color: %8; }
+        QDialog#displayPopup QScrollArea, QWidget#displayDevices { background: %2; }
+        QDialog#displayPopup QLabel#displayTitle { color: %5; font-weight: 650; font-size: 16px; }
+        QDialog#displayPopup QLabel#displaySection, QDialog#displayPopup QToolButton {
+            color: %6; font-weight: 550; font-size: 13px;
+        }
+        QDialog#displayPopup QToolButton#displayOther { padding: 0 10px; }
+        QDialog#displayPopup QPushButton#displayAction {
+            background: %11; color: %8; border: 1px solid transparent;
+            font-size: 13px; min-width: 34px; min-height: 24px; padding: 0 8px; border-radius: 6px;
+        }
+        QDialog#displayPopup QPushButton#displayAction:hover:enabled,
+        QDialog#displayPopup QPushButton#displayAction:focus { border-color: %8; }
+        QDialog#displayPopup QPushButton#displayAction:disabled { color: %6; background: %3; }
+        QPushButton#displayLayout { padding: 7px 15px 3px; text-align: left; font-size: 14px; min-height: 20px; }
+        QDialog#displayPopup QPushButton#displaySettings {
+            background: transparent; color: %8; border: 1px solid transparent;
+            font-size: 13px; padding: 0 3px; min-height: 22px; border-radius: 5px;
+        }
+        QDialog#displayPopup QPushButton#displaySettings:hover { background: %11; }
+        QDialog#displayPopup QPushButton#displaySettings:focus { border-color: %8; }
+        QDialog#displayPopup QToolButton#displayDirection {
+            background: %3; border: 1px solid transparent; border-radius: 7px; min-height: 48px;
+        }
+        QDialog#displayPopup QToolButton#displayDirection:hover:enabled { background: %7; }
+        QDialog#displayPopup QToolButton#displayDirection:checked {
+            color: %8; background: %11; border-color: %8;
+        }
+        QDialog#displayPopup QToolButton#displayDirection:focus { border-color: %5; }
         QWidget#deviceActions { background: %2; border: 1px solid %4; border-radius: 5px; }
         QFrame#toolDivider { background: %4; border: 0; }
         QToolButton#moreTools { background: transparent; border: 1px solid transparent; padding: 0; }

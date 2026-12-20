@@ -2,6 +2,8 @@ package com.meetdesk.mobile;
 
 import com.google.protobuf.ByteString;
 import com.google.protobuf.CodedInputStream;
+import com.google.protobuf.CodedOutputStream;
+import com.google.protobuf.WireFormat;
 import com.google.protobuf.UnsafeByteOperations;
 import com.google.protobuf.MessageLite;
 import com.iwebpp.crypto.TweetNaclFast;
@@ -41,6 +43,7 @@ final class Wire implements Closeable {
     private byte[] ciphertextBuffer;
     private OutputStream output;
     private TweetNaclFast.SecretBox tx;
+    private byte[] signingKey;
     private WireSecretBox rx;
     private long sent, received;
 
@@ -113,6 +116,52 @@ final class Wire implements Closeable {
     synchronized void send(MessageLite message) throws IOException {
         byte[] data = message.toByteArray();
         if (tx != null) data = tx.box(data, nonce(++sent));
+        writeFrame(data);
+    }
+
+    // Encode the two dedicated protobuf fields directly. In particular, never
+    // materialize the OSLogin string as an immutable Java password.
+    static byte[] passwordFrame(boolean terminal, byte[] password) throws IOException {
+        int outer = terminal ? Message.MISC_FIELD_NUMBER : Message.OS_LOGIN_FIELD_NUMBER;
+        int inner = terminal ? Misc.MEETDESK_TERMINAL_PASSWORD_FIELD_NUMBER : OSLogin.PASSWORD_FIELD_NUMBER;
+        int size = CodedOutputStream.computeByteArraySize(inner, password);
+        byte[] frame = new byte[CodedOutputStream.computeTagSize(outer)
+                + CodedOutputStream.computeUInt32SizeNoTag(size) + size];
+        CodedOutputStream out = CodedOutputStream.newInstance(frame);
+        out.writeTag(outer, WireFormat.WIRETYPE_LENGTH_DELIMITED);
+        out.writeUInt32NoTag(size);
+        out.writeByteArray(inner, password);
+        out.checkNoSpaceLeft();
+        return frame;
+    }
+
+    boolean encrypted() { return tx != null && rx != null && signingKey != null; }
+
+    byte[] hostKey() { return signingKey.clone(); }
+
+    synchronized boolean sendHostPassword(DesktopSession session, boolean terminal, HostPassword.Access access,
+            java.util.function.BooleanSupplier current) throws IOException, java.security.GeneralSecurityException {
+        if (!encrypted() || socket.isClosed() || !current.getAsBoolean()) return false;
+        if (terminal && access == null) {
+            send(Message.newBuilder().setMisc(Misc.newBuilder()
+                    .setMeetdeskTerminalPassword(ByteString.EMPTY)).build());
+            return true;
+        }
+        byte[][] boxed = new byte[1][];
+        if (!access.use(session, android.os.SystemClock.elapsedRealtime(), current, password -> {
+            byte[] frame = passwordFrame(terminal, password);
+            try {
+                boxed[0] = tx.box(frame, nonce(sent + 1));
+            } finally {
+                java.util.Arrays.fill(frame, (byte) 0);
+            }
+        }) || access.cancelled() || !current.getAsBoolean()) return false;
+        sent++;
+        writeFrame(boxed[0]);
+        return true;
+    }
+
+    private void writeFrame(byte[] data) throws IOException {
         if (ws != null) {
             try {
                 ws.send(data);
@@ -197,7 +246,9 @@ final class Wire implements Closeable {
 
     IdPk readIdentity(String target, byte[] signingKey) throws Exception {
         SignedId signed = Message.parseFrom(read()).getSignedId();
-        return identity(target, signingKey, signed.getId().toByteArray());
+        IdPk verified = identity(target, signingKey, signed.getId().toByteArray());
+        this.signingKey = signingKey.clone();
+        return verified;
     }
 
     void exchange(IdPk peer) throws Exception {

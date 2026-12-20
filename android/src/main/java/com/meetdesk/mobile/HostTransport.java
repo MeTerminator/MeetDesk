@@ -267,7 +267,7 @@ final class HostTransport implements AutoCloseable {
             if (online && !account.transport.optBoolean("forceRelay")) msg.put("direct", offer());
             JSONObject state = new JSONObject(account.call("POST", "pulse", msg));
             if (online && !requested) {
-                account.enableSharing(this);
+                account.enableSharing(this, state.optBoolean("sharing"));
                 requested = true;
                 screen.status(sharingStatus.label());
             } else if (requested && !state.optBoolean("sharing")) {
