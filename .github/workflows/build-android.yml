@@ -1,0 +1,52 @@
+name: Android APK
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+          cache-dependency-path: |
+            android/*.gradle
+            android/gradle/wrapper/gradle-wrapper.properties
+      - name: Prepare SDK and NDK
+        run: |
+          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+      - name: Test and build the unsigned release APK
+        working-directory: android
+        run: ./gradlew --no-daemon --max-workers=3 -Dorg.gradle.jvmargs=-Xmx4g testReleaseUnitTest assembleRelease
+      - name: Validate the release before offline signing
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          apk=android/build/outputs/apk/release/MeetDesk-release-unsigned.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/manifest"
+          grep -F "package: name='com.meetdesk.mobile'" "$RUNNER_TEMP/manifest" | grep -F "versionName='$version'"
+          if grep -q 'application-debuggable' "$RUNNER_TEMP/manifest"; then exit 1; fi
+          for lib in meetdesk_pty meetdesk_stream meetdesk_secretbox; do
+            unzip -tq "$apk" "lib/arm64-v8a/lib$lib.so"
+          done
+          mkdir -p dist
+          cp "$apk" "dist/MeetDesk-$version-android-unsigned.apk"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: client-android
+          path: dist/MeetDesk-*-android-unsigned.apk
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
