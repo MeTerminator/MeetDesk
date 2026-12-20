@@ -1,0 +1,138 @@
+name: Build Linux amd64
+
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CARGO_NET_GIT_FETCH_WITH_CLI: "true"
+  CARGO_NET_RETRY: "5"
+  CARGO_PROFILE_RELEASE_LTO: "false"
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+  CARGO_PROFILE_RELEASE_STRIP: symbols
+  OPENSSL_NO_VENDOR: "1"
+
+jobs:
+  client:
+    name: Desktop and Headless (Debian 13 amd64)
+    runs-on: ubuntu-24.04
+    container: rust:1.100.1-trixie
+    timeout-minutes: 120
+    env:
+      DEBIAN_FRONTEND: noninteractive
+      SODIUM_USE_PKG_CONFIG: "1"
+      ZSTD_SYS_USE_PKG_CONFIG: "1"
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            assets
+            desktop/qt
+            linux
+            native
+            src
+            tests
+            tools
+            vendor/libvterm-0.3.3
+            vendor/rustdesk
+
+      - name: Install Qt and native engine dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            build-essential cmake clang nasm libclang-dev pkg-config protobuf-compiler git python3 dpkg-dev \
+            qt6-base-dev qt6-svg-dev libgtk-3-dev libayatana-appindicator3-dev libdbus-1-dev libpam0g-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev libpipewire-0.3-dev libpulse-dev libasound2-dev \
+            libaom-dev libvpx-dev libopus-dev libyuv-dev libsodium-dev libssl-dev libzstd-dev liblzma-dev \
+            libdrm-dev libgbm-dev libva-dev libvdpau-dev libudev-dev libusb-1.0-0-dev libwayland-dev \
+            libxcb1-dev libxcb-keysyms1-dev libxcb-randr0-dev libxcb-shape0-dev libxcb-shm0-dev \
+            libxcb-xfixes0-dev libxcb-xtest0-dev libxcursor-dev libxdo-dev libxfixes-dev libxinerama-dev \
+            libxkbcommon-dev libxss-dev libxtst-dev
+
+      - name: Build both clients with the same native engine
+        run: |
+          bash tools/build-desktop-linux.sh desktop
+          MEETDESK_NATIVE_BIN="$PWD/bin/linux/meetdesk-native" bash tools/build-desktop-linux.sh headless
+          bin/linux-headless/meetdesk-headless --help
+
+      - name: Package and verify Debian archives
+        run: |
+          bash tools/package-linux.sh desktop
+          bash tools/package-linux.sh headless
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          for title in MeetDesk MeetDesk-Headless; do
+            package="dist/$title-$version-amd64.deb"
+            test "$(dpkg-deb -f "$package" Architecture)" = amd64
+            dpkg-deb -c "$package"
+          done
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: client-linux-amd64
+          path: |
+            dist/MeetDesk-${{ env.VERSION }}-amd64.deb
+            dist/MeetDesk-Headless-${{ env.VERSION }}-amd64.deb
+          if-no-files-found: error
+          compression-level: 0
+
+  server:
+    name: Account, signaling and relay servers (Linux amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            src
+            tests
+            tools
+            vendor/rustdesk-server
+
+      - name: Install server dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config libwayland-dev libxkbcommon-dev libx11-dev \
+            libssl-dev libsodium-dev libsqlite3-dev protobuf-compiler
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+
+      - name: Build all three services
+        env:
+          RUSTUP_TOOLCHAIN: 1.100.1
+        run: |
+          cargo build --release --locked --no-default-features --bin meetdesk-server
+          stage=$(bash tools/build-meetdesk.sh server prepare)
+          # SQLx resolves the staged .env and schema relative to this directory.
+          (cd "$stage" && cargo build --release --locked --bin hbbs --bin hbbr)
+          echo "SERVER_STAGE=$stage" >> "$GITHUB_ENV"
+
+      - name: Package server bundle
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          name="MeetDesk-Server-$version-linux-amd64"
+          mkdir -p "dist/$name"
+          install -m755 target/release/meetdesk-server "$SERVER_STAGE"/target/release/{hbbs,hbbr} "dist/$name/"
+          install -m644 meetdesk-server.example.json README.md LICENSE THIRD_PARTY_NOTICES.md "dist/$name/"
+          install -m644 vendor/rustdesk-server/LICENSE "dist/$name/RustDesk-LICENSE"
+          "dist/$name/hbbs" --version
+          "dist/$name/hbbr" --version
+          tar -C dist -czf "dist/$name.tar.gz" "$name"
+          tar -tzf "dist/$name.tar.gz"
+          echo "SERVER_ARCHIVE=dist/$name.tar.gz" >> "$GITHUB_ENV"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: server-linux-amd64
+          path: ${{ env.SERVER_ARCHIVE }}
+          if-no-files-found: error
+          compression-level: 0
