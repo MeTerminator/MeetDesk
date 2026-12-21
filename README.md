@@ -45,7 +45,7 @@ RustDesk 客户端、服务端及各自使用的 `hbb_common` 随项目保存在
 
 ### 构建设备控制台
 
-- **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。`bin/desktop/MeetDesk.app` 是打包用的中间产物。执行 `MEETDESK_NATIVE_BIN=/path/to/meetdesk-native bash tools/package-macos.sh`，将同架构的原生引擎和 `bin/streaming/` 下的串流组件打入 `dist/MeetDesk.app` 和 DMG。完成后启动 `dist/MeetDesk.app`。最低 macOS 版本取决于构建时使用的 Qt。
+- **macOS**：安装 Xcode、CMake 和包含 SVG 模块的 Qt 6.5 或更新版本，在目标架构执行 `QT_DIR=/path/to/qt bash tools/build-desktop-macos.sh`。如果 CMake 已能找到 Qt，可省略 `QT_DIR`。`bin/desktop/MeetDesk.app` 是打包用的中间产物。按照下方的 macOS 签名说明打包。最低 macOS 版本取决于构建时使用的 Qt、动态库和内置助手。
 - **Windows**：安装同架构且包含 SVG 模块的 Qt 6.5 或更新版本、CMake、Visual Studio C++ 工具链及 Rust MSVC 工具链。在 Visual Studio Developer PowerShell 中执行 `powershell -File tools/build-desktop-windows.ps1 -QtDir C:/Qt/6.x.x/msvc2022_64`，把路径替换为实际的 Qt 安装目录。脚本将 Qt 应用、Rust 核心及 Qt 运行库部署到 `bin/desktop/`。
 - **Linux**：使用 Qt 6（含 SVG）、CMake、Rust 和原生引擎开发库。在 Debian 13 运行 `bash tools/build-desktop-linux.sh`，然后运行 `bin/linux/meetdesk`。执行 `bash tools/package-linux.sh` 可生成当前架构的 Debian 包；用 `sudo apt install ./dist/MeetDesk-0.5.0-$(dpkg --print-architecture).deb` 安装。在已登录的图形会话中启动 MeetDesk。
 
@@ -77,6 +77,24 @@ macOS 和 Windows 关闭主窗口后仍可按原有共享权限接受远程连�
 macOS 唤醒后会重新检查网络路径和本机在线状态。网络恢复后，客户端会重新连接，并恢复本次登录期间已开启的同账号访问。如果服务器已撤销当前会话，需要重新登录。
 
 macOS 将服务器地址、账号和密码保存在 MeetDesk 数据目录下的 `saved-login.json`，默认路径为 `~/Library/Application Support/MeetDesk/saved-login.json`。密码以明文保存，文件权限仅允许当前用户读写。此前使用钥匙串保存过密码的用户，升级后需要重新输入密码并勾选一次。Windows 和 Linux 桌面版使用系统凭据库，Linux 桌面版需要运行支持 Secret Service 的凭据库。
+
+### macOS 签名和覆盖更新
+
+首次安装请把 MeetDesk 拖入「应用程序」再打开，按提示授予辅助功能和录屏权限。需要使用串流时，Sunshine 助手也需要录屏权限。更新时先从菜单中退出 MeetDesk，再覆盖 `/Applications/MeetDesk.app`，不要直接从磁盘映像运行。
+
+从临时签名版（包括 v0.5.0 的原始发布包）首次切换到 Developer ID 版时，可能需要重新授权一次。后续版本应使用同一开发团队、同一分发方式和固定标识符。macOS 根据[代码签名的指定要求](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac/)识别更新。系统要求定期确认、用户撤销权限或更换签名身份后，仍需按提示操作。
+
+发布者在签名 Mac 上选定团队。将 `TEAM_ID` 替换为实际的 Apple 开发者团队 ID。设置只保存在本地仓库。若同一团队有多张有效证书，可通过 `MACOS_CODESIGN_IDENTITY` 指定 Developer ID Application 证书的完整名称或指纹。
+
+```sh
+security find-identity -v -p codesigning
+git config --local meetdesk.macosTeamID TEAM_ID
+```
+
+- 本地构建后执行 `MEETDESK_NATIVE_BIN=/path/to/meetdesk-native bash tools/package-macos.sh`，打包同架构的原生引擎和 `bin/streaming/` 下的串流组件。仅测试时可显式设置 `MACOS_CODESIGN_IDENTITY=-` 生成临时签名包。
+- GitHub Actions 只生成临时签名的 `-adhoc.dmg`。核对工作流的提交，在签名 Mac 上将该文件放到仓库根目录，执行本次工作流摘要中的 `python3 tools/sign-macos.py --dmg … --sha256 …`。脚本会核对输入文件、逐层签名并检查主应用、核心、原生引擎和两个助手的身份，无需重新编译或上传私钥。
+- 仅在本机使用时，可为 `tools/package-macos.sh` 或 `tools/sign-macos.py` 添加 `--local-only`。生成的 `-local.dmg` 使用 Developer ID 签名，不请求联网时间戳，不提交公证。此包仅供本地使用，请勿上传。
+- 对外发布前，请将 `dist/` 中不带 `-adhoc` 或 `-local` 后缀的签名 DMG 送交 [Apple 公证](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution)，装订公证票据后再计算发布校验值。
 
 ### 锁定客户端
 

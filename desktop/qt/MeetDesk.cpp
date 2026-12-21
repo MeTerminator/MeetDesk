@@ -1954,17 +1954,11 @@ private:
             security->addWidget(reason);
         }
 #ifdef __APPLE__
-        auto *permissions = new QPushButton("系统权限未完整配置 · 立即配置");
+        auto *permissions = new QPushButton("检查系统权限…");
         permissions->setVisible(shared && !macHostPermissionsReady());
         security->addWidget(permissions);
         connect(permissions, &QPushButton::clicked, &dialog, [&] {
             if (configureMacHostPermissions(&dialog)) permissions->hide();
-        });
-        connect(share, &QCheckBox::toggled, &dialog, [&](bool enabled) {
-            if (enabled && !macHostPermissionsReady() && !configureMacHostPermissions(&dialog)) {
-                share->setChecked(false);
-                permissions->show();
-            }
         });
 #endif
 
@@ -2029,14 +2023,15 @@ private:
                 QMessageBox::warning(&dialog, "代理地址", "请输入带协议和端口的代理地址，例如 socks5://127.0.0.1:1080。");
                 return;
             }
+#ifdef __APPLE__
+            // Check once when enabling sharing, before persisting any settings.
+            if (!shared && share->isChecked() && !configureMacHostPermissions(&dialog))
+                return;
+#endif
             if ((prefs.mode != next.mode || prefs.address != next.address) && !next.save()) {
                 QMessageBox::warning(&dialog, "网络设置", "无法保存代理设置，请检查目录权限。");
                 return;
             }
-#ifdef __APPLE__
-            if (!shared && share->isChecked() && !macHostPermissionsReady() && !configureMacHostPermissions(&dialog))
-                return;
-#endif
 #ifdef Q_OS_WIN
             if (audioMode != savedAudio) {
                 QSaveFile file(audioFlag);

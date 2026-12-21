@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 # Build from a single revision without giving build tools release write access.
-# The maintainer signs the APK and publishes the verified artifacts separately.
+# The maintainer signs the APK and macOS DMG locally before publishing.
 permissions:
   contents: read
 

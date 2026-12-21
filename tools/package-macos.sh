@@ -1,6 +1,11 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+if [[ $# -gt 1 || ( $# -eq 1 && "$1" != --local-only ) ]]; then
+    echo "Usage: bash tools/package-macos.sh [--local-only]" >&2
+    exit 2
+fi
+
 root="$(cd "$(dirname "$0")/.." && pwd)"
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -n 1)"
 version="${version:-0.0.0}"
@@ -10,7 +15,6 @@ meetdesk_bin="$desktop_app/Contents/MacOS/MeetDesk"
 core_bin="$desktop_app/Contents/MacOS/meetdesk-core"
 native_bin="${MEETDESK_NATIVE_BIN:-$root/bin/meetdesk-native}"
 icon_png="${MEETDESK_ICON_PNG:-}"
-sign_identity="${MACOS_CODESIGN_IDENTITY:--}"
 out_dir="${MEETDESK_DIST_DIR:-$root/dist}"
 streaming_dir="${MEETDESK_STREAMING_DIR:-$root/bin/streaming}"
 
@@ -54,6 +58,7 @@ if [[ "$desktop_app" -ef "$app_dir" ]]; then
     echo "Choose a distribution directory separate from the Qt build artifacts." >&2
     exit 1
 fi
+python3 "$root/tools/sign-macos.py" --check-identity "$@"
 rm -rf "$app_dir"
 ditto "$desktop_app" "$app_dir"
 mkdir -p "$macos_dir" "$frameworks_dir" "$resources_dir" "$helpers_dir"
@@ -160,52 +165,5 @@ cat > "$contents_dir/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Code sign inside-out so all nested binaries and dylibs have valid signatures.
-sign_args=(--force --sign "$sign_identity")
-if [[ "$sign_identity" != "-" ]]; then
-    sign_args+=(--options runtime --timestamp)
-fi
-
-shopt -s nullglob
-for dylib in "$frameworks_dir"/*.dylib "$macos_dir"/*.dylib; do
-    codesign "${sign_args[@]}" "$dylib"
-done
-shopt -u nullglob
-
-for helper in "$helpers_dir/Moonlight.app" "$helpers_dir/Sunshine.app"; do
-    codesign --deep "${sign_args[@]}" "$helper"
-done
-codesign "${sign_args[@]}" "$macos_dir/meetdesk-core"
-codesign "${sign_args[@]}" "$macos_dir/meetdesk-native"
-codesign "${sign_args[@]}" "$macos_dir/MeetDesk"
-for plugin in "$contents_dir"/PlugIns/*/*.dylib; do
-    [[ ! -f "$plugin" ]] || codesign "${sign_args[@]}" "$plugin"
-done
-for framework in "$frameworks_dir"/*.framework; do
-    [[ ! -d "$framework" ]] || codesign "${sign_args[@]}" "$framework"
-done
-codesign "${sign_args[@]}" "$app_dir"
-codesign --verify --deep --strict --verbose=2 "$app_dir"
-
-# Build DMG image with Applications symlink.
-dmg_path="$out_dir/MeetDesk-${version}-macos-${arch}.dmg"
-dmg_stage="$(mktemp -d "${TMPDIR:-/tmp}/meetdesk-dmg.XXXXXX")"
-trap 'rm -rf "$dmg_stage"' EXIT
-
-cp -R "$app_dir" "$dmg_stage/$app_name"
-ln -s /Applications "$dmg_stage/Applications"
-
-rm -f "$dmg_path"
-hdiutil create \
-    -volname "MeetDesk ${version}" \
-    -srcfolder "$dmg_stage" \
-    -ov \
-    -format UDZO \
-    "$dmg_path" >/dev/null
-
-if [[ "$sign_identity" != "-" ]]; then
-    codesign --force --sign "$sign_identity" --timestamp "$dmg_path"
-fi
-
-echo "App bundle: $app_dir"
-echo "DMG image:  $dmg_path"
+# Use the same signing and verification rules for local and Actions builds.
+python3 "$root/tools/sign-macos.py" --app "$app_dir" --output "$out_dir" "$@"

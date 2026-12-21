@@ -17,6 +17,7 @@ env:
   CARGO_PROFILE_RELEASE_LTO: "off"
   CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
   CARGO_PROFILE_RELEASE_STRIP: none
+  # The release key stays on the signing Mac. Only ship the finalized DMG.
   MACOS_CODESIGN_IDENTITY: "-"
   VCPKG_ROOT: ${{ github.workspace }}/.build/vcpkg-mac
   VCPKG_INSTALLED_ROOT: ${{ github.workspace }}/.build/vcpkg-mac/installed
@@ -96,11 +97,16 @@ jobs:
             ditto "$mount/MeetDesk.app/Contents/Helpers/$helper.app" "bin/streaming/$helper.app"
           done
 
-      - name: Sign, package and verify distribution files
+      - name: Build and verify staging DMG and Headless package
         run: |
+          python3 tests/macos_signing.py
           bash tools/package-macos.sh
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          hdiutil verify "dist/MeetDesk-$version-macos-arm64.dmg"
+          image="dist/MeetDesk-$version-macos-arm64-adhoc.dmg"
+          hdiutil verify "$image"
+          echo 'On the signing Mac, from the repository root, run' >> "$GITHUB_STEP_SUMMARY"
+          printf '\n```sh\npython3 tools/sign-macos.py --dmg "%s" --sha256 %s\n```\n' \
+            "${image##*/}" "$(shasum -a 256 "$image" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
           tar -tzf "dist/MeetDesk-Headless-$version-macos-arm64.tar.gz" \
             macos-headless/meetdesk-headless macos-headless/meetdesk-native \
             macos-headless/service.sh macos-headless/com.meetdesk.headless.plist
@@ -108,7 +114,7 @@ jobs:
         with:
           name: client-macos-arm64
           path: |
-            dist/MeetDesk-*-macos-arm64.dmg
+            dist/MeetDesk-*-macos-arm64-adhoc.dmg
             dist/MeetDesk-Headless-*-macos-arm64.tar.gz
           if-no-files-found: error
           compression-level: 0
