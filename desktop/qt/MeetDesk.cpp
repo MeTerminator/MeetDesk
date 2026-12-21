@@ -342,14 +342,24 @@ public:
     {
         setObjectName("deviceCover");
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-        setCursor(Qt::PointingHandCursor);
-        setText("进入桌面");
-        setAccessibleName(text());
         hover.setStartValue(0.0);
         hover.setEndValue(1.0);
         hover.setDuration(200);
         hover.setEasingCurve(QEasingCurve::InOutCubic);
         connect(&hover, &QVariantAnimation::valueChanged, this, [this] { update(); });
+    }
+
+    void setHostStatus(bool online, bool headless)
+    {
+        const QString label = !online ? QStringLiteral("主机已离线")
+            : headless ? QStringLiteral("无头模式") : QString::fromUtf8(modes[0].title);
+        if (text() == label) return;
+        setText(label);
+        setAccessibleName(label);
+        const QString description = online && !headless ? QString::fromUtf8(modes[0].description) : label;
+        setToolTip(description);
+        setAccessibleDescription(description);
+        setCursor(online && !headless ? Qt::PointingHandCursor : Qt::ArrowCursor);
     }
 
     bool missingWallpaper() const { return cover.isNull(); }
@@ -420,10 +430,12 @@ protected:
         const QFontMetricsF metrics(caption);
         const qreal gap = 14 + 5 * t;
         const qreal textWidth = metrics.horizontalAdvance(text());
-        const qreal start = -(textWidth + gap + metrics.horizontalAdvance("→")) / 2;
+        const qreal arrowWidth = isEnabled() ? gap + metrics.horizontalAdvance("→") : 0;
+        const qreal start = -(textWidth + arrowWidth) / 2;
         const qreal baseline = (metrics.ascent() - metrics.descent()) / 2;
         painter.drawText(QPointF(start, baseline), text());
-        painter.drawText(QPointF(start + textWidth + gap, baseline), QStringLiteral("→"));
+        if (isEnabled())
+            painter.drawText(QPointF(start + textWidth + gap, baseline), QStringLiteral("→"));
         if (hasFocus() && testAttribute(Qt::WA_KeyboardFocusChange)) {
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(start - 8, -16, -2 * start + 16, 32), 5, 5);
@@ -1615,6 +1627,8 @@ private:
         deviceStatus->setToolTip(platformName(value(current, "platform")) + " · " + presence);
         sharingNotice->setVisible(online && !ready);
         const auto platform = value(current, "platform");
+        const bool headless = platform.endsWith("-headless");
+        banner->setHostStatus(online, headless);
         const bool windows = platform == "windows";
         const QString appKey = "m" + value(account(), "deviceId").left(23) + "_m" + selected.left(23);
         const auto pinned = QuickApps::load(appKey);
@@ -1651,7 +1665,7 @@ private:
         editShortcuts->setVisible(!pinned.isEmpty());
         for (size_t index = 0; index < modes.size(); ++index) {
             const auto mode = QLatin1String(modes[index].id);
-            const bool supported = platform.endsWith("-headless")
+            const bool supported = headless
                 ? (mode == "files" || mode == "terminal" || mode == "tunnel")
                 : index < sessionModeCount || platformGroup(platform) == 0;
             toolButtons[index]->setEnabled(ready && !busy && supported);
