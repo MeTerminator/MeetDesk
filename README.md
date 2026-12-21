@@ -247,13 +247,13 @@ adb install -r build/outputs/apk/debug/MeetDesk-debug.apk
 
 ### 1. 下载并解压完整服务端
 
-在 [v0.5.0 发布页](https://github.com/MeTerminator/MeetDesk/releases/tag/v0.5.0) 下载 Linux amd64 的 `MeetDesk-Server` 压缩包。升级时请先备份配置、设备数据、数据库和密钥，保留原来的工作目录。以下命令用于首次部署。请在持久、可写的目录操作，后面的命令都从解压出的服务端目录运行。
+在 [v0.5.1 发布页](https://github.com/MeTerminator/MeetDesk/releases/tag/v0.5.1) 下载 Linux amd64 的 `MeetDesk-Server` 压缩包。升级时请先备份配置、设备数据、数据库和密钥，保留原来的工作目录。以下命令用于首次部署。请在持久、可写的目录操作，后面的命令都从解压出的服务端目录运行。
 
 **Linux amd64**
 
 ```sh
 umask 077
-curl -fLO https://github.com/MeTerminator/MeetDesk/releases/download/v0.5.0/MeetDesk-Server-0.5.0-linux-amd64.tar.gz
+curl -fLO https://github.com/MeTerminator/MeetDesk/releases/download/v0.5.1/MeetDesk-Server-0.5.1-linux-amd64.tar.gz
 tar -xzf MeetDesk-Server-0.5.0-linux-amd64.tar.gz
 cd MeetDesk-Server-0.5.0-linux-amd64
 cp meetdesk-server.example.json meetdesk-server.json
