@@ -51,6 +51,7 @@ public final class MainActivity extends Activity {
     private View sessionBar, toolbarHandle, desktopInput;
     private PictureInPictureParams desktopPipParams = new PictureInPictureParams.Builder().build();
     private DisplaySwitcher displaySwitcher;
+    private Button desktopUnlock;
     private Dialog detailsDialog;
     private String returnToDevice;
     private java.util.function.Consumer<JSONArray> retryAvailability;
@@ -80,7 +81,14 @@ public final class MainActivity extends Activity {
         toolbarIdle.clear();
     }
 
+    private void refreshUnlock() {
+        if (desktopUnlock != null)
+            desktopUnlock.setVisibility(session != null && session.logonScreen && session.supportsUnlock()
+                    && pictureVisible && !isInPictureInPictureMode() ? View.VISIBLE : View.GONE);
+    }
+
     private void refreshDisplaySwitcher() {
+        refreshUnlock();
         if (displaySwitcher != null)
             displaySwitcher.refresh(sessionBar != null && sessionBar.getVisibility() == View.VISIBLE
                     && !isInPictureInPictureMode());
@@ -239,6 +247,7 @@ public final class MainActivity extends Activity {
         desktopInput = null;
         desktopPipParams = new PictureInPictureParams.Builder().build();
         displaySwitcher = null;
+        desktopUnlock = null;
         returnToTerminal = null;
         toolbarHandle = null;
         if (desktopKeyboard != null) desktopKeyboard.close();
@@ -2742,8 +2751,9 @@ public final class MainActivity extends Activity {
 
                             public void logonScreen(DesktopSession owner) {
                                 main.post(() -> {
-                                    if (page == canvas.getParent() && session == owner && hasWindowFocus())
-                                        showHostPassword(owner, true);
+                                    if (page != canvas.getParent() || session != owner) return;
+                                    if (!owner.logonScreen) cancelHostPassword(owner);
+                                    refreshUnlock();
                                 });
                             }
 
@@ -2751,6 +2761,7 @@ public final class MainActivity extends Activity {
                                 main.post(() -> {
                                     if (page != canvas.getParent() || !cancelConnection.isEnabled()) return;
                                     pictureVisible = message.isEmpty();
+                                    refreshUnlock();
                                     if (pictureVisible) {
                                         resetToolbarTimer();
                                         canvas.removeView(connecting);
@@ -2802,6 +2813,7 @@ public final class MainActivity extends Activity {
                                     if (page != canvas.getParent() || !cancelConnection.isEnabled() || session == null) return;
                                     if (session.pictureObscured()) return;
                                     pictureVisible = true;
+                                    refreshUnlock();
                                     resetToolbarTimer();
                                     if (retryPosition != null) viewport.restorePosition(retryPosition, session);
                                     canvas.removeView(connecting);
@@ -2936,6 +2948,16 @@ public final class MainActivity extends Activity {
                 Gravity.START | Gravity.CENTER_VERTICAL);
         switchBounds.setMarginStart(dp(6));
         canvas.addView(displaySwitcher, switchBounds);
+        desktopUnlock = button("验证本机身份解锁电脑", () -> showHostPassword(active, true));
+        desktopUnlock.setVisibility(View.GONE);
+        desktopUnlock.setTextColor(Color.WHITE);
+        desktopUnlock.setPadding(dp(20), 0, dp(20), 0);
+        desktopUnlock.setBackground(new android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x44ffffff), rounded(0xf2595a5c, 24), null));
+        FrameLayout.LayoutParams unlockBounds = new FrameLayout.LayoutParams(-2, dp(48),
+                Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL);
+        unlockBounds.bottomMargin = dp(68);
+        canvas.addView(desktopUnlock, unlockBounds);
         video.getHolder()
                 .addCallback(
                         new SurfaceHolder.Callback() {
@@ -4101,7 +4123,7 @@ public final class MainActivity extends Activity {
         hostPassword = null;
     }
 
-    private void showHostPassword(DesktopSession owner, boolean automatic) {
+    private void showHostPassword(DesktopSession owner, boolean fromLockScreen) {
         boolean terminal = "terminal".equals(owner.mode);
         Account current = account;
         java.util.function.BooleanSupplier valid = () ->
@@ -4109,7 +4131,8 @@ public final class MainActivity extends Activity {
                         && !isInPictureInPictureMode() && (terminal
                         ? owner == terminalSession && terminalDialog != null && terminalDialog.isShowing()
                                 && owner.waitingForPassword()
-                        : owner == session && filePage == null && !terminalVisible && owner.supportsUnlock());
+                        : owner == session && filePage == null && !terminalVisible && owner.supportsUnlock()
+                                && (!fromLockScreen || owner.logonScreen));
         if (!valid.getAsBoolean()) {
             if (terminal) owner.replyHostPassword(null);
             return;
@@ -4123,7 +4146,7 @@ public final class MainActivity extends Activity {
             String target = name + " · " + platformLabel(owner.expectedPlatform)
                     + "\n设备 ID  " + owner.target + "\n" + user + " · " + current.base;
             hostPassword = new HostPasswordDialog(this, owner, password, target, valid);
-            hostPassword.show(automatic);
+            hostPassword.show(fromLockScreen);
         } catch (java.security.GeneralSecurityException unavailable) {
             if (terminal) owner.replyHostPassword(null);
             Toast.makeText(this, "本机无法使用加密存储", Toast.LENGTH_LONG).show();

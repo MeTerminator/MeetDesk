@@ -295,6 +295,8 @@ def relay(read, send):
         )
     )
     if mode in ["control", "view"]:
+        if windows and mode == "control":
+            put(m.Message(misc=m.Misc(meetdesk_logon_screen=True)))
         frame = m.VideoFrame()
         # The control peer offers both codecs. The viewing peer only has AVC.
         caps = req.option.supported_decoding

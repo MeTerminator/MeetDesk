@@ -234,13 +234,14 @@ extension Session {
     }
   }
 
-  func offerDesktopUnlock() {
-    guard peer.meetdeskLogonScreen, canUseHostPassword, let credential = hostPassword else { return }
-    do {
-      if try credential.contains() { useSavedPassword() }
-    } catch {
-      hostControls.notice = "无法访问解锁密码，请在「安全」中重新保存"
-    }
+  var showsDesktopUnlock: Bool {
+    mode == .control && peer.meetdeskLogonScreen && canUseHostPassword
+  }
+
+  func updateLogonScreen(_ locked: Bool) {
+    guard ready, !closed, canUnlock else { return }
+    peer.meetdeskLogonScreen = locked
+    if !locked { cancelPasswordRequest() }
   }
 
   func cancelPasswordRequest() {

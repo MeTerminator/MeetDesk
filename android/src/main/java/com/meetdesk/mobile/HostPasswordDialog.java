@@ -59,12 +59,12 @@ final class HostPasswordDialog {
         } catch (IOException failed) { message("未能在本机保存密码"); }
     }
 
-    void show(boolean automatic) {
+    void show(boolean fromLockScreen) {
         if (!current.getAsBoolean()) { cancel(); return; }
         if (terminal) {
             edit();
-        } else if (automatic) {
-            if (password.saved()) useSaved();
+        } else if (fromLockScreen && password.saved()) {
+            useSaved();
         } else if (!password.saved()) {
             if (Build.VERSION.SDK_INT < 28) {
                 message("保存电脑密码需要 Android 9 或以上系统，请手动解锁");

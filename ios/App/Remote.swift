@@ -1,4 +1,5 @@
 import GameController
+import LocalAuthentication
 import PhotosUI
 import QuickLook
 import SwiftUI
@@ -1904,6 +1905,55 @@ private struct ExternalPicture: View {
   }
 }
 
+private struct DesktopUnlockButton: View {
+  let session: Session
+  let configure: () -> Void
+  @State private var saved = false
+  @State private var biometry = LABiometryType.none
+
+  private var label: (String, String) {
+    guard saved else { return ("设置电脑解锁密码", "lock.fill") }
+    switch biometry {
+    case .faceID: return ("使用面容 ID 解锁电脑", "faceid")
+    case .touchID: return ("使用触控 ID 解锁电脑", "touchid")
+    default: return ("使用本机密码解锁电脑", "lock.open.fill")
+    }
+  }
+
+  var body: some View {
+    Button {
+      guard session.showsDesktopUnlock else { return }
+      if saved { session.useSavedPassword() } else { configure() }
+    } label: {
+      HStack(spacing: 10) {
+        if session.verifyingPassword {
+          ProgressView().tint(.white)
+          Text("正在验证…")
+        } else {
+          Image(systemName: label.1).font(.title3)
+          Text(label.0).lineLimit(1).minimumScaleFactor(0.75)
+        }
+      }
+      .font(.subheadline.weight(.semibold)).foregroundStyle(.white)
+      .padding(.horizontal, 18).frame(minHeight: 46)
+      .background(Color(white: 0.36).opacity(0.95), in: Capsule())
+      .overlay(Capsule().strokeBorder(.white.opacity(0.25)))
+      .contentShape(Capsule())
+    }
+    .buttonStyle(.plain)
+    .disabled(session.verifyingPassword)
+    .accessibilityIdentifier("desktop.unlock")
+    .onAppear {
+      do { saved = try session.hostPassword?.contains() == true }
+      catch { session.hostControls.notice = error.localizedDescription }
+      let context = LAContext()
+      if context.canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) {
+        biometry = context.biometryType
+      }
+    }
+  }
+}
+
 struct Desktop: View {
   private var output: DesktopOutput { .shared }
   private var presenting: Bool { output.window != nil && output.owner === s }
@@ -2694,6 +2744,16 @@ struct Desktop: View {
           .accessibilityIdentifier("remote.fit")
       }
     }.overlay { overlayButtons }
+      .overlay(alignment: .bottom) {
+        if s.showsDesktopUnlock && !keyboard && !panel && !extra && !padLayout && visible == nil {
+          DesktopUnlockButton(session: s) {
+            optionRoot = "自动解锁"
+            extra = true
+          }
+          .padding(.horizontal, 16)
+          .padding(.bottom, viewport.zoom > 1 || hiddenBar || showCancelText ? 76 : 24)
+        }
+      }
       .overlay(alignment: .bottom) {
         if !pointerHint.isEmpty && control && !panel && !s.inPip {
           let bottomActions = viewport.zoom > 1 || hiddenBar || showCancelText

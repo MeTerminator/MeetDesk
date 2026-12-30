@@ -802,7 +802,7 @@ struct DesktopOptions: View {
           do {
             try credential.save(password)
             unlockSaved = true
-            notice = "已保存。下次连接时，若主机报告锁屏，将请求本机验证。"
+            notice = "已保存。电脑锁屏时，点远程画面下方的解锁按钮即可验证。"
           } catch {
             unlockSaved = (try? credential.contains()) == true
             notice = error.localizedDescription

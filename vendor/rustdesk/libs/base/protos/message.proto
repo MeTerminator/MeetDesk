@@ -957,6 +957,7 @@ message Misc {
     // One exchange during terminal login, before the PTY exists. Never shell input.
     string meetdesk_terminal_challenge = 50017; // Windows or macOS
     bytes meetdesk_terminal_password = 50018; // UTF-8, empty cancels
+    bool meetdesk_logon_screen = 50019; // Host updates after login, including explicit false.
   }
 }
 

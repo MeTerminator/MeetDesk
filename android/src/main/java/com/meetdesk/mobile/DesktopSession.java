@@ -110,6 +110,7 @@ final class DesktopSession implements AutoCloseable {
     private volatile boolean videoCovered;
     boolean autoLock;
     volatile boolean hostMuted, hostMuteAvailable, blockedInput;
+    volatile boolean logonScreen;
     volatile PeerInfo peerInfo = PeerInfo.getDefaultInstance();
     volatile SupportedResolutions resolutions = SupportedResolutions.getDefaultInstance();
     private Thread microphone;
@@ -921,7 +922,7 @@ final class DesktopSession implements AutoCloseable {
             if (rustDeskBudgetKbps() > 0) configureVideo();
             if (softwareDecode) configure(OptionMessage.newBuilder().setSupportedDecoding(decoding));
             updateDisplayFps(previousFps);
-            if (info.getMeetdeskLogonScreen() && supportsUnlock()) ui.logonScreen(this);
+            updateLogonScreen(info.getMeetdeskLogonScreen());
             if (control && info.getPlatform().equalsIgnoreCase("windows")) {
                 if (launchApp != null) {
                     if (info.getMeetdeskStartMenuSupported()) startMenuRequest(launchApp);
@@ -977,6 +978,10 @@ final class DesktopSession implements AutoCloseable {
                 }
         } else if (msg.hasMisc()) {
             Misc misc = msg.getMisc();
+            if (misc.hasMeetdeskLogonScreen()) {
+                updateLogonScreen(misc.getMeetdeskLogonScreen());
+                return;
+            }
             if (misc.hasMeetdeskTerminalChallenge()) {
                 String platform = misc.getMeetdeskTerminalChallenge();
                 if (ready || !(tool instanceof TerminalTool) || !verification.challenge(platform))
@@ -1913,6 +1918,12 @@ final class DesktopSession implements AutoCloseable {
     }
 
     byte[] hostKey() { return wire.hostKey(); }
+
+    private void updateLogonScreen(boolean locked) {
+        if (!ready || !control || tool != null || wireless != null || logonScreen == locked) return;
+        logonScreen = locked;
+        ui.logonScreen(this);
+    }
 
     boolean supportsUnlock() {
         return wireless == null && ready && control && tool == null && hostPermission && hostInputEnabled && !isClosed()

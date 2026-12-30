@@ -6154,6 +6154,17 @@ extension ClientTests {
     XCTAssertFalse(s.verifyingPassword)
     XCTAssertTrue(s.hostControls.notice.isEmpty)
     XCTAssertTrue(try Vault.contains(legacyKey))
+    XCTAssertTrue(s.peer.meetdeskLogonScreen)
+    XCTAssertFalse(s.showsDesktopUnlock)
+    s.verifyingPassword = true
+    let unlocked = Hbb_Message.with { $0.misc.meetdeskLogonScreen = false }
+    try await s.handle(Hbb_Message(serializedBytes: unlocked.serializedData()))
+    XCTAssertFalse(s.peer.meetdeskLogonScreen)
+    XCTAssertFalse(s.verifyingPassword)
+    try await s.handle(.with { $0.misc.meetdeskLogonScreen = true })
+    XCTAssertTrue(s.peer.meetdeskLogonScreen)
+    XCTAssertFalse(s.verifyingPassword)
+    XCTAssertFalse(s.showsDesktopUnlock)
   }
 
   func testSavedLoginMatchesExactBrokerIdentity() throws {

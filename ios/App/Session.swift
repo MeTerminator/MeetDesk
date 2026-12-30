@@ -1264,7 +1264,6 @@ private struct DesktopInputWrites {
         try validateDesktopSize(screen.width, screen.height)
         if mode == .control {
           mapping.start(self)
-          if canUnlock { offerDesktopUnlock() }
           if let id = launchID, info.platform.lowercased() == "windows" {
             launchID = nil
             if id == "#task" {
@@ -1400,6 +1399,7 @@ private struct DesktopInputWrites {
           y: (Double(pos.y) - Double(screen.y)) / Double(screen.height - 1))
       case .misc(let m):
         switch m.union {
+        case .meetdeskLogonScreen(let locked): updateLogonScreen(locked)
         case .meetdeskStreamOffer(let offer): launch(offer)
         case .meetdeskMoonlightRelay(let payload): moon?.receive(payload)
         case .permissionInfo(let info)

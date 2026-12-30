@@ -287,6 +287,12 @@ final class Navigation: XCTestCase {
         tap("Beta Viewer")
         let desktop = app.descendants(matching: .any)["remote.canvas"]
         XCTAssertTrue(desktop.waitForExistence(timeout: 15))
+        let unlock = app.buttons["desktop.unlock"]
+        XCTAssertTrue(unlock.waitForExistence(timeout: 5))
+        XCTAssertTrue(unlock.isHittable)
+        unlock.tap()
+        XCTAssertTrue(app.secureTextFields["Windows 登录密码"].waitForExistence(timeout: 5))
+        tap("返回")
         let pointer = app.buttons["desktop.toolbar.pointer"]
         XCTAssertTrue(pointer.waitForExistence(timeout: 5))
         let hint = app.staticTexts["desktop.pointer.hint"]

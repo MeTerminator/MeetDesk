@@ -242,6 +242,11 @@ replace(
     "                _ = second_timer.tick() => {",
     '''                _ = second_timer.tick() => {
                     #[cfg(any(windows, target_os = "macos"))]
+                    if matches!(conn.lr.my_platform.as_str(), "iOS" | "Android")
+                        && lock_probe.is_empty() && conn.meetdesk_unlock_allowed() {
+                        lock_probe.spawn_blocking(crate::platform::is_logon_screen);
+                    }
+                    #[cfg(any(windows, target_os = "macos"))]
                     if conn.meetdesk_pending.as_ref().is_some_and(terminal_auth::Pending::expired) {
                         conn.send_login_error("系统身份验证超时，请重新连接").await;
                         break;
@@ -520,6 +525,9 @@ replace(
         let mut diagnostics = crate::meetdesk_debug::Endpoint::default();
         let mut stream_request_id = 0;
         let mut wake_attempted = false;
+        let mut lock_probe = hbb_common::tokio::task::JoinSet::<bool>::new();
+        #[cfg(any(windows, target_os = "macos"))]
+        let mut last_lock = None;
         let mut start_menu = hbb_common::tokio::task::JoinSet::<String>::new();
         #[cfg(windows)]
         let sunshine_runs_as_system = crate::platform::windows::is_root();
@@ -705,7 +713,20 @@ replace(
 replace(
     connection,
     "                Some((instant, value)) = rx_video.recv() => {",
-    """                Some(result) = start_menu.join_next(), if !start_menu.is_empty() => {
+    """                Some(probe) = lock_probe.join_next(), if !lock_probe.is_empty() => {
+                    #[cfg(any(windows, target_os = "macos"))]
+                    if let Ok(locked) = probe {
+                        if last_lock != Some(locked) && conn.meetdesk_unlock_allowed() {
+                            let mut misc = Misc::new();
+                            misc.set_meetdesk_logon_screen(locked);
+                            let mut message = Message::new();
+                            message.set_misc(misc);
+                            if conn.stream.send(&message).await.is_err() { break; }
+                            last_lock = Some(locked);
+                        }
+                    }
+                }
+                Some(result) = start_menu.join_next(), if !start_menu.is_empty() => {
                     if !conn.meetdesk_grant.as_ref().is_some_and(|g| crate::meetdesk_session::grant_live(&g.id)) { break; }
                     if let Ok(reply) = result {
                         let mut misc = Misc::new();
