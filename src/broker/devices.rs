@@ -28,6 +28,11 @@ pub(super) async fn list(
             .map(|d| {
                 let mut view = d.device.clone();
                 view.online = is_online(d);
+                view.sharing_preference = if user.device == view.id {
+                    d.sharing_preference()
+                } else {
+                    None
+                };
                 view.wireless_display = state.display_status(&user.device, d);
                 view
             })
@@ -149,6 +154,8 @@ pub(super) async fn remove(
 #[derive(Deserialize)]
 pub(super) struct Sharing {
     enabled: bool,
+    #[serde(default, rename = "shareOptions")]
+    options: Option<crate::protocol::ShareOptions>,
 }
 
 pub(super) async fn sharing(
@@ -162,14 +169,16 @@ pub(super) async fn sharing(
     if input.enabled && !is_online(device) {
         return Err(CONFLICT);
     }
-    if device.device.platform == "windows" && device.windows_sharing != Some(input.enabled) {
-        let previous = device.windows_sharing.replace(input.enabled);
-        if b.persist(&state).is_err() {
-            if let Some(device) = state.devices.get_mut(&user.device) {
-                device.windows_sharing = previous;
-            }
-            return Err(STORAGE_ERROR);
-        }
+    let previous = (device.desktop_sharing, device.share_options);
+    if device.sharing_preference().is_some() {
+        device.desktop_sharing = Some(input.enabled);
+    } else if device.device.platform == "android" && input.enabled && input.options.is_some() {
+        device.share_options = input.options;
+    }
+    if previous != (device.desktop_sharing, device.share_options) && b.persist(&state).is_err() {
+        let device = state.devices.get_mut(&user.device).ok_or(NOT_FOUND)?;
+        (device.desktop_sharing, device.share_options) = previous;
+        return Err(STORAGE_ERROR);
     }
     let device = state.devices.get_mut(&user.device).ok_or(NOT_FOUND)?;
     device.device.sharing = is_online(device) && input.enabled;
@@ -211,8 +220,8 @@ pub(super) async fn pulse(
     }
     if let Some(lock) = device.client_lock.as_ref().filter(|l| l.locked) {
         device.device.sharing = device.signaling_online && lock.sharing;
-    } else if device.device.platform == "windows" {
-        device.device.sharing = device.signaling_online && device.windows_sharing.unwrap_or(true);
+    } else if let Some(enabled) = device.sharing_preference() {
+        device.device.sharing = device.signaling_online && enabled;
     }
     let sharing = device.device.sharing && device.signaling_online;
     device.direct = input

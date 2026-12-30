@@ -42,7 +42,6 @@ targets:
       INFOPLIST_KEY_NSMicrophoneUsageDescription: 在你主动开启麦克风映射且远端接受后发送声音
       INFOPLIST_FILE: Background.plist
       INFOPLIST_KEY_UILaunchScreen_Generation: YES
-      INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
       INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown
       MARKETING_VERSION: 0.5.1
       CURRENT_PROJECT_VERSION: 196

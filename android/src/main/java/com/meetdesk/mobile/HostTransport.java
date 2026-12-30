@@ -22,6 +22,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** One interactive phone-sharing session. The broker remains authoritative throughout capture. */
 final class HostTransport implements AutoCloseable {
     interface Screen {
+        JSONObject shareOptions();
+
         int width();
 
         int height();
@@ -267,7 +269,8 @@ final class HostTransport implements AutoCloseable {
             if (online && !account.transport.optBoolean("forceRelay")) msg.put("direct", offer());
             JSONObject state = new JSONObject(account.call("POST", "pulse", msg));
             if (online && !requested) {
-                account.enableSharing(this, state.optBoolean("sharing"));
+                account.enableSharing(this, state.optBoolean("sharing"), screen.shareOptions(),
+                        context.getSharedPreferences("console", android.content.Context.MODE_PRIVATE));
                 requested = true;
                 screen.status(sharingStatus.label());
             } else if (requested && !state.optBoolean("sharing")) {

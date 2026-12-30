@@ -70,7 +70,7 @@ jobs:
           staged=$(tools/build-meetdesk.sh client prepare)
           # Reuse compiled dependencies after packaging the distinct Headless binary.
           target="$PWD/.build/headless-macos/native"
-          (cd "$staged" && cargo rustc --locked --release --features inline,unix-file-copy-paste \
+          (cd "$staged" && cargo rustc --locked --release --features inline,unix-file-copy-paste,screencapturekit \
             --bin meetdesk-native --target-dir "$target" -- -L "native=$(brew --prefix libvmaf)/lib" -l vmaf)
           echo "MEETDESK_NATIVE_BIN=$target/release/meetdesk-native" >> "$GITHUB_ENV"
           bash tools/build-desktop-macos.sh

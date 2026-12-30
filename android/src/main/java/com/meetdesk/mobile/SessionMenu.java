@@ -137,6 +137,13 @@ final class SessionMenu {
         editPins.setStateListAnimator(null);
         header.addView(editPins);
         if (session.control) {
+            Button external = ui.button("外屏", () -> {
+                sheet.dismiss();
+                ui.chooseDesktopOutput(session);
+            });
+            header.addView(external);
+            ui.kernelMenu.watch(external, () -> external.setVisibility(session.hostInputEnabled
+                    ? android.view.View.VISIBLE : android.view.View.GONE));
             TextView permission = new TextView(ui);
             permission.setText("仅观看 · 对方已关闭远程输入");
             permission.setTextColor(0xff364c68);

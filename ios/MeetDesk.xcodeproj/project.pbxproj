@@ -609,7 +609,6 @@
 				INFOPLIST_FILE = Background.plist;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接同账号下已授权的局域网设备";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在你主动开启麦克风映射且远端接受后发送声音";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -722,7 +721,6 @@
 				INFOPLIST_FILE = Background.plist;
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接同账号下已授权的局域网设备";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在你主动开启麦克风映射且远端接受后发送声音";
-				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
 				INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight UIInterfaceOrientationPortraitUpsideDown";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;

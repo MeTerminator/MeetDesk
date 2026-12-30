@@ -378,23 +378,33 @@ mod cpal_impl {
     }
 
     #[cfg(feature = "screencapturekit")]
+    fn system_audio_host(available: bool) -> ResultType<&'static Host> {
+        if !available {
+            bail!("ScreenCaptureKit system audio is unavailable");
+        }
+        Ok(HOST_SCREEN_CAPTURE_KIT.as_ref()?)
+    }
+
+    #[cfg(all(test, feature = "screencapturekit"))]
+    #[test]
+    fn system_audio_never_falls_back_to_core_audio_input() {
+        assert!(system_audio_host(false).is_err());
+        assert_eq!(system_audio_host(true).unwrap().id(), cpal::HostId::ScreenCaptureKit);
+    }
+
+    #[cfg(feature = "screencapturekit")]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
-        let audio_input = super::get_audio_input();
-        if !audio_input.is_empty() {
-            return get_audio_input(&audio_input);
+        if !crate::meetdesk_session::desktop_audio_host() {
+            return get_audio_input(&super::get_audio_input());
         }
-        if !is_screen_capture_kit_available() {
-            return get_audio_input("");
-        }
-        let device = HOST_SCREEN_CAPTURE_KIT
-            .as_ref()?
-            .default_input_device()
-            .with_context(|| "Failed to get default input device for loopback")?;
-        let format = device
-            .default_input_config()
-            .map_err(|e| anyhow!(e))
-            .with_context(|| "Failed to get input output format")?;
-        log::info!("Default input format: {:?}", format);
+        // Never route a saved input device or a voice-call override into desktop audio.
+        let device = system_audio_host(is_screen_capture_kit_available())?
+            .devices()
+            .context("Cannot enumerate ScreenCaptureKit displays")?
+            .next()
+            .context("No display available for ScreenCaptureKit audio")?;
+        let format = device.default_input_config().context("Cannot get system audio format")?;
+        log::info!("ScreenCaptureKit system audio: {:?}", format);
         Ok((device, format))
     }
 
@@ -429,8 +439,11 @@ mod cpal_impl {
 
     #[cfg(not(any(windows, feature = "screencapturekit")))]
     fn get_device() -> ResultType<(Device, SupportedStreamConfig)> {
-        let audio_input = super::get_audio_input();
-        get_audio_input(&audio_input)
+        #[cfg(target_os = "macos")]
+        if crate::meetdesk_session::desktop_audio_host() {
+            bail!("System audio requires a build with ScreenCaptureKit");
+        }
+        get_audio_input(&super::get_audio_input())
     }
 
     fn get_audio_input(audio_input: &str) -> ResultType<(Device, SupportedStreamConfig)> {

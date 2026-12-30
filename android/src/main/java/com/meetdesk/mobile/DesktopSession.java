@@ -464,6 +464,24 @@ final class DesktopSession implements AutoCloseable {
         muted = settings.muted;
     }
 
+    // Serialize surface changes with decoder setup and stream handoffs.
+    synchronized boolean routeVideo(Surface target) {
+        if (isClosed() || !ready || !target.isValid()) return false;
+        if (decoder != null) {
+            try {
+                decoder.setOutputSurface(target);
+            } catch (IllegalStateException | IllegalArgumentException unsupported) {
+                // Some vendor codecs require a new decoder for a different display.
+                releaseDecoder();
+            }
+        }
+        videoSurface = target;
+        if (sunshine != null) sunshine.refreshPicture();
+        if (!streaming)
+            transmit(Message.newBuilder().setMisc(Misc.newBuilder().setRefreshVideo(true)).build());
+        return true;
+    }
+
     void start(Surface surface) {
         pictureTiming.begin(SystemClock.uptimeMillis());
         new Thread(() -> run(surface), "meetdesk-session").start();

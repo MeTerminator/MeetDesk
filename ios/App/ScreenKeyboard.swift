@@ -191,6 +191,7 @@ struct ScreenKeyboard: View {
   let close: () -> Void
   @State var state = KeyboardState()
   @Binding var draft: RemoteTextDraft
+  var fullScreen = false
   @State private var physical = GCKeyboard.coalesced != nil
   @FocusState private var focused: String?
   @FocusState var active: Bool
@@ -293,7 +294,7 @@ struct ScreenKeyboard: View {
       let visibleRows = min(count, max(2, floor((geo.size.height - 6) / 28)))
       let overflow = visibleRows < count
       let height = overflow ? max(28, floor((geo.size.height - 6) / visibleRows))
-        : min(48, max(28, floor(geo.size.height * 0.75 / count)))
+        : fullScreen ? (geo.size.height - 6) / count : min(48, max(28, floor(geo.size.height * 0.75 / count)))
       let bg = Color(hex: 0x101925)
       ZStack(alignment: .bottom) {
         Color.black.opacity(0.46).ignoresSafeArea().onTapGesture {

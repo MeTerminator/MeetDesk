@@ -465,3 +465,65 @@ async fn grants_and_registration_are_bound_to_authenticated_accounts() -> anyhow
     server.abort();
     Ok(())
 }
+
+#[tokio::test]
+async fn sharing_preferences_survive_broker_restart_per_account_and_device() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("devices.json");
+    let network: Network = serde_json::from_value(json!({
+        "rendezvous": "127.0.0.1:21116", "relay": "127.0.0.1:21117",
+        "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    }))?;
+    let client = Client::new();
+    let options = ShareOptions { root: false, audio: true, input: false, tools: true };
+    for round in 0..3 {
+        let users = HashMap::from([
+            ("owner".into(), "password".into()),
+            ("other".into(), "password".into()),
+        ]);
+        let router = Arc::new(Broker::new(users, network.clone(), db.clone())?).routes();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}/v1", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        for (user, key, platform) in [
+            ("owner", 1, "windows"), ("owner", 2, "windows"), ("other", 1, "windows"),
+            ("owner", 3, "macos"), ("owner", 4, "linux"), ("owner", 5, "android"),
+            ("owner", 6, "android"), ("owner", 7, "linux-headless"),
+        ] {
+            let login: Welcome = client.post(format!("{base}/login")).json(&json!({
+                "username": user, "password": "password", "installKey": format!("{key:064x}"),
+                "name": "test", "platform": platform, "arch": "x86_64"
+            })).send().await?.error_for_status()?.json().await?;
+            let expected = if user == "owner" && key == 1 { round != 1 }
+                else if key == 3 || key == 4 { round == 1 }
+                else { platform == "windows" };
+            assert_eq!(login.share_options, (key == 5 && round > 0).then_some(options));
+            let devices: Vec<Device> = client.get(format!("{base}/devices"))
+                .bearer_auth(&login.token).send().await?.error_for_status()?.json().await?;
+            for item in devices {
+                let own_desktop = item.id == login.device_id
+                    && matches!(platform, "linux" | "macos" | "windows");
+                assert_eq!(item.sharing_preference, own_desktop.then_some(expected));
+                if item.id == login.device_id {
+                    assert!(!item.sharing);
+                }
+            }
+            let presence: Presence = client.post(format!("{base}/pulse"))
+                .bearer_auth(&login.token).json(&json!({"signaling_online": true}))
+                .send().await?.error_for_status()?.json().await?;
+            assert_eq!(presence.sharing, expected);
+            if user == "owner" && matches!(key, 1 | 3 | 4 | 5 | 7) {
+                client.put(format!("{base}/sharing")).bearer_auth(&login.token)
+                    .json(&json!({"enabled": !expected, "shareOptions": options}))
+                    .send().await?.error_for_status()?;
+            }
+        }
+        server.abort();
+        if round == 0 {
+            // Exercise migration from the original Windows-only database field.
+            let old = std::fs::read_to_string(&db)?.replace("desktop_sharing", "windows_sharing");
+            std::fs::write(&db, old)?;
+        }
+    }
+    Ok(())
+}

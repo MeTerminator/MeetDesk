@@ -23,7 +23,7 @@ case "$1" in
     client)
         features=inline
         if [[ "$(uname -s)" == Darwin ]]; then
-            features+=,unix-file-copy-paste
+            features+=,unix-file-copy-paste,screencapturekit
         fi
         targets=(--features "$features" --bin meetdesk-native)
         ;;

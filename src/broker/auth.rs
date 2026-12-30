@@ -80,6 +80,7 @@ pub(super) async fn login(
             wallpaper_version: String::new(),
             online: false,
             sharing: false,
+            sharing_preference: None,
             wireless_display: None,
         };
         state.devices.insert(
@@ -88,7 +89,8 @@ pub(super) async fn login(
                 owner: input.username.clone(),
                 device,
                 wallpaper: String::new(),
-                windows_sharing: None,
+                desktop_sharing: None,
+                share_options: None,
                 client_lock: None,
                 lock_attempts: Vec::new(),
                 last_seen: None,
@@ -115,6 +117,7 @@ pub(super) async fn login(
     Ok(Json(Welcome {
         token,
         client_lock: Some(state.devices.get(&id).ok_or(STORAGE_ERROR)?.lock_status()),
+        share_options: state.devices.get(&id).and_then(|d| d.share_options),
         device_id: id,
         transport: b.network.clone(),
     }))

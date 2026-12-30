@@ -51,7 +51,7 @@ struct Host {
     account: SignedIn,
     child: Child,
     input: Option<HostInput>,
-    restore_sharing: bool,
+    cached_sharing: Option<bool>,
 }
 
 struct Panel {
@@ -61,6 +61,7 @@ struct Panel {
     ca: Option<String>,
     host: Mutex<Option<Host>>,
     lock_path: PathBuf,
+    sharing_dir: PathBuf,
     #[cfg(target_os = "linux")]
     direction_path: PathBuf,
     viewer_stop: tokio::sync::watch::Sender<()>,
@@ -155,6 +156,7 @@ fn main() -> Result<()> {
         ca,
         host: Mutex::new(None),
         lock_path: data.join("client-lock.json"),
+        sharing_dir: data.join("sharing"),
         #[cfg(target_os = "linux")]
         direction_path: data.join("display-direction.json"),
         viewer_stop: tokio::sync::watch::channel(()).0,
@@ -186,6 +188,43 @@ fn default_data_dir(#[cfg(windows)] portable: bool) -> Result<PathBuf> {
 }
 
 impl Panel {
+    fn sharing_marker(&self, account: &SignedIn) -> PathBuf {
+        use sha2::{Digest, Sha256};
+        let hash = Sha256::new()
+            .chain_update(&account.server)
+            .chain_update([0])
+            .chain_update(&account.username)
+            .chain_update([0])
+            .chain_update(&account.welcome.device_id)
+            .finalize();
+        self.sharing_dir.join(format!("{hash:x}"))
+    }
+
+    fn cached_sharing(&self, account: &SignedIn) -> Option<bool> {
+        let marker = self.sharing_marker(account);
+        match std::fs::read(marker.with_extension("cache")).as_deref() {
+            Ok(b"1") => Some(true),
+            Ok(b"0") => Some(false),
+            // Older Mac and Linux clients used an empty file as their opt-in marker.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && marker.is_file() => Some(true),
+            _ => None,
+        }
+    }
+
+    fn cache_sharing(&self, account: &SignedIn, enabled: bool) -> Result<()> {
+        use std::io::Write;
+        std::fs::create_dir_all(&self.sharing_dir)?;
+        let mut tmp = tempfile::NamedTempFile::new_in(&self.sharing_dir)?;
+        tmp.write_all(if enabled { b"1" } else { b"0" })?;
+        tmp.as_file().sync_all()?;
+        let marker = self.sharing_marker(account);
+        tmp.persist(marker.with_extension("cache"))?;
+        if marker.is_file() {
+            std::fs::remove_file(marker)?;
+        }
+        Ok(())
+    }
+
     async fn account(&self) -> Option<SignedIn> {
         self.host.lock().await.as_ref().map(|h| h.account.clone())
     }
@@ -263,10 +302,10 @@ impl Panel {
         let (child, input) = self.spawn_host(&account).await?;
         *active = Some(Host {
             login,
+            cached_sharing: self.cached_sharing(&account),
             account,
             child,
             input: Some(input),
-            restore_sharing: false,
         });
         if locked_login {
             return Ok(());
@@ -700,13 +739,17 @@ impl Panel {
                     host.child = child;
                     host.input = Some(input);
                 }
-                if let Some(local) = local.filter(|d| d.online && !d.sharing && host.restore_sharing) {
-                    let response = self
-                        .api(&account, Method::PUT, "sharing")
-                        .json(&serde_json::json!({ "enabled": true }))
-                        .send()
-                        .await;
-                    local.sharing = response.is_ok_and(|reply| reply.status().is_success());
+                if let Some(local) = local {
+                    // Only the broker grants access. A cached value is display-only.
+                    if let Some(enabled) = local.sharing_preference {
+                        if host.cached_sharing != Some(enabled)
+                            && self.cache_sharing(&account, enabled).is_ok()
+                        {
+                            host.cached_sharing = Some(enabled);
+                        }
+                    } else if !local.online {
+                        local.sharing_preference = host.cached_sharing;
+                    }
                 }
             }
             host.account = account.clone();
@@ -747,17 +790,17 @@ impl Panel {
             action => action,
         };
         let account = self.account().await.context("请先登录")?;
-        let mut sharing = None;
         let request = match action {
             Action::SetSharing(enabled) => {
-                sharing = Some(enabled);
-                if !enabled {
-                    if let Some(host) = self.host.lock().await.as_mut() {
-                        host.restore_sharing = false;
-                    }
+                checked(self.api(&account, Method::PUT, "sharing")
+                    .json(&serde_json::json!({ "enabled": enabled })).send().await?).await?;
+                self.cache_sharing(&account, enabled).context("服务端已保存访问设置，本地缓存写入失败")?;
+                if let Some(host) = self.host.lock().await.as_mut()
+                    .filter(|h| h.account.welcome.token == account.welcome.token)
+                {
+                    host.cached_sharing = Some(enabled);
                 }
-                self.api(&account, Method::PUT, "sharing")
-                    .json(&serde_json::json!({ "enabled": enabled }))
+                return Ok(());
             }
             Action::Rename { device, name } => self
                 .api(&account, Method::PUT, &format!("devices/{device}"))
@@ -771,11 +814,6 @@ impl Panel {
             _ => unreachable!("account actions are handled before fetching the account"),
         };
         checked(request.send().await?).await?;
-        if sharing == Some(true) {
-            if let Some(host) = self.host.lock().await.as_mut() {
-                host.restore_sharing = true;
-            }
-        }
         Ok(())
     }
 }

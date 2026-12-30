@@ -253,7 +253,10 @@ extension Session {
     guard !closed, !displayMissing else { return }
     if let wireless, !wireless.connected || !wireless.panel.accepts(index) { return }
     if image == nil { restoreViewingPosition() }
-    if let surface, !inPip, !closed {
+    let output = DesktopOutput.shared
+    if output.owner === self {
+      output.refresh.submit(in: output.window, fps: Int(displayFPS))
+    } else if let surface, !inPip, !closed {
       surface.refresh.submit(in: surface.window, fps: Int(displayFPS))
     }
     if fallbackRefresh != nil { cancelFallbackRefresh() }
@@ -344,10 +347,11 @@ extension Session {
     streamDeadline = nil
   }
   var supportsDisplayHDR: Bool {
+    let output = DesktopOutput.shared
     let screen =
-      surface?.window?.screen
+      (output.owner === self ? output.window?.screen : surface?.window?.screen)
       ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first(where: {
-        $0.activationState == .foregroundActive
+        $0.session.role == .windowApplication && $0.activationState == .foregroundActive
       })?.screen
     return (screen?.potentialEDRHeadroom ?? 1) > 1
   }

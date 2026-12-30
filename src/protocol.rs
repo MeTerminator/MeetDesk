@@ -47,6 +47,8 @@ pub struct Welcome {
     pub device_id: String,
     pub transport: Network,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_options: Option<ShareOptions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_lock: Option<ClientLock>,
 }
 
@@ -71,6 +73,9 @@ pub struct Device {
     pub online: bool,
     #[serde(default)]
     pub sharing: bool,
+    /// Own desktop only. Missing on legacy brokers. Never grants access by itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sharing_preference: Option<bool>,
     /// Ephemeral, scoped to the desktop requesting the directory.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wireless_display: Option<DisplayStatus>,
@@ -89,6 +94,15 @@ pub struct DisplayInvitation {
     pub device: String,
     pub name: String,
     pub platform: String,
+}
+
+/// Android dialog defaults only. Screen capture still requires a live session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShareOptions {
+    pub root: bool,
+    pub audio: bool,
+    pub input: bool,
+    pub tools: bool,
 }
 
 impl Device {

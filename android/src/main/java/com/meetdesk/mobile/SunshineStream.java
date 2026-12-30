@@ -405,6 +405,10 @@ final class SunshineStream implements AutoCloseable {
         }
     }
 
+    synchronized void refreshPicture() {
+        if (connected && !ended()) requestIdrNative();
+    }
+
     private synchronized void checkVideoProgress(long now) {
         if (!connected || ended()) return;
         switch (watchdog.check(pictures, now)) {

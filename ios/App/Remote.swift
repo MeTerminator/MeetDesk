@@ -1843,7 +1843,109 @@ struct DesktopPicture: View {
   }
 }
 
+// UIKit owns the external scene. Leave its window hidden until explicitly selected.
+@MainActor final class DesktopDisplayDelegate: UIResponder, UIWindowSceneDelegate {
+  var window: UIWindow?
+  func sceneDidDisconnect(_ scene: UIScene) {
+    if let window { DesktopOutput.shared.stop(window: window) }
+  }
+}
+
+@MainActor @Observable final class DesktopOutput {
+  static let shared = DesktopOutput()
+  private(set) var window: UIWindow?
+  private(set) weak var owner: Session?
+  let refresh = DesktopRefresh()
+
+  var screens: [UIWindowScene] {
+    UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.filter {
+      $0.session.role == .windowExternalDisplayNonInteractive
+    }
+  }
+
+  func present(_ session: Session, on scene: UIWindowScene) {
+    guard session.acceptsInput, session.image != nil, screens.contains(scene),
+      let delegate = scene.delegate as? DesktopDisplayDelegate else { return }
+    if let window { stop(window: window) }
+    let output = UIWindow(windowScene: scene)
+    output.rootViewController = UIHostingController(rootView: ExternalPicture(session: session))
+    delegate.window = output
+    owner = session
+    window = output
+    output.isHidden = false
+    session.refreshStreamDisplay()
+  }
+
+  func stop(window output: UIWindow) {
+    guard output === window else { return }
+    refresh.stop()
+    output.isHidden = true
+    output.rootViewController = nil
+    (output.windowScene?.delegate as? DesktopDisplayDelegate)?.window = nil
+    let previous = owner
+    owner = nil
+    window = nil
+    if previous?.acceptsInput == true { previous?.refreshStreamDisplay() }
+  }
+}
+
+private struct ExternalPicture: View {
+  let session: Session
+  var body: some View {
+    GeometryReader { geo in
+      if session.acceptsInput, !session.closed, let image = session.image {
+        let size = Viewport.fit(CGSize(width: image.width, height: image.height), in: geo.size)
+        DesktopPicture(image: image, hdr: session.hostHDR, screen: session.screen,
+          cursor: session.visibleCursor, shape: session.cursorShape,
+          rect: CGRect(x: (geo.size.width - size.width) / 2, y: (geo.size.height - size.height) / 2,
+            width: size.width, height: size.height), size: geo.size)
+      }
+    }.background(.black).ignoresSafeArea()
+  }
+}
+
 struct Desktop: View {
+  private var output: DesktopOutput { .shared }
+  private var presenting: Bool { output.window != nil && output.owner === s }
+  @State private var noDisplay = false
+  @State private var externalKeyboard = false
+
+  private func endOutput() {
+    if presenting, let window = output.window { output.stop(window: window) }
+  }
+
+  private func beginOutput(_ keys: Bool) {
+    panel = false
+    if let screen = output.screens.first { output.present(s, on: screen) }
+    externalKeyboard = keys && presenting
+    noDisplay = !presenting
+  }
+
+  private var phoneControls: some View {
+    VStack(spacing: 0) {
+      HStack {
+        Button(externalKeyboard ? "切换到触控板" : "切换到键盘") { externalKeyboard.toggle() }
+        Spacer()
+        Button("退出外屏", action: endOutput)
+      }.font(.headline).padding(.horizontal).frame(height: 48)
+      if externalKeyboard {
+        ScreenKeyboard(session: s, close: { externalKeyboard = false }, draft: $keyboardDraft,
+          fullScreen: true)
+      } else {
+        GeometryReader { geo in
+          ZStack {
+            Text("单指移动指针 · 轻点左击 · 长按右击\n双指滑动滚动页面")
+              .multilineTextAlignment(.center).foregroundStyle(.secondary)
+            RemoteInput(session: s, trackpad: true, multitouch: false, forwardKeys: hardware,
+              physicalKeys: true, toolbarFocused: false, viewport: .constant(Viewport()),
+              picture: geo.size, canvasSize: geo.size, toolbar: endOutput,
+              toolbarInput: { _, _, _ in false }, interaction: {})
+          }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.background(Color(hex: 0x182333))
+      }
+    }.background(Color(hex: 0x101925).ignoresSafeArea())
+  }
+
   let s: Session
   var tools = DesktopTools()
   var exit: () -> Void
@@ -2129,7 +2231,7 @@ struct Desktop: View {
     case "pip": pip.begin(s) { message = $0 }
     case "rotate":
       if let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene })
-        .first(where: { $0.activationState == .foregroundActive })
+        .first(where: { $0.session.role == .windowApplication && $0.activationState == .foregroundActive })
       {
         scene.requestGeometryUpdate(
           .iOS(
@@ -2463,6 +2565,12 @@ struct Desktop: View {
           Text(s.hostControls.privacy ? "防窥已开启" : "防窥已关闭").font(.caption)
         }
         Spacer()
+        if control && s.image != nil {
+          Menu("外屏") {
+            Button("全屏触控板") { beginOutput(false) }
+            Button("全屏键盘") { beginOutput(true) }
+          }.foregroundStyle(Color.accentMD)
+        }
         Button("编辑快捷栏") {
           pinEditor = true
         }.foregroundStyle(Color.accentMD)
@@ -2636,7 +2744,7 @@ struct Desktop: View {
   }
   var body: some View {
     VStack(spacing: 0) {
-      display
+      if presenting { phoneControls } else { display }
       if inputRestricted && !panel { Text("仅观看 · 对方已关闭远程输入").font(.caption) }
     }.onGeometryChange(for: CGSize.self) {
       $0.size
@@ -2664,7 +2772,15 @@ struct Desktop: View {
       }
     }
     .onAppear { pins = pinStore.stringArray(forKey: pinKey) ?? mainKeys }
-    .onDisappear { pip.end() }
+    .onDisappear { endOutput(); pip.end() }
+    .onChange(of: s.acceptsInput && !s.closed && !s.inPip) {
+      if !s.acceptsInput || s.closed || s.inPip { endOutput() }
+    }
+    .alert("未检测到独立外屏", isPresented: $noDisplay) {
+      Button("知道了", role: .cancel) {}
+    } message: {
+      Text("请先连接支持独立显示的 AirPlay 或有线外屏。仅支持镜像的设备无法分开显示画面和控制区。")
+    }
     .onChange(of: s.canSendDesktopPower(shutdown: false)) {
       if !s.canSendDesktopPower(shutdown: false) { restart = false }
     }

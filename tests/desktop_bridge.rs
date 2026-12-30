@@ -244,6 +244,9 @@ cat >/dev/null
     )
     .await?;
     assert_eq!(sharing["devices"][0]["sharing"], true);
+    assert_eq!(sharing["devices"][0]["sharingPreference"], true);
+    let cache = std::fs::read_dir(folder.path().join("sharing"))?.next().unwrap()?.path();
+    assert_eq!(std::fs::read(&cache)?, b"1");
 
     for operation in ["restart", "shutdown"] {
         let result = exchange(&mut input, &mut output, json!({
@@ -389,14 +392,18 @@ cat >/dev/null
     {
         let saved_login = folder.path().join("saved-login.json");
         assert_eq!(saved_login.metadata()?.permissions().mode() & 0o777, 0o600);
-        drop(input);
-        assert!(timeout(Duration::from_secs(9), core.wait()).await??.success());
-        core = start_core()?;
-        input = core.stdin.take().unwrap();
-        output = BufReader::new(core.stdout.take().unwrap()).lines();
-        let initial = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
-        assert_eq!(initial["savedLogin"], json!({"server":base, "username":"owner"}));
     }
+    drop(input);
+    assert!(timeout(Duration::from_secs(9), core.wait()).await??.success());
+    core = start_core()?;
+    input = core.stdin.take().unwrap();
+    output = BufReader::new(core.stdout.take().unwrap()).lines();
+    let initial = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+    assert!(initial["account"].is_null());
+    #[cfg(target_os = "macos")]
+    assert_eq!(initial["savedLogin"], json!({"server":base, "username":"owner"}));
+    // Simulate a stale local cache. The broker still has the saved opt-in.
+    std::fs::write(&cache, b"0")?;
     let password = if cfg!(target_os = "macos") { "" } else { "test-password" };
     let signed_in = exchange(
         &mut input,
@@ -407,7 +414,18 @@ cat >/dev/null
     #[cfg(target_os = "macos")]
     assert!(!folder.path().join("saved-login.json").exists());
     assert_eq!(signed_in["account"]["username"], "owner");
+    assert_eq!(std::fs::read(&cache)?, b"1");
     let expired_token = next_host_token(&host_settings, token).await?;
+    {
+        client.post(format!("{base}/v1/pulse")).bearer_auth(&expired_token)
+            .json(&json!({"signaling_online":true})).send().await?.error_for_status()?;
+        let refreshed = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+        assert_eq!(refreshed["devices"][0]["online"], true);
+        assert_eq!(refreshed["devices"][0]["sharing"], true);
+        let off = exchange(&mut input, &mut output, json!({"action":"setSharing","enabled":false})).await?;
+        assert_eq!(off["devices"][0]["sharing"], false);
+        assert_eq!(std::fs::read(&cache)?, b"0");
+    }
     client.post(format!("{base}/v1/logout")).bearer_auth(&expired_token)
         .send().await?.error_for_status()?;
     for code in [503, 408, 429] {
@@ -428,12 +446,22 @@ cat >/dev/null
     assert!(denied["account"].is_null());
     assert!(denied["notice"].as_str().unwrap().contains("登录凭据"));
 
+    // A stale local opt-in must never re-enable access on the broker.
+    std::fs::write(&cache, b"1")?;
     // Re-establish a session to verify shutdown still revokes its live token.
     login_status.store(200, std::sync::atomic::Ordering::Relaxed);
     let result = exchange(&mut input, &mut output, json!({"action":"login","server":base,
         "username":"owner","password":"test-password"})).await?;
     assert_eq!(result["account"], signed_in["account"]);
+    assert_eq!(std::fs::read(&cache)?, b"0");
     let final_token = next_host_token(&host_settings, &renewed_token).await?;
+    {
+        client.post(format!("{base}/v1/pulse")).bearer_auth(&final_token)
+            .json(&json!({"signaling_online":true})).send().await?.error_for_status()?;
+        let refreshed = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+        assert_eq!(refreshed["devices"][0]["online"], true);
+        assert_eq!(refreshed["devices"][0]["sharing"], false);
+    }
     drop(input);
     assert!(timeout(Duration::from_secs(9), core.wait())
         .await??

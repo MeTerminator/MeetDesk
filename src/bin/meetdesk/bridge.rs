@@ -126,6 +126,8 @@ struct State {
     notice: Option<String>,
     connection_notice: Option<String>,
     devices_stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    cached_sharing: Option<bool>,
     login_retryable: bool,
     can_elevate: bool,
     close_window: bool,
@@ -315,6 +317,11 @@ impl State {
             }
         }
         let locked = self.locked();
+        self.cached_sharing = if !locked && snapshot.devices.is_err() {
+            snapshot.account.as_ref().and_then(|user| panel.cached_sharing(user))
+        } else {
+            None
+        };
         let account = snapshot.account.map(|user| Account {
             username: user.username,
             server: user.server,

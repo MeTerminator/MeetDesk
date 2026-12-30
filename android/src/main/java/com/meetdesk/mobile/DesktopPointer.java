@@ -412,7 +412,7 @@ final class DesktopPointer implements InputManager.InputDeviceListener {
                 : heldButtonStroke && gestureOwner == source;
     }
 
-    private boolean trackpadTouch(View source, MotionEvent event) {
+    boolean trackpadTouch(View source, MotionEvent event) {
         // Android delivers video touches in unscaled view coordinates. Gesture thresholds
         // and the separate floating touchpad both use physical screen pixels.
         float scale = viewport.picture.getScaleX();

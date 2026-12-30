@@ -56,7 +56,10 @@ struct Registered {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     wallpaper: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    windows_sharing: Option<bool>,
+    #[serde(alias = "windows_sharing")]
+    desktop_sharing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    share_options: Option<ShareOptions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     client_lock: Option<client_lock::Record>,
     #[serde(skip)]
@@ -252,6 +255,16 @@ fn check_endpoint(endpoint: &str, websocket: bool) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+impl Registered {
+    fn sharing_preference(&self) -> Option<bool> {
+        match self.device.platform.as_str() {
+            "windows" => Some(self.desktop_sharing.unwrap_or(true)),
+            "macos" | "darwin" | "linux" => Some(self.desktop_sharing.unwrap_or(false)),
+            _ => None,
+        }
+    }
 }
 
 impl Registry {

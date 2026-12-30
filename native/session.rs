@@ -59,6 +59,11 @@ const PRESENCE_TTL: Duration = Duration::from_secs(4);
 #[path = "vb_cable.rs"]
 pub(crate) mod vb_cable;
 
+#[cfg(target_os = "macos")]
+pub(crate) fn desktop_audio_host() -> bool {
+    std::env::args_os().nth(1).is_some_and(|role| role == "host")
+}
+
 #[cfg(windows)]
 pub(crate) fn virtual_audio_host() -> bool {
     vb_cable::mode().is_some()

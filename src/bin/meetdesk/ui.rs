@@ -730,7 +730,7 @@ impl Desktop {
             .devices
             .iter()
             .find(|device| device.id == account.welcome.device_id);
-        let mut enabled = local.is_some_and(|device| device.sharing);
+        let mut enabled = local.is_some_and(|device| device.sharing_preference.unwrap_or(device.sharing));
         if ui
             .add_enabled(
                 !self.pending && (enabled || local.is_some_and(|device| device.online)),

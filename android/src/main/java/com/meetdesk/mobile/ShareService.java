@@ -66,6 +66,13 @@ public final class ShareService extends Service implements HostTransport.Screen 
     private volatile boolean stopped;
     private int width, height;
     private boolean toolsEnabled, shareAudio;
+    private org.json.JSONObject shareOptions;
+
+    @Override
+    public org.json.JSONObject shareOptions() {
+        return shareOptions;
+    }
+
     private volatile boolean inputEnabled;
     private Thread audioThread;
     private float x, y, startX, startY;
@@ -155,6 +162,14 @@ public final class ShareService extends Service implements HostTransport.Screen 
             shareAudio = !rootMode && intent.getBooleanExtra("audio", false);
             inputEnabled = intent.getBooleanExtra("input", false);
             toolsEnabled = intent.getBooleanExtra("tools", false);
+            // Dialog defaults only. Keep the effective input grant tied to this capture.
+            boolean audioChoice = rootMode
+                    ? getSharedPreferences("console", MODE_PRIVATE)
+                            .getBoolean(ShareService.owner.sharingPreferenceKey() + "audio", false)
+                    : shareAudio;
+            shareOptions = new org.json.JSONObject().put("root", rootMode).put("audio", audioChoice)
+                    .put("input", intent.getBooleanExtra("inputChoice", inputEnabled))
+                    .put("tools", toolsEnabled);
             current = this;
             setState(rootMode ? "正在请求 Root 权限" : "正在连接信令服务");
             if (rootMode) {

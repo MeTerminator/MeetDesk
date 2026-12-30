@@ -5332,7 +5332,9 @@ impl Connection {
             if accepted {
                 #[cfg(windows)]
                 let use_host_mic = !crate::meetdesk_session::virtual_audio_host();
-                #[cfg(not(windows))]
+                #[cfg(target_os = "macos")]
+                let use_host_mic = !crate::meetdesk_session::desktop_audio_host();
+                #[cfg(not(any(windows, target_os = "macos")))]
                 let use_host_mic = true;
                 if use_host_mic {
                     crate::audio_service::set_voice_call_input_device(

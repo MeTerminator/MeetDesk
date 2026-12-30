@@ -12,7 +12,7 @@ import java.io.IOException;
 
 /** Draws the host cursor over video that carries the cursor separately. */
 final class DesktopCursor extends View {
-    private final SurfaceView video;
+    SurfaceView video;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Path arrow = new Path();
     private final LruCache<Long, Shape> shapes =

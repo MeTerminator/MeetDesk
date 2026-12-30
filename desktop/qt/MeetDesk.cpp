@@ -1954,13 +1954,17 @@ private:
         selectMode();
         misc->addStretch();
         connect(debug, &QPushButton::clicked, &dialog, [&] { SessionDiagnostics::show(&dialog); });
-        const bool shared = flag(local, "sharing");
+        const bool stale = flag(state, "devicesStale");
+        const bool shared = stale ? flag(state, "cachedSharing")
+                                  : local.value("sharingPreference").toBool(flag(local, "sharing"));
         auto *share = new QCheckBox("允许同账号设备访问本机");
         share->setChecked(shared);
-        share->setEnabled(shared || flag(local, "online"));
+        share->setEnabled(!stale && (shared || flag(local, "online")));
         security->addWidget(share);
         if (!share->isEnabled()) {
-            auto *reason = new QLabel(local.isEmpty()
+            auto *reason = new QLabel(stale
+                ? "账号服务暂不可用，连接恢复后可更改本机访问设置。"
+                : local.isEmpty()
                 ? "尚未获取本机设备信息，请刷新设备列表后重试。"
                 : "本机当前离线，恢复在线后即可开启访问。");
             reason->setProperty("type", "error");

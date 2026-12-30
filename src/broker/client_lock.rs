@@ -193,11 +193,7 @@ pub(super) async fn update(
         return Err(CHANGED);
     }
     if next.locked {
-        next.sharing = if device.device.platform == "windows" {
-            device.windows_sharing.unwrap_or(true)
-        } else {
-            device.device.sharing
-        };
+        next.sharing = device.sharing_preference().unwrap_or(device.device.sharing);
     }
     device.client_lock = Some(next);
     let result = device.lock_status();

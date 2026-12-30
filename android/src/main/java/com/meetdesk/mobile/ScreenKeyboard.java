@@ -69,14 +69,26 @@ final class ScreenKeyboard {
     private final DesktopViewport viewport;
     private AlertDialog composer;
     private final Dialog dialog;
+    private final boolean fullScreen;
     private boolean caps;
     private String[][] layout = LETTERS;
 
     ScreenKeyboard(MainActivity ui, DesktopSession session, DesktopViewport viewport) {
+        this(ui, session, viewport, false);
+    }
+
+    void dismiss() {
+        if (composer != null) composer.dismiss();
+        dialog.dismiss();
+    }
+
+    ScreenKeyboard(MainActivity ui, DesktopSession session, DesktopViewport viewport, boolean fullScreen) {
+        this.fullScreen = fullScreen;
         this.ui = ui;
         this.session = session;
         this.viewport = viewport;
-        dialog = new Dialog(ui);
+        dialog = fullScreen ? new Dialog(ui, android.R.style.Theme_Material_NoActionBar_Fullscreen)
+                : new Dialog(ui);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         panel = new LinearLayout(ui) {
             @Override
@@ -108,7 +120,7 @@ final class ScreenKeyboard {
             });
         });
         dialog.getWindow().setGravity(Gravity.BOTTOM);
-        dialog.getWindow().setLayout(-1, -2);
+        dialog.getWindow().setLayout(-1, fullScreen ? -1 : -2);
     }
 
     private static boolean hasKey(String[][] rows, Object key) {
@@ -143,12 +155,14 @@ final class ScreenKeyboard {
         int height = ui.dp(Math.min(48, Math.max(28, config.screenHeightDp * 3 / (4 * rows.length))));
         for (String[] row : rows) {
             LinearLayout line = new LinearLayout(ui);
-            panel.addView(line);
+            if (fullScreen) panel.addView(line, new LinearLayout.LayoutParams(-1, 0, 1));
+            else panel.addView(line);
             for (String slot : row) {
                 String value = slot.equals("Mod1") ? (mac ? "Alt" : "Meta")
                         : slot.equals("Mod2") ? (mac ? "Meta" : "Alt") : slot;
                 ControlKey special = layout == NUMPAD ? numpad(value) : special(value);
                 Button key = ui.button(value, () -> press(value, special));
+                if (fullScreen && value.equals("收起")) key.setText("触控板");
                 key.setTag(value);
                 key.setMinWidth(0);
                 key.setMinimumWidth(0);
@@ -187,7 +201,7 @@ final class ScreenKeyboard {
                         default: break;
                     }
                 }
-                line.addView(key, new LinearLayout.LayoutParams(0, height, value.equals("空格") ? 2 : 1));
+                line.addView(key, new LinearLayout.LayoutParams(0, fullScreen ? -1 : height, value.equals("空格") ? 2 : 1));
             }
         }
         refreshKeys();

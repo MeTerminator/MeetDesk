@@ -21,6 +21,16 @@ private extension Video {
 }
 
 final class ClientTests: XCTestCase {
+  @MainActor func testExternalDisplaySceneRegistration() throws {
+    let manifest = try XCTUnwrap(Bundle.main.infoDictionary?["UIApplicationSceneManifest"] as? [String: Any])
+    let configurations = try XCTUnwrap(manifest["UISceneConfigurations"] as? [String: [[String: Any]]])
+    let role = UISceneSession.Role.windowExternalDisplayNonInteractive.rawValue
+    let name = try XCTUnwrap(configurations[role]?.first?["UISceneDelegateClassName"] as? String)
+    XCTAssertEqual(name, NSStringFromClass(DesktopDisplayDelegate.self))
+    XCTAssertTrue(NSClassFromString(name) === DesktopDisplayDelegate.self)
+    XCTAssertFalse(DesktopOutput.shared.screens.contains { $0.session.role == .windowApplication })
+  }
+
   func testWirelessInboxBindsSceneAndExpiresOriginalInvite() {
     let id = String(repeating: "a", count: 64)
     let invite = WirelessInvitation(id: "A-1", device: id, name: "Work", platform: "macos")

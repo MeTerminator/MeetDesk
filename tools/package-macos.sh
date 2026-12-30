@@ -158,9 +158,9 @@ cat > "$contents_dir/Info.plist" <<PLIST
     <key>NSLocalNetworkUsageDescription</key>
     <string>MeetDesk 需要访问本地网络以发现并连接远程桌面服务。</string>
     <key>NSScreenCaptureUsageDescription</key>
-    <string>MeetDesk 需要屏幕录制权限以在被控端共享桌面画面。</string>
+    <string>MeetDesk 需要屏幕与系统音频录制权限以在被控端共享桌面画面和系统声音。</string>
     <key>NSMicrophoneUsageDescription</key>
-    <string>MeetDesk 需要音频权限以在远程桌面会话中传输声音。</string>
+    <string>MeetDesk 在你开启麦克风时将语音发送到远端。</string>
 </dict>
 </plist>
 PLIST

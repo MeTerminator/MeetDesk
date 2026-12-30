@@ -150,6 +150,7 @@ final class Account {
         presence = new SessionPulse();
         device = reply.getString("deviceId");
         transport = reply.getJSONObject("transport");
+        shareOptions = reply.optJSONObject("shareOptions");
         readClientLock(clientLock.generation(), reply);
     }
 
@@ -177,14 +178,31 @@ final class Account {
     }
 
     private HostTransport sharingHost;
+    private JSONObject shareOptions;
 
-    synchronized void enableSharing(HostTransport host, boolean alreadySharing) throws Exception {
+    String sharingPreferenceKey() {
+        return "share/" + base + "/" + device + "/";
+    }
+
+    void cacheShareOptions(android.content.SharedPreferences prefs) {
+        if (shareOptions == null) return; // Legacy broker or no preference yet.
+        String key = sharingPreferenceKey();
+        prefs.edit().putBoolean(key + "root", shareOptions.optBoolean("root"))
+                .putBoolean(key + "audio", shareOptions.optBoolean("audio"))
+                .putBoolean(key + "input", shareOptions.optBoolean("input"))
+                .putBoolean(key + "tools", shareOptions.optBoolean("tools")).apply();
+    }
+
+    synchronized void enableSharing(HostTransport host, boolean alreadySharing,
+            JSONObject options, android.content.SharedPreferences prefs) throws Exception {
         if (clientLock.state().locked) {
             if (!alreadySharing) throw new ServiceError("PUT", "sharing", 423);
         } else {
             if (sharingHost != null && sharingHost != host)
                 call("PUT", "sharing", new JSONObject().put("enabled", false));
-            call("PUT", "sharing", new JSONObject().put("enabled", true));
+            call("PUT", "sharing", new JSONObject().put("enabled", true).put("shareOptions", options));
+            shareOptions = options;
+            cacheShareOptions(prefs);
         }
         sharingHost = host;
     }

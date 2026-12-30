@@ -42,6 +42,12 @@ public final class MainActivity extends Activity {
     private Runnable refreshKeyboardSetting;
     private DesktopPointer desktopPointer;
     private GamepadMapping gamepad;
+    private DesktopOutput desktopOutput;
+
+    void chooseDesktopOutput(DesktopSession active) {
+        if (session == active && desktopOutput != null) desktopOutput.choose();
+    }
+
     private View sessionBar, toolbarHandle, desktopInput;
     private PictureInPictureParams desktopPipParams = new PictureInPictureParams.Builder().build();
     private DisplaySwitcher displaySwitcher;
@@ -227,6 +233,8 @@ public final class MainActivity extends Activity {
         gamepad = null;
         stopToolbarTimer();
         pictureVisible = false;
+        if (desktopOutput != null) desktopOutput.stop();
+        desktopOutput = null;
         sessionBar = null;
         desktopInput = null;
         desktopPipParams = new PictureInPictureParams.Builder().build();
@@ -548,6 +556,7 @@ public final class MainActivity extends Activity {
                     startForegroundService(new android.content.Intent(this, ShareService.class)
                             .putExtra("projection", data)
                             .putExtra("audio", shareAudio)
+                            .putExtra("inputChoice", shareInput)
                             .putExtra("input", shareInput && TouchService.active != null)
                             .putExtra("tools", shareTools));
                 } catch (IllegalStateException | SecurityException failure) {
@@ -749,6 +758,7 @@ public final class MainActivity extends Activity {
 
     private void acceptAccount(Account current) {
         account = current;
+        current.cacheShareOptions(prefs);
         current.clientLock.observe(() -> {
             lockStore.mark(current, false);
             main.post(() -> enterLock(current, false, null));
@@ -1547,15 +1557,17 @@ public final class MainActivity extends Activity {
             stopSharing();
             return;
         }
-        shareAudio = false;
-        shareTools = true;
-        shareInput = true;
-        shareRoot = prefs.getBoolean("share_root", false);
+        String key = account.sharingPreferenceKey();
+        shareAudio = Build.VERSION.SDK_INT >= 29 && prefs.getBoolean(key + "audio", false);
+        shareTools = prefs.getBoolean(key + "tools", true);
+        shareInput = prefs.getBoolean(key + "input", true);
+        shareRoot = prefs.getBoolean(key + "root", false);
         showShareOptions();
     }
 
     private void showShareOptions() {
         if (blocked() || account == null) return;
+        Account owner = account;
         CheckBox rootBox = new CheckBox(this);
         rootBox.setText("使用 Root 权限共享（绕过系统弹窗与防截屏限制）");
         rootBox.setChecked(shareRoot);
@@ -1598,9 +1610,9 @@ public final class MainActivity extends Activity {
                         .setPositiveButton(
                                 shareRoot ? "以 Root 权限开始共享" : "选择共享屏幕",
                                 (d, w) -> {
-                                    pendingShareOwner = account;
+                                    if (blocked() || owner != account) return;
+                                    pendingShareOwner = owner;
                                     shareRoot = rootBox.isChecked();
-                                    prefs.edit().putBoolean("share_root", shareRoot).apply();
                                     shareTools = toolsBox.isChecked();
                                     shareAudio = !shareRoot && audioBox.isChecked();
                                     java.util.ArrayList<String> permissions =
@@ -1659,7 +1671,7 @@ public final class MainActivity extends Activity {
                 accessibilityButton.setVisibility(useRoot ? View.GONE : View.VISIBLE);
             }
             audioBox.setEnabled(!useRoot);
-            if (useRoot) audioBox.setChecked(false);
+            audioBox.setChecked(!useRoot && shareAudio);
             audioBox.setText(useRoot ? "共享设备播放的声音（Root 模式暂不支持）" : "共享设备播放的声音");
             Button positive = shareDialog.getButton(AlertDialog.BUTTON_POSITIVE);
             if (positive != null) {
@@ -1667,6 +1679,7 @@ public final class MainActivity extends Activity {
             }
         };
         rootBox.setOnCheckedChangeListener((button, checked) -> {
+            if (checked) shareAudio = audioBox.isChecked();
             shareRoot = checked;
             syncRootUi.run();
         });
@@ -2821,6 +2834,7 @@ public final class MainActivity extends Activity {
                                             if (isInPictureInPictureMode()) setPictureInPictureParams(desktopPipParams);
                                             extent[0] = w;
                                             extent[1] = h;
+                                            if (desktopOutput != null) desktopOutput.fit();
                                             fit.run();
                                             displayMenus.refresh();
                                         });
@@ -2933,7 +2947,8 @@ public final class MainActivity extends Activity {
                                         public void onDisplayRemoved(int id) { refreshDisplay(); }
                                         public void onDisplayChanged(int id) { refreshDisplay(); }
                                         private void refreshDisplay() {
-                                            if (session == active) active.setHdrDisplay(video.getDisplay());
+                                            if (session == active) active.setHdrDisplay(desktopOutput == null
+                                                    ? video.getDisplay() : desktopOutput.display());
                                         }
                                     };
 
@@ -3004,6 +3019,7 @@ public final class MainActivity extends Activity {
         if (control) {
             addCancelTextAction(canvasActions, active, video);
             desktopPointer = pointer;
+            desktopOutput = new DesktopOutput(this, active, pointer, viewport, extent);
             pointer.captureActivity = this::resetToolbarTimer;
             pointer.trackpad(prefs.getBoolean("trackpad", false));
             Button releaseMouse = canvasAction(canvasActions, "释放鼠标 · Esc", video::releasePointerCapture);
@@ -3059,6 +3075,7 @@ public final class MainActivity extends Activity {
                 View target = enabled ? video : viewport;
                 if (desktopInput != target) {
                     if (!enabled) {
+                        if (desktopOutput != null) desktopOutput.stop();
                         pointer.suspendInput();
                         gamepad.focusLost();
                     }
@@ -4161,6 +4178,7 @@ public final class MainActivity extends Activity {
     public void onPictureInPictureModeChanged(
             boolean small, android.content.res.Configuration config) {
         super.onPictureInPictureModeChanged(small, config);
+        if (small && desktopOutput != null) desktopOutput.stop();
         if (small) cancelHostPassword(null);
         if (session != null && sessionBar != null) {
             stopToolbarTimer();
@@ -4208,6 +4226,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onStop() {
+        if (desktopOutput != null) desktopOutput.stop();
         foreground = false;
         ShareService.removeObserver(refreshSharing);
         if (!pickingFile) resumeDesktopAfterFiles = null;
