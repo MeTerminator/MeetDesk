@@ -484,6 +484,17 @@ replace(
         pi.meetdesk_start_menu_supported = cfg!(windows) && self.peer_keyboard_enabled()
             && self.stream.is_secured() && self.meetdesk_grant.as_ref().is_some_and(|grant|
                 grant.mode == crate::meetdesk_protocol::Mode::Control);
+        #[cfg(target_os = "macos")]
+        if self.is_remote() && self.stream.is_secured() && !crate::meetdesk_session::headless()
+            && self.meetdesk_grant.as_ref().is_some_and(|grant|
+                !grant.wireless_display && grant.mode.supports_desktop_video()
+                    && crate::meetdesk_session::grant_live(&grant.id))
+        {
+            extern "C" {
+                fn meetdesk_wake_display();
+            }
+            unsafe { meetdesk_wake_display() };
+        }
         #[cfg(any(windows, target_os = "macos"))]
         if self.meetdesk_unlock_allowed() {
             pi.meetdesk_logon_screen = crate::platform::is_logon_screen();

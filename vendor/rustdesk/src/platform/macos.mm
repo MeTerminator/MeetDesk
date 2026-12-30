@@ -1,6 +1,7 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
+#import <IOKit/pwr_mgt/IOPMLib.h>
 #include <Security/Authorization.h>
 #include <Security/AuthorizationTags.h>
 
@@ -10,6 +11,19 @@
 #include <set>
 #include <mutex>
 #include <string>
+
+extern "C" void meetdesk_wake_display() {
+    IOPMAssertionID assertion = kIOPMNullAssertionID;
+    // Wake the physical display even though the activity originated remotely.
+    IOReturn result = IOPMAssertionDeclareUserActivity(
+        CFSTR("MeetDesk remote desktop connecting"), kIOPMUserActiveLocal, &assertion);
+    if (result == kIOReturnSuccess) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
+                       dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            IOPMAssertionRelease(assertion);
+        });
+    }
+}
 
 extern "C" bool CanUseNewApiForScreenCaptureCheck() {
     #ifdef NO_InputMonitoringAuthStatus

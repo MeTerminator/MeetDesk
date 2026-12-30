@@ -5959,6 +5959,14 @@ extension ClientTests {
     XCTAssertNil(item(url, nil, "a", "b", "Linux"))
   }
 
+  func testProtectedHostPasswordMetadataAllowsVerification() throws {
+    typealias Availability = HostPassword.Availability
+    XCTAssertEqual(try Availability(status: errSecInteractionNotAllowed), .requiresAuthentication)
+    XCTAssertEqual(try Availability(status: errSecItemNotFound), .missing)
+    XCTAssertEqual(try Availability(status: errSecSuccess), .saved)
+    XCTAssertThrowsError(try Availability(status: errSecMissingEntitlement))
+  }
+
   @MainActor func testHostPasswordDenialNeverReachesSecretQuery() async throws {
     var verified = false
     var reads = 0
@@ -5990,6 +5998,8 @@ extension ClientTests {
     if LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) {
       try item.save("local-only-fixture")
       XCTAssertTrue(try item.contains())
+      try item.save("replacement-local-only-fixture")
+      XCTAssertTrue(try item.contains())
       // The simulator returns synthetic Keychain data without enforcing the
       // hardware ACL. Exercise that independent protection on devices only.
       #if !targetEnvironment(simulator)
@@ -6010,6 +6020,16 @@ extension ClientTests {
       XCTAssertThrowsError(try item.save("local-only-fixture"))
       XCTAssertFalse(try item.contains())
     }
+    let abortedSave = Task {
+      withUnsafeCurrentTask { $0?.cancel() }
+      try await item.saveAfterAuthentication("not-saved", reason: "Cancelled") {
+        XCTFail("Cancelled save must never authorize a keychain write")
+      }
+    }
+    do {
+      try await abortedSave.value
+      XCTFail("Cancelled save must report cancellation")
+    } catch is CancellationError {}
     let read = Task {
       withUnsafeCurrentTask { $0?.cancel() }
       return try await item.read(reason: "Cancelled") { XCTFail("Cancelled authorization") }

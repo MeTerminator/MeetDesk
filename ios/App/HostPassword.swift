@@ -67,14 +67,19 @@ struct HostPassword: Equatable, Sendable {
     return removed
   }
 
-  private func query(_ context: LAContext) -> [String: Any] {
+  private var identityQuery: [String: Any] {
     [
       kSecClass as String: kSecClassGenericPassword,
       kSecAttrService as String: "com.meetdesk.mobile.host-password.v1",
       kSecAttrAccount as String: key,
       kSecAttrSynchronizable as String: false,
-      kSecUseAuthenticationContext as String: context,
     ]
+  }
+
+  private func query(_ context: LAContext) -> [String: Any] {
+    var request = identityQuery
+    request[kSecUseAuthenticationContext as String] = context
+    return request
   }
 
   private func noninteractive() -> [String: Any] {
@@ -83,9 +88,30 @@ struct HostPassword: Equatable, Sendable {
     return query(context)
   }
 
-  // The UI can advertise an existing password without retrieving secret data.
+  enum Availability {
+    case missing, saved, requiresAuthentication
+
+    init(status: OSStatus) throws {
+      switch status {
+      case errSecSuccess: self = .saved
+      case errSecItemNotFound: self = .missing
+      case errSecInteractionNotAllowed: self = .requiresAuthentication
+      default: throw Failure("无法检查已保存的电脑密码（钥匙串错误 \(status)）")
+      }
+    }
+  }
+
+  // Some devices require user presence even for metadata. Never prompt on appearance.
+  func availability() throws -> Availability {
+    var request = noninteractive()
+    request[kSecReturnAttributes as String] = true
+    request[kSecMatchLimit as String] = kSecMatchLimitOne
+    var attributes: CFTypeRef?
+    return try Availability(status: SecItemCopyMatching(request as CFDictionary, &attributes))
+  }
+
   func contains() throws -> Bool {
-    try Vault.found(SecItemCopyMatching(noninteractive() as CFDictionary, nil))
+    try availability() != .missing
   }
 
   func remove() throws {
@@ -95,22 +121,65 @@ struct HostPassword: Equatable, Sendable {
     }
   }
 
-  func save(_ value: String) throws {
+  func save(_ value: String, context: LAContext? = nil) throws {
     guard Self.valid(value) else { throw Failure("系统密码长度或格式无效") }
-    guard LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
+    guard context != nil || LAContext().canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
       throw Failure("请先为本机设置锁屏密码，再保存电脑的系统密码")
     }
     guard let access = SecAccessControlCreateWithFlags(
       nil, kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly, .userPresence, nil)
     else { throw Failure("本机无法保护系统密码") }
 
-    // Replace, never update the contents of an item with unknown access controls.
-    var item = noninteractive()
+    var item = context.map(query) ?? identityQuery
     item[kSecAttrAccessControl as String] = access
-    item[kSecValueData as String] = Data(value.utf8)
-    try remove()
-    guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else {
-      throw Failure("无法保存系统密码，请检查本机锁屏密码设置")
+    let data = Data(value.utf8)
+    item[kSecValueData as String] = data
+    let status = SecItemAdd(item as CFDictionary, nil)
+    if status == errSecDuplicateItem {
+      // This service only stores items created with the user-presence ACL.
+      // Update the data in place so a failed write does not erase the old password.
+      let change = [kSecValueData as String: data] as CFDictionary
+      let request = context.map(query) ?? noninteractive()
+      let updated = SecItemUpdate(request as CFDictionary, change)
+      guard updated == errSecSuccess else {
+        throw Failure("无法更新已保存的电脑密码（钥匙串错误 \(updated)）")
+      }
+    } else if status != errSecSuccess {
+      throw Failure("无法保存电脑密码（钥匙串错误 \(status)）")
+    }
+  }
+
+  @MainActor func saveAfterAuthentication(
+    _ value: String, reason: String, validateSession: () throws -> Void
+  ) async throws {
+    try Task.checkCancellation()
+    let context = LAContext()
+    context.localizedReason = reason
+    context.localizedCancelTitle = "取消"
+    context.touchIDAuthenticationAllowableReuseDuration = 0
+    defer { context.invalidate() }
+    guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: nil) else {
+      throw Failure("请先为本机设置锁屏密码，再保存电脑的系统密码")
+    }
+    try await withTaskCancellationHandler {
+      do {
+        guard try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) else {
+          throw Failure("本机验证未通过，电脑密码未保存")
+        }
+      } catch let error as LAError {
+        switch error.code {
+        case .appCancel, .userCancel, .systemCancel: throw CancellationError()
+        default: throw Failure("本机验证未通过，电脑密码未保存")
+        }
+      }
+      try validateSession()
+      try Task.checkCancellation()
+      try await Task.detached(priority: .userInitiated) {
+        try save(value, context: context)
+      }.value
+      try Task.checkCancellation()
+    } onCancel: {
+      context.invalidate()
     }
   }
 
@@ -146,7 +215,6 @@ struct HostPassword: Equatable, Sendable {
       } load: {
         try await validateSession()
         try Task.checkCancellation()
-        context.interactionNotAllowed = true
         let data = try await Task.detached(priority: .userInitiated) {
           var request = query(context)
           request[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -234,6 +302,14 @@ extension Session {
     }
   }
 
+  var canSaveDesktopHostPassword: Bool {
+    // Face ID can keep the scene inactive while its result is delivered.
+    // A local write does not need the remote keyboard to be available.
+    ready && !closed && canUnlock && !covered && !inPip
+      && path != nil && wire.encrypted && hostPassword != nil
+      && UIApplication.shared.applicationState != .background
+  }
+
   var showsDesktopUnlock: Bool {
     mode == .control && peer.meetdeskLogonScreen && canUseHostPassword
   }
@@ -271,7 +347,7 @@ extension Session {
       do {
         var bytes = try await credential.read(reason: reason) {
           // Authentication can finish just before iOS activates the scene.
-          for _ in 0..<20 where !self.passwordForeground {
+          for _ in 0..<100 where !self.passwordForeground && !self.closed {
             try await Task.sleep(for: .milliseconds(50))
           }
           guard self.canUseHostPassword, self.wire === connection,

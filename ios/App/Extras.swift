@@ -581,7 +581,8 @@ struct DesktopOptions: View {
   var returnToPanel: (() -> Void)?
   @State var selected = ""
   @State var password = ""
-  @State private var unlockSaved = false
+  @State private var unlockAvailability = HostPassword.Availability.missing
+  @State private var savingUnlockPassword: Task<Void, Never>?
   @Environment(\.scenePhase) private var phase
   @State var notice = ""
   @State var rate = ""
@@ -783,41 +784,64 @@ struct DesktopOptions: View {
           .font(.footnote).foregroundStyle(Color.muted).fixedSize(horizontal: false, vertical: true)
           .padding(.vertical, 6)
           .onAppear {
-            do { unlockSaved = try credential.contains() }
+            do { unlockAvailability = try credential.availability() }
             catch { notice = error.localizedDescription }
           }
-        if unlockSaved {
+        if unlockAvailability == .requiresAuthentication {
+          Text("验证本机身份后即可尝试使用已有密码。要更换密码，请在下方输入并保存。")
+            .font(.footnote).foregroundStyle(Color.muted)
+        }
+        if unlockAvailability != .missing {
           row(s.verifyingPassword ? "正在验证…" : "验证并解锁这台电脑") {
             password = ""
             notice = ""
             s.useSavedPassword()
-          }.disabled(!s.canUseHostPassword || s.verifyingPassword)
+          }.disabled(!s.canUseHostPassword || s.verifyingPassword || savingUnlockPassword != nil)
         }
-        SecureField(unlockSaved ? "输入新的 \(os) 密码" : "\(os) 登录密码", text: $password)
+        SecureField(unlockAvailability == .saved ? "输入新的 \(os) 密码" : "\(os) 登录密码", text: $password)
           .mdField().privacySensitive().submitLabel(.done)
-          .onDisappear { password = ""; s.cancelPasswordRequest() }
-          .onChange(of: phase) { if phase != .active { password = "" } }
-        row("保存并启用") {
-          defer { password = "" }
-          do {
-            try credential.save(password)
-            unlockSaved = true
-            notice = "已保存。电脑锁屏时，点远程画面下方的解锁按钮即可验证。"
-          } catch {
-            unlockSaved = (try? credential.contains()) == true
-            notice = error.localizedDescription
+          .onDisappear {
+            password = ""
+            s.cancelPasswordRequest()
+            savingUnlockPassword?.cancel()
+            savingUnlockPassword = nil
           }
-        }.disabled(!HostPassword.valid(password) || s.verifyingPassword || !s.canUseHostPassword)
-        if unlockSaved {
+          .onChange(of: phase) { if phase != .active { password = "" } }
+        row(savingUnlockPassword == nil ? "保存并启用" : "正在验证…") {
+          guard phase == .active, s.canSaveDesktopHostPassword else { return }
+          let value = password
+          password = ""
+          notice = ""
+          let connection = s.wire
+          savingUnlockPassword = Task {
+            defer { if !Task.isCancelled { savingUnlockPassword = nil } }
+            do {
+              try await credential.saveAfterAuthentication(
+                value, reason: "在本机保存「\(s.device.name)」的登录密码"
+              ) {
+                guard s.canSaveDesktopHostPassword, s.wire === connection, s.hostPassword == credential
+                else { throw Failure("当前远控会话已不可用，请重新连接后保存电脑密码") }
+              }
+              unlockAvailability = .saved
+              notice = "已保存。电脑锁屏时，点远程画面下方的解锁按钮即可验证。"
+            } catch {
+              if !Task.isCancelled {
+                notice = error is CancellationError ? "已取消保存" : error.localizedDescription
+              }
+            }
+          }
+        }.disabled(!HostPassword.valid(password) || s.verifyingPassword || phase != .active
+          || !s.canSaveDesktopHostPassword || savingUnlockPassword != nil)
+        if unlockAvailability != .missing {
           row("关闭并清除") {
             s.cancelPasswordRequest()
             password = ""
             do {
               try credential.remove()
-              unlockSaved = false
+              unlockAvailability = .missing
               notice = "已清除系统密码"
             } catch { notice = error.localizedDescription }
-          }
+          }.disabled(savingUnlockPassword != nil)
         }
       }
     case "外设":
