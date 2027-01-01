@@ -92,7 +92,7 @@ jobs:
         id: codecs
         with:
           path: vc/installed
-          key: windows-2022-arm64-static-codecs-v1-${{ hashFiles('vendor/rustdesk/vcpkg.json', 'vendor/rustdesk/res/vcpkg/**') }}
+          key: windows-2022-arm64-static-codecs-v2-${{ hashFiles('vendor/rustdesk/vcpkg.json', 'vendor/rustdesk/res/vcpkg/**') }}
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         if: steps.codecs.outputs.cache-hit != 'true'
         with:
@@ -105,11 +105,14 @@ jobs:
         run: |
           & "$env:VCPKG_ROOT\bootstrap-vcpkg.bat" -disableMetrics
           if ($LASTEXITCODE) { throw 'vcpkg bootstrap failed' }
-          & "$env:VCPKG_ROOT\vcpkg.exe" install --classic --triplet=arm64-windows-static --host-triplet=x64-windows-static --overlay-ports="$env:GITHUB_WORKSPACE\vendor\rustdesk\res\vcpkg" aom libjpeg-turbo libvpx libyuv opus
+          & "$env:VCPKG_ROOT\vcpkg.exe" install --classic --triplet=arm64-windows-static --host-triplet=x64-windows-static --overlay-ports="$env:GITHUB_WORKSPACE\vendor\rustdesk\res\vcpkg" aom libjpeg-turbo libvpx libyuv opus libsodium
       - name: Cross-compile the ARM64 native engine and Headless
         run: |
           rustup target add aarch64-pc-windows-msvc
           $env:CARGO_BUILD_TARGET = 'aarch64-pc-windows-msvc'
+          # libsodium-sys bundles an x64 library when built on an x64 host.
+          $env:SODIUM_LIB_DIR = "$env:VCPKG_ROOT/installed/arm64-windows-static/lib"
+          if (!(Test-Path "$env:SODIUM_LIB_DIR/libsodium.lib")) { throw 'Missing ARM64 libsodium' }
           ./tools/build-headless-windows.ps1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
