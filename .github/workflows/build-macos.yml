@@ -63,6 +63,9 @@ jobs:
           echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
           if [[ "${{ matrix.helper }}" == sunshine ]]; then
             bash tools/build-intel-deps.sh streaming
+            # Sunshine uses the library name reported by pkg-config, without -L.
+            echo "LDFLAGS=-L$prefix/lib" >> "$GITHUB_ENV"
+            echo "MACOSX_DEPLOYMENT_TARGET=14.4" >> "$GITHUB_ENV"
           else
             # macdeployqt 6.8 signs ad hoc by default and lacks -no-codesign.
             sed -i '' 's/ -no-codesign$//' tools/build-streaming.sh
@@ -147,7 +150,14 @@ jobs:
       - name: Build and package Headless with its own inline-only native engine
         run: bash tools/build-headless-macos.sh
 
-      - name: Build the desktop engine and Qt client
+      - name: Upload the independently usable Intel Headless bundle
+        if: inputs.intel
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: client-macos-intel-headless
+          path: dist/MeetDesk-Headless-*-macos-x86_64.tar.gz
+          if-no-files-found: error
+      - name: Build the desktop engine
         run: |
           staged=$(tools/build-meetdesk.sh client prepare)
           # Reuse compiled dependencies after packaging the distinct Headless binary.
@@ -157,6 +167,27 @@ jobs:
           (cd "$staged" && cargo rustc --locked --release --features inline,unix-file-copy-paste,screencapturekit \
             --bin meetdesk-native --target-dir "$target" -- ${link[@]+"${link[@]}"})
           echo "MEETDESK_NATIVE_BIN=$target/release/meetdesk-native" >> "$GITHUB_ENV"
+      - name: Build the Qt desktop client
+        run: |
+          if [[ "$ARCH" == x86_64 ]]; then
+            # Qt's CMake targets also propagate AGL as separate linker arguments.
+            cat > "$RUNNER_TEMP/link-without-agl" <<'BASH'
+          #!/bin/bash
+          set -euo pipefail
+          args=()
+          while (( $# )); do
+            if [[ "$1" == -framework && "${2:-}" == AGL ]]; then
+              shift 2
+            else
+              args+=("$1")
+              shift
+            fi
+          done
+          exec "${args[@]}"
+          BASH
+            chmod +x "$RUNNER_TEMP/link-without-agl"
+            export CMAKE_CXX_LINKER_LAUNCHER="$RUNNER_TEMP/link-without-agl"
+          fi
           bash tools/build-desktop-macos.sh
 
       - name: Stage Intel binaries independently of the streaming builds
@@ -172,19 +203,10 @@ jobs:
             intel-client.zip
             dist/MeetDesk-Headless-*.tar.gz
           retention-days: 2
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        if: inputs.intel
-        with:
-          pattern: intel-*
-          merge-multiple: true
-          path: ${{ runner.temp }}
       - name: Prepare Moonlight and Sunshine
+        if: "!inputs.intel"
         run: |
           # Reuse only the two helpers when their sources and recipe match v0.4.11.
-          if [[ "$ARCH" == x86_64 ]]; then
-            for helper in moonlight sunshine; do ditto -x -k "$RUNNER_TEMP/$helper.zip" bin; done
-            exit 0
-          fi
           if [[ "$(git rev-parse HEAD:vendor/moonlight-qt)" != 37c276282386c5645a89671ccf8dd0f1c47f771b ||
                 "$(git rev-parse HEAD:vendor/sunshine)" != 7f55054bd0db8beee79797e5ff0ddb18f09658e4 ||
                 "$(git rev-parse HEAD:tools/build-streaming.sh)" != fc8acb52545a6e56087db07ef12376927f4234cd ]]; then
@@ -206,6 +228,7 @@ jobs:
           done
 
       - name: Build and verify staging DMG and Headless package
+        if: "!inputs.intel"
         run: |
           python3 tests/macos_signing.py
           bash tools/package-macos.sh
@@ -219,6 +242,7 @@ jobs:
             macos-headless/meetdesk-headless macos-headless/meetdesk-native \
             macos-headless/service.sh macos-headless/com.meetdesk.headless.plist
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        if: "!inputs.intel"
         with:
           name: client-macos-${{ env.ARCH }}
           path: |
@@ -227,3 +251,34 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
+
+  package-intel:
+    if: inputs.intel
+    needs: [client, streaming]
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          pattern: intel-*
+          merge-multiple: true
+          path: ${{ runner.temp }}
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: staging-macos-intel
+          path: ${{ runner.temp }}
+      - name: Package the Intel DMG
+        run: |
+          ditto -x -k "$RUNNER_TEMP/intel-client.zip" .
+          for helper in moonlight sunshine; do ditto -x -k "$RUNNER_TEMP/$helper.zip" bin; done
+          python3 tests/macos_signing.py
+          bash tools/package-macos.sh
+          hdiutil verify dist/MeetDesk-*-macos-x86_64-adhoc.dmg
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: client-macos-x86_64
+          path: dist/MeetDesk-*-macos-x86_64-adhoc.dmg
+          if-no-files-found: error
+          compression-level: 0
