@@ -1,8 +1,13 @@
-name: macOS arm64 desktop and Headless
+name: macOS desktop and Headless
 
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      intel:
+        description: Build for Intel Macs
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +29,10 @@ env:
 
 jobs:
   client:
-    runs-on: xcode-27
+    runs-on: ${{ inputs.intel && 'macos-26-intel' || 'xcode-27' }}
+    env:
+      ARCH: ${{ inputs.intel && 'x86_64' || 'arm64' }}
+      TRIPLET: ${{ inputs.intel && 'x64-osx' || 'arm64-osx' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -32,7 +40,7 @@ jobs:
           persist-credentials: false
       - name: Install Qt and native engine dependencies
         run: |
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = "$ARCH"
           xcodebuild -version
           rustc -Vv
           brew install qtbase qtsvg pkgconf aom libvmaf libvpx opus libsodium openssl@3
@@ -40,10 +48,10 @@ jobs:
           echo "$(brew --prefix qtbase)/bin" >> "$GITHUB_PATH"
           echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
 
-      - name: Assemble the arm64-osx static codec prefix
+      - name: Assemble the macOS static codec prefix
         run: |
           # RustDesk expects static archives and headers together in one triplet.
-          prefix="$VCPKG_INSTALLED_ROOT/arm64-osx"
+          prefix="$VCPKG_INSTALLED_ROOT/$TRIPLET"
           mkdir -p "$prefix/lib" "$prefix/include" .build/libyuv
           curl -fsSL --retry 3 --retry-all-errors -o .build/libyuv.tar.gz \
             https://codeload.github.com/lemenkov/libyuv/tar.gz/0ec9f68d82634f6f3414aaaf780e03f9edf002b3
@@ -78,10 +86,11 @@ jobs:
       - name: Prepare Moonlight and Sunshine
         run: |
           # Reuse only the two helpers when their sources and recipe match v0.4.11.
-          if [[ "$(git rev-parse HEAD:vendor/moonlight-qt)" != 37c276282386c5645a89671ccf8dd0f1c47f771b ||
+          if [[ "$ARCH" == x86_64 || "$(git rev-parse HEAD:vendor/moonlight-qt)" != 37c276282386c5645a89671ccf8dd0f1c47f771b ||
                 "$(git rev-parse HEAD:vendor/sunshine)" != 7f55054bd0db8beee79797e5ff0ddb18f09658e4 ||
                 "$(git rev-parse HEAD:tools/build-streaming.sh)" != fc8acb52545a6e56087db07ef12376927f4234cd ]]; then
-            brew install qtdeclarative miniupnpc
+            brew install qtdeclarative miniupnpc boost curl pkgconf
+            export QMAKE="$(brew --prefix qtbase)/bin/qmake"
             bash tools/build-streaming.sh all
             exit 0
           fi
@@ -102,20 +111,20 @@ jobs:
           python3 tests/macos_signing.py
           bash tools/package-macos.sh
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          image="dist/MeetDesk-$version-macos-arm64-adhoc.dmg"
+          image="dist/MeetDesk-$version-macos-$ARCH-adhoc.dmg"
           hdiutil verify "$image"
           echo 'On the signing Mac, from the repository root, run' >> "$GITHUB_STEP_SUMMARY"
           printf '\n```sh\npython3 tools/sign-macos.py --dmg "%s" --sha256 %s\n```\n' \
             "${image##*/}" "$(shasum -a 256 "$image" | cut -d' ' -f1)" >> "$GITHUB_STEP_SUMMARY"
-          tar -tzf "dist/MeetDesk-Headless-$version-macos-arm64.tar.gz" \
+          tar -tzf "dist/MeetDesk-Headless-$version-macos-$ARCH.tar.gz" \
             macos-headless/meetdesk-headless macos-headless/meetdesk-native \
             macos-headless/service.sh macos-headless/com.meetdesk.headless.plist
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: client-macos-arm64
+          name: client-macos-${{ env.ARCH }}
           path: |
-            dist/MeetDesk-*-macos-arm64-adhoc.dmg
-            dist/MeetDesk-Headless-*-macos-arm64.tar.gz
+            dist/MeetDesk-*-macos-${{ env.ARCH }}-adhoc.dmg
+            dist/MeetDesk-Headless-*-macos-${{ env.ARCH }}.tar.gz
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
