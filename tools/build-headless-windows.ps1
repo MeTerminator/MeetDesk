@@ -10,6 +10,7 @@ $archive = Join-Path $root 'dist/MeetDesk-Headless-windows.zip'
 
 Push-Location $root
 try {
+    $release = if ($env:CARGO_BUILD_TARGET) { "$env:CARGO_BUILD_TARGET/release" } else { "release" }
     # Both executables use the same static MSVC runtime as the RustDesk libraries.
     cargo --config vendor/rustdesk/.cargo/config.toml build --locked --release --no-default-features --features headless `
         --bin meetdesk-headless --target-dir "$build/core"
@@ -26,11 +27,11 @@ try {
         } finally {
             Pop-Location
         }
-        $NativeBin = "$build/native/release/meetdesk-native.exe"
+        $NativeBin = "$build/native/$release/meetdesk-native.exe"
     }
 
     New-Item -ItemType Directory -Force $out, (Split-Path -Parent $archive) | Out-Null
-    Copy-Item -LiteralPath "$build/core/release/meetdesk-headless.exe" -Destination $out -Force
+    Copy-Item -LiteralPath "$build/core/$release/meetdesk-headless.exe" -Destination $out -Force
     Copy-Item -LiteralPath $NativeBin -Destination "$out/meetdesk-native.exe" -Force
     Copy-Item -LiteralPath 'windows/Manage-MeetDeskHeadless.ps1' -Destination $out -Force
 

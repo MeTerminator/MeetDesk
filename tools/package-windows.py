@@ -29,6 +29,7 @@ def main():
     parser.add_argument("--desktop", type=Path, help="deployed Qt frontend (default: BIN/desktop)")
     parser.add_argument("--streaming", type=Path)
     parser.add_argument("--output", type=Path, default=ROOT / "dist/MeetDesk-Portable-windows.zip")
+    parser.add_argument("--without-display-driver", action="store_true", help="Omit the x64-only display driver")
     args = parser.parse_args()
 
     desktop = args.desktop or args.bin / "desktop"
@@ -83,7 +84,8 @@ def main():
             parser.error(f"missing {path}")
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(args.output, "x", compression=ZIP_DEFLATED) as archive:
-        package_display_driver(archive, driver)
+        if not args.without_display_driver:
+            package_display_driver(archive, driver)
         archive.writestr("MeetDesk/portable.dat", "")
         for name, path in sorted(files.items()):
             archive.write(path, f"MeetDesk/{name}")
