@@ -110,9 +110,15 @@ jobs:
         run: |
           rustup target add aarch64-pc-windows-msvc
           $env:CARGO_BUILD_TARGET = 'aarch64-pc-windows-msvc'
-          # libsodium-sys bundles an x64 library when built on an x64 host.
-          $env:SODIUM_LIB_DIR = "$env:VCPKG_ROOT/installed/arm64-windows-static/lib"
-          if (!(Test-Path "$env:SODIUM_LIB_DIR/libsodium.lib")) { throw 'Missing ARM64 libsodium' }
+          # Cargo also links sodium into an x64 build script. Override only the target.
+          $lib = "$env:VCPKG_ROOT/installed/arm64-windows-static/lib"
+          if (!(Test-Path "$lib/libsodium.lib")) { throw 'Missing ARM64 libsodium' }
+          New-Item -ItemType Directory -Force .cargo | Out-Null
+          @"
+          [target.aarch64-pc-windows-msvc.sodium]
+          rustc-link-lib = ["static=libsodium"]
+          rustc-link-search = ['native=$lib']
+          "@ | Add-Content .cargo/config.toml
           ./tools/build-headless-windows.ps1
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
