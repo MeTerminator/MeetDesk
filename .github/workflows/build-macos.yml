@@ -61,7 +61,12 @@ jobs:
           echo "CMAKE_PREFIX_PATH=$prefix:$QT_ROOT_DIR:$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(xcrun --show-sdk-path)/usr/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
-          bash tools/build-intel-deps.sh streaming
+          if [[ "${{ matrix.helper }}" == sunshine ]]; then
+            bash tools/build-intel-deps.sh streaming
+          else
+            # macdeployqt 6.8 signs ad hoc by default and lacks -no-codesign.
+            sed -i '' 's/ -no-codesign$//' tools/build-streaming.sh
+          fi
       - run: bash tools/build-streaming.sh ${{ matrix.helper }}
       - run: ditto -c -k --keepParent bin/streaming ${{ matrix.helper }}.zip
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -103,6 +108,8 @@ jobs:
           echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(xcrun --show-sdk-path)/usr/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
           if [[ "${{ steps.libs.outputs.cache-hit }}" != true ]]; then bash tools/build-intel-deps.sh client; fi
+          echo "MACOSX_DEPLOYMENT_TARGET=14.4" >> "$GITHUB_ENV"
+          echo "SODIUM_LIB_DIR=$prefix/lib" >> "$GITHUB_ENV"
       - name: Install Qt and native engine dependencies
         if: "!inputs.intel"
         run: |
@@ -152,6 +159,19 @@ jobs:
           echo "MEETDESK_NATIVE_BIN=$target/release/meetdesk-native" >> "$GITHUB_ENV"
           bash tools/build-desktop-macos.sh
 
+      - name: Stage Intel binaries independently of the streaming builds
+        if: inputs.intel
+        run: |
+          cp "$MEETDESK_NATIVE_BIN" bin/meetdesk-native
+          ditto -c -k --keepParent bin intel-client.zip
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: inputs.intel
+        with:
+          name: staging-macos-intel
+          path: |
+            intel-client.zip
+            dist/MeetDesk-Headless-*.tar.gz
+          retention-days: 2
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         if: inputs.intel
         with:
