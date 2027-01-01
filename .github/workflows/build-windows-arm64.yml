@@ -20,14 +20,18 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - name: Install host tools and ARM64 Qt before selecting the cross compiler
+        run: |
+          py -3.12 -m pip install aqtinstall==3.3.0
+          if ($LASTEXITCODE) { throw 'aqt installation failed' }
+          py -3.12 -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_arm64_cross_compiled --autodesktop -O C:/Qt
+          if ($LASTEXITCODE) { throw 'Qt installation failed' }
+          $qt = Get-ChildItem C:/Qt/6.8.3 -Directory -Filter '*arm64*' | Select-Object -First 1
+          if (!$qt) { throw 'Qt ARM64 not found' }
+          "QT_ROOT_DIR=$($qt.FullName)" >> $env:GITHUB_ENV
       - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: amd64_arm64
-      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
-        with:
-          version: '6.8.3'
-          arch: win64_msvc2022_arm64_cross_compiled
-          cache: true
       - name: Build ARM64 desktop
         run: |
           rustup target add aarch64-pc-windows-msvc
