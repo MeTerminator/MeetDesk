@@ -167,6 +167,19 @@ jobs:
           (cd "$staged" && cargo rustc --locked --release --features inline,unix-file-copy-paste,screencapturekit \
             --bin meetdesk-native --target-dir "$target" -- ${link[@]+"${link[@]}"})
           echo "MEETDESK_NATIVE_BIN=$target/release/meetdesk-native" >> "$GITHUB_ENV"
+      - name: Stage Intel native engine
+        if: inputs.intel
+        run: |
+          mkdir -p bin
+          cp "$MEETDESK_NATIVE_BIN" bin/meetdesk-native
+          ditto -c -k --keepParent bin intel-native.zip
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: inputs.intel
+        with:
+          name: staging-macos-intel-native
+          path: intel-native.zip
+          if-no-files-found: error
+          retention-days: 2
       - name: Build the Qt desktop client
         run: |
           if [[ "$ARCH" == x86_64 ]]; then
