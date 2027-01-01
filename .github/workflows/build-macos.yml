@@ -28,6 +28,34 @@ env:
   VCPKG_INSTALLED_ROOT: ${{ github.workspace }}/.build/vcpkg-mac/installed
 
 jobs:
+  streaming:
+    if: inputs.intel
+    runs-on: macos-26-intel
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        if: inputs.intel
+        with:
+          version: '6.8.3'
+          cache: true
+      - name: Prepare Intel dependencies
+        if: inputs.intel
+        run: |
+          prefix="$VCPKG_INSTALLED_ROOT/x64-osx"
+          echo "QT_DIR=$QT_ROOT_DIR" >> "$GITHUB_ENV"
+          echo "QMAKE=$QT_ROOT_DIR/bin/qmake" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$prefix:$QT_ROOT_DIR:$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(xcrun --show-sdk-path)/usr/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
+          bash tools/build-intel-deps.sh streaming
+      - run: bash tools/build-streaming.sh all
+      - run: ditto -c -k --keepParent bin/streaming helpers.zip
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: intel-helpers
+          path: helpers.zip
   client:
     runs-on: ${{ inputs.intel && 'macos-26-intel' || 'xcode-27' }}
     env:
@@ -38,7 +66,23 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+      - uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06
+        if: inputs.intel
+        with:
+          version: '6.8.3'
+          cache: true
+      - name: Prepare Intel dependencies
+        if: inputs.intel
+        run: |
+          prefix="$VCPKG_INSTALLED_ROOT/x64-osx"
+          echo "QT_DIR=$QT_ROOT_DIR" >> "$GITHUB_ENV"
+          echo "QMAKE=$QT_ROOT_DIR/bin/qmake" >> "$GITHUB_ENV"
+          echo "CMAKE_PREFIX_PATH=$prefix:$QT_ROOT_DIR:$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
+          echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(xcrun --show-sdk-path)/usr/lib/pkgconfig" >> "$GITHUB_ENV"
+          echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
+          bash tools/build-intel-deps.sh client
       - name: Install Qt and native engine dependencies
+        if: "!inputs.intel"
         run: |
           test "$(uname -m)" = "$ARCH"
           xcodebuild -version
@@ -61,6 +105,7 @@ jobs:
           cmake --build .build/libyuv-build --target yuv --parallel
           cp .build/libyuv-build/libyuv.a "$prefix/lib/"
           cp -R .build/libyuv/include/. "$prefix/include/"
+          if [[ "$ARCH" == x86_64 ]]; then exit 0; fi
           for lib in aom opus vpx; do
             formula="$lib"
             if [[ "$lib" == vpx ]]; then formula=libvpx; fi
@@ -78,15 +123,26 @@ jobs:
           staged=$(tools/build-meetdesk.sh client prepare)
           # Reuse compiled dependencies after packaging the distinct Headless binary.
           target="$PWD/.build/headless-macos/native"
+          link=()
+          if [[ "$ARCH" == arm64 ]]; then link=(-L "native=$(brew --prefix libvmaf)/lib" -l vmaf); fi
           (cd "$staged" && cargo rustc --locked --release --features inline,unix-file-copy-paste,screencapturekit \
-            --bin meetdesk-native --target-dir "$target" -- -L "native=$(brew --prefix libvmaf)/lib" -l vmaf)
+            --bin meetdesk-native --target-dir "$target" -- ${link[@]+"${link[@]}"})
           echo "MEETDESK_NATIVE_BIN=$target/release/meetdesk-native" >> "$GITHUB_ENV"
           bash tools/build-desktop-macos.sh
 
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        if: inputs.intel
+        with:
+          name: intel-helpers
+          path: ${{ runner.temp }}
       - name: Prepare Moonlight and Sunshine
         run: |
           # Reuse only the two helpers when their sources and recipe match v0.4.11.
-          if [[ "$ARCH" == x86_64 || "$(git rev-parse HEAD:vendor/moonlight-qt)" != 37c276282386c5645a89671ccf8dd0f1c47f771b ||
+          if [[ "$ARCH" == x86_64 ]]; then
+            ditto -x -k "$RUNNER_TEMP/helpers.zip" bin
+            exit 0
+          fi
+          if [[ "$(git rev-parse HEAD:vendor/moonlight-qt)" != 37c276282386c5645a89671ccf8dd0f1c47f771b ||
                 "$(git rev-parse HEAD:vendor/sunshine)" != 7f55054bd0db8beee79797e5ff0ddb18f09658e4 ||
                 "$(git rev-parse HEAD:tools/build-streaming.sh)" != fc8acb52545a6e56087db07ef12376927f4234cd ]]; then
             brew install qtdeclarative miniupnpc boost curl pkgconf
