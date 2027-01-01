@@ -51,6 +51,7 @@
 		BAC5962B3AA2C6015116AFF0 /* Playback.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8338AA35C6452ED2356ACD5C /* Playback.swift */; };
 		C2AD6F9C272A0A67192DD242 /* DevicePresentation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 898CAC169A1BDF071B415A61 /* DevicePresentation.swift */; };
 		C3983DA2933719195F8F6EE7 /* xterm.css in CopyFiles */ = {isa = PBXBuildFile; fileRef = 058D2C5B1ACA5758414F807C /* xterm.css */; };
+		C81ED70DA4BC422871DFAD73 /* LoginScanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = A37A51800D7EACB1C7CA4E1B /* LoginScanner.swift */; };
 		CDAEFEFEBE829F81BF62E434 /* Account.swift in Sources */ = {isa = PBXBuildFile; fileRef = F260EF0A3DDB09AA99C5ADE9 /* Account.swift */; };
 		D5A7B6F6C5027ED024115A61 /* Main10.bin in Resources */ = {isa = PBXBuildFile; fileRef = ACAC7708BCFD4F1C3B2033C0 /* Main10.bin */; };
 		E0DA4700D6609A6DD120944B /* console.html in CopyFiles */ = {isa = PBXBuildFile; fileRef = F1B591EB7D980525E922FF04 /* console.html */; };
@@ -130,6 +131,7 @@
 		8FE3968162126DAF504F9AC9 /* MouseCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseCapture.swift; sourceTree = "<group>"; };
 		916D51C0B335011AEC46AB40 /* ScreenPad.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ScreenPad.swift; sourceTree = "<group>"; };
 		9DD34A6A122C766AA1F1ACB2 /* xterm.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = xterm.js; sourceTree = "<group>"; };
+		A37A51800D7EACB1C7CA4E1B /* LoginScanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoginScanner.swift; sourceTree = "<group>"; };
 		A85D14A8904A71463531EBA3 /* ClientLockView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ClientLockView.swift; sourceTree = "<group>"; };
 		A9191358001C8A000C7FA705 /* DirectoryNavigation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DirectoryNavigation.swift; sourceTree = "<group>"; };
 		ACAC7708BCFD4F1C3B2033C0 /* Main10.bin */ = {isa = PBXFileReference; lastKnownFileType = archive.macbinary; path = Main10.bin; sourceTree = "<group>"; };
@@ -239,6 +241,7 @@
 				7AAF5C89A90A110A941200D6 /* HostPassword.swift */,
 				C45F2E2FA998B1ACDD0B0494 /* Input.swift */,
 				008E4A8D4348D55DBD386994 /* Login.swift */,
+				A37A51800D7EACB1C7CA4E1B /* LoginScanner.swift */,
 				ACAC7708BCFD4F1C3B2033C0 /* Main10.bin */,
 				D35F9ACB52695F9C2B9069E4 /* Media.swift */,
 				C3B241120E4FB54D1CD480FE /* MeetDesk.swift */,
@@ -439,6 +442,7 @@
 				447D98E01150111028583B8C /* HostPassword.swift in Sources */,
 				F4DE4657B0452382F4A71E40 /* Input.swift in Sources */,
 				7C0500C7C431A70A8A6B8AE9 /* Login.swift in Sources */,
+				C81ED70DA4BC422871DFAD73 /* LoginScanner.swift in Sources */,
 				3EDF6B26AAEC38D8D21243BB /* Media.swift in Sources */,
 				64282F2C478E3E58054DD9B3 /* MeetDesk.swift in Sources */,
 				5C5CD13EB3BB5454E7C916B0 /* Moonlight.swift in Sources */,
@@ -607,6 +611,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;
+				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑上的 MeetDesk 二维码以确认登录";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接同账号下已授权的局域网设备";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在你主动开启麦克风映射且远端接受后发送声音";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -719,6 +724,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(SRCROOT)/../.build/ios/$(PLATFORM_NAME)/include";
 				INFOPLIST_FILE = Background.plist;
+				INFOPLIST_KEY_NSCameraUsageDescription = "扫描电脑上的 MeetDesk 二维码以确认登录";
 				INFOPLIST_KEY_NSLocalNetworkUsageDescription = "连接同账号下已授权的局域网设备";
 				INFOPLIST_KEY_NSMicrophoneUsageDescription = "在你主动开启麦克风映射且远端接受后发送声音";
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;

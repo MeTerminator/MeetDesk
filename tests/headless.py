@@ -154,7 +154,7 @@ def test():
             assert password.encode() not in original
         else:
             assert config.stat().st_mode & 0o777 == 0o600
-            assert json.loads(original)["password"] == password
+            assert password.encode() not in original and json.loads(original)["refresh_token"]
         assert subprocess.run(login, input=b"wrong").returncode
         assert config.read_bytes() == original
         viewer = request("login", dict(username="test", password=password, name="viewer",

@@ -43,6 +43,8 @@ pub struct Login {
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Welcome {
+    #[serde(default)]
+    pub refresh_token: String,
     pub token: String,
     pub device_id: String,
     pub transport: Network,

@@ -37,7 +37,8 @@ meetdesk-headless logout";
 struct Config {
     server: String,
     username: String,
-    password: String,
+    device_id: String,
+    refresh_token: String,
     ca: Option<String>,
 }
 
@@ -142,7 +143,7 @@ impl Config {
         Ok(())
     }
 
-    async fn login(&self, dir: &Path) -> Result<(Client, Welcome)> {
+    async fn login(&self, dir: &Path, password: Option<String>) -> Result<(Client, Welcome)> {
         let client = account_http::build(
             &self.server,
             None,
@@ -151,25 +152,36 @@ impl Config {
             self.ca.as_deref(),
             Duration::from_secs(15),
         )?;
-        let login = Login {
-            username: self.username.clone(),
-            password: self.password.clone(),
-            install_key: account::install_key(dir)?,
-            name: account::hostname(),
-            platform: format!("{}-headless", env::consts::OS),
-            arch: env::consts::ARCH.into(),
+        let request = if let Some(password) = password {
+            client
+                .post(format!("{}/v1/login", self.server))
+                .json(&Login {
+                    username: self.username.clone(),
+                    password,
+                    install_key: account::install_key(dir)?,
+                    name: account::hostname(),
+                    platform: format!("{}-headless", env::consts::OS),
+                    arch: env::consts::ARCH.into(),
+                })
+        } else {
+            client
+                .post(format!("{}/v1/refresh", self.server))
+                .json(&serde_json::json!({
+                    "deviceId": self.device_id,
+                    "refreshToken": self.refresh_token,
+                }))
         };
-        let response = client
-            .post(format!("{}/v1/login", self.server))
-            .json(&login)
-            .send()
-            .await?;
+        let response = request.send().await?;
         Ok((client, account::read_welcome(response).await?))
     }
 
-    async fn disconnect(&self, client: &Client, token: &str) {
+    async fn disconnect(&self, client: &Client, token: &str, logout: bool) {
         let _ = client
-            .post(format!("{}/v1/logout", self.server))
+            .post(format!(
+                "{}/v1/{}",
+                self.server,
+                if logout { "logout" } else { "disconnect" }
+            ))
             .timeout(Duration::from_secs(3))
             .bearer_auth(token)
             .send()
@@ -247,15 +259,19 @@ pub async fn run() -> Result<()> {
                         .is_some_and(|h| matches!(h, "localhost" | "127.0.0.1" | "[::1]")),
                 "远程账号服务必须使用 HTTPS"
             );
-            let cfg = Config {
+            let mut cfg = Config {
                 server,
                 username: username.trim().to_owned(),
-                password: password()?,
+                device_id: String::new(),
+                refresh_token: String::new(),
                 ca,
             };
-            let (client, welcome) = cfg.login(&dir).await?;
-            cfg.disconnect(&client, &welcome.token).await;
+            let (client, welcome) = cfg.login(&dir, Some(password()?)).await?;
+            ensure!(!welcome.refresh_token.is_empty(), "请先升级账号服务");
+            cfg.device_id = welcome.device_id;
+            cfg.refresh_token = welcome.refresh_token;
             cfg.save(&dir)?;
+            cfg.disconnect(&client, &welcome.token, false).await;
             println!(
                 "登录成功，凭据已保存在 {}。启动服务后将共享文件、终端和端口映射。",
                 dir.display()
@@ -264,15 +280,20 @@ pub async fn run() -> Result<()> {
         ["logout"] => {
             let path = dir.join(LOGIN_FILE);
             if path.try_exists()? {
+                if let Ok(cfg) = Config::load(&dir) {
+                    if let Ok((client, welcome)) = cfg.login(&dir, None).await {
+                        cfg.disconnect(&client, &welcome.token, true).await;
+                    }
+                }
                 fs::remove_file(path)?;
             }
             println!("已移除本地登录凭据");
         }
         ["run"] => {
-            let cfg = Config::load(&dir)?;
-            let (client, welcome) = cfg.login(&dir).await?;
+            let cfg = Config::load(&dir).context("请重新执行 meetdesk-headless login")?;
+            let (client, welcome) = cfg.login(&dir, None).await?;
             let result = cfg.serve(&welcome).await;
-            cfg.disconnect(&client, &welcome.token).await;
+            cfg.disconnect(&client, &welcome.token, false).await;
             result?;
         }
         _ => bail!(USAGE),

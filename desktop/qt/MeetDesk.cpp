@@ -726,8 +726,7 @@ private:
         const auto saved = state.value("savedLogin").toObject();
         const auto address = value(saved, "server");
         requestWithRoute(address, {{"action", "login"}, {"server", address},
-            {"username", value(saved, "username")}, {"password", secret},
-            {"remember", flag(clientLock(), "canAutoLogin")}}, secret.isEmpty());
+            {"username", value(saved, "username")}, {"password", secret}}, secret.isEmpty());
     }
 
     QJsonObject device(const QString &id) const
@@ -761,6 +760,7 @@ private:
             && !(action == "login" && account().isEmpty()))
             return;
         busy = true;
+        if (qrDialog && action == "qrStatus") qrAccept->setEnabled(false);
         pendingAction = action;
         waking = flag(command, "wake");
         errorText.clear();
@@ -825,6 +825,23 @@ private:
                 continue;
             }
             state = reply;
+            if (completed == "qrStart" || completed == "qrStatus") {
+                const auto qr = state.value("qr").toObject();
+                if (qr.isEmpty()) {
+                    if (qrDialog) qrDialog->done(QDialog::Accepted);
+                } else if (completed == "qrStart") {
+                    showLoginQr(qr);
+                } else if (!qrDialog) {
+                    request({{"action", "qrCancel"}});
+                } else {
+                    const auto user = value(qr, "username");
+                    if (!user.isEmpty()) {
+                        qrStatus->setText("手机已确认，请核对登录账号\n" + user);
+                        qrAccept->show();
+                        qrAccept->setEnabled(true);
+                    }
+                }
+            }
             const auto notice = value(state, "notice");
             if (completed == "inviteDisplay" || completed == "stopDisplay" || completed == "setDisplayDirection")
                 wirelessDisplay->showError(notice);
@@ -868,7 +885,6 @@ private:
             if (!locked() && showSavedLogin && account().isEmpty()) {
                 loginIdentityLoaded = true;
                 const auto saved = state.value("savedLogin").toObject();
-                rememberLogin->setChecked(!saved.isEmpty());
                 if (!saved.isEmpty()) {
                     server->setText(value(saved, "server"));
                     username->setText(value(saved, "username"));
@@ -878,15 +894,13 @@ private:
                 quitDesktop();
                 return;
             }
-            QSettings sessionPrefs(QSettings::IniFormat, QSettings::UserScope, "MeetDesk", "session");
-            if (!locked() && !previousAccount.isEmpty() && account().isEmpty())
-                sessionPrefs.setValue("signedOut", true);
-            else if (completed == "login" && !account().isEmpty())
-                sessionPrefs.remove("signedOut");
+            if (account().isEmpty() && ((!previousAccount.isEmpty() && completed != "logout")
+                || (completed == "login" && autoLogin && !flag(state, "loginRetryable"))))
+                showDesktop();
             const bool first = std::exchange(startupLogin, false);
             if (account().isEmpty() &&
                 (locked() ? (first || !previousAccount.isEmpty()) && flag(clientLock(), "canAutoLogin")
-                          : first && rememberLogin->isChecked() && !sessionPrefs.value("signedOut").toBool())) {
+                          : first && !state.value("savedLogin").toObject().isEmpty())) {
                 autoLogin = true;
                 updateLogin();
                 startLogin(true);
@@ -929,6 +943,7 @@ private:
 
     void disconnected(const QString &details)
     {
+        if (qrDialog) qrDialog->accept();
         if (!locked()) state = {};
         startupLogin = false;
         pendingAction.clear();
@@ -938,6 +953,60 @@ private:
         cancelAutoLogin();
         errorText = details;
         render();
+    }
+
+    void showLoginQr(const QJsonObject &qr)
+    {
+        auto *dialog = new QDialog(this);
+        qrDialog = dialog;
+        dialog->setWindowTitle("手机扫码登录");
+        dialog->setWindowModality(Qt::WindowModal);
+        dialog->setAttribute(Qt::WA_DeleteOnClose);
+        auto *layout = new QVBoxLayout(dialog);
+        layout->setContentsMargins(24, 20, 24, 20);
+        layout->setSpacing(12);
+        auto *help = plainLabel("在手机上打开「我的 → 扫码登录电脑」");
+        layout->addWidget(help, 0, Qt::AlignCenter);
+        const auto rows = qr.value("rows").toArray();
+        const int n = rows.size(), scale = qMax(3, 280 / (n + 8));
+        QPixmap image((n + 8) * scale, (n + 8) * scale);
+        image.fill(Qt::white);
+        QPainter painter(&image);
+        for (int y = 0; y < n; ++y) {
+            const auto row = rows[y].toString();
+            for (int x = 0; x < n; ++x)
+                if (row.at(x) == '1')
+                    painter.fillRect((x + 4) * scale, (y + 4) * scale, scale, scale, Qt::black);
+        }
+        painter.end();
+        auto *code = new QLabel;
+        code->setPixmap(image);
+        layout->addWidget(code, 0, Qt::AlignCenter);
+        layout->addWidget(heading("核对码  " + value(qr, "check"), 20), 0, Qt::AlignCenter);
+        qrStatus = plainLabel("二维码两分钟内有效，请勿转发");
+        qrStatus->setTextFormat(Qt::PlainText);
+        qrStatus->setAlignment(Qt::AlignCenter);
+        qrStatus->setWordWrap(true);
+        layout->addWidget(qrStatus);
+        qrAccept = new QPushButton("确认登录");
+        qrAccept->setProperty("kind", "primary");
+        qrAccept->hide();
+        layout->addWidget(qrAccept);
+        auto *cancel = new QPushButton("取消");
+        layout->addWidget(cancel);
+        connect(cancel, &QPushButton::clicked, dialog, &QDialog::reject);
+        connect(qrAccept, &QPushButton::clicked, dialog, [this, dialog] {
+            if (busy) return;
+            dialog->accept();
+            request({{"action", "qrRedeem"}});
+        });
+        connect(dialog, &QDialog::finished, this, [this](int result) {
+            qrTimer.stop();
+            qrDialog = nullptr;
+            if (!busy && result == QDialog::Rejected) request({{"action", "qrCancel"}});
+        });
+        dialog->open();
+        qrTimer.start();
     }
 
     void buildLogin()
@@ -972,11 +1041,22 @@ private:
         fields->addRow("账号", username);
         fields->addRow("密码", password);
         layout->addLayout(fields);
-        rememberLogin = new QCheckBox("保存账号和密码");
-        layout->addWidget(rememberLogin);
         login = new QPushButton("登录");
         login->setProperty("kind", "primary");
         layout->addWidget(login);
+        qrLogin = new QPushButton("手机扫码登录");
+        qrLogin->setToolTip("先填写服务器地址，再用已登录的 MeetDesk 手机客户端扫码");
+        layout->addWidget(qrLogin);
+        connect(qrLogin, &QPushButton::clicked, this, [this] {
+            cancelAutoLogin();
+            password->clear();
+            const auto address = server->text().trimmed();
+            requestWithRoute(address, {{"action", "qrStart"}, {"server", address}});
+        });
+        qrTimer.setInterval(1500);
+        connect(&qrTimer, &QTimer::timeout, this, [this] {
+            if (qrDialog && !busy) request({{"action", "qrStatus"}});
+        });
 #if defined(Q_OS_WIN) || defined(Q_OS_MACOS)
         auto *loginSettings = new QPushButton("设置");
 #else
@@ -1009,7 +1089,6 @@ private:
             connect(field, &QLineEdit::textEdited, this, [this] { cancelAutoLogin(); });
             connect(field, &QLineEdit::returnPressed, login, &QPushButton::click);
         }
-        connect(rememberLogin, &QCheckBox::clicked, this, [this] { cancelAutoLogin(); });
         connect(login, &QPushButton::clicked, this, [this] {
             cancelAutoLogin();
             startLogin(false);
@@ -1035,8 +1114,7 @@ private:
         if (closing || busy || resolvingNetwork || !login->isEnabled()) return;
         const auto address = server->text().trimmed();
         requestWithRoute(address, {{"action", "login"}, {"server", address},
-            {"username", username->text()}, {"password", password->text()},
-            {"remember", rememberLogin->isChecked()}}, automatic);
+            {"username", username->text()}, {"password", password->text()}}, automatic);
         password->clear();
     }
 
@@ -1516,7 +1594,12 @@ private:
         const bool canUseSaved = !saved.isEmpty()
                                  && value(saved, "server") == server->text().trimmed()
                                  && value(saved, "username") == username->text().trimmed();
-        password->setPlaceholderText(canUseSaved ? QStringLiteral("使用已保存的密码") : QString());
+        password->setPlaceholderText(canUseSaved ? QStringLiteral("恢复登录") : QString());
+        const bool loadingQr = resolvingNetwork || pendingAction == "qrStart";
+        server->setReadOnly(loadingQr);
+        qrLogin->setEnabled(core.state() == QProcess::Running && !busy && !loadingQr
+                            && !server->text().trimmed().isEmpty());
+        qrLogin->setText(pendingAction == "qrStart" ? "正在获取二维码…" : "手机扫码登录");
         login->setEnabled(core.state() == QProcess::Running && !busy && !resolvingNetwork
                           && !server->text().trimmed().isEmpty()
                           && !username->text().trimmed().isEmpty()
@@ -1583,7 +1666,7 @@ private:
         elevate->setEnabled(!busy);
         loginElevate->setVisible(elevate->isVisible());
         loginElevate->setEnabled(elevate->isEnabled());
-        login->setText(busy ? "正在处理…" : "登录");
+        login->setText(pendingAction == "login" ? "正在处理…" : "登录");
         updateLogin();
         progress->setVisible(busy);
         settings->setEnabled(!busy);
@@ -1827,7 +1910,7 @@ private:
             ? "设备服务随 Windows 启动。启用此选项后，桌面客户端会在登录 Windows 时以当前用户身份启动。"
             : "登录 Windows 后，确认 UAC 提示即可让便携版在后台启动。"));
 #else
-        generalLayout->addWidget(plainLabel("登录系统后在后台启动。已保存账号和密码时会自动登录。"));
+        generalLayout->addWidget(plainLabel("登录系统后在后台启动。登录有效时会自动连接。"));
 #endif
         generalLayout->addStretch();
         tabs->insertTab(0, general, bundledControlIcon("macwindow"), "常规");
@@ -2186,8 +2269,12 @@ private:
     QLineEdit *server;
     QLineEdit *username;
     QLineEdit *password;
-    QCheckBox *rememberLogin;
     QPushButton *login;
+    QPushButton *qrLogin;
+    QPointer<QDialog> qrDialog;
+    QLabel *qrStatus = nullptr;
+    QPushButton *qrAccept = nullptr;
+    QTimer qrTimer;
     QPushButton *loginElevate;
     QLabel *loginNotice;
     QProgressBar *progress;

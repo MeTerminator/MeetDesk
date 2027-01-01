@@ -36,7 +36,7 @@ final class ClientLockStore {
         try {
             check(account);
             session.save(new JSONObject().put("token", account.token).put("device", account.device)
-                    .put("transport", account.transport).put("server", account.base)
+                    .put("refreshToken", account.refreshToken).put("transport", account.transport).put("server", account.base)
                     .put("user", user()).put("ca", prefs.getString("ca", "")).toString());
         } catch (Exception unavailable) {
             // Recovery can ask for the original account password. Never store a cleartext token.
@@ -62,6 +62,7 @@ final class ClientLockStore {
         if (!account.base.equals(saved.getString("server")) || !user().equals(saved.getString("user"))
                 || !prefs.getString("ca", "").equals(saved.getString("ca"))) throw new IOException();
         account.token = saved.getString("token");
+        account.refreshToken = saved.optString("refreshToken", null);
         account.transport = saved.getJSONObject("transport");
         account.clientLock.update(account.clientLock.generation(), ClientLock.State.LOCKED);
         return account;

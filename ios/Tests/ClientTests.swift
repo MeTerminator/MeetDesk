@@ -6187,8 +6187,16 @@ extension ClientTests {
     XCTAssertFalse(s.showsDesktopUnlock)
   }
 
+  func testLoginScannerAcceptsOnlyMeetDeskChallenges() {
+    let code = String(repeating: "A", count: 41) + "_-"
+    XCTAssertEqual(LoginScanner.challenge("meetdesk:login:" + code), code)
+    XCTAssertNil(LoginScanner.challenge("https://example.invalid/" + code))
+    XCTAssertNil(LoginScanner.challenge("meetdesk:login:" + code + "x"))
+    XCTAssertNil(LoginScanner.challenge("meetdesk:login:" + code.dropLast() + "/"))
+  }
+
   func testSavedLoginMatchesExactBrokerIdentity() throws {
-    let saved = Login(server: "https://example.invalid/café", user: "café", password: "fixture")
+    let saved = Login(server: "https://example.invalid/café", user: "café", deviceId: "id", refreshToken: "fixture")
     let data = try JSONEncoder().encode(saved)
     var form = saved.withoutPassword
     form.user = "cafe\u{301}"
@@ -6202,14 +6210,14 @@ extension ClientTests {
 
   func testLoginRetryBoundToSavedServerAccountAndCertificate() throws {
     let saved = Login(
-      server: "  https://example.invalid/base/// ", user: "  demo  ", password: "  spaces  ",
-      ca: Data([1, 2]))
+      server: "  https://example.invalid/base/// ", user: "  demo  ",
+      ca: Data([1, 2]), deviceId: "id", refreshToken: "secret")
     let data = try JSONEncoder().encode(saved)
     let form = saved.withoutPassword.normalized
     XCTAssertEqual(form.server, "https://example.invalid/base")
     XCTAssertEqual(form.user, "demo")
     XCTAssertTrue(form.password.isEmpty)
-    XCTAssertEqual(try form.savedAttempt(data).password, "  spaces  ")
+    XCTAssertEqual(try form.savedAttempt(data).refreshToken, "secret")
     var changed = form
     changed.server += "2"
     XCTAssertThrowsError(try changed.savedAttempt(data))
@@ -6226,12 +6234,15 @@ extension ClientTests {
     XCTAssertThrowsError(try form.savedAttempt(Data([0])))
     XCTAssertThrowsError(try form.savedAttempt(JSONEncoder().encode(form)))
   }
-  func testRememberPasswordAndFailedWriteCleanup() throws {
+  func testRefreshTokenAndFailedWriteCleanup() throws {
     let login = Login(
-      server: "https://example.invalid", user: "fixture", password: "temporary", ca: Data([4]))
+      server: "https://example.invalid", user: "fixture", password: "temporary", ca: Data([4]), deviceId: "id", refreshToken: "secret")
     var stored: Data?
     try login.persist(remember: true) { stored = $0 }
-    XCTAssertEqual(try login.withoutPassword.savedAttempt(stored), login)
+    let restored = try login.withoutPassword.savedAttempt(stored)
+    XCTAssertTrue(restored.password.isEmpty)
+    XCTAssertEqual(restored.refreshToken, "secret")
+    XCTAssertThrowsError(try login.withoutPassword.savedAttempt(JSONEncoder().encode(login)))
     try login.persist(remember: false) { stored = $0 }
     XCTAssertEqual(
       try JSONDecoder().decode(Login.self, from: XCTUnwrap(stored)), login.withoutPassword)

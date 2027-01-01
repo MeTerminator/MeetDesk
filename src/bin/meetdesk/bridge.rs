@@ -7,6 +7,9 @@ use meetdesk::protocol::{ClientLock, ConnectionRoute, Device, Mode};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
+#[path = "bridge/qr.rs"]
+mod qr;
+
 use super::{client_lock::Operation, Action, LoginIdentity, Panel};
 
 #[cfg(target_os = "linux")]
@@ -41,9 +44,11 @@ enum Request {
         server: String,
         username: String,
         password: String,
-        #[serde(default)]
-        remember: bool,
     },
+    QrStart { server: String, #[serde(default)] route: ConnectionRoute },
+    QrStatus,
+    QrCancel,
+    QrRedeem,
     Logout,
     InviteDisplay { device: String },
     StopDisplay { id: String },
@@ -113,6 +118,7 @@ struct LockInfo {
 #[serde(rename_all = "camelCase")]
 struct State {
     account: Option<Account>,
+    qr: Option<qr::DesktopQr>,
     client_lock: Option<LockInfo>,
     saved_login: Option<LoginIdentity>,
     devices: Vec<Device>,
@@ -273,6 +279,7 @@ impl State {
         }
 
         let login = matches!(request, Request::Login { .. });
+        if login { self.qr = None; }
         let refreshing = matches!(request, Request::Refresh | Request::Reconnect { .. });
         let (error, snapshot) = match request {
             Request::Reconnect { route, wake } => {
@@ -298,7 +305,7 @@ impl State {
         }
         self.saved_login = snapshot.saved_login;
         if snapshot.expired {
-            self.notice = Some("服务器拒绝了登录凭据，请检查账号和密码后重新登录。".into());
+            self.notice = Some("登录已失效，请重新登录。".into());
         }
 
         self.client_lock = snapshot.account.as_ref().and_then(|a| a.welcome.client_lock)
@@ -371,6 +378,27 @@ impl State {
     async fn perform(&mut self, panel: &Arc<Panel>, request: Request) -> Result<()> {
         let action = match request {
             Request::Refresh => Action::Refresh,
+            Request::QrStart { server, route } => {
+                self.qr = None;
+                self.qr = Some(qr::DesktopQr::start(panel, server, route).await?);
+                return Ok(());
+            }
+            Request::QrCancel => {
+                if let Some(qr) = self.qr.take() {
+                    let _ = qr.post("cancel").await;
+                }
+                return Ok(());
+            }
+            Request::QrStatus => {
+                let mut qr = self.qr.take().ok_or_else(|| anyhow::anyhow!("请重新获取二维码"))?;
+                qr.status().await?;
+                self.qr = Some(qr);
+                return Ok(());
+            }
+            Request::QrRedeem => {
+                let qr = self.qr.take().ok_or_else(|| anyhow::anyhow!("请重新获取二维码"))?;
+                return qr.redeem(panel).await;
+            }
             Request::InviteDisplay { device } => {
                 let status = self.device(&device)?.wireless_display.as_ref()
                     .ok_or_else(|| anyhow::anyhow!("请先升级 MeetDesk 账号服务和移动客户端"))?;
@@ -392,13 +420,12 @@ impl State {
                 server,
                 username,
                 password,
-                remember, route,
+                route,
             } => Action::Login {
                 route,
                 server,
                 username: username.trim().into(),
                 password,
-                remember,
             },
             Request::Logout => Action::Logout,
             Request::SetSharing { enabled } => Action::SetSharing(enabled),

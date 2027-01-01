@@ -515,6 +515,18 @@ public final class MainActivity extends Activity {
     protected void onActivityResult(int request, int result, android.content.Intent data) {
         super.onActivityResult(request, result, data);
         if (blocked()) return;
+        if (request == 904) {
+            Account owner = scanningAccount;
+            scanningAccount = null;
+            if (owner == null || owner != account || result != RESULT_OK || data == null) return;
+            String raw = data.getStringExtra("SCAN_RESULT");
+            if (raw == null || !raw.matches("meetdesk:login:[A-Za-z0-9_-]{43}")) {
+                Toast.makeText(this, "请扫描 MeetDesk 电脑登录二维码", Toast.LENGTH_LONG).show();
+                return;
+            }
+            scanLogin(owner, raw.substring("meetdesk:login:".length()), "preview");
+            return;
+        }
         if (request == 6) {
             pickingFile = false;
             if (toolSession != null) returnFileLocation = null;
@@ -621,18 +633,8 @@ public final class MainActivity extends Activity {
         EditText password = loginField("密码", "",
                 android.text.InputType.TYPE_CLASS_TEXT | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD,
                 android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
-        CheckBox remember = new CheckBox(this);
-        remember.setText("保存密码，下次自动登录");
-        remember.setChecked(savedLogin.enabled());
-        page.addView(remember);
-        Button retry = button("使用已保存密码重试", () -> {});
+        Button retry = button("重试自动登录", () -> {});
         retry.setVisibility(View.GONE);
-        remember.setOnCheckedChangeListener((box, checked) -> {
-            if (!checked) {
-                retry.setVisibility(View.GONE);
-                forgetSavedLogin();
-            }
-        });
         caButton =
                 button(
                         privateCa == null ? "选用私有 CA" : "移除私有 CA",
@@ -667,10 +669,9 @@ public final class MainActivity extends Activity {
                 String user = username.getText().toString().trim();
                 String entered = password.getText().toString();
                 String key = installKey();
-                boolean save = remember.isChecked();
                 byte[] ca = privateCa;
                 retry.setVisibility(View.GONE);
-                View[] fields = {server, username, password, remember, caButton, submit};
+                View[] fields = {server, username, password, caButton, submit};
                 for (View field : fields) field.setEnabled(false);
                 if (!automatic) getSystemService(android.view.inputmethod.InputMethodManager.class)
                         .hideSoftInputFromWindow(password.getWindowToken(), 0);
@@ -679,32 +680,25 @@ public final class MainActivity extends Activity {
                 io.execute(() -> {
                     try {
                         Account next = new Account(address, ca);
-                        String pass = entered;
+
                         if (automatic) {
+                            String id, secret;
                             try {
                                 JSONObject stored = new JSONObject(savedLogin.read());
                                 if (!next.base.equals(stored.getString("server"))
                                         || !user.equals(stored.getString("user")))
                                     throw new IOException();
-                                pass = stored.getString("password");
+                                id = stored.getString("deviceId");
+                                secret = stored.getString("refreshToken");
                             } catch (Exception invalid) {
                                 throw new UnreadableSavedLogin();
                             }
-                        }
-                        next.login(user, pass, key);
+                            next.resume(id, secret);
+                        } else next.login(user, entered, key);
                         main.post(() -> {
                             if (isDestroyed() || isFinishing()) {
-                                new Thread(() -> logout(next)).start();
+                                new Thread(() -> disconnect(next)).start();
                                 return;
-                            }
-                            if (save && !automatic && !next.clientLock.state().locked) {
-                                try {
-                                    savedLogin.save(new JSONObject().put("server", next.base)
-                                            .put("user", user).put("password", entered).toString());
-                                } catch (Exception e) {
-                                    forgetSavedLogin();
-                                    Toast.makeText(MainActivity.this, "已登录，但未能保存密码", Toast.LENGTH_LONG).show();
-                                }
                             }
                             prefs.edit().putString("server", next.base).putString("user", user)
                                     .putString("ca", ca == null ? null : Base64.getEncoder().encodeToString(ca))
@@ -715,9 +709,9 @@ public final class MainActivity extends Activity {
                         main.post(() -> {
                             if (isDestroyed() || isFinishing()) return;
                             if (automatic && (error instanceof Account.InvalidCredentials
-                                    || error instanceof UnreadableSavedLogin)) {
-                                remember.setChecked(false);
-                            } else if (automatic && remember.isChecked()) {
+                                    || unauthorized(error) || error instanceof UnreadableSavedLogin)) {
+                                forgetSavedLogin();
+                            } else if (automatic && savedLogin.enabled()) {
                                 retry.setVisibility(View.VISIBLE);
                             }
                             for (View field : fields) field.setEnabled(true);
@@ -738,7 +732,7 @@ public final class MainActivity extends Activity {
         for (EditText field : new EditText[]{server, username, password}) field.addTextChangedListener(edited);
         retry.setOnClickListener(v -> login.start(true));
         submit.setOnClickListener(v -> login.start(false));
-        if (autoLogin && remember.isChecked()) login.start(true);
+        if (autoLogin && savedLogin.enabled()) login.start(true);
     }
 
     private void forgetSavedLogin() {
@@ -765,7 +759,21 @@ public final class MainActivity extends Activity {
         acceptAccount(next);
     }
 
+    private static boolean unauthorized(Exception error) {
+        return error instanceof Account.ServiceError && ((Account.ServiceError) error).code == 401;
+    }
+
     private void acceptAccount(Account current) {
+        if (current.refreshToken != null) {
+            try {
+                savedLogin.save(new JSONObject().put("server", current.base)
+                        .put("user", prefs.getString("user", "")).put("deviceId", current.device)
+                        .put("refreshToken", current.refreshToken).toString());
+            } catch (Exception e) {
+                forgetSavedLogin();
+                Toast.makeText(this, "已登录，但未能保存登录令牌", Toast.LENGTH_LONG).show();
+            }
+        }
         account = current;
         current.cacheShareOptions(prefs);
         current.clientLock.observe(() -> {
@@ -845,6 +853,7 @@ public final class MainActivity extends Activity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         main.removeCallbacks(heartbeat);
         cancelHostPassword(null);
+        if (scanApproval != null) scanApproval.dismiss();
         if (lockPrompt != null) lockPrompt.dismiss();
         if (detailsDialog != null) detailsDialog.dismiss();
         for (Dialog dialog : desktopDialogs) dialog.dismiss();
@@ -1087,6 +1096,40 @@ public final class MainActivity extends Activity {
         return nav;
     }
 
+    private Account scanningAccount;
+    private AlertDialog scanApproval;
+
+    private void scanLogin(Account owner, String code, String action) {
+        if (blocked() || owner != account) return;
+        io.execute(() -> {
+            try {
+                JSONObject reply = new JSONObject(owner.call("POST", "qr/scan",
+                        new JSONObject().put("code", code).put("action", action)));
+                main.post(() -> {
+                    if (isDestroyed() || isFinishing() || blocked() || owner != account) return;
+                    if (!action.equals("preview")) {
+                        if (action.equals("approve")) Toast.makeText(this, "已授权，请在电脑上确认账号", Toast.LENGTH_LONG).show();
+                        return;
+                    }
+                    String text = prefs.getString("user", "") + " · " + owner.base
+                            + "\n\n" + reply.optString("name") + " (" + reply.optString("platform") + ")"
+                            + "\n核对码  " + code.substring(0, 6)
+                            + "\n\n请核对电脑上的核对码。只授权你正在操作的电脑，切勿扫描他人发来的二维码。";
+                    scanApproval = new AlertDialog.Builder(this)
+                            .setTitle("允许这台电脑登录？").setMessage(text)
+                            .setNegativeButton("拒绝", (d, w) -> scanLogin(owner, code, "reject"))
+                            .setPositiveButton("确认登录", (d, w) -> scanLogin(owner, code, "approve"))
+                            .show();
+                });
+            } catch (Exception e) {
+                main.post(() -> {
+                    if (owner == account && !blocked() && !isDestroyed())
+                        Toast.makeText(this, e.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
     private void profilePage() {
         if (blocked()) return;
         returnToDevice = null;
@@ -1124,6 +1167,21 @@ public final class MainActivity extends Activity {
         server.setTextColor(0xffcfdeed);
         server.setPadding(0, dp(3), 0, 0);
         accountInfo.addView(server);
+
+        Button scan = button("扫码登录电脑", () -> {
+            if (blocked() || account == null) return;
+            scanningAccount = account;
+            android.content.Intent intent = new android.content.Intent(this,
+                    com.journeyapps.barcodescanner.CaptureActivity.class);
+            intent.setAction("com.google.zxing.client.android.SCAN");
+            intent.putExtra("SCAN_FORMATS", "QR_CODE");
+            intent.putExtra("PROMPT_MESSAGE", "请扫描电脑上的 MeetDesk 登录二维码");
+            intent.putExtra("BEEP_ENABLED", false);
+            startActivityForResult(intent, 904);
+        });
+        LinearLayout.LayoutParams scanSize = new LinearLayout.LayoutParams(-1, -2);
+        scanSize.topMargin = dp(12);
+        row.addView(scan, scanSize);
 
         sharing = button("共享本机屏幕", this::toggleSharing);
         sharing.setStateListAnimator(null);
@@ -1241,6 +1299,10 @@ public final class MainActivity extends Activity {
                 .show();
     }
 
+    private static void disconnect(Account old) {
+        try { old.call("POST", "disconnect", null); } catch (Exception ignored) {}
+    }
+
     private static void logout(Account old) {
         try {
             old.call("POST", "logout", null);
@@ -1356,9 +1418,27 @@ public final class MainActivity extends Activity {
                                     showDeviceGroups(current, devices);
                                 });
                     } catch (Exception e) {
+                        if (unauthorized(e) && current.refreshToken != null) {
+                            try {
+                                current.resume(current.device, current.refreshToken);
+                                return;
+                            } catch (Exception failure) {
+                                if (!unauthorized(failure)) return;
+                            }
+                        }
                         main.post(
                                 () -> {
                                     if (account == current && session == null) {
+                                        if (unauthorized(e)) {
+                                            stopSharing();
+                                            closeTunnelDialogs();
+                                            current.clientLock.observe(null);
+                                            account = null;
+                                            forgetSavedLogin();
+                                            loginPage(false);
+                                            note.setText("登录已失效，请重新登录");
+                                            return;
+                                        }
                                         if (generation == invitationGeneration) dismissInvitation();
                                         returnToDevice = null;
                                         if (retryAvailability != null) retryAvailability.accept(null);
@@ -4241,6 +4321,7 @@ public final class MainActivity extends Activity {
         resumed = false;
         dismissInvitation();
         if (receiver != null) receiver.disconnect(null);
+        if (scanApproval != null) scanApproval.dismiss();
         if (lockPrompt != null) lockPrompt.dismiss();
         if (lockScreen != null) lockScreen.pause();
         cancelHostPassword(null);
@@ -4288,7 +4369,7 @@ public final class MainActivity extends Activity {
         if (old != null) old.clientLock.observe(null);
         if (!blocked() && !lockStore.required()) {
             stopSharing();
-            if (old != null) io.execute(() -> logout(old));
+            if (old != null) io.execute(() -> disconnect(old));
         }
         account = null;
         wallpaperIo.shutdownNow();

@@ -24,6 +24,7 @@ RustDesk、Sunshine、Moonlight 及其相关组件的固定提交见[内置源�
 | --- | --- |
 | Qt 6 | macOS、Windows、Linux 桌面界面和 Moonlight Qt。实际许可取决于部署的 Qt 模块和所采用的授权方式。见 [Qt 官方许可说明](https://www.qt.io/development/open-source-lgpl-obligations)。 |
 | FFmpeg | Sunshine 编码和 Moonlight 解码。适用条款随构建配置与启用组件而变化。Sunshine 的构建依赖版本见[构建脚本](tools/build-streaming.sh)。参阅 [FFmpeg 官方许可说明](https://ffmpeg.org/legal.html)。 |
+| 扫码登录 | 服务端使用 [Project Nayuki QR Code Generator](https://www.nayuki.io/page/qr-code-generator-library)（MIT）。Android 使用 [ZXing Android Embedded](https://github.com/journeyapps/zxing-android-embedded) 和 [ZXing](https://github.com/zxing/zxing)（Apache-2.0）。 |
 | Android 依赖 | 协议使用 Protobuf Java Lite，连接使用 TweetNaCl Java、Bouncy Castle 和 Java-WebSocket，接收消息以 libsodium 1.0.22（ISC）完成原生认证解密，文件压缩使用 zstd-jni，终端界面使用 xterm.js。Android GameStream 库静态链接 Moonlight Android 随附的 OpenSSL libcrypto（Apache-2.0），其固定归档和 SHA-256 见 [Android 构建配置](android/build.gradle)。 |
 | Rust、vcpkg、npm 生态依赖 | 精确版本和来源见 [MeetDesk Cargo.lock](Cargo.lock)、[RustDesk Cargo.lock](vendor/rustdesk/Cargo.lock)、[RustDesk Server Cargo.lock](vendor/rustdesk-server/Cargo.lock)、[vcpkg 清单](vendor/rustdesk/vcpkg.json)和 [Sunshine npm 锁文件](vendor/sunshine/package-lock.json)。各依赖的许可证以相应版本随附的声明为准。 |
 
@@ -35,3 +36,24 @@ RustDesk、Sunshine、Moonlight 及其相关组件的固定提交见[内置源�
 - macOS 会话工具栏通过系统接口使用 Apple SF Symbols。实现见 [MacSessionToolbar.mm](desktop/qt/MacSessionToolbar.mm)，符号说明见 [Apple SF Symbols](https://developer.apple.com/sf-symbols/)。
 - Qt [控制菜单 PNG](desktop/qt/control-menu-icons)和[登录页配图](assets/desktop-cover.jpg)均编入应用资源。仓库未单独记录这两处资源的来源及许可。
 - RustDesk 图标等随上游源码保留。macOS 打包脚本默认使用 [RustDesk 应用图标](vendor/rustdesk/res/mac-icon.png)。Sunshine 附带的商标通知见 [Sunshine NOTICE](vendor/sunshine/NOTICE)。
+
+## QR Code generator library (Rust)
+
+Copyright (c) Project Nayuki. (MIT License)
+https://www.nayuki.io/page/qr-code-generator-library
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software is furnished to do so,
+subject to the following conditions:
+- The above copyright notice and this permission notice shall be included in
+  all copies or substantial portions of the Software.
+- The Software is provided "as is", without warranty of any kind, express or
+  implied, including but not limited to the warranties of merchantability,
+  fitness for a particular purpose and noninfringement. In no event shall the
+  authors or copyright holders be liable for any claim, damages or other
+  liability, whether in an action of contract, tort or otherwise, arising from,
+  out of or in connection with the Software or the use or other dealings in the
+  Software.

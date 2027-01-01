@@ -35,7 +35,7 @@ struct WirelessInvitation: Decodable, Identifiable, Equatable {
   }
 }
 struct Welcome: Decodable {
-  let token, deviceId: String
+  let token, deviceId, refreshToken: String
   let transport: NetworkConfig
   var clientLock: ClientLockState?
 }
@@ -321,12 +321,18 @@ final class Account {
         "username": user, "password": password, "platform": "ios", "name": model, "arch": "arm64",
         "installKey": install.map { String(format: "%02x", $0) }.joined(),
       ])
+    try await accept(data)
+  }
+  func resume(_ id: String, _ secret: String) async throws {
+    let data = try await call("POST", "refresh", ["deviceId": id, "refreshToken": secret])
+    try await accept(data, expected: id)
+  }
+  @MainActor private func accept(_ data: Data, expected: String? = nil) throws {
     let response = try JSONDecoder().decode(Welcome.self, from: data)
-    await MainActor.run {
-      welcome = response
-      presence = SessionPulse()
-      if let state = response.clientLock { updateLock(state) }
-    }
+    guard expected == nil || expected == response.deviceId else { throw Failure("设备身份已改变") }
+    welcome = response
+    presence = SessionPulse()
+    if let state = response.clientLock { updateLock(state) }
   }
   @MainActor func pulse(starting: Bool = false, wirelessDisplay: Bool = false) async throws {
     guard !blocked else { throw Failure("客户端已锁定") }

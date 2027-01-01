@@ -38,6 +38,7 @@ targets:
     settings:
       PRODUCT_BUNDLE_IDENTIFIER: com.meetdesk.mobile
       GENERATE_INFOPLIST_FILE: YES
+      INFOPLIST_KEY_NSCameraUsageDescription: 扫描电脑上的 MeetDesk 二维码以确认登录
       INFOPLIST_KEY_NSLocalNetworkUsageDescription: 连接同账号下已授权的局域网设备
       INFOPLIST_KEY_NSMicrophoneUsageDescription: 在你主动开启麦克风映射且远端接受后发送声音
       INFOPLIST_FILE: Background.plist

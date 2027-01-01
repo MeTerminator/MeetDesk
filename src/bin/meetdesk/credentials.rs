@@ -13,7 +13,10 @@ pub(super) struct LoginIdentity {
 pub(super) struct SavedLogin {
     #[serde(flatten)]
     pub identity: LoginIdentity,
-    pub password: String,
+    #[serde(default)]
+    pub device_id: String,
+    #[serde(default)]
+    pub refresh_token: String,
 }
 
 pub(super) struct Credentials {
@@ -112,13 +115,13 @@ fn windows_login_round_trip() -> Result<()> {
     let store = Credentials::new(dir.path(), &dir.path().to_string_lossy());
     let mut login = SavedLogin {
         identity: LoginIdentity { server: "https://example.invalid".into(), username: "测试".into() },
-        password: "first".into(),
+        device_id: "a".repeat(64), refresh_token: "first".into(),
     };
     assert!(store.load()?.is_none());
     store.save(&login)?;
     let result = (|| -> Result<bool> {
         let first = store.load()?.as_ref() == Some(&login);
-        login.password = "更新密码".into();
+        login.refresh_token = "更新密码".into();
         store.save(&login)?;
         Ok(first && store.load()?.as_ref() == Some(&login))
     })();

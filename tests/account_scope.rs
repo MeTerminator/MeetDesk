@@ -527,3 +527,51 @@ async fn sharing_preferences_survive_broker_restart_per_account_and_device() -> 
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn refresh_survives_restart_but_not_removal_or_re_registration() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = dir.path().join("devices.json");
+    let network: Network = serde_json::from_value(json!({
+        "rendezvous": "127.0.0.1:21116", "relay": "127.0.0.1:21117",
+        "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+    }))?;
+    let client = Client::new();
+    let mut saved = None;
+    for round in 0..3 {
+        let users = HashMap::from([("user".into(), "password".into())]);
+        let router = Arc::new(Broker::new(users, network.clone(), db.clone())?).routes();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let base = format!("http://{}/v1", listener.local_addr()?);
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
+        let login = |key| client.post(format!("{base}/login")).json(&json!({
+            "username":"user","password":"password","installKey":format!("{key:064x}"),
+            "name":"test","platform":"macos","arch":"arm64"
+        }));
+        let refresh = |session: &Welcome| client.post(format!("{base}/refresh")).json(&json!({
+            "deviceId":session.device_id, "refreshToken":session.refresh_token
+        }));
+        if round == 0 {
+            let first: Welcome = login(1).send().await?.error_for_status()?.json().await?;
+            assert_ne!(first.token, first.refresh_token);
+            assert!(!std::fs::read_to_string(&db)?.contains(&first.refresh_token));
+            saved = Some(first);
+        } else {
+            let first = saved.as_ref().unwrap();
+            if round == 1 {
+                let renewed: Welcome = refresh(first).send().await?.error_for_status()?.json().await?;
+                assert_ne!(renewed.token, first.token);
+                let other: Welcome = login(2).send().await?.error_for_status()?.json().await?;
+                client.delete(format!("{base}/devices/{}", first.device_id))
+                    .bearer_auth(&other.token).send().await?.error_for_status()?;
+                assert_eq!(client.get(format!("{base}/devices")).bearer_auth(renewed.token)
+                    .send().await?.status(), StatusCode::UNAUTHORIZED);
+            } else {
+                login(1).send().await?.error_for_status()?;
+            }
+            assert_eq!(refresh(first).send().await?.status(), StatusCode::UNAUTHORIZED);
+        }
+        server.abort();
+    }
+    Ok(())
+}

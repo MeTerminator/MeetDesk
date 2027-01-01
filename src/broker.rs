@@ -1,4 +1,5 @@
 mod auth;
+mod qr;
 mod client_lock;
 mod devices;
 mod sessions;
@@ -45,12 +46,15 @@ struct Registry {
     leases: HashMap<String, Lease>,
     displays: HashMap<String, wireless::Invitation>,
     failures: Vec<Instant>,
+    qr: HashMap<String, qr::Challenge>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct Registered {
     #[serde(alias = "Owner")]
     owner: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refresh_hash: Option<[u8; 32]>,
     #[serde(flatten)]
     device: Device,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -161,7 +165,12 @@ impl Broker {
 
     pub fn routes(self: Arc<Self>) -> Router {
         Router::new()
+            .route("/v1/qr/start", post(qr::start))
+            .route("/v1/qr/scan", post(qr::scan))
+            .route("/v1/qr/poll", post(qr::poll))
             .route("/v1/login", post(auth::login))
+            .route("/v1/refresh", post(auth::refresh))
+            .route("/v1/disconnect", post(auth::disconnect))
             .route(
                 "/v1/client-lock",
                 get(client_lock::status).post(client_lock::update),
@@ -271,6 +280,7 @@ impl Registry {
     fn expire(&mut self) {
         let now = Instant::now();
         self.members.retain(|_, member| member.expires > now);
+        self.qr.retain(|_, q| q.expires > now);
         for d in self.devices.values_mut() {
             if !recent_heartbeat(d) {
                 d.device.sharing = false;
@@ -312,6 +322,7 @@ impl Registry {
     }
 
     fn revoke_device(&mut self, device: &str) {
+        self.qr.retain(|_, q| !q.involves(device));
         self.members.retain(|_, item| item.device != device);
         self.leases
             .retain(|_, l| l.to != device && l.from != device);

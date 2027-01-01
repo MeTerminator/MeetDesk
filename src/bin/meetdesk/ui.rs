@@ -89,7 +89,6 @@ struct Desktop {
     server: String,
     username: String,
     password: String,
-    remember_login: bool,
     saved_login: Option<LoginIdentity>,
     cover: Option<egui::TextureHandle>,
     shortcut_file: PathBuf,
@@ -139,7 +138,6 @@ impl Desktop {
             server: String::new(),
             username: String::new(),
             password: String::new(),
-            remember_login: false,
             saved_login: None,
             cover,
             shortcut_file,
@@ -148,7 +146,6 @@ impl Desktop {
     }
 
     fn restore_login(&mut self, saved: Option<LoginIdentity>) {
-        self.remember_login = saved.is_some();
         if let Some(identity) = &saved {
             self.server.clone_from(&identity.server);
             self.username.clone_from(&identity.username);
@@ -279,15 +276,11 @@ impl Desktop {
                             egui::TextEdit::singleline(&mut self.password)
                                 .password(true)
                                 .hint_text(if can_use_saved {
-                                    "使用已保存的密码"
+                                    "恢复登录"
                                 } else {
                                     ""
                                 })
                                 .desired_width(f32::INFINITY),
-                        );
-                        ui.add_enabled(
-                            !self.pending,
-                            egui::Checkbox::new(&mut self.remember_login, "保存账号和密码"),
                         );
                         ui.add_space(12.0);
                         let valid = !self.pending
@@ -314,7 +307,6 @@ impl Desktop {
                                 server: self.server.clone(),
                                 username: self.username.trim().to_owned(),
                                 password: std::mem::take(&mut self.password),
-                                remember: self.remember_login,
                             };
                             self.dispatch(ui.ctx(), action);
                         }

@@ -47,7 +47,6 @@ struct SignedIn {
 }
 
 struct Host {
-    login: Login,
     account: SignedIn,
     child: Child,
     input: Option<HostInput>,
@@ -148,7 +147,14 @@ fn main() -> Result<()> {
     });
     let install = install_key(&data)?;
     let credentials = Credentials::new(&data, &install);
-    let saved_login = credentials.load().ok().flatten();
+    let saved_login = credentials.load().ok().flatten().filter(|saved| {
+        if saved.refresh_token.is_empty() {
+            // Never replay a legacy password after device removal.
+            let _ = credentials.forget();
+            return false;
+        }
+        true
+    });
     let panel = Arc::new(Panel {
         install,
         hostname: account::hostname(),
@@ -172,7 +178,7 @@ fn main() -> Result<()> {
     let result = runtime.block_on(bridge::run(&panel, &data));
     #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
     let result = ui::run(panel.clone(), runtime.handle().clone(), data);
-    runtime.block_on(panel.logout());
+    runtime.block_on(panel.disconnect(false));
     result
 }
 
@@ -245,7 +251,6 @@ impl Panel {
         server: &str,
         username: String,
         password: String,
-        remember: bool,
         route: ConnectionRoute,
     ) -> Result<()> {
         let server = url(server)?;
@@ -262,69 +267,58 @@ impl Panel {
             bail!("找不到 RustDesk 会话引擎：{}", self.engine.display());
         }
         let mut saved = self.saved_login.lock().await;
-        let password = if password.is_empty() {
-            saved
-                .as_ref()
-                .filter(|login| {
-                    login.identity.server == server && login.identity.username == username
-                })
-                .context("请输入密码")?
-                .password
-                .clone()
-        } else {
-            password
-        };
         let client = self.account_client(&server, &route)?;
-        let login = Login {
-            username: username.clone(),
-            password: password.clone(),
-            install_key: self.install.clone(),
-            name: self.hostname.clone(),
-            platform: std::env::consts::OS.into(),
-            arch: std::env::consts::ARCH.into(),
+        let automatic = password.is_empty();
+        let response = if automatic {
+            let session = saved.as_ref().filter(|login| {
+                login.identity.server == server && login.identity.username == username
+            }).context("请输入密码")?;
+            let response = refresh_session(&client, &server, &session.device_id, &session.refresh_token).await?;
+            if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+                *saved = None;
+                self.credentials.forget()?;
+                bail!("登录已失效，请重新登录");
+            }
+            response
+        } else {
+            let login = Login {
+                username: username.clone(),
+                password,
+                install_key: self.install.clone(),
+                name: self.hostname.clone(),
+                platform: std::env::consts::OS.into(),
+                arch: std::env::consts::ARCH.into(),
+            };
+            send_login(&client, &server, &login, &route).await?
         };
-        let response = send_login(&client, &server, &login, &route).await?;
         let unavailable = response.status().is_server_error()
             || matches!(response.status(), reqwest::StatusCode::TOO_MANY_REQUESTS | reqwest::StatusCode::REQUEST_TIMEOUT);
         if unavailable {
             response.error_for_status_ref().context("账号服务暂时不可用")?;
         }
         let welcome = read_welcome(response).await?;
-        let account = SignedIn {
-            username: username.clone(),
-            server: server.clone(),
-            welcome,
-            client,
-            route,
-        };
+        self.finish_login(&mut active, &mut saved, SignedIn { username, server, welcome, client, route }).await
+    }
+
+    async fn finish_login(&self, active: &mut Option<Host>, saved: &mut Option<SavedLogin>, account: SignedIn) -> Result<()> {
         self.sync_marker(&account)?;
-        let locked_login = account.locked() || marker.is_some();
+        let session = SavedLogin {
+            identity: LoginIdentity { server: account.server.clone(), username: account.username.clone() },
+            device_id: account.welcome.device_id.clone(),
+            refresh_token: account.welcome.refresh_token.clone(),
+        };
+        anyhow::ensure!(!session.refresh_token.is_empty(), "请升级账号服务后重新登录");
+        if saved.as_ref() != Some(&session) {
+            self.credentials.save(&session).context("无法保存登录令牌")?;
+            *saved = Some(session);
+        }
         let (child, input) = self.spawn_host(&account).await?;
         *active = Some(Host {
-            login,
             cached_sharing: self.cached_sharing(&account),
             account,
             child,
             input: Some(input),
         });
-        if locked_login {
-            return Ok(());
-        }
-        if remember {
-            let login = SavedLogin {
-                identity: LoginIdentity { server, username },
-                password,
-            };
-            // Automatic login reuses the credential we already loaded from the vault.
-            if saved.as_ref() != Some(&login) {
-                self.credentials.save(&login)
-                    .map_err(|error| anyhow::anyhow!("已登录，但无法保存登录凭据：{error}"))?;
-                *saved = Some(login);
-            }
-        } else if cfg!(target_os = "macos") || saved.is_some() {
-            self.credentials.forget().context("无法移除已保存的登录凭据")?;
-            *saved = None;
-        }
         Ok(())
     }
 
@@ -404,12 +398,16 @@ impl Panel {
             .bearer_auth(&user.welcome.token)
     }
 
-    async fn logout(&self) {
+    async fn disconnect(&self, logout: bool) {
         self.stop_viewers().await;
         if let Some(mut host) = self.host.lock().await.take() {
+            if logout {
+                *self.saved_login.lock().await = None;
+                let _ = self.credentials.forget();
+            }
             drop(host.input);
             let _ = tokio::join!(
-                self.api(&host.account, Method::POST, "logout").send(),
+                self.api(&host.account, Method::POST, if logout { "logout" } else { "disconnect" }).send(),
                 tokio::time::timeout(Duration::from_secs(2), host.child.wait()),
             );
         }
@@ -576,6 +574,12 @@ impl Panel {
     }
 }
 
+async fn refresh_session(client: &Client, server: &str, device: &str, secret: &str) -> Result<reqwest::Response> {
+    Ok(client.post(format!("{server}/v1/refresh"))
+        .json(&serde_json::json!({"deviceId": device, "refreshToken": secret}))
+        .send().await?)
+}
+
 async fn send_login(
     client: &Client,
     server: &str,
@@ -633,7 +637,6 @@ enum Action {
         server: String,
         username: String,
         password: String,
-        remember: bool,
     },
     Logout,
     Refresh,
@@ -684,7 +687,7 @@ impl Panel {
         let devices = async {
             let mut response = self.fetch_directory(&account).await?;
             if response.status() == reqwest::StatusCode::UNAUTHORIZED {
-                let login = send_login(&account.client, &account.server, &host.login, &account.route).await?;
+                let login = refresh_session(&account.client, &account.server, &account.welcome.device_id, &account.welcome.refresh_token).await?;
                 credentials_rejected = login.status() == reqwest::StatusCode::UNAUTHORIZED;
                 let welcome = read_welcome(login).await?;
                 if welcome.device_id != account.welcome.device_id {
@@ -759,6 +762,8 @@ impl Panel {
         if credentials_rejected {
             self.stop_viewers().await;
             active.take();
+            *self.saved_login.lock().await = None;
+            let _ = self.credentials.forget();
             return Snapshot {
                 account: None,
                 saved_login: self.saved_identity().await,
@@ -781,10 +786,10 @@ impl Panel {
                 server,
                 username,
                 password,
-                remember, route,
-            } => return self.login(&server, username, password, remember, route).await,
+                route,
+            } => return self.login(&server, username, password, route).await,
             Action::Logout => {
-                self.logout().await;
+                self.disconnect(true).await;
                 return Ok(());
             }
             action => action,

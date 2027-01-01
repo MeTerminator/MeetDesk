@@ -28,6 +28,7 @@ final class Account {
 
         private static String description(String method, String path, int code) {
             if (code == 401) return "账号登录已失效，请重新登录（401）";
+            if ("qr/scan".equals(path) && code == 410) return "二维码已失效，请确认服务器一致并重新获取";
             if (code == 423) return "客户端已锁定";
             if ("client-lock".equals(path)) {
                 if (code == 403) return "锁定密码错误，请重试";
@@ -51,7 +52,8 @@ final class Account {
 
     final String base;
     final ClientLock clientLock = new ClientLock();
-    String token = "", device;
+    volatile String token = "";
+    String device, refreshToken;
     JSONObject transport;
 
     final SSLSocketFactory tls;
@@ -146,6 +148,18 @@ final class Account {
                                         .put("arch", Build.SUPPORTED_ABIS[0])
                                         .put("platform", "android")
                                         .put("installKey", install)));
+        accept(reply);
+    }
+
+    void resume(String id, String secret) throws Exception {
+        JSONObject reply = new JSONObject(call("POST", "refresh",
+                new JSONObject().put("deviceId", id).put("refreshToken", secret)));
+        if (!id.equals(reply.getString("deviceId"))) throw new IOException("设备身份已改变");
+        accept(reply);
+    }
+
+    private void accept(JSONObject reply) throws Exception {
+        refreshToken = reply.getString("refreshToken");
         token = reply.getString("token");
         presence = new SessionPulse();
         device = reply.getString("deviceId");

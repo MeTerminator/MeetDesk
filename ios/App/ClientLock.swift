@@ -175,14 +175,14 @@ extension Account {
     }
   }
 
-  private func savedAccountPassword() -> String? {
+  private func savedSession() -> Login? {
     guard let identity else { return nil }
-    return try? identity.login.savedAttempt(Vault.get(loginKey)).password
+    return try? identity.login.savedAttempt(Vault.get(loginKey))
   }
 
   func beginUnlock() {
     guard locked, !busy else { return }
-    requiresLogin = account == nil && savedAccountPassword() == nil
+    requiresLogin = account == nil && savedSession() == nil
     message = ""
   }
 
@@ -198,16 +198,23 @@ extension Account {
     defer { busy = false }
     do {
       if account == nil {
-        let credential = requiresLogin ? accountPassword : savedAccountPassword() ?? ""
-        guard !credential.isEmpty else {
-          requiresLogin = true
-          throw Failure("请先验证原账号密码")
-        }
         let candidate = try Account(identity.server, ca: identity.ca)
-        try await candidate.login(identity.user, credential, UIDevice.current.model)
+        if !requiresLogin, let saved = savedSession(), let id = saved.deviceId, let secret = saved.refreshToken {
+          try await candidate.resume(id, secret)
+        } else {
+          guard !accountPassword.isEmpty else {
+            requiresLogin = true
+            throw Failure("请先验证原账号密码")
+          }
+          try await candidate.login(identity.user, accountPassword, UIDevice.current.model)
+        }
         try Task.checkCancellation()
         guard let welcome = candidate.welcome, welcome.deviceId == identity.deviceID,
           welcome.clientLock != nil else { throw Failure("无法验证原设备的锁定状态，请检查账号服务") }
+        var saved = identity.login
+        saved.deviceId = welcome.deviceId
+        saved.refreshToken = welcome.refreshToken
+        try saved.persist(remember: true) { try Vault.save(loginKey, $0) }
         candidate.seal()
         account = candidate
         requiresLogin = false

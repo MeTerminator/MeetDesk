@@ -192,6 +192,7 @@ struct Home: View {
   @State var pick = false
   @State private var certificateTask: Task<Void, Never>?
   @State var profile = false
+  @State private var scanningLogin = false
   @State var onlyOnline = false
   @State var error = ""
   @State var query = ""
@@ -276,7 +277,8 @@ struct Home: View {
         return
       }
       login = saved.withoutPassword.normalized
-      if !saved.password.isEmpty {
+      if !saved.password.isEmpty { forgetPassword() }
+      if saved.refreshToken != nil && saved.password.isEmpty {
         remember = true
         await connect(usingSaved: true)
       }
@@ -357,25 +359,11 @@ struct Home: View {
           Task { await connect() }
         }
         .mdField()
-        Button {
-          remember.toggle()
-          if !remember {
-            retrySaved = false
-            forgetPassword()
-          }
-        } label: {
-          HStack(spacing: 7) {
-            Image(systemName: remember ? "checkmark.square.fill" : "square").font(.system(size: 20))
-              .foregroundStyle(remember ? Color.accentMD : .secondary)
-            Text("保存密码，下次自动登录").font(.system(size: 14))
-          }.padding(.leading, 6).frame(height: 32)
-        }
-        .accessibilityValue(remember ? "已选中" : "未选中")
         if retrySaved && remember && certificateTask == nil {
           Button {
             Task { await connect(usingSaved: true) }
           } label: {
-            Text("使用已保存密码重试").mdButton()
+            Text("重试自动登录").mdButton()
           }.padding(.top, 8)
         }
         Button {
@@ -466,19 +454,26 @@ struct Home: View {
     }
     do {
       let attempt = usingSaved ? try login.savedAttempt(Vault.get("login")) : login.normalized
-      guard !attempt.user.isEmpty, !attempt.password.isEmpty else {
+      guard !attempt.user.isEmpty, usingSaved || !attempt.password.isEmpty else {
         error = "请填写账号和密码"
         return
       }
       let next = try Account(attempt.server, ca: attempt.ca)
-      try await next.login(attempt.user, attempt.password, UIDevice.current.model)
+      if let id = attempt.deviceId, let secret = attempt.refreshToken {
+        try await next.resume(id, secret)
+      } else {
+        try await next.login(attempt.user, attempt.password, UIDevice.current.model)
+      }
       if Task.isCancelled || gate?.locked == true || gate?.account != nil {
-        Task { try? await next.call("POST", "logout") }
+        Task { try? await next.call("POST", "disconnect") }
         return
       }
       if !usingSaved {
         do {
-          try attempt.persist(remember: remember) { try Vault.save("login", $0) }
+          var session = attempt.withoutPassword
+          session.deviceId = next.welcome?.deviceId
+          session.refreshToken = next.welcome?.refreshToken
+          try session.persist(remember: true) { try Vault.save("login", $0) }
         } catch {
           remember = false
           deviceNotice = "已登录，但未能保存登录信息"
@@ -491,7 +486,7 @@ struct Home: View {
       guard !Task.isCancelled else { return }
       self.error = error.localizedDescription
       if usingSaved {
-        if error is LoginFailure {
+        if error is LoginFailure || (error as? Account.ServiceError)?.status == 401 {
           remember = false
           forgetPassword()
         } else {
@@ -536,6 +531,16 @@ struct Home: View {
         phase == .active
       {
         gate?.wirelessInbox.refresh(nil, in: sceneID)
+        if (error as? Account.ServiceError)?.status == 401, let welcome = account.welcome {
+          do {
+            try await account.resume(welcome.deviceId, welcome.refreshToken)
+          } catch {
+            guard self.account === account, refreshID == id else { return }
+            if (error as? Account.ServiceError)?.status == 401 { clearSession(account) }
+            self.error = error.localizedDescription
+          }
+          return
+        }
         self.error = error.localizedDescription
       }
     }
@@ -862,6 +867,11 @@ struct Home: View {
           LinearGradient(
             colors: [Color(hex: 0x182942), Color(hex: 0x304d70)], startPoint: .leading,
             endPoint: .trailing), in: RoundedRectangle(cornerRadius: 18))
+        Button { scanningLogin = true } label: {
+          Label("扫码登录电脑", systemImage: "qrcode.viewfinder")
+            .font(.headline).frame(maxWidth: .infinity, minHeight: 48).tile(14)
+        }.padding(.top, 12)
+          .sheet(isPresented: $scanningLogin) { LoginScanner(account: a, login: login) }
         Text("远控设置").font(.system(size: 16, weight: .bold)).padding(.top, 24).padding(.bottom, 10)
         VStack(spacing: 0) {
           row(.quality)
@@ -895,6 +905,9 @@ struct Home: View {
       }
     }
     guard self.account === a, !a.blocked, gate?.locked != true else { return }
+    clearSession(a)
+  }
+  private func clearSession(_ a: Account) {
     login.password = ""
     error = ""
     forgetPassword()

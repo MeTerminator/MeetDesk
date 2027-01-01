@@ -98,7 +98,7 @@ cat >/dev/null
         let code = status.load(std::sync::atomic::Ordering::Relaxed);
         async move {
             use axum::response::IntoResponse;
-            if req.uri().path() == "/v1/login" && code != 200 {
+            if req.uri().path() == "/v1/refresh" && code != 200 {
                 StatusCode::from_u16(code).unwrap().into_response()
             } else {
                 next.run(req).await
@@ -145,8 +145,7 @@ cat >/dev/null
         &mut input,
         &mut output,
         json!({
-            "action":"login", "server":base, "username":"owner", "password":"test-password",
-            "remember":cfg!(target_os = "macos")
+            "action":"login", "server":base, "username":"owner", "password":"test-password"
         }),
     )
     .await?;
@@ -391,7 +390,7 @@ cat >/dev/null
     #[cfg(target_os = "macos")]
     {
         let saved_login = folder.path().join("saved-login.json");
-        assert_eq!(saved_login.metadata()?.permissions().mode() & 0o777, 0o600);
+        assert!(!saved_login.exists());
     }
     drop(input);
     assert!(timeout(Duration::from_secs(9), core.wait()).await??.success());
@@ -401,10 +400,10 @@ cat >/dev/null
     let initial = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
     assert!(initial["account"].is_null());
     #[cfg(target_os = "macos")]
-    assert_eq!(initial["savedLogin"], json!({"server":base, "username":"owner"}));
+    assert!(initial["savedLogin"].is_null());
     // Simulate a stale local cache. The broker still has the saved opt-in.
     std::fs::write(&cache, b"0")?;
-    let password = if cfg!(target_os = "macos") { "" } else { "test-password" };
+    let password = "test-password";
     let signed_in = exchange(
         &mut input,
         &mut output,
@@ -412,7 +411,13 @@ cat >/dev/null
     )
     .await?;
     #[cfg(target_os = "macos")]
-    assert!(!folder.path().join("saved-login.json").exists());
+    {
+        let file = folder.path().join("saved-login.json");
+        assert_eq!(file.metadata()?.permissions().mode() & 0o777, 0o600);
+        let saved: Value = serde_json::from_slice(&std::fs::read(file)?)?;
+        assert!(saved.get("password").is_none());
+        assert!(saved["refresh_token"].as_str().is_some_and(|s| !s.is_empty()));
+    }
     assert_eq!(signed_in["account"]["username"], "owner");
     assert_eq!(std::fs::read(&cache)?, b"1");
     let expired_token = next_host_token(&host_settings, token).await?;
@@ -426,7 +431,7 @@ cat >/dev/null
         assert_eq!(off["devices"][0]["sharing"], false);
         assert_eq!(std::fs::read(&cache)?, b"0");
     }
-    client.post(format!("{base}/v1/logout")).bearer_auth(&expired_token)
+    client.post(format!("{base}/v1/disconnect")).bearer_auth(&expired_token)
         .send().await?.error_for_status()?;
     for code in [503, 408, 429] {
         login_status.store(code, std::sync::atomic::Ordering::Relaxed);
@@ -441,10 +446,10 @@ cat >/dev/null
     let renewed_token = next_host_token(&host_settings, &expired_token).await?;
     client.post(format!("{base}/v1/logout")).bearer_auth(&renewed_token)
         .send().await?.error_for_status()?;
-    login_status.store(401, std::sync::atomic::Ordering::Relaxed);
+
     let denied = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
     assert!(denied["account"].is_null());
-    assert!(denied["notice"].as_str().unwrap().contains("登录凭据"));
+    assert!(denied["notice"].as_str().unwrap().contains("登录已失效"));
 
     // A stale local opt-in must never re-enable access on the broker.
     std::fs::write(&cache, b"1")?;
@@ -472,6 +477,23 @@ cat >/dev/null
         .send()
         .await?;
     assert_eq!(revoked.status(), StatusCode::UNAUTHORIZED);
+    #[cfg(target_os = "macos")]
+    {
+        let mut core = start_core()?;
+        let mut input = core.stdin.take().unwrap();
+        let mut output = BufReader::new(core.stdout.take().unwrap()).lines();
+        let resumed = exchange(&mut input, &mut output, json!({"action":"login","server":base,
+            "username":"owner","password":""})).await?;
+        assert_eq!(resumed["account"], signed_in["account"]);
+        let local = resumed["account"]["deviceId"].as_str().unwrap();
+        client.delete(format!("{base}/v1/devices/{local}")).bearer_auth(remote_token)
+            .send().await?.error_for_status()?;
+        let removed = exchange(&mut input, &mut output, json!({"action":"refresh"})).await?;
+        assert!(removed["account"].is_null() && removed["savedLogin"].is_null());
+        assert!(!folder.path().join("saved-login.json").exists());
+        drop(input);
+        assert!(timeout(Duration::from_secs(9), core.wait()).await??.success());
+    }
     server.abort();
     Ok(())
 }
@@ -614,7 +636,7 @@ touch "$(dirname "$0")/$1-stopped"
     let mut output = BufReader::new(core.stdout.take().unwrap()).lines();
     let restored = exchange(&mut input, &mut output, refresh).await?;
     assert_eq!(restored["clientLock"]["locked"], true);
-    assert_eq!(restored["clientLock"]["canAutoLogin"], false);
+    assert_eq!(restored["clientLock"]["canAutoLogin"], true);
     assert_eq!(restored["savedLogin"]["username"], "owner");
     assert_eq!(restored["shortcuts"], json!({}));
     let other =

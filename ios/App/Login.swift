@@ -13,6 +13,8 @@ enum LoginFailure: LocalizedError {
 struct Login: Codable, Equatable {
   var server = "", user = "", password = ""
   var ca: Data?
+  var deviceId: String?
+  var refreshToken: String?
 
   // Access and coordinate on a worker so a remote provider never stalls the login form.
   static func importCertificate(_ url: URL) async throws -> Data {
@@ -64,12 +66,14 @@ struct Login: Codable, Equatable {
   var withoutPassword: Self {
     var copy = self
     copy.password = ""
+    copy.deviceId = nil
+    copy.refreshToken = nil
     return copy
   }
 
   func savedAttempt(_ data: Data?) throws -> Self {
     guard password.isEmpty, let data, let saved = try? JSONDecoder().decode(Login.self, from: data),
-      !saved.password.isEmpty
+      saved.password.isEmpty, saved.refreshToken?.isEmpty == false, saved.deviceId?.isEmpty == false
     else { throw LoginFailure.missingSavedPassword }
     // The broker keys accounts by their exact UTF-8 spelling. Swift String equality
     // also accepts canonically equivalent spellings, including distinct URL paths.
@@ -84,7 +88,9 @@ struct Login: Codable, Equatable {
   // A failed write must not silently leave an older account set to auto-login.
   func persist(remember: Bool, write: (Data?) throws -> Void) throws {
     do {
-      try write(JSONEncoder().encode(remember ? self : withoutPassword))
+      var session = remember ? self : withoutPassword
+      session.password = ""
+      try write(JSONEncoder().encode(session))
     } catch {
       try write(nil)
       throw error
