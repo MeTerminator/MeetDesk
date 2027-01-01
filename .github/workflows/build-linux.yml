@@ -1,4 +1,4 @@
-name: Build Linux amd64
+name: Build Linux x64 and ARM64
 
 on:
   workflow_call:
@@ -21,8 +21,12 @@ env:
 
 jobs:
   client:
-    name: Desktop and Headless (Debian 13 amd64)
-    runs-on: ubuntu-24.04
+    name: Desktop and Headless (Debian 13 ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     container: rust:1.100.1-trixie
     timeout-minutes: 120
     env:
@@ -69,25 +73,29 @@ jobs:
           bash tools/package-linux.sh headless
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
           for title in MeetDesk MeetDesk-Headless; do
-            package="dist/$title-$version-amd64.deb"
-            test "$(dpkg-deb -f "$package" Architecture)" = amd64
+            package="dist/$title-$version-${{ matrix.arch }}.deb"
+            test "$(dpkg-deb -f "$package" Architecture)" = ${{ matrix.arch }}
             dpkg-deb -c "$package"
           done
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: client-linux-amd64
+          name: client-linux-${{ matrix.arch }}
           path: |
-            dist/MeetDesk-${{ env.VERSION }}-amd64.deb
-            dist/MeetDesk-Headless-${{ env.VERSION }}-amd64.deb
+            dist/MeetDesk-${{ env.VERSION }}-${{ matrix.arch }}.deb
+            dist/MeetDesk-Headless-${{ env.VERSION }}-${{ matrix.arch }}.deb
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
 
   server:
-    name: Account, signaling and relay servers (Linux amd64)
-    runs-on: ubuntu-24.04
+    name: Account, signaling and relay servers (Linux ${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [amd64, arm64]
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -120,7 +128,7 @@ jobs:
       - name: Package server bundle
         run: |
           version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
-          name="MeetDesk-Server-$version-linux-amd64"
+          name="MeetDesk-Server-$version-linux-${{ matrix.arch }}"
           mkdir -p "dist/$name"
           install -m755 target/release/meetdesk-server "$SERVER_STAGE"/target/release/{hbbs,hbbr} "dist/$name/"
           install -m644 meetdesk-server.example.json README.md LICENSE THIRD_PARTY_NOTICES.md "dist/$name/"
@@ -133,7 +141,7 @@ jobs:
 
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: server-linux-amd64
+          name: server-linux-${{ matrix.arch }}
           path: ${{ env.SERVER_ARCHIVE }}
           if-no-files-found: error
           compression-level: 0

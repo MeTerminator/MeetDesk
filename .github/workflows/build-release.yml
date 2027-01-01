@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
 
 # Build from a single revision without giving build tools release write access.
-# The maintainer signs the APK and macOS DMG locally before publishing.
+# Android signing is restricted to the release step.
 permissions:
   contents: read
 
@@ -17,5 +17,7 @@ jobs:
     uses: ./.github/workflows/build-windows.yml
   android:
     uses: ./.github/workflows/build-android.yml
+    secrets:
+      ANDROID_RELEASE_SIGNING: ${{ secrets.ANDROID_RELEASE_SIGNING }}
   ios:
     uses: ./.github/workflows/build-ios.yml

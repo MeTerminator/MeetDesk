@@ -2,6 +2,9 @@ name: Android APK
 
 on:
   workflow_call:
+    secrets:
+      ANDROID_RELEASE_SIGNING:
+        required: true
   workflow_dispatch:
 
 permissions:
@@ -30,7 +33,7 @@ jobs:
       - name: Test and build the unsigned release APK
         working-directory: android
         run: ./gradlew --no-daemon --max-workers=3 -Dorg.gradle.jvmargs=-Xmx4g testDebugUnitTest assembleRelease
-      - name: Validate the release before offline signing
+      - name: Validate the release APK
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
           apk=android/build/outputs/apk/release/MeetDesk-release-unsigned.apk
@@ -43,11 +46,29 @@ jobs:
             unzip -tq "$apk" "lib/arm64-v8a/lib$lib.so"
           done
           mkdir -p dist
-          cp "$apk" "dist/MeetDesk-$version-android-unsigned.apk"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+      - name: Sign and verify release APK
+        env:
+          SIGNING: ${{ secrets.ANDROID_RELEASE_SIGNING }}
+        run: |
+          set -euo pipefail
+          umask 077
+          store=$(mktemp)
+          trap 'rm -f "$store"' EXIT
+          jq -er .store <<< "$SIGNING" | base64 -d > "$store"
+          export STORE_PASS=$(jq -er .password <<< "$SIGNING")
+          unset SIGNING
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          output="dist/MeetDesk-$VERSION-android.apk"
+          "$tools/apksigner" sign --ks "$store" --ks-key-alias meetdesk --ks-pass env:STORE_PASS \
+            --out "$output" android/build/outputs/apk/release/MeetDesk-release-unsigned.apk
+          unset STORE_PASS
+          "$tools/apksigner" verify --print-certs "$output" | grep -F '164864836f6bcb6588fcf22bbc679e14abd80d8d7b0b468fee0618a561108644'
+          "$tools/zipalign" -c -P 16 4 "$output"
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: client-android
-          path: dist/MeetDesk-*-android-unsigned.apk
+          path: dist/MeetDesk-*-android.apk
           if-no-files-found: error
           compression-level: 0
           retention-days: 7
