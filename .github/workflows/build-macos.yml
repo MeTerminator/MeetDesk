@@ -2,6 +2,10 @@ name: macOS desktop and Headless
 
 on:
   workflow_call:
+    inputs:
+      intel:
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       intel:

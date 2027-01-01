@@ -13,6 +13,12 @@ jobs:
     uses: ./.github/workflows/build-linux.yml
   macos:
     uses: ./.github/workflows/build-macos.yml
+  macos-intel:
+    uses: ./.github/workflows/build-macos.yml
+    with:
+      intel: true
+  windows-arm64:
+    uses: ./.github/workflows/build-windows-arm64.yml
   windows:
     uses: ./.github/workflows/build-windows.yml
   android:

@@ -1,6 +1,7 @@
 name: Windows ARM64 portable and Headless
 
 on:
+  workflow_call:
   workflow_dispatch:
 
 permissions:
@@ -53,7 +54,8 @@ jobs:
             $dest = New-Item -Type Directory -Force "$out/$(Split-Path $plugin -Parent)"
             Copy-Item "$qt/plugins/$plugin.dll" $dest
           }
-          Copy-Item "$env:VCToolsRedistDir/arm64/Microsoft.VC*.CRT/*.dll" $out
+          # Microsoft also bundles an x64 compatibility DLL in the ARM64 redist.
+          Copy-Item "$env:VCToolsRedistDir/arm64/Microsoft.VC*.CRT/*.dll" $out -Exclude vcruntime140_1.dll
           Set-Content "$out/qt.conf" "[Paths]`nPlugins=." -Encoding ascii
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
@@ -159,7 +161,7 @@ jobs:
           cp -a previous/MeetDesk/streaming bin/
           mv bin/streaming/moonlight/{meetdesk-moonlight,Moonlight}.exe
           mv bin/streaming/sunshine/{meetdesk-sunshine,sunshine}.exe
-      - name: Validate the Headless bundle and share its native engine with the MSI
+      - name: Validate the Headless bundle and share its native engine with the desktop ZIP
         run: |
           /usr/bin/python3 - <<'PY'
           from pathlib import Path
