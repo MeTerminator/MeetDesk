@@ -34,6 +34,10 @@ env:
 jobs:
   streaming:
     if: inputs.intel
+    strategy:
+      fail-fast: false
+      matrix:
+        helper: [moonlight, sunshine]
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -47,6 +51,10 @@ jobs:
       - name: Prepare Intel dependencies
         if: inputs.intel
         run: |
+          # Qt 6.8 still links OpenGL against AGL, removed in the Xcode 26 SDK.
+          find "$QT_ROOT_DIR/mkspecs" "$QT_ROOT_DIR/lib" \
+            \( -name '*.conf' -o -name '*.pri' -o -name '*.prl' -o -name '*.cmake' \) \
+            -exec sed -i '' 's/-framework AGL//g' {} +
           prefix="$VCPKG_INSTALLED_ROOT/x64-osx"
           echo "QT_DIR=$QT_ROOT_DIR" >> "$GITHUB_ENV"
           echo "QMAKE=$QT_ROOT_DIR/bin/qmake" >> "$GITHUB_ENV"
@@ -54,12 +62,12 @@ jobs:
           echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(xcrun --show-sdk-path)/usr/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
           bash tools/build-intel-deps.sh streaming
-      - run: bash tools/build-streaming.sh all
-      - run: ditto -c -k --keepParent bin/streaming helpers.zip
+      - run: bash tools/build-streaming.sh ${{ matrix.helper }}
+      - run: ditto -c -k --keepParent bin/streaming ${{ matrix.helper }}.zip
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
-          name: intel-helpers
-          path: helpers.zip
+          name: intel-${{ matrix.helper }}
+          path: ${{ matrix.helper }}.zip
   client:
     runs-on: ${{ inputs.intel && 'macos-26-intel' || 'xcode-27' }}
     env:
@@ -75,16 +83,26 @@ jobs:
         with:
           version: '6.8.3'
           cache: true
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        if: inputs.intel
+        id: libs
+        with:
+          path: ${{ env.VCPKG_INSTALLED_ROOT }}/x64-osx
+          key: macos-intel-client-${{ hashFiles('tools/build-intel-deps.sh') }}
       - name: Prepare Intel dependencies
         if: inputs.intel
         run: |
+          # Qt 6.8 still links OpenGL against AGL, removed in the Xcode 26 SDK.
+          find "$QT_ROOT_DIR/mkspecs" "$QT_ROOT_DIR/lib" \
+            \( -name '*.conf' -o -name '*.pri' -o -name '*.prl' -o -name '*.cmake' \) \
+            -exec sed -i '' 's/-framework AGL//g' {} +
           prefix="$VCPKG_INSTALLED_ROOT/x64-osx"
           echo "QT_DIR=$QT_ROOT_DIR" >> "$GITHUB_ENV"
           echo "QMAKE=$QT_ROOT_DIR/bin/qmake" >> "$GITHUB_ENV"
           echo "CMAKE_PREFIX_PATH=$prefix:$QT_ROOT_DIR:$(brew --prefix openssl@3)" >> "$GITHUB_ENV"
           echo "PKG_CONFIG_PATH=$prefix/lib/pkgconfig:$(brew --prefix openssl@3)/lib/pkgconfig:$(xcrun --show-sdk-path)/usr/lib/pkgconfig" >> "$GITHUB_ENV"
           echo "LIBCLANG_PATH=$(xcode-select -p)/Toolchains/XcodeDefault.xctoolchain/usr/lib" >> "$GITHUB_ENV"
-          bash tools/build-intel-deps.sh client
+          if [[ "${{ steps.libs.outputs.cache-hit }}" != true ]]; then bash tools/build-intel-deps.sh client; fi
       - name: Install Qt and native engine dependencies
         if: "!inputs.intel"
         run: |
@@ -137,13 +155,14 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         if: inputs.intel
         with:
-          name: intel-helpers
+          pattern: intel-*
+          merge-multiple: true
           path: ${{ runner.temp }}
       - name: Prepare Moonlight and Sunshine
         run: |
           # Reuse only the two helpers when their sources and recipe match v0.4.11.
           if [[ "$ARCH" == x86_64 ]]; then
-            ditto -x -k "$RUNNER_TEMP/helpers.zip" bin
+            for helper in moonlight sunshine; do ditto -x -k "$RUNNER_TEMP/$helper.zip" bin; done
             exit 0
           fi
           if [[ "$(git rev-parse HEAD:vendor/moonlight-qt)" != 37c276282386c5645a89671ccf8dd0f1c47f771b ||
